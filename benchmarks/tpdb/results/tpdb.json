@@ -125,7 +125,7 @@
     "entry": "amir8",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n^2)",
     "cofloco": "none"
   },
@@ -175,7 +175,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -3615,7 +3615,7 @@
     "entry": "knuth_morris_pratt",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -3955,7 +3955,7 @@
     "entry": "Loopus2014_ex2",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -4205,7 +4205,7 @@
     "entry": "insertsort",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n^2)",
     "cofloco": "O(n^2)"
   },
@@ -4245,7 +4245,7 @@
     "entry": "nestedLoop",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n^2)",
     "cofloco": "O(n^2)"
   },
@@ -4255,7 +4255,7 @@
     "entry": "nested_loop",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n^2)",
     "cofloco": "O(n^2)"
   },
@@ -4335,7 +4335,7 @@
     "entry": "rank2",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -4555,7 +4555,7 @@
     "entry": "speedNestedMultiple",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -5285,7 +5285,7 @@
     "entry": "Configure",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -5345,7 +5345,7 @@
     "entry": "asctoeg",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "none",
     "cofloco": "O(n^2)"
   },
@@ -5435,7 +5435,7 @@
     "entry": "hc_compute",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n^3)",
     "cofloco": "O(n^2)"
   },
@@ -5445,7 +5445,7 @@
     "entry": "inflate_stored",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },

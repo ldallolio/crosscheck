@@ -996,6 +996,8 @@ class Analyzer {
   std::optional<CertPiece> certCallsIn(CertCtx& cc, const Expr* e, const cert::Assn& pre);
   std::optional<CertPiece> certLoop(CertCtx& cc, const Stmt* loop, const Expr* cond,
                                     const Stmt* body, const Expr* inc, const cert::Assn& pre);
+  std::optional<CertPiece> certLoopCore(CertCtx& cc, const Stmt* loop, const Expr* cond,
+                                    const Stmt* body, const Expr* inc, const cert::Assn& pre);
   std::optional<CertPiece> certAssign(CertCtx& cc, std::uint64_t w, std::size_t x,
                                       const std::optional<cert::PExp>& a, const cert::Assn& pre);
   std::optional<cert::PExp> certAffine(CertCtx& cc, const Expr* e);
@@ -3391,6 +3393,9 @@ struct Analyzer::CertCtx {
   /// their size facts (constant entry bound) whenever they can be, also instead of an
   /// entry bound in the parameters, so that the code after them may use the facts.
   bool preferSize = false;
+  /// While a loop test `v-- > c` / `--v >= c` is lowered: that increment or decrement
+  /// reads as `v` (its update is placed around the test by `certLoop`).
+  const UnaryOperator* incAsVar = nullptr;
   std::size_t depthBase = 0;  ///< `depth` outside every loop (the number of parameters' variables)
   int inDead = 0;          ///< lowering code that is not reached (inside a dead node)
   std::size_t gammas = 0;  ///< logical variables 0..gammas-1 are the parameters' values
@@ -3745,6 +3750,7 @@ std::optional<cert::PExp> Analyzer::certAffine(CertCtx& cc, const Expr* e) {
   if (!e) return std::nullopt;
   if (std::optional<std::int64_t> v = constantValue(e)) return PExp{{}, *v};
   e = e->IgnoreParens();
+  if (cc.incAsVar && e == cc.incAsVar) return certAffine(cc, cc.incAsVar->getSubExpr());
   if (const auto* ce = dyn_cast<ImplicitCastExpr>(e)) {
     CastKind k = ce->getCastKind();
     if (k == CK_LValueToRValue || k == CK_NoOp ||
@@ -4456,9 +4462,62 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
   return out;
 }
 
+namespace {
+/// The `v++`, `v--`, `++v` or `--v` (v tracked) on one side of a loop test that is one
+/// comparison with no write, call or mention of `v` on its other side; else null.
+const UnaryOperator* testIncOf(const Expr* cond, const std::map<const VarDecl*, std::size_t>& vars) {
+  const auto* bo = cond ? dyn_cast<BinaryOperator>(cond->IgnoreParenImpCasts()) : nullptr;
+  if (!bo || !bo->isComparisonOp()) return nullptr;
+  for (const Expr* side : {bo->getLHS(), bo->getRHS()}) {
+    const auto* uo = dyn_cast<UnaryOperator>(side->IgnoreParenImpCasts());
+    const auto* dr = uo && uo->isIncrementDecrementOp()
+                         ? dyn_cast<DeclRefExpr>(uo->getSubExpr()->IgnoreParenImpCasts()) : nullptr;
+    const auto* v = dr ? dyn_cast<VarDecl>(dr->getDecl()) : nullptr;
+    if (!v || !vars.count(v)) continue;
+    const Expr* other = side == bo->getLHS() ? bo->getRHS() : bo->getLHS();
+    Scan so = scanOf(other, vars);
+    struct Mentions : RecursiveASTVisitor<Mentions> {
+      const VarDecl* v = nullptr;
+      bool any = false;
+      bool VisitDeclRefExpr(DeclRefExpr* d) { if (d->getDecl() == v) any = true; return true; }
+    } m;
+    m.v = v;
+    m.TraverseStmt(const_cast<Expr*>(other));
+    if (!so.writes && !so.calls && !m.any) return uo;
+  }
+  return nullptr;
+}
+}  // namespace
+
 std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* loop, const Expr* cond,
                                                      const Stmt* body, const Expr* inc,
                                                      const cert::Assn& pre) {
+  std::optional<CertPiece> l = certLoopCore(cc, loop, cond, body, inc, pre);
+  Scan sc = scanOf(cond, cc.var);
+  const UnaryOperator* ti = l && sc.writes && !sc.calls ? testIncOf(cond, cc.var) : nullptr;
+  if (!ti || !ti->isPostfix()) return l;
+  // `while (v-- > c) b`: the update after the last test, unless the body left the loop
+  // (the same flags as in `certLoopCore`, found by name).
+  std::vector<std::size_t> exitFlags;
+  const std::string nest = std::to_string(cc.loopNest);
+  if (jumpsOf(body).brk) exitFlags.push_back(cc.flagVar(cc.prefix + "?break" + nest));
+  if (hasReturn(body) && cc.ret != CertCtx::none) exitFlags.push_back(cc.ret);
+  auto skipF = [&](const Assn& p) -> std::optional<CertPiece> { return CertPiece{mk(Node{}), p, 0}; };
+  std::function<std::optional<CertPiece>(const Assn&)> f = [&](const Assn& q) {
+    return certExpr(cc, ti, q);
+  };
+  for (std::size_t x : exitFlags) {
+    auto inner = f;
+    f = [&, x, inner](const Assn& q) { return certIfThen(cc, PExp{cert::unitVec(x), 0}, 0, inner, skipF, q); };
+  }
+  std::optional<CertPiece> u = f(l->post);
+  if (!u) return std::nullopt;
+  return seqPiece(*l, *u);
+}
+
+std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stmt* loop, const Expr* cond,
+                                                         const Stmt* body, const Expr* inc,
+                                                         const cert::Assn& pre) {
   auto pit = cc.potentials->find(loop);
   // Code that is not reached has no potential; inside a dead node nothing is checked,
   // so the potential 0 serves (the node only records the program).
@@ -4466,10 +4525,23 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
   if (pit == cc.potentials->end() && !cc.inDead)
     return cc.failed("loop without a derived potential (annotated or not bounded)"), std::nullopt;
   Scan sc = scanOf(cond, cc.var);
-  if (sc.calls || sc.writes) return cc.failed("loop test with a call or an assignment"), std::nullopt;
+  // A test that is one comparison with `v++`, `v--`, `++v` or `--v` (v tracked) on one
+  // side and no write on the other: `while (--v >= c) b` is `v--; while (v >= c) { b; v--; }`
+  // and `while (v-- > c) b` is `while (v > c) { v--; b } v--`, the last `v--` unless the
+  // body left the loop.
+  const UnaryOperator* testInc = sc.writes && !sc.calls ? testIncOf(cond, cc.var) : nullptr;
+  if (sc.writes && !testInc) return cc.failed("loop test with an assignment"), std::nullopt;
+  const bool incBefore = testInc && testInc->isPrefix(), incAfter = testInc && testInc->isPostfix();
+  // Calls in the test (of functions that write no tracked variable): run before the first
+  // test and at the end of every iteration that does not leave the loop, as C evaluates
+  // the test (calls behind `&&` are run in every case: more cost, never less).
+  const bool testCalls = sc.calls;
   std::vector<PExp> gs;
   bool nondet = false;
-  if (!certTestList(cc, cond, gs, nondet)) return cc.failed("loop test not in the fragment"), std::nullopt;
+  cc.incAsVar = testInc;
+  bool inFragment = certTestList(cc, cond, gs, nondet);
+  cc.incAsVar = nullptr;
+  if (!inFragment) return cc.failed("loop test not in the fragment"), std::nullopt;
   std::uint64_t w = cond ? costOf(cond) + w_.branch : 0;
 
   // The potential, scaled to integer coefficients: pot = D * V, decrease d = D.
@@ -4523,6 +4595,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
   };
   for (std::size_t f : exitFlags)
     if (!then(certAssign(cc, 0, f, PExp{{}, 0}, prolog.post))) return std::nullopt;
+  if (testCalls && !then(certCallsIn(cc, cond, prolog.post))) return std::nullopt;
+  if (incBefore && !then(certExpr(cc, testInc, prolog.post))) return std::nullopt;
   if (nondet && !then(certAssign(cc, 0, choiceVar, std::nullopt, prolog.post))) return std::nullopt;
   const Assn& entry = prolog.post;
 
@@ -4546,7 +4620,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
       if (!q) { ok = false; return; }
       acc = seqPiece(acc, *q);
     };
-    if (ex.cnt != CertCtx::none) add(certAssign(cc, 0, ex.cnt, PExp{{}, 0}, acc.post));
+    if (incAfter) add(certExpr(cc, testInc, acc.post));
+    if (ok && ex.cnt != CertCtx::none) add(certAssign(cc, 0, ex.cnt, PExp{{}, 0}, acc.post));
     if (ok) add(certList(cc, stmts, 0, acc.post));
     if (ok && inc) {
       // The increment runs unless the body left the loop (continue does run it).
@@ -4560,6 +4635,19 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
         };
       }
       add(incF(acc.post));
+    }
+    if (ok && (testCalls || incBefore)) {
+      // The test's calls or update, unless the body left the loop (break, return).
+      std::function<std::optional<CertPiece>(const Assn&)> callF = [&](const Assn& q) {
+        return testCalls ? certCallsIn(cc, cond, q) : certExpr(cc, testInc, q);
+      };
+      for (std::size_t f : exitFlags) {
+        auto inner = callF;
+        callF = [&, f, inner](const Assn& q) {
+          return certIfThen(cc, PExp{cert::unitVec(f), 0}, 0, inner, skipF, q);
+        };
+      }
+      add(callF(acc.post));
     }
     if (ok && nondet) add(certAssign(cc, 0, choiceVar, std::nullopt, acc.post));
     cc.hints.pop_back();

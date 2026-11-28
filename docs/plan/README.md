@@ -16,7 +16,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 195 of them certified (166 before `whileSz` and `assume`); 147 certified for all inputs (`symbolic`) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 208 of them certified (166 before `whileSz` and `assume`, 195 before loop tests with calls); 152 certified for all inputs (`symbolic`, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
@@ -51,6 +51,16 @@ Open, by expected effect:
   analyser's per-iteration changes (`LoopPotential::sizes`), only in a second attempt at a
   function whose certificate failed (`preferSize`), so other certificates are unchanged;
   example `clang-plugin/tests/certificates/sizes.cpp` (after a loop, inside a loop).
+- **Loop tests with calls or an update**: done on 2026-11-28 (generator only, the checker
+  unchanged): calls before the first test and at the end of every iteration that stays in
+  the loop; `v--`/`--v` in a comparison placed after/before the test. TPDB certified 195 ->
+  208, `symbolic` 147 -> 152; TACLeBench unchanged. Trusted (mini-C does not export these
+  tests). Example `clang-plugin/tests/certificates/calls.cpp`.
+- **The 41 bounded TPDB functions still without a certificate**: the potential not shown
+  positive by the invariant 18 (a disequality test `x != 0` on a value kept positive,
+  `Cairo`: needs a checker case with its Lean proof; `?:` stores, `cryptRandWriteFile`,
+  were havocs), its decrease 8, unbounded on entry 7, logarithmic with an early exit 4,
+  other 4.
 - **The 38 with no potential**: disequalities and disjunctions in guards (`wise`:
   `x - y > 2 || y - x > 2`), loops in phases or that change direction (`GopanReps`),
   counters that are reset (`speedpldi2`). Multiphase / disjunctive potentials: read
@@ -63,7 +73,7 @@ Open, by expected effect:
   parameter without a range in the harness (`CPU2006_SingleLinkCluster`).
 - **How to report bounds in the parameters** (unchanged): the comparison "as is" (11
   programs) is unfair; complexity tools give bounds in the parameters, CrossCheck numeric
-  bounds with ranges and symbolic ones only as certificates (`symbolic`, 147). Decide how to
+  bounds with ranges and symbolic ones only as certificates (`symbolic`, 152). Decide how to
   report them before comparing again.
 - The trial run costs time on deep nests: `cjpeg_transupp` 197 s -> 278 s (TACLeBench
   sequential category).

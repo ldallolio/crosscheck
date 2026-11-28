@@ -492,6 +492,14 @@ trusted row), excerpt:
 - **`&&` loop tests** become the list of a `whileAnd` node; a conjunct that is not a
   linear comparison (`||`, `!=`, a memory read) is replaced by a choice variable
   `?test<j>` havocked before the test.
+- **Loop tests with calls or an update** (2026-11-28): the calls of a test (functions that
+  write no tracked variable) are lowered before the first test and at the end of every
+  iteration that does not leave the loop (`if (?break ≤ 0) calls`), as C evaluates the
+  test; a call behind `&&` is counted in every iteration (more cost, never less). A test
+  that is one comparison with `v++`, `v--`, `++v` or `--v` on one side (`v` tracked, not
+  mentioned on the other side): `while (--v >= c) b` is `v--; while (v >= c) { b; v--; }`
+  and `while (v-- > c) b` is `while (v > c) { v--; b } v--` (the last update unless the body
+  left the loop). Mini-C does not describe these tests; their lowering is trusted.
 - **Shifts, quotients, remainders and masks by constants** (`x = y >> k`, `y / c`, `y % c`,
   `y & m`, and `x >>= k` …): `if (0 ≤ y) x := ? with c·x ≤ y ≤ c·x + c − 1` (or `0 ≤ x ≤
   c − 1, x ≤ y`; `0 ≤ x ≤ m`) `else x := ?` (`havocC`), when the result type fits `x`.
