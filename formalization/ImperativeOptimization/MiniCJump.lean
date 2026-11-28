@@ -58,11 +58,12 @@ def MExec (Φ : ℕ → Cmd ℕ Env) (s : MStmt) (σ τ : Env) (n : ℕ) : Prop 
 def MPre (Φ : ℕ → Cmd ℕ Env) (s : MStmt) (σ : Env) (n : ℕ) : Prop :=
   ∃ c, lower s = some c ∧ Pre Φ c.toCmd σ n
 
-/-- The test of a conditional: its value, and the state after it (a test the fragment
-    does not model picks a value of `choiceVar`, as in `lower`). -/
+/-- The test of a conditional: its value, the conjunction of its guards, and the state
+    after it (a test the fragment does not model picks a value of `choiceVar`, as in
+    `lower`). -/
 def CondStep (c : MCond) (σ σ' : Env) (b : Bool) : Prop :=
-  (∃ g, c.test = some g ∧ σ' = σ ∧ b = decide (g.eval σ ≤ 0)) ∨
-  (c.test = none ∧ ∃ v, σ' = Function.update σ choiceVar v ∧ b = decide (v ≤ 0))
+  (∃ gs, c.tests = some gs ∧ σ' = σ ∧ b = gs.all (fun g => decide (g.eval σ ≤ 0))) ∨
+  (c.tests = none ∧ ∃ v, σ' = Function.update σ choiceVar v ∧ b = decide (v ≤ 0))
 
 /-- The value of a loop test, a conjunction of comparisons of affine values. -/
 def LoopTest (cs : List MCond) (σ : Env) (b : Bool) : Prop :=
@@ -313,7 +314,59 @@ theorem MCond.test_indep {G : List ℕ} (c : MCond) (hc : ∀ x ∈ c.vars, x �
     obtain ⟨g', h', rfl⟩ := hg
     exact ((ih (fun x hx => hc x (by simpa [MCond.vars] using hx)) g' h').pscale _).padd
       (Indep.const _ _)
+  | and _ _ _ _ => intro g hg; simp [MCond.test] at hg
   | other => intro g hg; simp [MCond.test] at hg
+
+/-- The guards of a test do not read the variables it does not name. -/
+theorem MCond.tests_indep {G : List ℕ} (c : MCond) (hc : ∀ x ∈ c.vars, x ∉ G) :
+    ∀ gs, c.tests = some gs → ∀ g ∈ gs, Indep G g := by
+  induction c with
+  | and a b iha ihb =>
+    intro gs hgs
+    simp only [MCond.tests, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at hgs
+    obtain ⟨x, hx, y, hy, rfl⟩ := hgs
+    intro g hg
+    rcases List.mem_append.mp hg with h | h
+    · exact iha (fun z hz => hc z (by simp [MCond.vars, hz])) x hx g h
+    · exact ihb (fun z hz => hc z (by simp [MCond.vars, hz])) y hy g h
+  | other => intro gs hgs; simp [MCond.tests] at hgs
+  | cmp op a b =>
+    intro gs hgs
+    simp only [MCond.tests, Option.map_eq_some_iff] at hgs
+    obtain ⟨g', hg', rfl⟩ := hgs
+    intro g hg
+    simp only [List.mem_singleton] at hg; subst hg
+    exact (MCond.cmp op a b).test_indep hc g hg'
+  | not c _ =>
+    intro gs hgs
+    simp only [MCond.tests, Option.map_eq_some_iff] at hgs
+    obtain ⟨g', hg', rfl⟩ := hgs
+    intro g hg
+    simp only [List.mem_singleton] at hg; subst hg
+    exact (MCond.not c).test_indep hc g hg'
+
+/-- A test has at least one guard. -/
+theorem MCond.tests_ne_nil (c : MCond) : ∀ gs, c.tests = some gs → gs ≠ [] := by
+  induction c with
+  | and a b iha _ =>
+    intro gs hgs
+    simp only [MCond.tests, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at hgs
+    obtain ⟨x, hx, y, _, rfl⟩ := hgs
+    intro he
+    exact iha x hx (List.append_eq_nil_iff.mp he).1
+  | other => intro gs hgs; simp [MCond.tests] at hgs
+  | cmp op a b =>
+    intro gs hgs
+    simp only [MCond.tests, Option.map_eq_some_iff] at hgs
+    obtain ⟨_, _, rfl⟩ := hgs
+    simp
+  | not c _ =>
+    intro gs hgs
+    simp only [MCond.tests, Option.map_eq_some_iff] at hgs
+    obtain ⟨_, _, rfl⟩ := hgs
+    simp
 
 theorem Indep.withConst {G : List ℕ} {a : PExp} (ha : Indep G a) (k : ℤ) :
     Indep G ⟨a.sv, k⟩ := fun σ σ' h => by
@@ -365,6 +418,14 @@ theorem quiet_ite {w : ℕ} {g : PExp} {a b : SB} {x y : ACmd} (hg : Indep G g)
     (hx : Quiet nq G W x.toCmd) (hy : Quiet nq G W y.toCmd) :
     Quiet nq G W (ACmd.ite w g a b x y).toCmd :=
   ⟨fun σ σ' h => by simp only [hg σ σ' h], hx, hy⟩
+
+theorem quiet_iteAll {w : ℕ} {g : PExp} {gs : List PExp} {x y : ACmd} (hg : Indep G g)
+    (hgs : ∀ h ∈ gs, Indep G h) (hx : Quiet nq G W x.toCmd) (hy : Quiet nq G W y.toCmd) :
+    Quiet nq G W (iteAll w g gs x y).toCmd := by
+  induction gs generalizing w g with
+  | nil => exact quiet_ite hg hx hy
+  | cons h t ih =>
+    exact quiet_ite hg (ih (hgs h (by simp)) (fun k hk => hgs k (List.mem_cons_of_mem _ hk))) hy
 
 theorem quiet_seqOf {x y : ACmd} (hx : Quiet nq G W x.toCmd) (hy : Quiet nq G W y.toCmd) :
     Quiet nq G W (seqOf x y).toCmd := ⟨hx, hy⟩
@@ -559,9 +620,10 @@ theorem lower_quiet (hW : ∀ x ∈ W, x ∈ G) (h0 : choiceVar ∉ G) (h1 : cos
     have qa := iha la (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.1 ha
     have qb := ihb lb (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.2 hb
     split at h
-    · next g hg =>
+    · next g gs hgs =>
       simp only [Option.pure_def, Option.some.injEq] at h; subst h
-      exact quiet_ite (c.test_indep (fun x hx => hv x (by simp [MStmt.vars, hx])) g hg) qa qb
+      have hi := c.tests_indep (fun x hx => hv x (by simp [MStmt.vars, hx])) _ hgs
+      exact quiet_iteAll (hi g (by simp)) (fun k hk => hi k (List.mem_cons_of_mem _ hk)) qa qb
     · simp only [Option.pure_def, Option.some.injEq] at h; subst h
       exact quiet_seqOf (quiet_havoc (fun h => h0 (hW _ h))) (quiet_ite (Indep.var h0) qa qb)
   | «while» w cs body ih =>
@@ -715,16 +777,21 @@ theorem clearTest_test (f : ℕ) : (clearTest f).test = some ⟨unit f, 0⟩ := 
 theorem eval_unit (f : ℕ) (σ : Env) : (⟨unit f, 0⟩ : PExp).eval σ = σ f := by
   simp [PExp.eval, dot_unit]
 
-theorem lower_ite_test {w : ℕ} {c : MCond} {a b : MStmt} {d : ACmd} {g : PExp}
-    (hg : c.test = some g) (h : lower (.ite w c a b) = some d) :
-    ∃ la lb, lower a = some la ∧ lower b = some lb ∧ d = .ite w g noSB noSB la lb := by
+theorem clearTest_tests (f : ℕ) : (clearTest f).tests = some [⟨unit f, 0⟩] := by
+  have h := clearTest_test f
+  simp only [clearTest] at h ⊢
+  simp [MCond.tests, h]
+
+theorem lower_ite_test {w : ℕ} {c : MCond} {a b : MStmt} {d : ACmd} {g : PExp} {gs : List PExp}
+    (hg : c.tests = some (g :: gs)) (h : lower (.ite w c a b) = some d) :
+    ∃ la lb, lower a = some la ∧ lower b = some lb ∧ d = iteAll w g gs la lb := by
   simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, hg, Option.pure_def,
     Option.some.injEq] at h
   obtain ⟨la, ha, lb, hb, rfl⟩ := h
   exact ⟨la, lb, ha, hb, rfl⟩
 
 theorem lower_ite_other {w : ℕ} {c : MCond} {a b : MStmt} {d : ACmd}
-    (hg : c.test = none) (h : lower (.ite w c a b) = some d) :
+    (hg : c.tests = none) (h : lower (.ite w c a b) = some d) :
     ∃ la lb, lower a = some la ∧ lower b = some lb ∧
       d = seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb) := by
   simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, hg, Option.pure_def,
@@ -734,7 +801,7 @@ theorem lower_ite_other {w : ℕ} {c : MCond} {a b : MStmt} {d : ACmd}
 
 theorem lower_unlessF {f : ℕ} {a : MStmt} {d : ACmd} (h : lower (unlessF f a) = some d) :
     ∃ la, lower a = some la ∧ d = .ite 0 ⟨unit f, 0⟩ noSB noSB la .skip := by
-  obtain ⟨la, lb, ha, hb, rfl⟩ := lower_ite_test (clearTest_test f) h
+  obtain ⟨la, lb, ha, hb, rfl⟩ := lower_ite_test (clearTest_tests f) h
   simp [lower] at hb; subst hb
   exact ⟨la, ha, rfl⟩
 
@@ -1262,6 +1329,61 @@ theorem FlagsOK.keeps (hr : r ∈ Gh) {ctx : List Frame} {σ σ₂ : Env} (hw : 
 theorem notin_okFlags (hr : r ∈ Gh) {ctx : List Frame} (hw : WF Gh ctx) {x : ℕ} (hx : x ∉ Gh) :
     x ∉ okFlags r ctx := fun h => hx (okFlags_mem hr hw x h).1
 
+/-- The nested tests of a conjunction run the branch that the conjunction selects. -/
+theorem iteAll_exec {w : ℕ} {g : PExp} {gs : List PExp} {la lb : ACmd} {σ τ : Env} {n : ℕ}
+    (e : Exec Φ (if (g :: gs).all (fun g => decide (g.eval σ ≤ 0)) then la else lb).toCmd σ τ n) :
+    Exec Φ (iteAll w g gs la lb).toCmd σ τ (w + n) := by
+  induction gs generalizing w g n with
+  | nil =>
+    by_cases hg : g.eval σ ≤ 0
+    · have hb : decide (g.eval σ ≤ 0) = true := by simpa using hg
+      simp only [List.all_cons, List.all_nil, hb, Bool.and_true, ↓reduceIte] at e
+      exact Exec.iteTrue (b := fun s => decide (g.eval s ≤ 0)) hb e
+    · have hb : decide (g.eval σ ≤ 0) = false := by simpa using hg
+      simp only [List.all_cons, List.all_nil, hb, Bool.and_true, Bool.false_eq_true,
+        ↓reduceIte] at e
+      exact Exec.iteFalse (b := fun s => decide (g.eval s ≤ 0)) hb e
+  | cons h t ih =>
+    by_cases hg : g.eval σ ≤ 0
+    · have hb : decide (g.eval σ ≤ 0) = true := by simpa using hg
+      have hall : (g :: h :: t).all (fun g => decide (g.eval σ ≤ 0)) =
+          (h :: t).all (fun g => decide (g.eval σ ≤ 0)) := by
+        rw [List.all_cons, hb, Bool.true_and]
+      rw [hall] at e
+      have e' : Exec Φ (iteAll 0 h t la lb).toCmd σ τ (0 + n) := ih e
+      rw [Nat.zero_add] at e'
+      exact Exec.iteTrue (b := fun s => decide (g.eval s ≤ 0)) hb e'
+    · have hb : decide (g.eval σ ≤ 0) = false := by simpa using hg
+      simp only [List.all_cons, hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at e
+      exact Exec.iteFalse (b := fun s => decide (g.eval s ≤ 0)) hb e
+
+theorem iteAll_pre {w : ℕ} {g : PExp} {gs : List PExp} {la lb : ACmd} {σ : Env} {n : ℕ}
+    (e : Pre Φ (if (g :: gs).all (fun g => decide (g.eval σ ≤ 0)) then la else lb).toCmd σ n) :
+    Pre Φ (iteAll w g gs la lb).toCmd σ (w + n) := by
+  induction gs generalizing w g n with
+  | nil =>
+    by_cases hg : g.eval σ ≤ 0
+    · have hb : decide (g.eval σ ≤ 0) = true := by simpa using hg
+      simp only [List.all_cons, List.all_nil, hb, Bool.and_true, ↓reduceIte] at e
+      exact Pre.iteTrue (b := fun s => decide (g.eval s ≤ 0)) hb e
+    · have hb : decide (g.eval σ ≤ 0) = false := by simpa using hg
+      simp only [List.all_cons, List.all_nil, hb, Bool.and_true, Bool.false_eq_true,
+        ↓reduceIte] at e
+      exact Pre.iteFalse (b := fun s => decide (g.eval s ≤ 0)) hb e
+  | cons h t ih =>
+    by_cases hg : g.eval σ ≤ 0
+    · have hb : decide (g.eval σ ≤ 0) = true := by simpa using hg
+      have hall : (g :: h :: t).all (fun g => decide (g.eval σ ≤ 0)) =
+          (h :: t).all (fun g => decide (g.eval σ ≤ 0)) := by
+        rw [List.all_cons, hb, Bool.true_and]
+      rw [hall] at e
+      have e' : Pre Φ (iteAll 0 h t la lb).toCmd σ (0 + n) := ih e
+      rw [Nat.zero_add] at e'
+      exact Pre.iteTrue (b := fun s => decide (g.eval s ≤ 0)) hb e'
+    · have hb : decide (g.eval σ ≤ 0) = false := by simpa using hg
+      simp only [List.all_cons, hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at e
+      exact Pre.iteFalse (b := fun s => decide (g.eval s ≤ 0)) hb e
+
 /-- Entering a branch of a conditional. -/
 theorem ite_entry (h0 : choiceVar ∉ Gh) (hr : r ∈ Gh) {ctx : List Frame} (hw : WF Gh ctx)
     {w : ℕ} {c : MCond} {ta tb : MStmt} {d : ACmd} {σ σ₁ σ' : Env} {bv : Bool}
@@ -1271,18 +1393,18 @@ theorem ite_entry (h0 : choiceVar ∉ Gh) (hr : r ∈ Gh) {ctx : List Frame} (hw
       FlagsOK r ctx σ₁' ∧
       (∀ τ n, Exec Φ (if bv then la else lb).toCmd σ₁' τ n → Exec Φ d.toCmd σ' τ (w + n)) ∧
       (∀ n, Pre Φ (if bv then la else lb).toCmd σ₁' n → Pre Φ d.toCmd σ' (w + n)) := by
-  rcases hc with ⟨g, hg, hσ, hb⟩ | ⟨hg, v, hσ, hb⟩
+  rcases hc with ⟨gs, hg, hσ, hb⟩ | ⟨hg, v, hσ, hb⟩
   · subst hσ
+    obtain ⟨g, t, rfl⟩ : ∃ g t, gs = g :: t := by
+      cases gs with
+      | nil => exact absurd rfl (c.tests_ne_nil [] hg)
+      | cons g t => exact ⟨g, t, rfl⟩
     obtain ⟨la, lb, hla, hlb, rfl⟩ := lower_ite_test hg hd
-    have hind := c.test_indep (disjoint_spec hcl) g hg
-    have hb' : decide (g.eval σ' ≤ 0) = bv := by rw [← hind _ σ' ha]; exact hb.symm
-    refine ⟨σ', la, lb, hla, hlb, ha, hok, fun τ n e => ?_, fun n e => ?_⟩
-    · cases bv
-      · exact Exec.iteFalse (b := fun s => decide (g.eval s ≤ 0)) hb' e
-      · exact Exec.iteTrue (b := fun s => decide (g.eval s ≤ 0)) hb' e
-    · cases bv
-      · exact Pre.iteFalse (b := fun s => decide (g.eval s ≤ 0)) hb' e
-      · exact Pre.iteTrue (b := fun s => decide (g.eval s ≤ 0)) hb' e
+    have hind := c.tests_indep (disjoint_spec hcl) _ hg
+    have hb' : (g :: t).all (fun g => decide (g.eval σ' ≤ 0)) = bv := by
+      rw [← all_indep hind ha]; exact hb.symm
+    refine ⟨σ', la, lb, hla, hlb, ha, hok, fun τ n e => iteAll_exec (by rw [hb']; exact e),
+      fun n e => iteAll_pre (by rw [hb']; exact e)⟩
   · subst hσ
     obtain ⟨la, lb, hla, hlb, rfl⟩ := lower_ite_other hg hd
     have hne : choiceVar ≠ r := fun e => h0 (e ▸ hr)

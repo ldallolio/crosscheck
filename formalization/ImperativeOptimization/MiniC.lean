@@ -322,4 +322,25 @@ def countSrcWrong : MStmt :=
 
 theorem countCert_not_validated : validate countCert countSrcWrong = false := by decide
 
+/-- `if (x₂ > 0 && x₃ == x₂) x₂ = 0;`: a conjunction of three guards (`x₃ == x₂` as
+    `x₃ ≤ x₂ ∧ x₃ ≥ x₂`), lowered to nested tests. -/
+def andSrc : MStmt :=
+  .ite 1 (.and (.cmp .gt (.var 2) (.lit 0)) (.and (.cmp .le (.var 3) (.var 2)) (.cmp .ge (.var 3) (.var 2))))
+    (.assign 1 2 (.lit 0)) .skip
+
+/-- The program of a certificate for `andSrc`: the else branch at each level. -/
+def andCmd : ACmd :=
+  .ite 1 ⟨[0, 0, -1], 1⟩ noSB noSB
+    (.ite 0 ⟨[0, 0, -1, 1], 0⟩ noSB noSB
+      (.ite 0 ⟨[0, 0, 1, -1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip) .skip) .skip
+
+theorem andCmd_validated : validate andCmd andSrc = true := by decide
+
+/-- Without the test `x₃ ≥ x₂` (the program of `x₂ > 0 && x₃ <= x₂`): not validated. -/
+def andCmdWrong : ACmd :=
+  .ite 1 ⟨[0, 0, -1], 1⟩ noSB noSB
+    (.ite 0 ⟨[0, 0, -1, 1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip) .skip
+
+theorem andCmd_not_validated : validate andCmdWrong andSrc = false := by decide
+
 end ImperativeOptimization.MiniC

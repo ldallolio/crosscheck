@@ -315,7 +315,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "none"
   },
@@ -325,7 +325,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n^2)",
     "cofloco": "O(n^2)"
   },
@@ -335,7 +335,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -425,7 +425,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": "constant",
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -2235,7 +2235,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -2505,7 +2505,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -3015,7 +3015,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -3085,7 +3085,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -3115,7 +3115,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },

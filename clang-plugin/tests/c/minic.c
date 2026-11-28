@@ -438,3 +438,35 @@ int no_cond_unsigned_arm(int x, unsigned u) {
   while (k > 0 && i < 10) { k--; i++; }
   return k;
 }
+
+/* conjunctions and equalities in the test of a conditional (Lean `MCond.and`, lowered to
+   nested tests): the loop needs `m > 0` from the test */
+int ok_if_and(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (m > 0 && n > m) {
+    i = n;
+    while (i > 0) i = i - m;
+  } else {
+    i = 1;
+  }
+  return i;
+}
+
+int ok_if_eq(int x, int a, int b) {
+  CROSSCHECK_REQUIRE(x >= -100 && x <= 100 && a >= -100 && a <= 100 && b >= -100 && b <= 100);
+  if (a == b && x < 50) {
+    while (x >= 0) x = x + a - b - 1;
+  }
+  return x;
+}
+
+static int positive(int v) { return v > 0; }
+
+/* a call in a conjunction: the exporter refuses the test */
+int no_if_and_call(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (m > 0 && positive(n)) i = 1;
+  return i;
+}

@@ -328,6 +328,22 @@ class Exporter {
     return "{\"c\":\"other\"}";
   }
 
+  /// The test of a conditional: `a && b` and `a == b` (as `a <= b && a >= b`) are
+  /// conjunctions (Lean `MCond.and`, lowered to nested tests), anything else as `cond`.
+  std::string ifCond(const Expr* e) const {
+    const Expr* x = e->IgnoreParenImpCasts();
+    if (const auto* b = dyn_cast<BinaryOperator>(x)) {
+      if (b->getOpcode() == BO_LAnd)
+        return "{\"c\":\"and\",\"a\":" + ifCond(b->getLHS()) + ",\"b\":" + ifCond(b->getRHS()) + "}";
+      if (b->getOpcode() == BO_EQ) {
+        std::string l = exp(b->getLHS()), r = exp(b->getRHS());
+        return "{\"c\":\"and\",\"a\":{\"c\":\"cmp\",\"op\":\"<=\",\"a\":" + l + ",\"b\":" + r +
+               "},\"b\":{\"c\":\"cmp\",\"op\":\">=\",\"a\":" + l + ",\"b\":" + r + "}}";
+      }
+    }
+    return cond(e);
+  }
+
   /// A loop test as a conjunction (`&&`); a constant conjunct is dropped if true and is
   /// `1 <= 0` if false.
   void conjuncts(const Expr* e, std::vector<std::string>& out) const {
@@ -586,7 +602,7 @@ class Exporter {
     if (const auto* is = dyn_cast<IfStmt>(st)) {
       checkIf(is);
       return "{\"j\":\"if\",\"w\":" + unum(in_.costOf(is->getCond()) + in_.branch) + ",\"c\":" +
-             cond(is->getCond()) + ",\"a\":" + jlist(is->getThen()) + ",\"b\":" + jlist(is->getElse()) + "}";
+             ifCond(is->getCond()) + ",\"a\":" + jlist(is->getThen()) + ",\"b\":" + jlist(is->getElse()) + "}";
     }
     if (const auto* ws = dyn_cast<WhileStmt>(st)) {
       if (ws->getConditionVariable()) throw Refused{"condition variable"};

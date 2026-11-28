@@ -141,8 +141,15 @@ stmt  ::= {"s":"skip"} | {"s":"assign","w":W,"x":X,"e":exp} | {"s":"cost","w":W}
 exp   ::= {"e":"var","x":X} | {"e":"lit","k":K} | {"e":"add"|"sub"|"mul","a":exp,"b":exp}
         | {"e":"neg","a":exp} | {"e":"other"}
 cond  ::= {"c":"cmp","op":"<"|"<="|">"|">=","a":exp,"b":exp} | {"c":"not","a":cond}
-        | {"c":"other"}
+        | {"c":"and","a":cond,"b":cond} | {"c":"other"}
 ```
+
+`and` (Lean `MCond.and`) is a conjunction, in the test of a conditional: the exporter
+writes `a && b` as `and`, and `a == b` as the `and` of `a <= b` and `a >= b`. Its guards
+are those of its parts, from left to right (`MCond.tests`), and the conditional is lowered
+to nested tests (`iteAll`): `if (g1) { if (g2) A else B } else B`, the inner tests of
+weight 0. If a part has no guard, the whole test is unknown. In a loop test, `and` is
+outside the fragment (loop tests are lists of conjuncts already).
 
 `div` is `x = y op c` for a constant `c` (a right shift by `k` is written as `div` by
 `2^k`): `x` receives an unknown value constrained by the facts of Lean `divFacts` (for
@@ -508,6 +515,11 @@ trusted row), excerpt:
   first guard `1 − a ≤ 0` gives Houdini the candidate `a ≥ 0`); without such a sign, the
   loop is lowered once per sign, `if (a ≥ 0) loop else loop` (the test of weight 0; nested
   at most twice), and, if that fails, the disequality is an unknown boolean as before. Not with the amortised, logarithmic or size-fact nodes.
+- **Conjunctions and equalities in the test of an `if`** (2026-11-28): `if (a && b)` and
+  `if (a == b)` (as `a − b ≤ 0` and `b − a ≤ 0`), when every conjunct is a comparison of
+  affine values, become nested tests, `if (g1) { if (g2) T else E } else E` (the inner tests
+  of weight 0, `E` lowered once per level), like mini-C's `iteAll`; with a constant
+  conjunct, or one the fragment cannot express, the test is an unknown boolean as before.
 - **Conditional expressions** `x = c ? a : b` (signed `x`, `c` a comparison, `a`, `b`
   affine, no write or call): `if (c) x = a; else x = b;`, the test of weight 0, each store of
   the whole expression's weight; join candidates from what the precondition says of `a` and

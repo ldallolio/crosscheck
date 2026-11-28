@@ -16,7 +16,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 218 of them certified (166 before `whileSz` and `assume`, 195 before loop tests with calls); 157 certified for all inputs (`symbolic`, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 226 of them certified (166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests); 164 certified for all inputs (`symbolic`, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
@@ -62,9 +62,17 @@ Open, by expected effect:
   checker's proof); `x = c ? a : b` as a branch (generator and mini-C exporter); a loop
   `x != y` whose sign only the entry fixes lowered once per sign. TPDB 208 -> 218,
   `symbolic` 152 -> 157, TACLeBench unchanged.
-- **The 31 bounded TPDB functions still without a certificate**: the decrease of the
-  potential 10 (nests sharing counters: `PastaB15`, `svcomp_b.15`), the potential not shown
-  positive 8 (`gcd`), unbounded on entry 7, logarithmic with an early exit 2, other 4.
+- **Conjunctions in `if` tests, invariants in nests**: done on 2026-11-28. `if (a && b)` and
+  `if (a == b)` lowered as nested tests (generator; mini-C `MCond.and`, `iteAll`, the direct
+  semantics `CondStep` and `iteAll_exec` in Lean, Paper I `def:minic`, `def:minic-jumps`);
+  candidate invariants from the entry's facts on the values a loop does not write, on an
+  enclosing loop's logical variable. TPDB 218 -> 226, `symbolic` 157 -> 164, TACLeBench
+  unchanged. (Without the restriction to enclosing loops' logical variables, `symbolic` fell
+  to 153: the definitions of the function's logical variables crowded the invariants.)
+- **The 23 bounded TPDB functions still without a certificate**: the potential unbounded on
+  entry 7 (`amir2`, `terminatorbubble`, `size11`), the potential not shown positive 6
+  (`gcd`, `heapsort`, `t62`), the decrease of the potential 4 (`rank1`, `complex`), `do`
+  loops with a jump 2, logarithmic with an early exit 2, other 2.
 - **Runs on the 40-core machine** (2026-11-28, the author's request): session directory
   `s1128` (a clone of `main`; build and runs there), TPDB both modes in 90 s, TACLeBench's
   three categories in 12.5 min; same figures as the 4-core machine.
@@ -80,7 +88,7 @@ Open, by expected effect:
   parameter without a range in the harness (`CPU2006_SingleLinkCluster`).
 - **How to report bounds in the parameters** (unchanged): the comparison "as is" (11
   programs) is unfair; complexity tools give bounds in the parameters, CrossCheck numeric
-  bounds with ranges and symbolic ones only as certificates (`symbolic`, 157). Decide how to
+  bounds with ranges and symbolic ones only as certificates (`symbolic`, 164). Decide how to
   report them before comparing again.
 - The trial run costs time on deep nests: `cjpeg_transupp` 197 s -> 278 s (TACLeBench
   sequential category).

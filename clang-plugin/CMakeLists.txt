@@ -192,6 +192,7 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/../formalization/test/certificates/assume.json
           ${CMAKE_CURRENT_SOURCE_DIR}/../formalization/test/certificates/calls.json
           ${CMAKE_CURRENT_SOURCE_DIR}/../formalization/test/certificates/disequality.json
+          ${CMAKE_CURRENT_SOURCE_DIR}/../formalization/test/certificates/conjunction.json
           --mutants 150)
     endif()
   endif()

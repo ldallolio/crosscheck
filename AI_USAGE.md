@@ -42,7 +42,8 @@ measurements and the checks listed in Section 4, and reported what it could not 
   `Recursion`, `Certificate`, `Arity`, `Language` (cost logic with procedures and recursion,
   soundness), `Checker` and `CheckerCore` (the certificate checker, symbolic and quadratic
   bounds, calls, contracts, amortised and logarithmic loops, size facts of loops, assumptions, loop tests with a disequality), `MiniC`, `MiniCCore`,
-  `MiniCJump`, `MiniCJumpCore` (validation against the source), `ResponseCore`,
+  `MiniCJump`, `MiniCJumpCore` (validation against the source, tests of conditionals that
+  are conjunctions), `ResponseCore`,
   `Interrupts`, `ForkJoin`, `Stack`, `Norms`, `Branching`, `Divergence`, and extensions of
   the author's modules `Trace`, `Tree`, `Dominance`, `FixedPoint`, `OperationalSemantics`,
   `Examples`. The correspondence with the paper is Table 1 of Paper I and

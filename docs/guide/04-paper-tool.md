@@ -175,7 +175,7 @@ TACLeBench favours CrossCheck (constant loop bounds). The complexity category of
 **Termination Problem Database** (553 C programs with integer parameters, symbolic costs)
 favours complexity analysers. With option `symbolic` (no input ranges needed; a potential
 is enough, and the certificate generator derives a bound in `max(0, x)`, `max(0, x − y)`
-terms, possibly quadratic), **157** programs get a certificate valid for all inputs; KoAT2
+terms, possibly quadratic), **164** programs get a certificate valid for all inputs; KoAT2
 and CoFloCo bound 288 and 264. CrossCheck is clearly weaker there, and the paper says so.
 
 ### CMSIS-DSP
@@ -241,5 +241,5 @@ callees in their calling contexts; for a linear fragment it emits certificates t
 Lean-verified checker accepts (161 of 165 bounded TACLeBench kernel functions, 152 also
 validated against the source). Its in-context loop bounds agree with oRange's on all but
 one common loop and are never below observed counts. Without annotations it certifies
-bounds valid for all inputs for 157 of 553 complexity benchmarks, where KoAT2 and CoFloCo
+bounds valid for all inputs for 164 of 553 complexity benchmarks, where KoAT2 and CoFloCo
 bound 288 and 264.

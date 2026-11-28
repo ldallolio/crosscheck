@@ -4499,6 +4499,34 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
   const Assn& pre0 = calls ? calls->post : pre;
   std::uint64_t w = costOf(is->getCond()) + w_.branch;
   std::optional<PExp> g = certTest(cc, is->getCond());
+  if (!g) {
+    // A conjunction of comparisons (`&&`, `a == b` as two): nested tests, the inner ones of
+    // weight 0, the else branch at each level (`if (g1 && g2) T else E` is
+    // `if (g1) { if (g2) T else E } else E`).
+    // (Not with a constant conjunct: the mini-C source reads that test as unknown.)
+    std::function<bool(const Expr*)> constLeaf = [&](const Expr* e) {
+      const Expr* x = e->IgnoreParenImpCasts();
+      if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LAnd)
+        return constLeaf(bo->getLHS()) || constLeaf(bo->getRHS());
+      return constantValue(e).has_value();
+    };
+    std::vector<PExp> gs;
+    bool nondet = false;
+    if (!constLeaf(is->getCond()) && certTestList(cc, is->getCond(), gs, nondet, nullptr) && !nondet &&
+        gs.size() >= 2) {
+      auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
+      std::function<std::optional<CertPiece>(std::size_t, const Assn&)> level =
+          [&](std::size_t i, const Assn& p) -> std::optional<CertPiece> {
+        if (i == gs.size()) return certList(cc, thenList, 0, p);
+        return certIfThen(cc, gs[i], i == 0 ? w : 0,
+                          [&, i](const Assn& q) { return level(i + 1, q); }, elseF, p);
+      };
+      std::optional<CertPiece> out = level(0, pre0);
+      if (!out) return std::nullopt;
+      if (calls) return seqPiece(*calls, *out);
+      return out;
+    }
+  }
   Assn start = pre0;
   NodeP choose;
   if (!g) {
@@ -4867,6 +4895,37 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     Assn kept;
     for (const Lin& e : cands)
       if (cert::farkas(b->post, e)) kept.push_back(e);
+    if (round == 0) {
+      // What the entry says of the values the body does not write (its projection, by
+      // Fourier-Motzkin on the written variables): invariant, and often implied by the
+      // entry only through the written ones (`gamma >= 1` from `gamma = y - z`, `y > z`).
+      // Only the facts on the ghosts of enclosing loops: those on the function's own
+      // logical variables only (their definitions, in `symbolic` mode) crowd the invariant.
+      auto mentionsOuterGhost = [&](const Lin& e) {
+        for (std::size_t g = cc.depthBase; g < j; ++g)
+          if (cert::coeff(e.lv, g) != 0) return true;
+        return false;
+      };
+      std::vector<std::vector<std::size_t>> mods;
+      for (const cert::FunJson& f : certFuns_) mods.push_back(f.mods);
+      Assn proj = cert::normalize(entry);
+      for (std::size_t x : cert::writes(*b->node, mods)) {
+        if (proj.size() > 64) break;
+        if (cert::mentions(proj, x)) proj = cert::normalize(cert::eliminate(proj, x));
+      }
+      bool done = proj.size() <= 64;
+      for (std::size_t x : cert::writes(*b->node, mods)) done = done && !cert::mentions(proj, x);
+      std::size_t before = kept.size();
+      if (done)
+        for (const Lin& e : proj)
+          if (cert::coeff(e.lv, j) == 0 && mentionsOuterGhost(e) &&
+              std::find(kept.begin(), kept.end(), e) == kept.end())
+            kept.push_back(e);
+      if (kept.size() != before) {
+        cands = std::move(kept);
+        continue;
+      }
+    }
     if (kept.size() == cands.size()) break;
     cands = std::move(kept);
   }
