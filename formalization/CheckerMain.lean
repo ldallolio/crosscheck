@@ -209,6 +209,12 @@ partial def parseCmd (j : Json) : Except String ACmd := do
         (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k")
         (← getNat j "j") (← parseFarkas (← field j "posCert")) (← parseArr j "szs" parseSize)
         (← getSB j "Wb") (← parseCmd (← field j "body")))
+  | "whileNe" =>
+      pure (.whileNe (← getNat j "w") (← parsePExp (← field j "a")) (← parseArr j "gs" parsePExp)
+        (← parseArr j "inv" parseLin) (← parsePExp (← field j "pot")) (← getNat j "d")
+        (← getInt j "k") (← optNatList j "kl") (← getNat j "j")
+        (← parseFarkas (← field j "sgnCert")) (← parseFarkas (← field j "posCert")) (← getSB j "Wb")
+        (← parseCmd (← field j "body")))
   | "weaken" =>
       pure (.weaken (← parseArr j "P" parseLin) (← parseArr j "preCerts" parseFarkas)
         (← getSB j "B") (← parseArr j "Q" parseLin) (← parseArr j "postCerts" parseFarkas)
@@ -831,6 +837,12 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
       "; ".intercalate (szs.map fun z =>
         s!"{showAffine vars z.f.sv [] z.f.c} <= {showAffine [] z.ul [] z.uc} + {z.h} per iteration") ++
       s!"; body bound {showSB Wb}]\n" ++
+      showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
+  | .whileNe w a gs inv pot d k kl j _ _ Wb body =>
+      s!"{ind}while ({" && ".intercalate ((showAffine vars a.sv [] a.c ++ " != 0") ::
+          gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
+      s!"    [test cost {w}; invariant {showAssn vars inv} (with {showAffine vars a.sv [] a.c} >= 0); potential " ++
+      s!"({showAffine vars pot.sv [] pot.c})/{d} <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; γ{j}; body bound {showSB Wb}]\n" ++
       showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
   | .weaken _ _ _ _ _ c => showCmd vars ind c
   | .dead _ c => s!"{ind}// unreachable\n" ++ showCmd vars ind c

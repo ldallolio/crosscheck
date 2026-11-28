@@ -404,3 +404,37 @@ int no_assume(int n) {
   for (int i = 0; i < n; i++) c++;
   return c;
 }
+
+/* a conditional expression stored into a signed variable: if (c) x = a; else x = b; */
+int ok_cond_store(int x) {
+  CROSSCHECK_REQUIRE(x >= 0 && x <= 100);
+  int len = (x < 8) ? x : 8;
+  int c = 0;
+  for (int i = 0; i < len; i++) c++;
+  len = x > 50 ? 3 : len;
+  while (len > 0) len--;
+  return c;
+}
+
+/* the conditional's value is converted to a narrower type above the operator: not an
+   exact store; the generator and the exporter both give k an unknown value */
+int ok_cond_narrow(int x, long long big) {
+  CROSSCHECK_REQUIRE(x >= 0 && x <= 100);
+  CROSSCHECK_REQUIRE(big >= 0 && big <= 100);
+  int k = (x < 8) ? big : 5;
+  int i = 0;
+  while (k > 0 && i < 10) { k--; i++; }
+  return k;
+}
+
+/* an arm of the conditional that the fragment does not model (an explicit conversion of
+   an unsigned value, which may wrap): exported as an unknown value in that arm only, while
+   the generator makes the whole store unknown; not validated */
+int no_cond_unsigned_arm(int x, unsigned u) {
+  CROSSCHECK_REQUIRE(x >= 0 && x <= 100);
+  CROSSCHECK_REQUIRE(u <= 10u);
+  int k = (x < 8) ? (int)(u - 1u) : 5;
+  int i = 0;
+  while (k > 0 && i < 10) { k--; i++; }
+  return k;
+}

@@ -987,7 +987,8 @@ class Analyzer {
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& thenF,
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& elseF,
                                       const cert::Assn& pre);
-  bool certTestList(CertCtx& cc, const Expr* e, std::vector<cert::PExp>& out, bool& nondet);
+  bool certTestList(CertCtx& cc, const Expr* e, std::vector<cert::PExp>& out, bool& nondet,
+                    std::optional<cert::PExp>* ne = nullptr);
   std::optional<CertPiece> certStoreDivisionOf(CertCtx& cc, std::uint64_t w, std::size_t x, const cert::PExp& y,
                                                BinaryOperatorKind op, std::int64_t cv, const cert::Assn& pre);
   /// With `minic`: the lowering of code that is not reached (to go inside a dead node),
@@ -1003,6 +1004,8 @@ class Analyzer {
   std::optional<cert::PExp> certAffine(CertCtx& cc, const Expr* e);
   std::optional<cert::PExp> certModular(CertCtx& cc, const Expr* e, unsigned width);
   std::optional<cert::PExp> certValueFor(CertCtx& cc, std::size_t x, const Expr* e);
+  std::optional<CertPiece> certStoreCond(CertCtx& cc, std::uint64_t w, std::size_t x, const Expr* e,
+                                         const cert::Assn& pre);
   std::optional<CertPiece> certStore(CertCtx& cc, std::uint64_t w, std::size_t x,
                                      const std::optional<cert::PExp>& a, const cert::Assn& pre);
   /// `x = y OP c` for OP in >>, /, %, & and a constant c: an unknown value with the facts
@@ -3880,6 +3883,63 @@ std::optional<Analyzer::CertPiece> Analyzer::certStore(CertCtx& cc, std::uint64_
   return certIfThen(cc, up, 0, inner, havocF, pre);
 }
 
+/// `x = c ? a : b` with `c` a test of the fragment and `a`, `b` affine, without writes or
+/// calls: `if (c) x = a; else x = b;` (the whole expression's cost in each branch).
+std::optional<Analyzer::CertPiece> Analyzer::certStoreCond(CertCtx& cc, std::uint64_t w, std::size_t x,
+                                                          const Expr* e, const cert::Assn& pre) {
+  if (!e || cc.uwidth.count(x)) return std::nullopt;
+  // Only conversions that keep every value above the operator (as in `certAffine`).
+  const Expr* y = e->IgnoreParens();
+  while (const auto* ce = dyn_cast<ImplicitCastExpr>(y)) {
+    CastKind k = ce->getCastKind();
+    if (!(k == CK_LValueToRValue || k == CK_NoOp ||
+          (k == CK_IntegralCast && certInt(ce->getType()) && certInt(ce->getSubExpr()->getType()) &&
+           widens(ce->getSubExpr()->getType(), ce->getType()))))
+      return std::nullopt;
+    y = ce->getSubExpr()->IgnoreParens();
+  }
+  const auto* co = dyn_cast<ConditionalOperator>(y);
+  if (!co) return std::nullopt;
+  Scan sc = scanOf(co, cc.var);
+  if (sc.writes || sc.calls) return std::nullopt;
+  std::optional<PExp> g = certTest(cc, co->getCond());
+  std::optional<PExp> a = certValueFor(cc, x, co->getTrueExpr());
+  std::optional<PExp> b = certValueFor(cc, x, co->getFalseExpr());
+  if (!g || !a || !b) return std::nullopt;
+  trimP(*a);
+  trimP(*b);
+  // Candidates for the join: what `pre` says of a branch's value, said of `x` (a value
+  // `u + c` of one variable), and `x <= k`, `x >= k` for a constant branch `k`.
+  Assn cands;
+  for (const PExp& v : {*a, *b}) {
+    if (v.sv.empty()) {
+      cands.push_back(Lin{cert::unitVec(x), {}, -v.c});
+      cands.push_back(Lin{cert::vsmul(-1, cert::unitVec(x)), {}, v.c});
+      continue;
+    }
+    std::size_t u = 0, n = 0;
+    for (std::size_t i = 0; i < v.sv.size(); ++i)
+      if (v.sv[i] != 0) u = i, ++n;
+    if (n != 1 || v.sv[u] != 1 || u == x) continue;
+    for (const Lin& e : pre) {
+      std::int64_t k = cert::coeff(e.sv, u);
+      if (k == 0 || cert::coeff(e.sv, x) != 0) continue;
+      Lin f = e;
+      f.sv[u] = 0;
+      if (f.sv.size() <= x) f.sv.resize(x + 1, 0);
+      f.sv[x] += k;
+      f.c -= k * v.c;
+      cands.push_back(f);
+    }
+  }
+  cc.hints.push_back(cands);
+  std::optional<CertPiece> r = certIfThen(
+      cc, *g, 0, [&](const Assn& q) { return certStore(cc, w, x, a, q); },
+      [&](const Assn& q) { return certStore(cc, w, x, b, q); }, pre);
+  cc.hints.pop_back();
+  return r;
+}
+
 std::optional<Analyzer::CertPiece> Analyzer::certStoreTable(CertCtx& cc, std::uint64_t w,
                                                            std::size_t x, QualType xt,
                                                            const Expr* rhs, const cert::Assn& pre) {
@@ -4087,6 +4147,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, con
       // x = y >> k, y / c, y % c, y & m; x >>= k, x /= c, ...
       if (bo->getOpcode() == BO_Assign && !rhs)
         if (auto p = certStoreTable(cc, w, *t, tv->getType(), bo->getRHS(), pre)) return p;
+      if (bo->getOpcode() == BO_Assign && !rhs)
+        if (auto p = certStoreCond(cc, w, *t, bo->getRHS(), pre)) return p;
       if (bo->getOpcode() == BO_Assign && !rhs)
         if (const auto* d = dyn_cast<BinaryOperator>(bo->getRHS()->IgnoreParenImpCasts()))
           if (auto p = certStoreDivision(cc, w, *t, tv->getType(), d->getLHS(), d->getOpcode(),
@@ -4369,7 +4431,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certSwitch(CertCtx& cc, const Switc
   return acc;
 }
 
-bool Analyzer::certTestList(CertCtx& cc, const Expr* e, std::vector<cert::PExp>& out, bool& nondet) {
+bool Analyzer::certTestList(CertCtx& cc, const Expr* e, std::vector<cert::PExp>& out, bool& nondet,
+                            std::optional<cert::PExp>* ne) {
   if (!e) return true;  // no test: true
   if (std::optional<std::int64_t> v = constantValue(e)) {
     if (*v == 0) out.push_back(PExp{{}, 1});  // false: 1 <= 0
@@ -4377,10 +4440,40 @@ bool Analyzer::certTestList(CertCtx& cc, const Expr* e, std::vector<cert::PExp>&
   }
   const Expr* x = e->IgnoreParenImpCasts();
   if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LAnd)
-    return certTestList(cc, bo->getLHS(), out, nondet) && certTestList(cc, bo->getRHS(), out, nondet);
+    return certTestList(cc, bo->getLHS(), out, nondet, ne) && certTestList(cc, bo->getRHS(), out, nondet, ne);
   if (std::optional<PExp> g = certTest(cc, e)) {
     out.push_back(*g);
     return true;
+  }
+  // `a == b` (affine sides): `a - b <= 0` and `b - a <= 0`. `a != b` or `!(a == b)`: the
+  // difference `a - b` for a `whileNe` loop (`ne`, the first one only).
+  {
+    const Expr* y = x;
+    bool negated = false;
+    if (const auto* uo = dyn_cast<UnaryOperator>(y); uo && uo->getOpcode() == UO_LNot) {
+      y = uo->getSubExpr()->IgnoreParenImpCasts();
+      negated = true;
+    }
+    if (const auto* eq = dyn_cast<BinaryOperator>(y); eq && eq->isEqualityOp()) {
+      auto a = certAffine(cc, eq->getLHS()), b = certAffine(cc, eq->getRHS());
+      std::optional<PExp> diff = a && b ? addP(*a, *b, -1) : std::nullopt;
+      bool isEq = (eq->getOpcode() == BO_EQ) != negated;
+      if (diff) {
+        trimP(*diff);
+        if (isEq) {
+          out.push_back(*diff);
+          if (std::optional<PExp> m = scaleP(*diff, -1)) {
+            trimP(*m);
+            out.push_back(*m);
+            return true;
+          }
+          out.pop_back();
+        } else if (ne && !*ne) {
+          *ne = *diff;
+          return true;
+        }
+      }
+    }
   }
   nondet = true;  // a conjunct the fragment cannot express: an unknown boolean
   return true;
@@ -4539,9 +4632,30 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::vector<PExp> gs;
   bool nondet = false;
   cc.incAsVar = testInc;
-  bool inFragment = certTestList(cc, cond, gs, nondet);
+  std::optional<PExp> neDiff;
+  bool inFragment = certTestList(cc, cond, gs, nondet, &neDiff);
   cc.incAsVar = nullptr;
   if (!inFragment) return cc.failed("loop test not in the fragment"), std::nullopt;
+  // A disequality `a != 0` of the test (Lean `whileNe`): with the sign that the loop's
+  // precondition gives `a` (else `-a`), the guard `1 - a <= 0` first in the list, as the
+  // checker puts it (`neLin`); the invariant must keep `a >= 0` (the Houdini candidate
+  // made from the first guard below is that fact).
+  std::optional<PExp> neGuard;
+  if (neDiff) {
+    auto nonneg = [](const PExp& a) { return Lin{cert::vsmul(-1, a.sv), {}, -a.c}; };
+    std::optional<PExp> sgn;
+    if (cert::farkas(pre, nonneg(*neDiff))) sgn = neDiff;
+    else if (std::optional<PExp> m = scaleP(*neDiff, -1)) {
+      trimP(*m);
+      if (cert::farkas(pre, nonneg(*m))) sgn = m;
+    }
+    if (sgn) {
+      neGuard = sgn;
+      gs.insert(gs.begin(), PExp{cert::vsmul(-1, sgn->sv), 1 - sgn->c});
+    } else {
+      nondet = true;  // no sign on entry: an unknown boolean, as before
+    }
+  }
   std::uint64_t w = cond ? costOf(cond) + w_.branch : 0;
 
   // The potential, scaled to integer coefficients: pot = D * V, decrease d = D.
@@ -4764,6 +4878,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
     if (!qc) return cc.failed("the growth of the potential could not be certified"), std::nullopt;
     if (!b->bound.constant()) return cc.failed("logarithmic loop with a symbolic body bound"), std::nullopt;
+    if (neGuard) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
     Node wn;
     wn.kind = Node::WhileGrow;
     wn.w = w;
@@ -4813,6 +4928,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
     if (!qc) return cc.failed("the division of the potential could not be certified"), std::nullopt;
     if (!b->bound.constant()) return cc.failed("logarithmic loop with a symbolic body bound"), std::nullopt;
+    if (neGuard) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
     Node wn;
     wn.kind = Node::WhileLog;
     wn.w = w;
@@ -4879,7 +4995,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // function whose certificate failed (`preferSize`): the others keep their certificates.
   auto trySize = [&](const PExp& potc, std::uint64_t d, std::int64_t k,
                      const Farkas& posCert) -> std::optional<CertPiece> {
-    if (!cc.preferSize || lp.sizes.empty() || cc.inDead || !searchBudgetLeft()) return std::nullopt;
+    if (!cc.preferSize || lp.sizes.empty() || cc.inDead || !searchBudgetLeft() || neGuard) return std::nullopt;
     std::vector<cert::Size> szs = sizeFacts();
     const std::int64_t N = k <= 0 ? 0 : k / static_cast<std::int64_t>(d);
     const std::string savedFail = cc.fail;
@@ -5016,7 +5132,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
         std::optional<std::vector<Farkas>> qt = cert::farkasAll(ub->post, upPost);
         std::optional<std::uint64_t> tb;
         if (onlyJ && qt) tb = cert::upBound(*k, d, w, ub->bound.c, ub->bound.co[j]);
-        if (tb) {
+        if (tb && !neGuard) {
           Node wn;
           wn.kind = Node::WhileUp;
           wn.w = w;
@@ -5054,7 +5170,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       std::optional<std::vector<Farkas>> qt = cert::farkasAll(b->post, bodyPost);
       std::optional<std::uint64_t> tb;
       if (onlyJ && qt && k) tb = cert::triBound(*k, d, w, b->bound.c, b->bound.co[j]);
-      if (tb) {
+      if (tb && !neGuard) {
         Node wn;
         wn.kind = single ? Node::While : Node::WhileAnd;
         wn.w = w;
@@ -5144,6 +5260,15 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     cert::SB bw = useProd  ? cert::sbMul(cert::SB(w) + b->bound, kSB, false) + cert::SB(w)
                   : useSym ? cert::whileBoundSym(kk, kl, d, w, b->bound.c)
                            : cert::whileBound(kk, d, w, b->bound);
+    if (neGuard) {
+      // `whileNe`: the disequality apart, the rest of the guards as the test's list.
+      std::optional<Farkas> sc = cert::farkas(inv, Lin{cert::vsmul(-1, neGuard->sv), {}, -neGuard->c});
+      if (!sc) { lastWhy = "the sign of a disequality of the test is not invariant"; continue; }
+      wn.kind = Node::WhileNe;
+      wn.ne = *neGuard;
+      wn.gs.assign(gs.begin() + 1, gs.end());
+      wn.sgnCert = *sc;
+    }
     std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
     if (!pc) { lastWhy = "internal: loop entry"; continue; }
     CertPiece lp{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
@@ -5476,6 +5601,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
         std::optional<PExp> a = init ? certValueFor(cc, it->second, init) : std::nullopt;
         p = std::nullopt;
         if (!a && init) p = certStoreTable(cc, wd, it->second, vd->getType(), init, before.post);
+        if (!p && !a && init) p = certStoreCond(cc, wd, it->second, init, before.post);
         if (!p && !a && init)
           if (const auto* d = dyn_cast<BinaryOperator>(init->IgnoreParenImpCasts()))
             p = certStoreDivision(cc, wd, it->second, vd->getType(), d->getLHS(), d->getOpcode(),

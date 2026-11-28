@@ -525,7 +525,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -625,7 +625,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(1)",
     "cofloco": "O(1)"
   },
@@ -1765,7 +1765,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -2225,7 +2225,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -3075,7 +3075,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -5415,7 +5415,7 @@
     "entry": "cryptRandWriteFile",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -5525,7 +5525,7 @@
     "entry": "zwritehexstring_at_extracted",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   }

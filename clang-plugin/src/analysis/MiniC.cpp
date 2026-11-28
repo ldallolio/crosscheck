@@ -352,6 +352,30 @@ class Exporter {
   static std::string assign(std::uint64_t w, std::size_t x, const std::string& e) {
     return "{\"s\":\"assign\",\"w\":" + unum(w) + ",\"x\":" + unum(x) + ",\"e\":" + e + "}";
   }
+  /// `x = c ? a : b` into a signed variable `x`, with `c` a comparison and no write or call:
+  /// `if (c) x = a; else x = b;`, the test of weight 0 and each store of the whole
+  /// expression's weight `w`. Conversions above the operator must keep every value.
+  /// No value: not of this form (the caller exports the store as usual).
+  std::optional<std::string> condStore(std::uint64_t w, std::size_t x, QualType xt, const Expr* e) const {
+    if (uwidth(xt) || !signedNonBool(xt)) return std::nullopt;
+    const Expr* y = e->IgnoreParens();
+    while (const auto* ce = dyn_cast<ImplicitCastExpr>(y)) {
+      CastKind k = ce->getCastKind();
+      if (!(k == CK_LValueToRValue || k == CK_NoOp ||
+            (k == CK_IntegralCast && preserves(ce->getSubExpr()->getType(), ce->getType()))))
+        return std::nullopt;
+      y = ce->getSubExpr()->IgnoreParens();
+    }
+    const auto* co = dyn_cast<ConditionalOperator>(y);
+    if (!co || !preserves(co->getType(), xt)) return std::nullopt;
+    Effects f = effects(co);
+    if (f.calls || f.writes || f.opaque) return std::nullopt;
+    std::string c = cond(co->getCond());
+    if (c == "{\"c\":\"other\"}") return std::nullopt;
+    return "{\"s\":\"if\",\"w\":0,\"c\":" + c + ",\"a\":" + assign(w, x, exp(co->getTrueExpr())) +
+           ",\"b\":" + assign(w, x, exp(co->getFalseExpr())) + "}";
+  }
+
   /// `x = y OP c` for OP in `/`, `>>`, `%`, `&` and a constant `c` (Lean `divStore`): a
   /// value described by facts. No value: not of a form the fragment models exactly, the
   /// caller refuses. The conditions are checked here, on the C types:
@@ -691,6 +715,8 @@ class Exporter {
         }
         if (describedByFacts(b->getRHS())) throw Refused{"a table read (not in the fragment yet)"};
         if (std::optional<unsigned> uw = uwidth(xt)) return assignU(w, *t, *uw, expMod(b->getRHS(), *uw));
+        if (!callsDone_)
+          if (std::optional<std::string> c = condStore(w, *t, xt, b->getRHS())) return *c;
         return assign(w, *t, exp(b->getRHS()));
       }
       switch (b->getOpcode()) {
@@ -788,7 +814,6 @@ class Exporter {
           pure(init, "an initialiser");
         }
       }
-      (void)withCalls;
       std::uint64_t w = (init ? in_.costOf(init) : 0) +
                         (init && vd->getType()->isIntegralOrEnumerationType() ? in_.assign : 0);
       if (std::optional<std::size_t> x = tracked(vd)) {
@@ -801,6 +826,9 @@ class Exporter {
         if (init && describedByFacts(init)) throw Refused{"a table read (not in the fragment yet)"};
         if (std::optional<unsigned> uw = init ? uwidth(vd->getType()) : std::nullopt)
           ss.push_back(assignU(w, *x, *uw, expMod(init, *uw)));
+        else if (std::optional<std::string> c = init && !withCalls ? condStore(w, *x, vd->getType(), init)
+                                                                   : std::nullopt)
+          ss.push_back(*c);
         else
           ss.push_back(assign(w, *x, init ? exp(init) : other()));
       }

@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
+// Released under the MIT license as described in the file LICENSE.
+// A loop test with a disequality (Lean node `whileNe`, `check_sound`; example `neCert_exec`):
+// the invariant keeps `x - y >= 0`, so `x != y` is `x - y >= 1` in the body, and `x == y`
+// after the loop. A test with an equality is split into two inequalities. Checked by the
+// Lean checker in the ctest certificates_accepted_by_lean_checker.
+#include <crosscheck/attributes.hpp>
+CROSSCHECK_REALTIME int close_gap(CROSSCHECK_RANGE(0, 100) int x, CROSSCHECK_RANGE(0, 100) int y) {
+  if (x < y) return 0;
+  while (x != y) x--;
+  int c = 0;
+  while (x == y && c < 10) c++;
+  return c;
+}
+
+// A disequality on a counter that goes up to a parameter.
+CROSSCHECK_REALTIME int count_to(CROSSCHECK_RANGE(0, 50) int n) {
+  int i = 0;
+  while (i != n) i++;
+  return i;
+}

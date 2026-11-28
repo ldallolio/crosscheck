@@ -359,6 +359,7 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
       case Node::WhileGrow:
       case Node::WhileUp:
       case Node::WhileSz:
+      case Node::WhileNe:
       case Node::Weaken:
       case Node::Dead: go(*m.c1); break;
       case Node::Call:
@@ -683,6 +684,15 @@ std::string node(const Node& n) {
              ",\"pot\":" + pexp(n.pot) + ",\"d\":" + u(n.d) + ",\"k\":" + std::to_string(n.k) +
              ",\"j\":" + u(n.j) + ",\"posCert\":" + fk(n.posCert) + ",\"Wb\":" + sb(n.b1) +
              ",\"body\":" + node(*n.c1) + "}";
+    }
+    case Node::WhileNe: {
+      std::string g = "[";
+      for (std::size_t i = 0; i < n.gs.size(); ++i) g += (i ? "," : "") + pexp(n.gs[i]);
+      g += "]";
+      return "{\"node\":\"whileNe\",\"w\":" + u(n.w) + ",\"a\":" + pexp(n.ne) + ",\"gs\":" + g +
+             ",\"inv\":" + assn(n.inv) + ",\"pot\":" + pexp(n.pot) + ",\"d\":" + u(n.d) + ",\"k\":" +
+             std::to_string(n.k) + klField(n.kl) + ",\"j\":" + u(n.j) + ",\"sgnCert\":" + fk(n.sgnCert) +
+             ",\"posCert\":" + fk(n.posCert) + ",\"Wb\":" + sb(n.b1) + ",\"body\":" + node(*n.c1) + "}";
     }
     case Node::WhileSz: {
       std::string g = "[";

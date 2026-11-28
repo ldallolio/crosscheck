@@ -271,6 +271,8 @@ def nf : ACmd → ACmd
       match gs with
       | [g] => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
       | _ => .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
+  | .whileNe w a gs _ _ _ _ _ _ _ _ _ b =>
+      .whileNe w (canon a) (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB (nf b)
   | .weaken _ _ _ _ _ c => nf c
   | .dead _ c => nf c
   | .call w f inst _ _ _ => .call w f (inst.map canon) [] [] []

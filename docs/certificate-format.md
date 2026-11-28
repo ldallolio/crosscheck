@@ -84,6 +84,7 @@ postcondition. Everything is integer data:
 | `whileGrow w gs inv pot b K j capCert Wb body` | as `whileLog`, with a limit `K` instead of an entry bound and a certificate `capCert` of `pot ≤ K` | `b ≥ 2`; `P = (1 − pot ≤ 0) :: inv`; `Q` as `whileLog`; `capCert` proves `pot − K ≤ 0` from `gs ++ inv`; body accepted from `(γⱼ − pot ≤ 0) :: (1 − pot ≤ 0) :: gs ++ inv` to `(b·γⱼ − pot ≤ 0) :: inv`; `B ≥ logIters(b, K)·(w + Wb) + w` (`growloop_sound`) |
 | `whileUp w gs inv pot d k j posCert Wb body` | as `whileAnd` without `kl` (constant entry bound `k`): **amortised with increasing cost** (an inner loop from `0` to the outer counter) | `d ≥ 1`; `P = (pot − k ≤ 0) :: inv`; `Q` as `whileLog`; `γⱼ` not in `inv`; `posCert` proves `d − pot ≤ 0` from `gs ++ inv`; body accepted from `(k − pot − γⱼ ≤ 0) :: (pot + γⱼ − k ≤ 0) :: gs ++ inv` (`upLo`, `upHi`: `γⱼ = k − pot`, what the potential has lost) to `(pot + γⱼ − k + d ≤ 0) :: inv`; `Wb = a + c·max(0, γⱼ)` with no other logical variable; `2·B.c ≥ 2((N+1)w + N·a) + c·(2Nk − dN(N+1))`, `N = ⌊k/d⌋` (`upOk`, `upBound2`; soundness `uploop_sound`, paper `prop:amortised-loop`(2)) |
 | `whileSz w gs inv pot d k j posCert szs Wb body` | as `whileUp`, plus **size facts** `szs`, each `{f, h, ul, uc}`: an expression `f` of the program variables, at most `U = Σ ul[i]·γᵢ + uc` on entry (logical variables only), growing by at most `h` per iteration | `d ≥ 1`; `N = ⌊k/d⌋`; `P = (pot − k ≤ 0) :: (f − U ≤ 0 for each fact) ++ inv`; `Q = (f − U − max(h,0)·N ≤ 0 for each fact) ++` `Q` of `whileLog`; no logical variable from `j` on in `inv`, in the `ul` or in `Wb`; `posCert` proves `d − pot ≤ 0` from `gs ++ inv`; body accepted from `(pot − γⱼ ≤ 0) :: (fᵢ − γ_{j+1+i} ≤ 0)ᵢ ++ (f − U − max(h,0)·(N−1) ≤ 0)ᵢ ++ gs ++ inv` (`szGhosts`, `szAfter`) to `(pot − γⱼ + d ≤ 0) :: (fᵢ − γ_{j+1+i} − hᵢ ≤ 0)ᵢ ++ inv` (`szSteps`); `loopBoundOk w d k [] Wb B` (soundness `sizeloop_sound`, paper `prop:size-facts`) |
+| `whileNe w a gs inv pot d k kl j sgnCert posCert Wb body` | `while (a ≠ 0 ∧ gs) body`: a test with a **disequality** `a ≠ 0` (an expression of the program variables), the other annotations as `whileAnd` | `sgnCert` proves `a ≥ 0` (`-a ≤ 0`) from `inv`; then as `whileAnd` with the guards `(1 − a ≤ 0) :: gs` (`neLin`), except `Q = (a ≤ 0) :: inv` if `gs` is empty, else `Q = inv`; only the bound forms of `loopBoundOk` (not the amortised one) |
 | `call w f inst preCerts ubs ubCerts` | callee index `f` (an earlier function), expressions `inst[j]` for the callee's `γⱼ`, certificates of its precondition, symbolic bounds `ubs[j]` of `inst[j]` in the caller's `γ` with their certificates | `preCerts` prove the callee's `pre` with `γⱼ := inst[j]` from `P`; `ubCerts` prove `inst[j] ≤ ubs[j]`; `len(callee.co) ≤ len(ubs) ≤ len(inst)`, every `ubs[j]` linear and every index of `callee.q` below `len(ubs)`; `B ≥ w + callee.c + Σ callee.co[j]·ubs[j] + Σ a·ubs[i]·ubs[j]` over `callee.q` (`callBound`, `SB.qcomb`); `Q` = the constraints of `P` that do not mention the callee's `mods` |
 | `weaken P' preCerts B' Q' postCerts c` | inner triple and certificates | `P ⊢ P'` and `Q' ⊢ Q` constraint by constraint, `B' ≤ B`, `c` accepted for the inner triple |
 | `dead cert c` | certificate | `P ⊢ 1 ≤ 0` |
@@ -100,6 +101,7 @@ JSON field names: `skip`; `assign {w, x, a}`; `havoc {w, x}`; `seq {c1, mid, B1,
 `whileGrow {w, gs, inv, pot, b, K, j, capCert, Wb, body}`;
 `whileUp {w, gs, inv, pot, d, k, j, posCert, Wb, body}`;
 `whileSz {w, gs, inv, pot, d, k, j, posCert, szs, Wb, body}` (each size fact `{f, h, ul, uc}`, `ul` optional);
+`whileNe {w, a, gs, inv, pot, d, k, kl, j, sgnCert, posCert, Wb, body}` (`kl` optional);
 `call {w, f, inst, preCerts, ubs, ubCerts}`; bounds `B1`, `B2`, `Wb`, `B`, `bound`, `ubs[j]` are
 symbolic bounds;
 `weaken {P, preCerts, B, Q, postCerts, c}`; `dead {cert, c}`; a Farkas certificate is
@@ -500,6 +502,15 @@ trusted row), excerpt:
   mentioned on the other side): `while (--v >= c) b` is `v--; while (v >= c) { b; v--; }`
   and `while (v-- > c) b` is `while (v > c) { v--; b } v--` (the last update unless the body
   left the loop). Mini-C does not describe these tests; their lowering is trusted.
+- **Equalities and disequalities in loop tests** (2026-11-28): `a == b` becomes the two
+  guards `a − b ≤ 0`, `b − a ≤ 0`; the first `a != b` (or `!(a == b)`) becomes a `whileNe`
+  node with `a − b` or `b − a`, whichever the loop's precondition proves non-negative (the
+  first guard `1 − a ≤ 0` gives Houdini the candidate `a ≥ 0`); without such a sign, an
+  unknown boolean as before. Not with the amortised, logarithmic or size-fact nodes.
+- **Conditional expressions** `x = c ? a : b` (signed `x`, `c` a comparison, `a`, `b`
+  affine, no write or call): `if (c) x = a; else x = b;`, the test of weight 0, each store of
+  the whole expression's weight; join candidates from what the precondition says of `a` and
+  `b`. The mini-C exporter writes the same `if` (`condStore`), so these are validated.
 - **Shifts, quotients, remainders and masks by constants** (`x = y >> k`, `y / c`, `y % c`,
   `y & m`, and `x >>= k` …): `if (0 ≤ y) x := ? with c·x ≤ y ≤ c·x + c − 1` (or `0 ≤ x ≤
   c − 1, x ≤ y`; `0 ≤ x ≤ m`) `else x := ?` (`havocC`), when the result type fits `x`.
