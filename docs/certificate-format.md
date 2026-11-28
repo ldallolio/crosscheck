@@ -505,8 +505,9 @@ trusted row), excerpt:
 - **Equalities and disequalities in loop tests** (2026-11-28): `a == b` becomes the two
   guards `a − b ≤ 0`, `b − a ≤ 0`; the first `a != b` (or `!(a == b)`) becomes a `whileNe`
   node with `a − b` or `b − a`, whichever the loop's precondition proves non-negative (the
-  first guard `1 − a ≤ 0` gives Houdini the candidate `a ≥ 0`); without such a sign, an
-  unknown boolean as before. Not with the amortised, logarithmic or size-fact nodes.
+  first guard `1 − a ≤ 0` gives Houdini the candidate `a ≥ 0`); without such a sign, the
+  loop is lowered once per sign, `if (a ≥ 0) loop else loop` (the test of weight 0; nested
+  at most twice), and, if that fails, the disequality is an unknown boolean as before. Not with the amortised, logarithmic or size-fact nodes.
 - **Conditional expressions** `x = c ? a : b` (signed `x`, `c` a comparison, `a`, `b`
   affine, no write or call): `if (c) x = a; else x = b;`, the test of weight 0, each store of
   the whole expression's weight; join candidates from what the precondition says of `a` and

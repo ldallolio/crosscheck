@@ -167,29 +167,33 @@ python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
     --checker=formalization/.lake/build/bin/crosscheck-check
 ```
 
-In the second mode (inputs in [-K, K]), **215 of the 249 bounded entry functions are
-certified, all accepted by the checker** (2026-11-28): 119 with a *summary* affine in their
+In the second mode (inputs in [-K, K]), **218 of the 249 bounded entry functions are
+certified, all accepted by the checker** (2026-11-28): 122 with a *summary* affine in their
 parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 96 with a
-constant bound, 34 not certified. For 87 of the 119, KoAT2 also reports a linear bound.
+constant bound, 31 not certified. For 88 of the 122, KoAT2 also reports a linear bound.
 Earlier figures: 159 of 215 (97 + 62) on 2026-11-17; on 2026-11-28, 166 (99 + 67) before
 the size facts in certificates, 172 (99 + 73) before the `assume` node and 195 (112 + 83)
 before the generator lowered loop tests with calls (`while (y <= m && nondet())`: the
 calls before the first test and at the end of every iteration that does not leave the
 loop) or with an increment or decrement (`while (n-- > 0)`, `--i >= 0`), 13 programs;
 210 before equalities in loop tests were split into two inequalities and disequalities
-certified by the node `whileNe` (Lean, `check_sound`; 1 certificate, `Cairo`), and 208
+certified by the node `whileNe` (Lean, `check_sound`; 4 certificates: `Cairo`, and, with
+the loop lowered once per sign of `x - y` when only the entry fixes it, `PastaA10`,
+`svcomp_a.10`, `LeikeHeizmann-TACAS2014-Ex9`, 215 before that), and 208
 before conditional expressions were lowered (`x = c ? a : b` as a branch).
 12 certificates use the loop node with size facts (`whileSz`, Lean `sizeloop_sound`), all
 made in the generator's second attempt at a function whose first certificate failed; 26
 use the node `assume` for the harness's `CROSSCHECK_ASSUME` on a value read from the
 nondeterministic input function (the bound holds for the executions in which the value is
-in the range, as the report's assumptions say). With `--minic`, 150 of the 215 are
-validated against their source, none fails, 65 are not exported (a call in a test 32 or
+in the range, as the report's assumptions say). With `--minic`, 150 of the 218 are
+validated against their source, none fails, 68 are not exported (a call in a test 32 or
 in a loop test 8, a trusted annotation 18, a loop test with an equality or a disequality
-5, an assignment in a loop test 2), which mini-C does not model: for these the
-translation from C is trusted. The 34 not certified, by the generator's reason: the
-potential not shown positive by the invariant 11, its decrease 10, the potential
-unbounded on entry 7, a logarithmic loop with an early exit 2, other 4. Run with `--jobs 2` on a 4-core machine: with 4 jobs,
+8, an assignment in a loop test 2), which mini-C does not model: for these the
+translation from C is trusted. The 31 not certified, by the generator's reason: the
+decrease of the potential 10, the potential not shown positive by the invariant 8, the
+potential unbounded on entry 7, a logarithmic loop with an early exit 2, other 4.
+Measured on the 40-core machine (`--jobs 30`, both modes in about 90 s; the same figures
+as the 4-core machine with `--jobs 2`). Run with `--jobs 2` on a 4-core machine: with 4 jobs,
 the 4-deep nest `textbook_ex3` (about 45 s alone) exceeded the 120 s limit.
 Since the amortised loop rules, 17 functions get a
 constant amortised bound instead of a summary: the generator compares its candidates at
@@ -222,16 +226,16 @@ after a loop stay unknown.
 
 | Entry functions (553 programs) | |
 |---|---:|
-| certificate accepted, bound in the parameters | **142** |
+| certificate accepted, bound in the parameters | **143** |
 | certificate accepted, constant bound | 14 |
-| potentials for every loop, no certificate | 86 |
+| potentials for every loop, no certificate | 85 |
 | a loop without a potential, or another error | 311 |
 | timeout | 0 |
 
-- All 156 certificates are accepted by the checker: these bounds hold **for all inputs**,
+- All 157 certificates are accepted by the checker: these bounds hold **for all inputs**,
   with no annotation and no assumption on ranges (signed overflow is assumed absent, as
-  everywhere). All 156 programs are also bounded by KoAT2 or CoFloCo; on the 142 with a
-  bound in the parameters KoAT2 answers `O(n)` for 102, `O(n^2)` for 35, `O(1)` for 4
+  everywhere). All 157 programs are also bounded by KoAT2 or CoFloCo; on the 143 with a
+  bound in the parameters KoAT2 answers `O(n)` for 103, `O(n^2)` for 35, `O(1)` for 4
   (there our bound is looser than necessary) and none for 1 (CoFloCo bounds it). Before
   quadratic terms were added to the checker (2026-11-17) the count was 103; before loop
   tests with calls or with an increment or decrement were lowered (2026-11-28), 147
@@ -240,10 +244,10 @@ after a loop stay unknown.
 - Before the two changes that followed the first run of this mode the count was 59 (45 +
   14): logical variables for `-x` and `x - y` (a loop `while (a < 30)` costs
   `max(0, -a)`), and nondeterministic inputs as parameters.
-- 86 programs have a potential for every loop but no certificate (2026-11-28; 95 before
+- 85 programs have a potential for every loop but no certificate (2026-11-28; 95 before
   loop tests with calls were lowered). Their causes
   were last classified before quadratic terms, on 139 programs: a product of two symbolic
   quantities (47, since partly covered by the quadratic terms), a potential with no bound
   of the required form on entry (36), a loop test with a call or an assignment (28), the
   generator's invariants too weak (16), `do` loops and labels (6), other (2).
-- KoAT2 or CoFloCo bound 305 programs: 149 of them have no certificate here.
+- KoAT2 or CoFloCo bound 305 programs: 148 of them have no certificate here.

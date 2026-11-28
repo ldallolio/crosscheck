@@ -3399,6 +3399,10 @@ struct Analyzer::CertCtx {
   /// While a loop test `v-- > c` / `--v >= c` is lowered: that increment or decrement
   /// reads as `v` (its update is placed around the test by `certLoop`).
   const UnaryOperator* incAsVar = nullptr;
+  /// Set by `certLoopCore` when the test has a disequality `a != 0` whose sign the loop's
+  /// precondition does not give: `certLoop` then lowers `if (a >= 0) loop else loop`.
+  std::optional<cert::PExp> neUnsigned;
+  int neSplits = 0;  ///< loops being lowered once per sign (bounded nesting)
   std::size_t depthBase = 0;  ///< `depth` outside every loop (the number of parameters' variables)
   int inDead = 0;          ///< lowering code that is not reached (inside a dead node)
   std::size_t gammas = 0;  ///< logical variables 0..gammas-1 are the parameters' values
@@ -4585,7 +4589,26 @@ const UnaryOperator* testIncOf(const Expr* cond, const std::map<const VarDecl*, 
 std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* loop, const Expr* cond,
                                                      const Stmt* body, const Expr* inc,
                                                      const cert::Assn& pre) {
+  cc.neUnsigned.reset();
+  std::string failBefore = cc.fail;
   std::optional<CertPiece> l = certLoopCore(cc, loop, cond, body, inc, pre);
+  if (!l && cc.neUnsigned && cc.neSplits < 2 && !cc.inDead) {
+    // `x != y` whose sign is fixed by the entry only: the loop once per sign (the same
+    // program: `if (a >= 0) L else L`, the test of weight 0), each copy with its sign.
+    PExp a = *cc.neUnsigned;
+    cc.neUnsigned.reset();
+    std::string failFirst = cc.fail;
+    cc.fail = failBefore;
+    ++cc.neSplits;
+    std::optional<CertPiece> split = certIfThen(
+        cc, PExp{cert::vsmul(-1, a.sv), -a.c}, 0,
+        [&](const Assn& q) { return certLoop(cc, loop, cond, body, inc, q); },
+        [&](const Assn& q) { return certLoop(cc, loop, cond, body, inc, q); }, pre);
+    --cc.neSplits;
+    if (split) return split;
+    cc.fail = failFirst;
+    return std::nullopt;
+  }
   Scan sc = scanOf(cond, cc.var);
   const UnaryOperator* ti = l && sc.writes && !sc.calls ? testIncOf(cond, cc.var) : nullptr;
   if (!ti || !ti->isPostfix()) return l;
@@ -4654,6 +4677,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       gs.insert(gs.begin(), PExp{cert::vsmul(-1, sgn->sv), 1 - sgn->c});
     } else {
       nondet = true;  // no sign on entry: an unknown boolean, as before
+      cc.neUnsigned = neDiff;
     }
   }
   std::uint64_t w = cond ? costOf(cond) + w_.branch : 0;

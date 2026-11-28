@@ -19,3 +19,13 @@ CROSSCHECK_REALTIME int count_to(CROSSCHECK_RANGE(0, 50) int n) {
   while (i != n) i++;
   return i;
 }
+
+// The sign of x - y is fixed by the entry only: the loop is lowered once per sign
+// (`if (x - y >= 0) loop else loop`), each copy a `whileNe` loop.
+CROSSCHECK_REALTIME int meet(CROSSCHECK_RANGE(0, 100) int x, CROSSCHECK_RANGE(0, 100) int y) {
+  while (x != y) {
+    if (x > y) y++;
+    else x++;
+  }
+  return x;
+}

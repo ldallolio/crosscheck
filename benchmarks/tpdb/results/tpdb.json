@@ -1575,7 +1575,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -2135,7 +2135,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n^2)",
     "cofloco": "O(n)"
   },
@@ -2925,7 +2925,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "O(n^2)",
     "cofloco": "O(n)"
   },
