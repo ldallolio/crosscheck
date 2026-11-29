@@ -29,3 +29,14 @@ CROSSCHECK_REALTIME int meet(CROSSCHECK_RANGE(0, 100) int x, CROSSCHECK_RANGE(0,
   }
   return x;
 }
+
+// The sign of x - y changes from one iteration to the next (subtractive gcd): the body once
+// given x - y >= 1 and once given x - y <= -1 (Lean node `whileNeD`, example `gcdCert_sound`);
+// the potential x + y - 2 is positive only because x != y.
+CROSSCHECK_REALTIME int gcd(CROSSCHECK_RANGE(1, 100) int x, CROSSCHECK_RANGE(1, 100) int y) {
+  while (x != y) {
+    if (x < y) y = y - x;
+    else x = x - y;
+  }
+  return x;
+}

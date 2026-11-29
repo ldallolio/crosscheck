@@ -325,6 +325,14 @@ inductive ACmd where
   | whileNe (w : Nat) (a : PExp) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
       (k : Int) (kl : List Nat) (j : Nat) (sgnCert posCert : Nat × List Nat) (Wb : SB)
       (body : ACmd) : ACmd
+  /-- `while (a ≠ 0 ∧ gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) { if (a ≥ 1) body₁ else body₂ }`, the inner
+      test of weight 0: a loop whose test has a **disequality whose sign may change** from
+      one iteration to the next. `body₁` is checked given `a ≥ 1`, `body₂` given `a ≤ -1`
+      (the test with `a ≠ 0`), both with the bound `Wb`; the potential is shown positive
+      under each sign (`posCert`, `negCert`); after the loop, the invariant. -/
+  | whileNeD (w : Nat) (a : PExp) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
+      (k : Int) (kl : List Nat) (j : Nat) (posCert negCert : Nat × List Nat) (Wb : SB)
+      (body₁ body₂ : ACmd) : ACmd
   /-- Consequence: `c` is checked against `P'`, `B'`, `Q'`, and the surrounding triple
       follows by the given Farkas certificates. -/
   | weaken (P' : List Lin) (preCerts : List (Nat × List Nat)) (B' : SB) (Q' : List Lin)
@@ -388,6 +396,12 @@ def nonnegLin (a : PExp) : Lin := ⟨vsmul (-1) a.sv, [], -a.c⟩
 
 /-- `a ≥ 1`, as `1 - a ≤ 0`: the disequality `a ≠ 0` of a `whileNe` test when `a ≥ 0`. -/
 def neLin (a : PExp) : Lin := ⟨vsmul (-1) a.sv, [], 1 - a.c⟩
+
+/-- `a ≤ -1`, as `a + 1 ≤ 0`: the disequality `a ≠ 0` when `a ≤ 0` (`whileNeD`). -/
+def neNegLin (a : PExp) : Lin := ⟨a.sv, [], a.c + 1⟩
+
+/-- The inner test of a `whileNeD` loop, `1 - a ≤ 0` (`a ≥ 1`). -/
+def nePos (a : PExp) : PExp := ⟨vsmul (-1) a.sv, 1 - a.c⟩
 
 /-- What is known after a `whileNe` loop: `a ≤ 0` if the test is the disequality alone. -/
 def neExit (a : PExp) (gs : List PExp) (inv : List Lin) : List Lin :=
@@ -454,6 +468,7 @@ def writes (fs : List FunCert) : ACmd → List Nat
   | .whileUp _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileSz _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileNe _ _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
+  | .whileNeD _ _ _ _ _ _ _ _ _ _ _ _ b₁ b₂ => writes fs b₁ ++ writes fs b₂
   | .weaken _ _ _ _ _ c => writes fs c
   | .dead _ c => writes fs c
   | .call _ f _ _ _ _ => match fs[f]? with
@@ -540,6 +555,18 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
       entails1 inv (nonnegLin a) sgnCert &&
       entails1 ((neLin a :: gs.map PExp.toLin) ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert &&
       check fs (ghost pot j 0 :: ((neLin a :: gs.map PExp.toLin) ++ inv)) body Wb
+        (ghost pot j d :: inv) &&
+      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
+  | .whileNeD w a gs inv pot d k kl j posCert negCert Wb b₁ b₂, B, Q =>
+      decide (0 < d) &&
+      decide (P = entryLin pot k kl :: inv) &&
+      decide (Q = inv) &&
+      inv.all (fun e => decide (coeff e.lv j = 0)) &&
+      entails1 ((neLin a :: gs.map PExp.toLin) ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert &&
+      entails1 ((neNegLin a :: gs.map PExp.toLin) ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ negCert &&
+      check fs (ghost pot j 0 :: ((neLin a :: gs.map PExp.toLin) ++ inv)) b₁ Wb
+        (ghost pot j d :: inv) &&
+      check fs (ghost pot j 0 :: ((neNegLin a :: gs.map PExp.toLin) ++ inv)) b₂ Wb
         (ghost pot j d :: inv) &&
       decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
   | .weaken P' preCerts B' Q' postCerts c, B, Q =>

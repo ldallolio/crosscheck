@@ -3403,6 +3403,9 @@ struct Analyzer::CertCtx {
   /// precondition does not give: `certLoop` then lowers `if (a >= 0) loop else loop`.
   std::optional<cert::PExp> neUnsigned;
   int neSplits = 0;  ///< loops being lowered once per sign (bounded nesting)
+  /// The next loop lowered (`certLoopCore`) takes a disequality without a sign as a
+  /// `whileNeD` loop (the body once per sign of the difference).
+  bool neDMode = false;
   std::size_t depthBase = 0;  ///< `depth` outside every loop (the number of parameters' variables)
   int inDead = 0;          ///< lowering code that is not reached (inside a dead node)
   std::size_t gammas = 0;  ///< logical variables 0..gammas-1 are the parameters' values
@@ -4620,12 +4623,15 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
   cc.neUnsigned.reset();
   std::string failBefore = cc.fail;
   std::optional<CertPiece> l = certLoopCore(cc, loop, cond, body, inc, pre);
-  if (!l && cc.neUnsigned && cc.neSplits < 2 && !cc.inDead) {
+  const std::optional<PExp> unsignedDiff = l ? std::nullopt : cc.neUnsigned;
+  const std::string failFirst = cc.fail;
+  bool splitTried = false;
+  if (!l && unsignedDiff && cc.neSplits < 2 && !cc.inDead) {
+    splitTried = true;
     // `x != y` whose sign is fixed by the entry only: the loop once per sign (the same
     // program: `if (a >= 0) L else L`, the test of weight 0), each copy with its sign.
-    PExp a = *cc.neUnsigned;
+    PExp a = *unsignedDiff;
     cc.neUnsigned.reset();
-    std::string failFirst = cc.fail;
     cc.fail = failBefore;
     ++cc.neSplits;
     std::optional<CertPiece> split = certIfThen(
@@ -4635,6 +4641,21 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
     --cc.neSplits;
     if (split) return split;
     cc.fail = failFirst;
+  }
+  if (!l && unsignedDiff && cc.neSplits == 0 && !cc.inDead) {
+    // `x != y` whose sign may change from one iteration to the next: the body once per
+    // sign of the difference (Lean `whileNeD`); tried only where the other forms failed.
+    cc.fail = failBefore;
+    cc.neDMode = true;
+    l = certLoopCore(cc, loop, cond, body, inc, pre);
+    cc.neDMode = false;
+    if (!l) cc.fail = failFirst;
+  }
+  if (!l) {
+    // As before `whileNeD`: after a split, the enclosing loop does not split on this
+    // difference.
+    if (splitTried) cc.neUnsigned.reset();
+    else cc.neUnsigned = unsignedDiff;
     return std::nullopt;
   }
   Scan sc = scanOf(cond, cc.var);
@@ -4692,6 +4713,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // checker puts it (`neLin`); the invariant must keep `a >= 0` (the Houdini candidate
   // made from the first guard below is that fact).
   std::optional<PExp> neGuard;
+  // Without a sign: with `neDMode`, the disequality of a `whileNeD` loop (`neD`, not among
+  // the guards `gs`; the body runs once given `a >= 1` and once given `a <= -1`).
+  std::optional<PExp> neD;
+  const bool neDMode = cc.neDMode;
+  cc.neDMode = false;  // not for the loops of the body
   if (neDiff) {
     auto nonneg = [](const PExp& a) { return Lin{cert::vsmul(-1, a.sv), {}, -a.c}; };
     std::optional<PExp> sgn;
@@ -4703,6 +4729,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (sgn) {
       neGuard = sgn;
       gs.insert(gs.begin(), PExp{cert::vsmul(-1, sgn->sv), 1 - sgn->c});
+    } else if (neDMode) {
+      neD = neDiff;
     } else {
       nondet = true;  // no sign on entry: an unknown boolean, as before
       cc.neUnsigned = neDiff;
@@ -4749,7 +4777,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::size_t nC = gs.size();  // conjuncts of the C test
   for (std::size_t f : exitFlags) gs.push_back(PExp{cert::unitVec(f), 0});
   if (nondet) gs.push_back(PExp{cert::unitVec(choiceVar), 0});
-  if (gs.empty()) return cc.failed("loop without a test or a break"), std::nullopt;
+  if (gs.empty() && !neD) return cc.failed("loop without a test or a break"), std::nullopt;
   bool single = gs.size() == 1 && exitFlags.empty() && !nondet;
 
   // Prologue: flags cleared, the unknown part of the test chosen.
@@ -4774,7 +4802,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     bodyLoops = ls.found;
   }
   auto skipF = [&](const Assn& p) -> std::optional<CertPiece> { return CertPiece{mk(Node{}), p, 0}; };
-  auto runBody = [&](const Assn& p, const Assn& hint) -> std::optional<CertPiece> {
+  auto runBody1 = [&](const Assn& p, const Assn& hint) -> std::optional<CertPiece> {
     ++cur().lowerings;
     ++cc.depth;
     ++cc.loopNest;
@@ -4822,6 +4850,38 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     --cc.loopNest;
     if (!ok) return std::nullopt;
     return acc;
+  };
+  // With `neD`: the body once given `a >= 1` and once given `a <= -1`, joined like the two
+  // branches of a test of weight 0 (the children are the bodies of a `whileNeD` node).
+  auto nePosLin = [&]() { return Lin{cert::vsmul(-1, neD->sv), {}, 1 - neD->c}; };
+  auto neNegLin = [&]() { return Lin{neD->sv, {}, neD->c + 1}; };
+  auto runBody = [&](const Assn& p, const Assn& hint) -> std::optional<CertPiece> {
+    if (!neD) return runBody1(p, hint);
+    Assn p1 = p, p2 = p;
+    p1.insert(p1.begin(), nePosLin());
+    p2.insert(p2.begin(), neNegLin());
+    std::optional<CertPiece> b1 = runBody1(p1, hint);
+    if (!b1) return std::nullopt;
+    std::optional<CertPiece> b2 = runBody1(p2, hint);
+    if (!b2) return std::nullopt;
+    Assn cands = b1->post;
+    cands.insert(cands.end(), b2->post.begin(), b2->post.end());
+    cands.insert(cands.end(), hint.begin(), hint.end());
+    Assn join;
+    for (const Lin& e : cert::normalize(cands))
+      if (cert::farkas(b1->post, e) && cert::farkas(b2->post, e)) join.push_back(e);
+    std::optional<std::vector<Farkas>> q1 = cert::farkasAll(b1->post, join);
+    std::optional<std::vector<Farkas>> q2 = cert::farkasAll(b2->post, join);
+    if (!q1 || !q2) return cc.failed("internal: join"), std::nullopt;
+    Node n;
+    n.kind = Node::Ite;
+    n.w = 0;
+    n.a = PExp{cert::vsmul(-1, neD->sv), 1 - neD->c};
+    n.b1 = b1->bound;
+    n.b2 = b2->bound;
+    n.c1 = weaken(p1, identityCerts(p1), b1->bound, b1->post, *q1, b1->node);
+    n.c2 = weaken(p2, identityCerts(p2), b2->bound, b2->post, *q2, b2->node);
+    return CertPiece{mk(n), join, cert::smax(b1->bound, b2->bound)};
   };
   auto testLins = [&]() {
     Assn t;
@@ -4961,7 +5021,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
     if (!qc) return cc.failed("the growth of the potential could not be certified"), std::nullopt;
     if (!b->bound.constant()) return cc.failed("logarithmic loop with a symbolic body bound"), std::nullopt;
-    if (neGuard) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
+    if (neGuard || neD) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
     Node wn;
     wn.kind = Node::WhileGrow;
     wn.w = w;
@@ -5011,7 +5071,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
     if (!qc) return cc.failed("the division of the potential could not be certified"), std::nullopt;
     if (!b->bound.constant()) return cc.failed("logarithmic loop with a symbolic body bound"), std::nullopt;
-    if (neGuard) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
+    if (neGuard || neD) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
     Node wn;
     wn.kind = Node::WhileLog;
     wn.w = w;
@@ -5078,7 +5138,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // function whose certificate failed (`preferSize`): the others keep their certificates.
   auto trySize = [&](const PExp& potc, std::uint64_t d, std::int64_t k,
                      const Farkas& posCert) -> std::optional<CertPiece> {
-    if (!cc.preferSize || lp.sizes.empty() || cc.inDead || !searchBudgetLeft() || neGuard) return std::nullopt;
+    if (!cc.preferSize || lp.sizes.empty() || cc.inDead || !searchBudgetLeft() || neGuard || neD) return std::nullopt;
     std::vector<cert::Size> szs = sizeFacts();
     const std::int64_t N = k <= 0 ? 0 : k / static_cast<std::int64_t>(d);
     const std::string savedFail = cc.fail;
@@ -5162,8 +5222,16 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     }
     Assn guardInv = testLins();
     guardInv.insert(guardInv.end(), inv.begin(), inv.end());
-    std::optional<Farkas> posCert = cert::farkas(guardInv, Lin{cert::vsmul(-1, potc.sv), {},
-                                                               static_cast<std::int64_t>(d) - potc.c});
+    const Lin posGoal{cert::vsmul(-1, potc.sv), {}, static_cast<std::int64_t>(d) - potc.c};
+    // With `neD`, positivity under each sign (Lean `whileNeD`: `posCert`, `negCert`).
+    auto withFirst = [&](const Lin& e) { Assn a = guardInv; a.insert(a.begin(), e); return a; };
+    std::optional<Farkas> posCert = neD ? cert::farkas(withFirst(nePosLin()), posGoal)
+                                        : cert::farkas(guardInv, posGoal);
+    std::optional<Farkas> negCert;
+    if (neD && posCert) {
+      negCert = cert::farkas(withFirst(neNegLin()), posGoal);
+      if (!negCert) posCert.reset();
+    }
     if (!posCert) { lastWhy = "the potential is not shown positive by the invariant"; continue; }
     // Entry bound: symbolic in the parameters if possible, else a constant.
     std::optional<std::pair<std::int64_t, std::vector<std::uint64_t>>> sym;
@@ -5215,7 +5283,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
         std::optional<std::vector<Farkas>> qt = cert::farkasAll(ub->post, upPost);
         std::optional<std::uint64_t> tb;
         if (onlyJ && qt) tb = cert::upBound(*k, d, w, ub->bound.c, ub->bound.co[j]);
-        if (tb && !neGuard) {
+        if (tb && !neGuard && !neD) {
           Node wn;
           wn.kind = Node::WhileUp;
           wn.w = w;
@@ -5253,7 +5321,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       std::optional<std::vector<Farkas>> qt = cert::farkasAll(b->post, bodyPost);
       std::optional<std::uint64_t> tb;
       if (onlyJ && qt && k) tb = cert::triBound(*k, d, w, b->bound.c, b->bound.co[j]);
-      if (tb && !neGuard) {
+      if (tb && !neGuard && !neD) {
         Node wn;
         wn.kind = single ? Node::While : Node::WhileAnd;
         wn.w = w;
@@ -5337,7 +5405,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       pw.insert(pw.begin(), Lin{potc.sv, lv, potc.c - kk});
     }
     Assn qw = inv;
-    if (single) qw.insert(qw.begin(), cert::negLin(gs[0]));
+    if (single && !neD) qw.insert(qw.begin(), cert::negLin(gs[0]));
     cert::SB kSB(static_cast<std::uint64_t>(std::max<std::int64_t>(0, kk)));
     kSB.co = kl;
     cert::SB bw = useProd  ? cert::sbMul(cert::SB(w) + b->bound, kSB, false) + cert::SB(w)
@@ -5351,6 +5419,24 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       wn.ne = *neGuard;
       wn.gs.assign(gs.begin() + 1, gs.end());
       wn.sgnCert = *sc;
+    }
+    if (neD) {
+      // `whileNeD`: the two bodies (the children of `runBody`'s test), each from the
+      // checker's precondition `ghost :: (a >= 1 | a <= -1) :: gs ++ inv`.
+      const Node& it = *b->node;
+      Assn P1 = bodyPre, P2 = bodyPre, p1 = bodyPre, p2 = bodyPre;
+      P1.insert(P1.begin() + 1, nePosLin());
+      P2.insert(P2.begin() + 1, neNegLin());
+      p1.insert(p1.begin(), nePosLin());
+      p2.insert(p2.begin(), neNegLin());
+      std::optional<std::vector<Farkas>> e1 = cert::farkasAll(P1, p1), e2 = cert::farkasAll(P2, p2);
+      if (it.kind != Node::Ite || !e1 || !e2) { lastWhy = "internal: disequality bodies"; continue; }
+      wn.kind = Node::WhileNeD;
+      wn.ne = *neD;
+      wn.negCert = *negCert;
+      wn.gs = gs;
+      wn.c1 = weaken(p1, *e1, b->bound, b->post, *qc, it.c1);  // p1 proved from P1
+      wn.c2 = weaken(p2, *e2, b->bound, b->post, *qc, it.c2);
     }
     std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
     if (!pc) { lastWhy = "internal: loop entry"; continue; }

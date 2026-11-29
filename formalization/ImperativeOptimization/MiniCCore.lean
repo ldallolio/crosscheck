@@ -290,6 +290,8 @@ def nf : ACmd → ACmd
       | _ => .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
   | .whileNe w a gs _ _ _ _ _ _ _ _ _ b =>
       .whileNe w (canon a) (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB (nf b)
+  | .whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ =>
+      .whileNeD w (canon a) (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB (nf b₁) (nf b₂)
   | .weaken _ _ _ _ _ c => nf c
   | .dead _ c => nf c
   | .call w f inst _ _ _ => .call w f (inst.map canon) [] [] []

@@ -137,7 +137,7 @@ using NodeP = std::shared_ptr<const Node>;
 
 /// A node of the Lean type `ACmd`.
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, Assume, Weaken, Dead, Call } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, Assume, Weaken, Dead, Call } kind = Skip;
   std::uint64_t w = 0;          // Assign, Havoc, Ite, While
   std::size_t x = 0;            // Assign, Havoc
   PExp a;                       // Assign: expression; Ite, While: test `g <= 0`
@@ -159,9 +159,11 @@ struct Node {
   std::vector<SB> ubs;          // Call: bounds of `inst`
   Farkas deadCert;              // Dead
   std::vector<Size> szs;        // WhileSz: the size facts
-  PExp ne;                      // WhileNe: the disequality `ne != 0` of the test (`gs`: the rest)
+  PExp ne;                      // WhileNe, WhileNeD: the disequality `ne != 0` of the test (`gs`: the rest)
   Farkas sgnCert;               // WhileNe: `inv |- ne >= 0`
-  NodeP c1, c2;                 // children (Seq, Ite: both; While, Weaken, Dead: c1)
+  Farkas negCert;               // WhileNeD: the potential positive given `ne <= -1` (posCert: `ne >= 1`)
+  NodeP c1, c2;                 // children (Seq, Ite: both; While, Weaken, Dead: c1; WhileNeD:
+                                // the bodies given `ne >= 1` (c1) and `ne <= -1` (c2))
 };
 
 /// The bound of a `while` node with a constant entry bound `k`: `floor(k/d) * (w + Wb) + w`

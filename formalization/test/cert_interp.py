@@ -135,18 +135,21 @@ class Run:
         elif k == "ite":
             self.pay(n["w"])
             self.exec(n["c1"] if pexp(n["g"], s) <= 0 else n["c2"], s)
-        elif k in ("while", "whileAnd", "whileLog", "whileGrow", "whileUp", "whileSz", "whileNe"):
+        elif k in ("while", "whileAnd", "whileLog", "whileGrow", "whileUp", "whileSz", "whileNe", "whileNeD"):
             gs = [n["g"]] if k == "while" else n["gs"]
             while True:
                 self.ticks += 1
                 if self.deadline and self.ticks % 512 == 0 and time.monotonic() > self.deadline:
                     raise OutOfTime()
                 self.pay(n["w"])
-                if k == "whileNe" and pexp(n["a"], s) == 0:
+                if k in ("whileNe", "whileNeD") and pexp(n["a"], s) == 0:
                     break
                 if not all(pexp(g, s) <= 0 for g in gs):
                     break
-                self.exec(n["body"], s)
+                if k == "whileNeD":  # if (a >= 1) pos else neg, the test of weight 0
+                    self.exec(n["pos"] if pexp(n["a"], s) >= 1 else n["neg"], s)
+                else:
+                    self.exec(n["body"], s)
         elif k == "weaken" or k == "dead":
             self.exec(n["c"], s)
         elif k == "call":

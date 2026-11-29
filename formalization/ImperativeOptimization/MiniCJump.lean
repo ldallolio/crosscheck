@@ -2392,6 +2392,16 @@ theorem quiet_of_quietB {nq : ℕ} {G W : List ℕ} : ∀ c : ACmd, quietCmd nq 
     refine ⟨fun σ σ' ha => ?_, ih h.2⟩
     dsimp only
     rw [indep_of_zeroOn h.1.1 σ σ' ha, all_indep (fun g hg => indep_of_zeroOn (h.1.2 g hg)) ha]
+  | whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
+    intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
+    have ia : Indep G a := indep_of_zeroOn h.1.1.1
+    refine ⟨fun σ σ' ha => ?_, ?_⟩
+    · dsimp only
+      rw [ia σ σ' ha, all_indep (fun g hg => indep_of_zeroOn (h.1.1.2 g hg)) ha]
+    · have ip : Indep G (nePos a) := fun σ σ' hs => by
+        have := ia σ σ' hs
+        simp only [PExp.eval, nePos, dot_vsmul] at this ⊢; omega
+      exact quiet_ite (a := noSB) (b := noSB) ip (ih₁ h.1.2) (ih₂ h.2)
   | weaken _ _ _ _ _ c ih => intro h; exact ih h
   | dead _ c ih => intro h; exact ih h
   | call _ _ _ _ _ _ => intro h; simpa [quietCmd, Quiet, ACmd.toCmd] using h

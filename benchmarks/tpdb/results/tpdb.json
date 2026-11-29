@@ -475,7 +475,7 @@
     "entry": "foo",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "none",
     "cofloco": "O(n)"
   },
@@ -4185,7 +4185,7 @@
     "entry": "gcd",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "symbolic",
     "koat": "none",
     "cofloco": "O(n)"
   },

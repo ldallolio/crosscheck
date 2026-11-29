@@ -91,6 +91,9 @@ theorem dot_update (l : List ℤ) (f : Env) (i : ℕ) (v : ℤ) :
     holds (e :: A) ρ s ↔ e.eval ρ s ≤ 0 ∧ holds A ρ s := by
   simp [holds]
 
+theorem nePos_eval (a : PExp) (s : Env) : (nePos a).eval s = 1 - a.eval s := by
+  simp only [nePos, PExp.eval, dot_vsmul]; ring
+
 theorem PExp.toLin_eval (a : PExp) (ρ s : Env) : a.toLin.eval ρ s = a.eval s := by
   simp [PExp.toLin, Lin.eval, PExp.eval, dot]
 
@@ -607,6 +610,9 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .whileNe w a gs _ _ _ _ _ _ _ _ _ body =>
       Cmd.while w (fun s => decide (a.eval s ≠ 0) && gs.all (fun e => decide (e.eval s ≤ 0)))
         body.toCmd
+  | .whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ =>
+      Cmd.while w (fun s => decide (a.eval s ≠ 0) && gs.all (fun e => decide (e.eval s ≤ 0)))
+        (Cmd.ite 0 (fun s => decide ((nePos a).eval s ≤ 0)) b₁.toCmd b₂.toCmd)
   | .weaken _ _ _ _ _ c => c.toCmd
   | .dead _ c => c.toCmd
   | .call w f _ _ _ _ => Cmd.call w f
@@ -642,19 +648,20 @@ theorem entryLin_eval (pot : PExp) (k : ℤ) (kl : List ℕ) (ρ s : Env) :
     (entryLin pot k kl).eval ρ s = pot.eval s - (k + dot (kl.map Int.ofNat) ρ) := by
   simp only [entryLin, Lin.eval, PExp.eval, dot_vsmul]; ring
 
-/-- The loop case, shared by `while` and `whileAnd`: `test` is the loop test, `G` the
-    constraints it yields, `Qe` the postcondition. -/
-theorem loop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G inv Qe : List Lin}
-    {pot : PExp} {d : ℕ} {k : ℤ} {kl : List ℕ} {j : ℕ} {posCert : ℕ × List ℕ} {Wb B : SB}
+/-- The loop case, shared by the loop nodes: `test` is the loop test, `G` the constraints it
+    yields under the invariant, `Qe` the postcondition; the body may also use the truth of
+    the whole test (a test that is not a conjunction of `G`, such as a disequality). -/
+theorem loopT_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G inv Qe : List Lin}
+    {pot : PExp} {d : ℕ} {k : ℤ} {kl : List ℕ} {j : ℕ} {Wb B : SB}
     {body : Cmd ℕ Env} {M : List ℕ} (ρ : Env)
     (hd : 0 < d) (hinv : inv.all (fun e => decide (coeff e.lv j = 0)) = true)
     (hWj : ncoeff Wb.co j = 0) (hWq : qfree Wb.q j = true)
     (hG : ∀ s, holds inv ρ s → test s = true → holds G ρ s)
     (hGj : G.all (fun e => decide (coeff e.lv j = 0)) = true)
-    (hpos : entails1 (G ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert = true)
-    (hbody : ∀ ρ', Valid Φ (holds (ghost pot j 0 :: (G ++ inv)) ρ') body (Wb.eval ρ')
-        (holds (ghost pot j d :: inv) ρ') ∧
-      ∀ s t n, holds (ghost pot j 0 :: (G ++ inv)) ρ' s → Exec Φ body s t n →
+    (hpos : ∀ s, holds inv ρ s → test s = true → (d : ℤ) ≤ pot.eval s)
+    (hbody : ∀ ρ', Valid Φ (fun u => holds (ghost pot j 0 :: (G ++ inv)) ρ' u ∧ test u = true)
+        body (Wb.eval ρ') (holds (ghost pot j d :: inv) ρ') ∧
+      ∀ s t n, holds (ghost pot j 0 :: (G ++ inv)) ρ' s → test s = true → Exec Φ body s t n →
         ∀ x, x ∉ M → t x = s x)
     (hB : loopBoundOk w d k kl Wb B = true)
     (hQ : ∀ t, holds inv ρ t → test t = false → holds Qe ρ t) :
@@ -672,11 +679,13 @@ theorem loop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G
     simp only [List.all_append, Bool.and_eq_true]; exact ⟨hGj, hinv⟩
   -- the body, read at the outer valuation with `γⱼ` set to the potential
   have body_at : ∀ s, holds inv ρ s → test s = true →
-      Valid Φ (holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s))) body
+      Valid Φ (fun u => holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s)) u ∧
+          test u = true) body
         (Wb.eval ρ) (holds (ghost pot j d :: inv) (Function.update ρ j (pot.eval s))) ∧
-      holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s)) s := by
+      (holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s)) s ∧
+        test s = true) := by
     intro s hI hb
-    refine ⟨?_, ?_⟩
+    refine ⟨?_, ?_, hb⟩
     · have := (hbody (Function.update ρ j (pot.eval s))).1
       simp only [SB.eval, dotN_update hWj, dotQ_update hWq] at this ⊢; exact this
     · rw [holds_cons, ghost_eval, holds_update_logical hGinv]
@@ -698,7 +707,7 @@ theorem loop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G
       obtain ⟨hv, hpre⟩ := body_at s' hI hb
       have ht := (hv s' hpre).2 t' n' e
       rw [holds_cons, holds_update_logical hinv] at ht
-      exact ⟨ht.2, (hbody _).2 s' t' n' hpre e⟩
+      exact ⟨ht.2, (hbody _).2 s' t' n' hpre.1 hpre.2 e⟩
   · intro v s hs
     obtain ⟨hI, hb, hv⟩ := hs
     obtain ⟨H, hpre⟩ := body_at s hI hb
@@ -714,15 +723,43 @@ theorem loop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G
     rw [← hv, div_le_iff₀ hd', sub_mul, div_mul_cancel₀ _ (ne_of_gt hd')]
     linarith
   · intro s hI hb
-    have := entails1_sound hpos (ρ := ρ) (s := s) (happ s (hG s hI hb) hI)
-    simp only [Lin.eval, dot, dot_vsmul] at this
-    have h1 : (d : ℤ) ≤ pot.eval s := by simp only [PExp.eval]; linarith
+    have h1 : (d : ℤ) ≤ pot.eval s := hpos s hI hb
     have h2 : (d : ℚ) ≤ (pot.eval s : ℚ) := by exact_mod_cast h1
     rw [le_div_iff₀ hd']
     linarith
   · intro s hs
     have h2 : (pot.eval s : ℚ) ≤ ((k + dot (kl.map Int.ofNat) ρ : ℤ) : ℚ) := by exact_mod_cast hs
     exact div_le_div_of_nonneg_right h2 (le_of_lt hd')
+
+/-- The loop case whose body uses only the constraints `G` of the test. -/
+theorem loop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G inv Qe : List Lin}
+    {pot : PExp} {d : ℕ} {k : ℤ} {kl : List ℕ} {j : ℕ} {posCert : ℕ × List ℕ} {Wb B : SB}
+    {body : Cmd ℕ Env} {M : List ℕ} (ρ : Env)
+    (hd : 0 < d) (hinv : inv.all (fun e => decide (coeff e.lv j = 0)) = true)
+    (hWj : ncoeff Wb.co j = 0) (hWq : qfree Wb.q j = true)
+    (hG : ∀ s, holds inv ρ s → test s = true → holds G ρ s)
+    (hGj : G.all (fun e => decide (coeff e.lv j = 0)) = true)
+    (hpos : entails1 (G ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert = true)
+    (hbody : ∀ ρ', Valid Φ (holds (ghost pot j 0 :: (G ++ inv)) ρ') body (Wb.eval ρ')
+        (holds (ghost pot j d :: inv) ρ') ∧
+      ∀ s t n, holds (ghost pot j 0 :: (G ++ inv)) ρ' s → Exec Φ body s t n →
+        ∀ x, x ∉ M → t x = s x)
+    (hB : loopBoundOk w d k kl Wb B = true)
+    (hQ : ∀ t, holds inv ρ t → test t = false → holds Qe ρ t) :
+    Valid Φ (holds (entryLin pot k kl :: inv) ρ) (Cmd.while w test body) (B.eval ρ)
+        (holds Qe ρ) ∧
+      ∀ s t n, holds (entryLin pot k kl :: inv) ρ s → Exec Φ (Cmd.while w test body) s t n →
+        ∀ x, x ∉ M → t x = s x :=
+  loopT_sound ρ hd hinv hWj hWq hG hGj
+    (fun s hI hb => by
+      have := entails1_sound hpos (ρ := ρ) (s := s) (fun e he => by
+        rcases List.mem_append.mp he with h | h
+        · exact hG s hI hb e h
+        · exact hI e h)
+      simp only [Lin.eval, dot, dot_vsmul] at this
+      simp only [PExp.eval]; linarith)
+    (fun ρ' => ⟨fun s hs => (hbody ρ').1 s hs.1, fun s t n hs _ he => (hbody ρ').2 s t n hs he⟩)
+    hB hQ
 
 /-! ### Amortised (triangular) loops -/
 
@@ -1886,6 +1923,88 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
           simp only [List.all_nil, Bool.and_true, decide_eq_false_iff_not, not_not] at hbt
           exact ⟨le_of_eq hbt, hI⟩
         · exact hI)
+  | whileNeD w a gs inv pot d k kl j posCert negCert Wb b₁ b₂ ih₁ ih₂ =>
+    intro P Q B h ρ
+    simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, rfl⟩, hQ⟩, hinv⟩, hposP⟩, hposN⟩, hb₁⟩, hb₂⟩, hWj⟩, hWq⟩, hB⟩ := h
+    have hGj : (gs.map PExp.toLin).all (fun e => decide (coeff e.lv j = 0)) = true := by
+      simp [List.all_map, PExp.toLin, coeff]
+    have hG : ∀ s, holds inv ρ s →
+        (decide (a.eval s ≠ 0) && gs.all (fun e => decide (e.eval s ≤ 0))) = true →
+        holds (gs.map PExp.toLin) ρ s := by
+      intro s _ hs
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hs
+      intro e he
+      obtain ⟨g, hg, rfl⟩ := List.mem_map.mp he
+      rw [PExp.toLin_eval]
+      exact hs.2 g hg
+    -- the potential is positive under each sign of `a`
+    have hpos : ∀ s, holds inv ρ s →
+        (decide (a.eval s ≠ 0) && gs.all (fun e => decide (e.eval s ≤ 0))) = true →
+        (d : ℤ) ≤ pot.eval s := by
+      intro s hI hs
+      have hGs := hG s hI hs
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hs
+      have h0 : a.eval s ≠ 0 := hs.1
+      have hrest : holds (gs.map PExp.toLin ++ inv) ρ s := fun e he => by
+        rcases List.mem_append.mp he with h | h
+        · exact hGs e h
+        · exact hI e h
+      rcases lt_or_gt_of_ne h0 with hn | hp
+      · have := entails1_sound hposN (ρ := ρ) (s := s) (by
+          rw [List.cons_append, holds_cons]
+          refine ⟨?_, hrest⟩
+          simp only [neNegLin, Lin.eval, dot]
+          simp only [PExp.eval] at hn
+          omega)
+        simp only [Lin.eval, dot, dot_vsmul] at this
+        simp only [PExp.eval]; linarith
+      · have := entails1_sound hposP (ρ := ρ) (s := s) (by
+          rw [List.cons_append, holds_cons]
+          refine ⟨?_, hrest⟩
+          simp only [neLin, Lin.eval, dot, dot_vsmul]
+          simp only [PExp.eval] at hp
+          omega)
+        simp only [Lin.eval, dot, dot_vsmul] at this
+        simp only [PExp.eval]; linarith
+    refine loopT_sound (G := gs.map PExp.toLin) (M := writes fs b₁ ++ writes fs b₂) ρ hd hinv
+      hWj hWq hG hGj hpos (fun ρ' => ?_) hB (fun t hI _ => hQ ▸ hI)
+    have H₁ := ih₁ _ _ _ hb₁ ρ'
+    have H₂ := ih₂ _ _ _ hb₂ ρ'
+    -- the inner test splits the disequality: `a ≥ 1` or `a ≤ -1`
+    have pre₁ : ∀ s, holds (ghost pot j 0 :: (gs.map PExp.toLin ++ inv)) ρ' s →
+        decide ((nePos a).eval s ≤ 0) = true →
+        holds (ghost pot j 0 :: ((neLin a :: gs.map PExp.toLin) ++ inv)) ρ' s := by
+      intro s hP hb
+      simp only [holds_cons, List.cons_append] at hP ⊢
+      refine ⟨hP.1, ?_, hP.2⟩
+      simp only [decide_eq_true_eq, nePos, PExp.eval, dot_vsmul] at hb
+      simp only [neLin, Lin.eval, dot, dot_vsmul]
+      omega
+    have pre₂ : ∀ s, holds (ghost pot j 0 :: (gs.map PExp.toLin ++ inv)) ρ' s →
+        (decide (a.eval s ≠ 0) && gs.all (fun e => decide (e.eval s ≤ 0))) = true →
+        decide ((nePos a).eval s ≤ 0) = false →
+        holds (ghost pot j 0 :: ((neNegLin a :: gs.map PExp.toLin) ++ inv)) ρ' s := by
+      intro s hP ht hb
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
+      have h0 : a.eval s ≠ 0 := ht.1
+      simp only [holds_cons, List.cons_append] at hP ⊢
+      refine ⟨hP.1, ?_, hP.2⟩
+      simp only [decide_eq_false_iff_not, not_le, nePos, PExp.eval, dot_vsmul] at hb
+      simp only [PExp.eval] at h0
+      simp only [neNegLin, Lin.eval, dot]
+      omega
+    refine ⟨?_, ?_⟩
+    · have hm : 0 + max (Wb.eval ρ') (Wb.eval ρ') ≤ Wb.eval ρ' := by simp
+      refine valid_conseq (fun _ h => h) (valid_ite ?_ ?_) hm (fun _ h => h)
+      · exact valid_conseq (fun s hs => pre₁ s hs.1.1 hs.2) H₁.1 (le_refl _) (fun _ h => h)
+      · exact valid_conseq (fun s hs => pre₂ s hs.1.1 hs.1.2 hs.2) H₂.1 (le_refl _)
+          (fun _ h => h)
+    · intro s t n hP ht he x hx
+      simp only [List.mem_append, not_or] at hx
+      cases he with
+      | iteTrue hb e => exact H₁.2 _ _ _ (pre₁ s hP hb) e x hx.1
+      | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP ht hb) e x hx.2
   | weaken P' preCerts B' Q' postCerts c ih =>
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true] at h
@@ -2144,6 +2263,61 @@ theorem neCert_cost (s : Env) (n : ℕ) (h1 : s 0 ≤ 10) (h0 : 0 ≤ s 0)
   have := ((check_sound [] (fun _ => Cmd.skip) (by simp) _ _ _ _ neCert_checks
     (fun _ => 0)).1 s (by simp [holds, Lin.eval, dot]; omega)).1 n hp
   simpa using this
+
+/-! ### A disequality whose sign changes: subtractive gcd -/
+
+/-- The certificate of `while (x ≠ y) { if (x > y) x := x - y else y := y - x }`
+    (variables `x₀ = x`, `x₁ = y`) under `x ≥ 1`, `y ≥ 1`: the sign of `x - y` changes from
+    one iteration to the next, so the loop is a `whileNeD` whose bodies `pos`, `neg` are
+    checked given `x - y ≥ 1` and `x - y ≤ -1`; potential `x + y`, entry bound `20`. -/
+def gcdCertOf (pos neg : ACmd) : ACmd :=
+  .whileNeD 1 ⟨[1, -1], 0⟩ [] [⟨[-1], [], 1⟩, ⟨[0, -1], [], 1⟩] ⟨[1, 1], 0⟩ 1 20 [] 0
+    (1, [0, 1, 1]) (1, [0, 1, 1]) (SB.const 1) pos neg
+
+/-- After an iteration: `x + y + 1 ≤ γ₀`, `x ≥ 1`, `y ≥ 1`. -/
+def gcdPost : List Lin := ghost ⟨[1, 1], 0⟩ 0 1 :: [⟨[-1], [], 1⟩, ⟨[0, -1], [], 1⟩]
+
+/-- `x := x - y`, given `x - y ≥ 1` (premises: ghost, `1 - x + y ≤ 0`, `x ≥ 1`, `y ≥ 1`). -/
+def gcdPos : ACmd :=
+  .weaken (gcdPost.map (fun l => l.subst 0 ⟨[1, -1], 0⟩))
+    [(1, [1, 0, 0, 1]), (1, [0, 1, 0, 0]), (1, [0, 0, 0, 1])] (SB.const 1) gcdPost
+    [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])] (.assign 1 0 ⟨[1, -1], 0⟩)
+
+/-- `y := y - x`, given `x - y ≤ -1`. -/
+def gcdNeg : ACmd :=
+  .weaken (gcdPost.map (fun l => l.subst 1 ⟨[-1, 1], 0⟩))
+    [(1, [1, 0, 1, 0]), (1, [0, 0, 1, 0]), (1, [0, 1, 0, 0])] (SB.const 1) gcdPost
+    [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])] (.assign 1 1 ⟨[-1, 1], 0⟩)
+
+/-- The precondition `x + y ≤ 20`, `x ≥ 1`, `y ≥ 1`. -/
+def gcdPre : List Lin := entryLin ⟨[1, 1], 0⟩ 20 [] :: [⟨[-1], [], 1⟩, ⟨[0, -1], [], 1⟩]
+
+/-- At most `20` iterations of cost `2`, and the last test: `41`. -/
+theorem gcdCert_checks :
+    check [] gcdPre (gcdCertOf gcdPos gcdNeg) (SB.const 41) [⟨[-1], [], 1⟩, ⟨[0, -1], [], 1⟩] = true := by
+  decide
+
+/-- The bound `40` is refused. -/
+theorem gcdCert_40_rejected :
+    check [] gcdPre (gcdCertOf gcdPos gcdNeg) (SB.const 40) [⟨[-1], [], 1⟩, ⟨[0, -1], [], 1⟩] = false := by
+  decide
+
+/-- The two bodies exchanged (each checked under the other sign) are refused. -/
+theorem gcdCert_swapped_rejected :
+    check [] gcdPre (gcdCertOf gcdNeg gcdPos) (SB.const 41) [⟨[-1], [], 1⟩, ⟨[0, -1], [], 1⟩] = false := by
+  decide
+
+/-- Every execution from `x, y ≥ 1` with `x + y ≤ 20` ends with `x, y ≥ 1`, and every
+    execution prefix costs at most `41`. -/
+theorem gcdCert_sound (s : Env) (h0 : 1 ≤ s 0) (h1 : 1 ≤ s 1) (h : s 0 + s 1 ≤ 20) :
+    (∀ t n, Exec (fun _ => Cmd.skip) (gcdCertOf gcdPos gcdNeg).toCmd s t n → 1 ≤ t 0 ∧ 1 ≤ t 1) ∧
+    (∀ n, Pre (fun _ => Cmd.skip) (gcdCertOf gcdPos gcdNeg).toCmd s n → n ≤ 41) := by
+  have H := ((check_sound [] (fun _ => Cmd.skip) (by simp) _ _ _ _ gcdCert_checks
+    (fun _ => 0)).1 s (by simp [gcdPre, entryLin, holds, Lin.eval, dot, vsmul]; omega))
+  refine ⟨fun t n he => ?_, fun n hp => by simpa using H.1 n hp⟩
+  have := H.2 t n he
+  simp [holds, Lin.eval, dot] at this
+  omega
 
 /-! ### A loop with a size fact -/
 

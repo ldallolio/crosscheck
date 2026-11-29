@@ -85,6 +85,7 @@ postcondition. Everything is integer data:
 | `whileUp w gs inv pot d k j posCert Wb body` | as `whileAnd` without `kl` (constant entry bound `k`): **amortised with increasing cost** (an inner loop from `0` to the outer counter) | `d ≥ 1`; `P = (pot − k ≤ 0) :: inv`; `Q` as `whileLog`; `γⱼ` not in `inv`; `posCert` proves `d − pot ≤ 0` from `gs ++ inv`; body accepted from `(k − pot − γⱼ ≤ 0) :: (pot + γⱼ − k ≤ 0) :: gs ++ inv` (`upLo`, `upHi`: `γⱼ = k − pot`, what the potential has lost) to `(pot + γⱼ − k + d ≤ 0) :: inv`; `Wb = a + c·max(0, γⱼ)` with no other logical variable; `2·B.c ≥ 2((N+1)w + N·a) + c·(2Nk − dN(N+1))`, `N = ⌊k/d⌋` (`upOk`, `upBound2`; soundness `uploop_sound`, paper `prop:amortised-loop`(2)) |
 | `whileSz w gs inv pot d k j posCert szs Wb body` | as `whileUp`, plus **size facts** `szs`, each `{f, h, ul, uc}`: an expression `f` of the program variables, at most `U = Σ ul[i]·γᵢ + uc` on entry (logical variables only), growing by at most `h` per iteration | `d ≥ 1`; `N = ⌊k/d⌋`; `P = (pot − k ≤ 0) :: (f − U ≤ 0 for each fact) ++ inv`; `Q = (f − U − max(h,0)·N ≤ 0 for each fact) ++` `Q` of `whileLog`; no logical variable from `j` on in `inv`, in the `ul` or in `Wb`; `posCert` proves `d − pot ≤ 0` from `gs ++ inv`; body accepted from `(pot − γⱼ ≤ 0) :: (fᵢ − γ_{j+1+i} ≤ 0)ᵢ ++ (f − U − max(h,0)·(N−1) ≤ 0)ᵢ ++ gs ++ inv` (`szGhosts`, `szAfter`) to `(pot − γⱼ + d ≤ 0) :: (fᵢ − γ_{j+1+i} − hᵢ ≤ 0)ᵢ ++ inv` (`szSteps`); `loopBoundOk w d k [] Wb B` (soundness `sizeloop_sound`, paper `prop:size-facts`) |
 | `whileNe w a gs inv pot d k kl j sgnCert posCert Wb body` | `while (a ≠ 0 ∧ gs) body`: a test with a **disequality** `a ≠ 0` (an expression of the program variables), the other annotations as `whileAnd` | `sgnCert` proves `a ≥ 0` (`-a ≤ 0`) from `inv`; then as `whileAnd` with the guards `(1 − a ≤ 0) :: gs` (`neLin`), except `Q = (a ≤ 0) :: inv` if `gs` is empty, else `Q = inv`; only the bound forms of `loopBoundOk` (not the amortised one) |
+| `whileNeD w a gs inv pot d k kl j posCert negCert Wb pos neg` | `while (a ≠ 0 ∧ gs) { if (1 − a ≤ 0) pos else neg }`, the inner test of weight 0: a **disequality whose sign may change** between iterations | `P = entryLin :: inv`, `Q = inv`; `posCert`/`negCert` prove `pot ≥ d` from `(1 − a ≤ 0) :: gs ++ inv` and `(a + 1 ≤ 0) :: gs ++ inv` (`neLin`, `neNegLin`); `pos` and `neg` checked with those guards after the ghost, bound `Wb`, postcondition `ghost(d) :: inv`; the bound forms of `loopBoundOk` (not the amortised one). Lean `loopT_sound` (the body may use the whole test), example `gcdCert_sound` |
 | `call w f inst preCerts ubs ubCerts` | callee index `f` (an earlier function), expressions `inst[j]` for the callee's `γⱼ`, certificates of its precondition, symbolic bounds `ubs[j]` of `inst[j]` in the caller's `γ` with their certificates | `preCerts` prove the callee's `pre` with `γⱼ := inst[j]` from `P`; `ubCerts` prove `inst[j] ≤ ubs[j]`; `len(callee.co) ≤ len(ubs) ≤ len(inst)`, every `ubs[j]` linear and every index of `callee.q` below `len(ubs)`; `B ≥ w + callee.c + Σ callee.co[j]·ubs[j] + Σ a·ubs[i]·ubs[j]` over `callee.q` (`callBound`, `SB.qcomb`); `Q` = the constraints of `P` that do not mention the callee's `mods` |
 | `weaken P' preCerts B' Q' postCerts c` | inner triple and certificates | `P ⊢ P'` and `Q' ⊢ Q` constraint by constraint, `B' ≤ B`, `c` accepted for the inner triple |
 | `dead cert c` | certificate | `P ⊢ 1 ≤ 0` |
@@ -102,6 +103,7 @@ JSON field names: `skip`; `assign {w, x, a}`; `havoc {w, x}`; `seq {c1, mid, B1,
 `whileUp {w, gs, inv, pot, d, k, j, posCert, Wb, body}`;
 `whileSz {w, gs, inv, pot, d, k, j, posCert, szs, Wb, body}` (each size fact `{f, h, ul, uc}`, `ul` optional);
 `whileNe {w, a, gs, inv, pot, d, k, kl, j, sgnCert, posCert, Wb, body}` (`kl` optional);
+`whileNeD {w, a, gs, inv, pot, d, k, kl, j, posCert, negCert, Wb, pos, neg}` (`kl` optional);
 `call {w, f, inst, preCerts, ubs, ubCerts}`; bounds `B1`, `B2`, `Wb`, `B`, `bound`, `ubs[j]` are
 symbolic bounds;
 `weaken {P, preCerts, B, Q, postCerts, c}`; `dead {cert, c}`; a Farkas certificate is
@@ -514,7 +516,11 @@ trusted row), excerpt:
   node with `a − b` or `b − a`, whichever the loop's precondition proves non-negative (the
   first guard `1 − a ≤ 0` gives Houdini the candidate `a ≥ 0`); without such a sign, the
   loop is lowered once per sign, `if (a ≥ 0) loop else loop` (the test of weight 0; nested
-  at most twice), and, if that fails, the disequality is an unknown boolean as before. Not with the amortised, logarithmic or size-fact nodes.
+  at most twice), and, if that fails too, a `whileNeD` node (2026-11-29: the body lowered
+  once given `a ≥ 1` and once given `a ≤ −1`, the two posts joined; positivity per sign;
+  for a sign that changes between iterations, as in the subtractive `gcd`), and, if that
+  fails, the disequality is an unknown boolean as before. Not with the amortised,
+  logarithmic or size-fact nodes.
 - **Conjunctions and equalities in the test of an `if`** (2026-11-28): `if (a && b)` and
   `if (a == b)` (as `a − b ≤ 0` and `b − a ≤ 0`), when every conjunct is a comparison of
   affine values, become nested tests, `if (g1) { if (g2) T else E } else E` (the inner tests
