@@ -365,23 +365,25 @@ def orCmdWrong : ACmd :=
 theorem orCmd_not_validated : validate orCmdWrong orSrc = false := by decide
 
 /-- `if (x₂ > 0 && ⊤) x₂ = 0;`: a conjunction of which one part has no guard (a test the
-    fragment does not model, such as `a != b`): a choice of `choiceVar`, then the guard of
-    the other part, then `choiceVar ≤ 0`. -/
+    fragment does not model, such as `a != b`): the guard of the first part, then, if it
+    holds, a choice of `choiceVar` and the test `choiceVar ≤ 0` (`lowerCond`). -/
 def partSrc : MStmt :=
   .ite 1 (.and (.cmp .gt (.var 2) (.lit 0)) .other) (.assign 1 2 (.lit 0)) .skip
 
 /-- The program of a certificate for `partSrc`. -/
 def partCmd : ACmd :=
-  .seq (.havoc 0 choiceVar) [] noSB noSB
-    (.ite 1 ⟨[0, 0, -1], 1⟩ noSB noSB
-      (.ite 0 ⟨[1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip) .skip)
+  .ite 1 ⟨[0, 0, -1], 1⟩ noSB noSB
+    (.seq (.havoc 0 choiceVar) [] noSB noSB (.ite 0 ⟨[1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip))
+    .skip
 
 theorem partCmd_validated : validate partCmd partSrc = true := by decide
 
-/-- The whole test as an unknown choice: not validated (the part with a guard is lost). -/
+/-- The choice made before the first test: not validated (another program, although it has
+    the same executions). -/
 def partCmdWrong : ACmd :=
   .seq (.havoc 0 choiceVar) [] noSB noSB
-    (.ite 1 ⟨[1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip)
+    (.ite 1 ⟨[0, 0, -1], 1⟩ noSB noSB
+      (.ite 0 ⟨[1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip) .skip)
 
 theorem partCmd_not_validated : validate partCmdWrong partSrc = false := by decide
 

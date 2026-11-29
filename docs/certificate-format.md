@@ -146,21 +146,18 @@ cond  ::= {"c":"cmp","op":"<"|"<="|">"|">=","a":exp,"b":exp} | {"c":"not","a":co
         | {"c":"and","a":cond,"b":cond} | {"c":"or","a":cond,"b":cond} | {"c":"other"}
 ```
 
-`and` (Lean `MCond.and`) is a conjunction, in the test of a conditional: the exporter
-writes `a && b` as `and`, and `a == b` as the `and` of `a <= b` and `a >= b`. Its guards
-are those of its parts, from left to right (`MCond.tests`), and the conditional is lowered
-to nested tests (`iteAll`): `if (g1) { if (g2) A else B } else B`, the inner tests of
-weight 0. If some parts have no guard and at least one has, a choice of the unknown variable
-comes first and its test `x_c <= 0` is the last of the nested tests (`MCond.partial`); if no
-part has a guard, the whole test is unknown. In a loop test, `and` is
-outside the fragment (loop tests are lists of conjuncts already).
-
-`or` (Lean `MCond.or`) is a disjunction, in the test of a conditional: the exporter writes
-`a || b` as `or`. If every part is a comparison or a negation of one with an affine form,
-its guards are those of its parts, from left to right (`MCond.anyTests`), and the
-conditional is lowered to `if (g1) A else { if (g2) A else B }` (`iteAny`, the inner tests
-of weight 0); otherwise (a part that is a conjunction, an equality, or has no affine form)
-the whole test is unknown. A conjunction is tried first (`iteOf`).
+The test of a conditional is a Boolean formula: the exporter writes `a && b` as `and`,
+`a || b` as `or`, `!e` as `not` of the formula of `e`, and `a == b` as the `and` of `a <= b`
+and `a >= b`. One function lowers it (Lean `lowerCond`, the jumping code of compilers):
+`and a b` tests `a`, then `b` if `a` holds (`if (g1) { if (g2) A else B } else B`), `or a b`
+tests `a`, then `b` if `a` fails (`if (g1) A else { if (g2) A else B }`), `not c` exchanges the
+branches unless it is a negated comparison (one guard), a comparison of affine values is one
+test, and any other test is a choice of the unknown variable followed by `if (x_c <= 0)`, at the
+place where it is tested (`condLeaf`). The first test has the weight of the whole test, the
+others weight 0. Its meaning in mini-C with jumps (`CondStep`) is C's evaluation, from left to
+right with short circuit; `lowerCond_exec` proves that the nested tests run the branch it
+selects. In a loop test, `and` is outside the fragment (loop tests are lists of conjuncts
+already).
 
 `div` is `x = y op c` for a constant `c` (a right shift by `k` is written as `div` by
 `2^k`): `x` receives an unknown value constrained by the facts of Lean `divFacts` (for
@@ -530,20 +527,16 @@ trusted row), excerpt:
   for a sign that changes between iterations, as in the subtractive `gcd`), and, if that
   fails, the disequality is an unknown boolean as before. Not with the amortised,
   logarithmic or size-fact nodes.
-- **Conjunctions and equalities in the test of an `if`** (2026-11-28): `if (a && b)` and
-  `if (a == b)` (as `a − b ≤ 0` and `b − a ≤ 0`), when every conjunct is a comparison of
-  affine values, become nested tests, `if (g1) { if (g2) T else E } else E` (the inner tests
-  of weight 0, `E` lowered once per level), like mini-C's `iteAll`; with a constant
-  conjunct, or one the fragment cannot express, the test is an unknown boolean as before.
-- **Disjunctions in the test of an `if`** (2026-11-29): `if (a || b)`, when every part is a
-  comparison `<`, `<=`, `>`, `>=` (or a negation of one) of affine values and none is
-  constant, becomes `if (g1) T else { if (g2) T else E }` (`T` lowered once per level), like
-  mini-C's `iteAny`; otherwise the test is an unknown boolean as before.
-- **Conjunctions with parts the fragment cannot express** (2026-11-29): `if (ge > gs && n
-  != 1)` becomes a choice of an unknown boolean, then nested tests on the parts that are
-  comparisons of affine values (with no field, dereference, array element or call, which
-  the mini-C exporter writes as unknown values) and, last, on the boolean, like mini-C's
-  `MCond.partial`: the branch keeps `ge > gs`.
+- **`do` loops left by `break` or `return`** (2026-11-29; no `continue`, `switch` or
+  `goto` in the body, a test with no call or write): `for (;;) { body; if (!test) break; }`,
+  the test, with its cost, unless the body left the loop; the mini-C exporter refuses them
+  (Lean `elim` accepts `do` loops without jumps of their own only), so their translation
+  from C is trusted.
+- **Tests of an `if`** (2026-11-28, one lowering since 2026-11-29): `certCond` lowers the
+  test as mini-C's `lowerCond` lowers what the exporter writes: `&&`, `||`, `!` and `==` as
+  nested tests, a comparison of affine values as one test, and any other part (`!=`, a
+  remainder, a field, a dereference, an array element or a call, which the exporter writes
+  as unknown values) as a choice where it is tested (`certLeaf`), so that the source validates.
 - **Second attempt** (`preferSize`, for a function whose certificate failed): besides the size facts, the candidate invariants of a loop
   include its entry's own facts and every fact of the projection of the entry on the
   values the body does not write; the join of two arms also tries, for each variable they

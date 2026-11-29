@@ -63,8 +63,8 @@ Open, by expected effect:
   `x != y` whose sign only the entry fixes lowered once per sign. TPDB 208 -> 218,
   `symbolic` 152 -> 157, TACLeBench unchanged.
 - **Conjunctions in `if` tests, invariants in nests**: done on 2026-11-28. `if (a && b)` and
-  `if (a == b)` lowered as nested tests (generator; mini-C `MCond.and`, `iteAll`, the direct
-  semantics `CondStep` and `iteAll_exec` in Lean, Paper I `def:minic`, `def:minic-jumps`);
+  `if (a == b)` lowered as nested tests (generator; mini-C `MCond.and`, the direct
+  semantics `CondStep` in Lean, since unified in `lowerCond`, Paper I `def:minic`, `def:minic-jumps`);
   candidate invariants from the entry's facts on the values a loop does not write, on an
   enclosing loop's logical variable. TPDB 218 -> 226, `symbolic` 157 -> 164, TACLeBench
   unchanged. (Without the restriction to enclosing loops' logical variables, `symbolic` fell
@@ -75,8 +75,8 @@ Open, by expected effect:
   I `def:certificate` and the checker's proof). Tried only after the other forms. TPDB 226
   -> 228, `symbolic` 164 -> 166 (`gcd`, `BradleyMannaSipma`), TACLeBench unchanged.
 - **Disjunctions in `if` tests, a richer second attempt**: done on 2026-11-29. `if (a || b)`
-  lowered as `if (a) T else if (b) T else E` (generator; mini-C `MCond.or`, `iteAny`,
-  `iteOf`, `CondStep` a disjunction, `iteAny_exec` in Lean, Paper I `def:minic`,
+  lowered as `if (a) T else if (b) T else E` (generator; mini-C `MCond.or`, `CondStep` a
+  disjunction in Lean, since unified in `lowerCond`, Paper I `def:minic`,
   `def:minic-jumps`); in the second attempt (`preferSize`), the entry's facts and its
   whole projection as candidate invariants, and joins with interval hulls and sums of two
   facts. TPDB 228 -> 234 (`amir2`, `amir3`, `size11`, `Loopus2015_ex2`,
@@ -86,7 +86,7 @@ Open, by expected effect:
 - **Conjunctions with parts the fragment cannot express**: done on 2026-11-29.
   `if (ge > gs && n != 1)` lowered as a choice for the unknown parts, then nested tests on
   the comparisons and the choice (generator, only parts whose syntax the exporter models;
-  mini-C `MCond.knownParts`, `MCond.partial`, a fourth case of `CondStep`, Paper I
+  mini-C, since unified in `lowerCond`, Paper I
   `def:minic`, `def:minic-jumps`). TPDB 234 -> 235, `symbolic` 167 -> 168
   (`cBench_sendMTFValues`), TACLeBench unchanged (a first version gave guards to a field
   comparison that mini-C reads as unknown: one `powerwindow` function no longer validated).

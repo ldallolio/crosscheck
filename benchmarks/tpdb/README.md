@@ -184,7 +184,7 @@ the loop lowered once per sign of `x - y` when only the entry fixes it, `PastaA1
 b` as a branch), and 218 before the test of an `if` that is a conjunction or an equality
 (`if (m > 0 && n > m)`, `if (a == b)`) was lowered as nested tests instead of an unknown
 choice (mini-C describes it as `MCond.and`; `CondStep`, a conjunction, is proved to agree
-with the nested tests, `iteAll_exec`) and before a loop's candidate invariants included
+with the nested tests; now `lowerCond_exec`) and before a loop's candidate invariants included
 what its entry says of the values its body does not write, on the logical variable of an
 enclosing loop (`gamma >= 1` in a nest whose inner loop runs the outer potential down);
 the 8 programs: `Stockholm`, `speedpldi2`, `speedpldi3`, `speedpldi4`,
@@ -194,7 +194,7 @@ node `whileNeD` (2026-11-29, Lean `check_sound` through `loopT_sound`, example
 given `a >= 1` and once given `a <= -1` (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`, the
 subtractive gcd; KoAT2 bounds neither, CoFloCo both); and 228 before the `||` test of an
 `if` was lowered as nested tests (`if (g1) T else if (g2) T else E`; mini-C `MCond.or`,
-`CondStep` a disjunction, proved to agree, `iteAny_exec`) and before the second attempt
+`CondStep` a disjunction, proved to agree; now `lowerCond`) and before the second attempt
 also took the entry's facts and its whole projection on the unwritten values as
 candidate invariants and joined two arms with the hull of their intervals and the sums
 of two facts (arms that swap two values): `amir2`, `amir3`, `size11` (a value grown by
@@ -203,7 +203,7 @@ an unwritten one, `x1 = x3 + x4` with `x3`, `x4` the swapped `x1`, `x2`),
 return`), `CPU2006_analyse_other`; and 234 before a conjunction of which only some parts
 are comparisons of affine values (`if (ge > gs && nPart != nGroups && ... % 2 == 1)`) was
 lowered as a choice for the other parts followed by nested tests on the comparisons and the
-choice, instead of a choice for the whole test (mini-C `MCond.partial`, `CondStep` proved to
+choice, instead of a choice for the whole test (mini-C, since unified in `lowerCond`: the choice where the part is tested; `CondStep` proved to
 agree): `cBench_sendMTFValues`; and 235 before three generator changes in its second
 attempt (now run for every function whose first certificate failed): the analysis'
 potential shifted by an update in the test (`i + 1` for `for (i = nx; --i >= 0; )`), a

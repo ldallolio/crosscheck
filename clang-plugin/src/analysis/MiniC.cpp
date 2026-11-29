@@ -329,8 +329,9 @@ class Exporter {
   }
 
   /// The test of a conditional: `a && b` and `a == b` (as `a <= b && a >= b`) are
-  /// conjunctions (Lean `MCond.and`, lowered to nested tests), `a || b` a disjunction
-  /// (Lean `MCond.or`), anything else as `cond`.
+  /// conjunctions (Lean `MCond.and`), `a || b` a disjunction (Lean `MCond.or`), `!e` the
+  /// negation of the test of `e`, all lowered to nested tests (Lean `lowerCond`); anything
+  /// else as `cond`.
   std::string ifCond(const Expr* e) const {
     const Expr* x = e->IgnoreParenImpCasts();
     if (const auto* b = dyn_cast<BinaryOperator>(x)) {
@@ -344,6 +345,8 @@ class Exporter {
                "},\"b\":{\"c\":\"cmp\",\"op\":\">=\",\"a\":" + l + ",\"b\":" + r + "}}";
       }
     }
+    if (const auto* u = dyn_cast<UnaryOperator>(x); u && u->getOpcode() == UO_LNot)
+      return "{\"c\":\"not\",\"a\":" + ifCond(u->getSubExpr()) + "}";
     return cond(e);
   }
 
@@ -617,7 +620,18 @@ class Exporter {
     }
     if (const auto* dw = dyn_cast<DoStmt>(st)) {
       // `do { body } while (test)` (Lean `JStmt.doLoop`); the checker accepts it when the
-      // body has no `break` or `continue` of its own.
+      // body has no `break` or `continue` of its own, so the exporter refuses the others.
+      struct OwnJump : RecursiveASTVisitor<OwnJump> {
+        bool any = false;
+        bool TraverseWhileStmt(WhileStmt*) { return true; }
+        bool TraverseDoStmt(DoStmt*) { return true; }
+        bool TraverseForStmt(ForStmt*) { return true; }
+        bool TraverseSwitchStmt(SwitchStmt*) { return true; }
+        bool VisitBreakStmt(BreakStmt*) { any = true; return true; }
+        bool VisitContinueStmt(ContinueStmt*) { any = true; return true; }
+      } oj;
+      oj.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
+      if (oj.any) throw Refused{"a do loop with a break or continue of its own"};
       pure(dw->getCond(), "a loop test");
       std::string d = std::to_string(loopDepth_);
       std::optional<std::size_t> fb = optFlag("?break" + d), fc = optFlag("?continue" + d);

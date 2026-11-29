@@ -984,6 +984,11 @@ class Analyzer {
   std::optional<CertPiece> certCall(CertCtx& cc, const CallExpr* call, const cert::Assn& pre);
   std::optional<CertPiece> certSwitch(CertCtx& cc, const SwitchStmt* ss, const cert::Assn& pre);
   void armSums(const CertPiece& b1, const CertPiece& b2, cert::Assn& cands) const;
+  using BranchF = std::function<std::optional<CertPiece>(const cert::Assn&)>;
+  std::optional<CertPiece> certCond(CertCtx& cc, const Expr* e, std::uint64_t w, const BranchF& thenF,
+                                    const BranchF& elseF, const cert::Assn& pre);
+  std::optional<CertPiece> certLeaf(CertCtx& cc, const std::optional<cert::PExp>& g, std::uint64_t w,
+                                    const BranchF& thenF, const BranchF& elseF, const cert::Assn& pre);
   std::optional<CertPiece> certIfThen(CertCtx& cc, const cert::PExp& g, std::uint64_t w,
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& thenF,
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& elseF,
@@ -3401,6 +3406,10 @@ struct Analyzer::CertCtx {
   /// potential was not shown positive (1; `certLoopCore`).
   /// The loops inside it are lowered with the usual candidates only (`tiered`).
   int tierMode = 0;
+  /// The test of a `do` loop whose body leaves it by `break` or `return` (no `continue`):
+  /// the loop is lowered as `for (;;) { body; if (!test) break; }` (read once by
+  /// `certLoopCore`).
+  const Expr* doTest = nullptr;
   bool tiered = false;
   /// While a loop test `v-- > c` / `--v >= c` is lowered: that increment or decrement
   /// reads as `v` (its update is placed around the test by `certLoop`).
@@ -4538,186 +4547,88 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
   }
   const Assn& pre0 = calls ? calls->post : pre;
   std::uint64_t w = costOf(is->getCond()) + w_.branch;
-  std::optional<PExp> g = certTest(cc, is->getCond());
-  if (!g) {
-    // A conjunction of comparisons (`&&`, `a == b` as two): nested tests, the inner ones of
-    // weight 0, the else branch at each level (`if (g1 && g2) T else E` is
-    // `if (g1) { if (g2) T else E } else E`).
-    // (Not with a constant conjunct: the mini-C source reads that test as unknown.)
-    std::function<bool(const Expr*)> constLeaf = [&](const Expr* e) {
-      const Expr* x = e->IgnoreParenImpCasts();
-      if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LAnd)
-        return constLeaf(bo->getLHS()) || constLeaf(bo->getRHS());
-      return constantValue(e).has_value();
-    };
-    std::vector<PExp> gs;
-    bool nondet = false;
-    if (!constLeaf(is->getCond()) && certTestList(cc, is->getCond(), gs, nondet, nullptr) && !nondet &&
-        gs.size() >= 2) {
-      auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
-      std::function<std::optional<CertPiece>(std::size_t, const Assn&)> level =
-          [&](std::size_t i, const Assn& p) -> std::optional<CertPiece> {
-        if (i == gs.size()) return certList(cc, thenList, 0, p);
-        return certIfThen(cc, gs[i], i == 0 ? w : 0,
-                          [&, i](const Assn& q) { return level(i + 1, q); }, elseF, p);
-      };
-      std::optional<CertPiece> out = level(0, pre0);
-      if (!out) return std::nullopt;
-      if (calls) return seqPiece(*calls, *out);
-      return out;
-    }
-    // A conjunction of which only some parts have guards (`ge > gs && n != 1`): an unknown
-    // boolean for the others, chosen first, then nested tests on the guards and, last, on
-    // the choice (Lean `MCond.partial`, `iteOf`): the branch keeps the guards.
-    // A part counts only if the mini-C exporter models its syntax too (no field, dereference,
-    // array element or call: those are unknown values there), so that the source validates.
-    auto plain = [](const Expr* e) {
-      struct V : RecursiveASTVisitor<V> {
-        bool ok = true;
-        bool VisitMemberExpr(MemberExpr*) { ok = false; return false; }
-        bool VisitArraySubscriptExpr(ArraySubscriptExpr*) { ok = false; return false; }
-        bool VisitCallExpr(CallExpr*) { ok = false; return false; }
-        bool VisitUnaryOperator(UnaryOperator* u) {
-          if (u->getOpcode() == UO_Deref) ok = false;
-          return ok;
-        }
-      } v;
-      v.TraverseStmt(const_cast<Expr*>(e));
-      return v.ok;
-    };
-    std::function<bool(const Expr*)> partList = [&](const Expr* e) {
-      const Expr* x = e->IgnoreParenImpCasts();
-      if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LAnd)
-        return partList(bo->getLHS()) && partList(bo->getRHS());
-      if (!plain(e)) { nondet = true; return true; }
-      return certTestList(cc, e, gs, nondet, nullptr);
-    };
-    gs.clear();
-    nondet = false;
-    if (!constLeaf(is->getCond()) && partList(is->getCond()) && nondet && !gs.empty()) {
-      Assn start = cert::eliminate(pre0, cc.choice);
-      std::optional<std::vector<Farkas>> pc = cert::farkasAll(pre0, start);
-      if (!pc) return cc.failed("internal: choice"), std::nullopt;
-      Node h;
-      h.kind = Node::Havoc;
-      h.x = cc.choice;
-      CertPiece choose{weaken(start, *pc, 0, start, identityCerts(start), mk(h)), start, 0};
-      gs.push_back(PExp{cert::unitVec(cc.choice), 0});
-      auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
-      std::function<std::optional<CertPiece>(std::size_t, const Assn&)> level =
-          [&](std::size_t i, const Assn& p) -> std::optional<CertPiece> {
-        if (i == gs.size()) return certList(cc, thenList, 0, p);
-        return certIfThen(cc, gs[i], i == 0 ? w : 0,
-                          [&, i](const Assn& q) { return level(i + 1, q); }, elseF, p);
-      };
-      std::optional<CertPiece> out = level(0, start);
-      if (!out) return std::nullopt;
-      CertPiece res = seqPiece(choose, *out);
-      if (calls) return seqPiece(*calls, res);
-      return res;
-    }
-    // A disjunction of comparisons (`||`), each `<`, `<=`, `>`, `>=` or a negation of one,
-    // none constant (Lean `MCond.anyTests`): nested tests, the inner ones of weight 0, the
-    // then branch at each level (`if (g1 || g2) T else E` is `if (g1) T else if (g2) T
-    // else E`, Lean `iteAny`).
-    std::function<bool(const Expr*)> cmpShape = [&](const Expr* e) {
-      const Expr* x = e->IgnoreParenImpCasts();
-      if (const auto* u = dyn_cast<UnaryOperator>(x); u && u->getOpcode() == UO_LNot)
-        return cmpShape(u->getSubExpr());
-      const auto* bo = dyn_cast<BinaryOperator>(x);
-      return bo && (bo->getOpcode() == BO_LT || bo->getOpcode() == BO_LE || bo->getOpcode() == BO_GT ||
-                    bo->getOpcode() == BO_GE);
-    };
-    std::vector<const Expr*> leaves;
-    std::function<bool(const Expr*)> orLeaves = [&](const Expr* e) {
-      const Expr* x = e->IgnoreParenImpCasts();
-      if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LOr)
-        return orLeaves(bo->getLHS()) && orLeaves(bo->getRHS());
-      if (!cmpShape(e) || constantValue(e) || !plain(e)) return false;
-      leaves.push_back(e);
-      return true;
-    };
-    std::vector<PExp> ds;
-    if (orLeaves(is->getCond()) && leaves.size() >= 2)
-      for (const Expr* l : leaves) {
-        std::optional<PExp> t = certTest(cc, l);
-        if (!t) { ds.clear(); break; }
-        ds.push_back(*t);
-      }
-    if (ds.size() >= 2) {
-      auto thenF = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
-      auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
-      std::function<std::optional<CertPiece>(std::size_t, const Assn&)> level =
-          [&](std::size_t i, const Assn& p) -> std::optional<CertPiece> {
-        if (i + 1 == ds.size()) return certIfThen(cc, ds[i], i == 0 ? w : 0, thenF, elseF, p);
-        return certIfThen(cc, ds[i], i == 0 ? w : 0, thenF,
-                          [&, i](const Assn& q) { return level(i + 1, q); }, p);
-      };
-      std::optional<CertPiece> out = level(0, pre0);
-      if (!out) return std::nullopt;
-      if (calls) return seqPiece(*calls, *out);
-      return out;
-    }
-  }
-  Assn start = pre0;
-  NodeP choose;
-  if (!g) {
-    // A test the fragment cannot express: a nondeterministic choice.
-    start = cert::eliminate(pre0, cc.choice);
-    std::optional<std::vector<Farkas>> pc = cert::farkasAll(pre0, start);
-    if (!pc) return cc.failed("internal: choice"), std::nullopt;
-    Node h;
-    h.kind = Node::Havoc;
-    h.x = cc.choice;
-    choose = weaken(start, *pc, 0, start, identityCerts(start), mk(h));
-    g = PExp{cert::unitVec(cc.choice), 0};
-  }
-  Assn pre1 = start, pre2 = start;
-  pre1.insert(pre1.begin(), cert::toLin(*g));
-  pre2.insert(pre2.begin(), cert::negLin(*g));
-  auto branch = [&](const std::vector<const Stmt*>& l, const Assn& p) -> std::optional<CertPiece> {
-    if (!cert::feasible(p))
-      if (auto d = deadNode(p, deadCode(cc, [&] { return certList(cc, l, 0, p); })))
-        return CertPiece{*d, {Lin{{}, {}, 1}}, 0};
-    return certList(cc, l, 0, p);
-  };
-  std::optional<CertPiece> b1 = branch(thenList, pre1);
-  if (!b1) return std::nullopt;
-  std::optional<CertPiece> b2 = branch(elseList, pre2);
-  if (!b2) return std::nullopt;
-  bool dead1 = b1->node->kind == Node::Dead, dead2 = b2->node->kind == Node::Dead;
-  Assn join;
-  if (dead1) join = b2->post;
-  else if (dead2) join = b1->post;
-  else {
-    Assn cands = b1->post;
-    cands.insert(cands.end(), b2->post.begin(), b2->post.end());
-    for (const Assn& h : cc.hints) cands.insert(cands.end(), h.begin(), h.end());
-    if (cc.preferSize) armSums(*b1, *b2, cands);
-    for (const Lin& e : cert::normalize(cands))
-      if (cert::farkas(b1->post, e) && cert::farkas(b2->post, e)) join.push_back(e);
-  }
-  auto wrap = [&](CertPiece& b, const Assn& p) -> std::optional<NodeP> {
-    if (b.node->kind == Node::Dead) return b.node;
-    std::optional<std::vector<Farkas>> qc = cert::farkasAll(b.post, join);
-    if (!qc) return std::nullopt;
-    return weaken(p, identityCerts(p), b.bound, b.post, *qc, b.node);
-  };
-  std::optional<NodeP> n1 = wrap(*b1, pre1), n2 = wrap(*b2, pre2);
-  if (!n1 || !n2) return cc.failed("internal: join"), std::nullopt;
-  Node n;
-  n.kind = Node::Ite;
-  n.w = w;
-  n.a = *g;
-  n.b1 = b1->bound;
-  n.b2 = b2->bound;
-  n.c1 = *n1;
-  n.c2 = *n2;
-  cert::SB bound = cert::SB(w) + cert::smax(b1->bound, b2->bound);
-  CertPiece out{mk(n), join, bound};
-  if (choose) out = seqPiece(CertPiece{choose, start, 0}, out);
-  if (calls) out = seqPiece(*calls, out);
+  auto thenF = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
+  auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
+  std::optional<CertPiece> out = certCond(cc, is->getCond(), w, thenF, elseF, pre0);
+  if (!out) return std::nullopt;
+  if (calls) return seqPiece(*calls, *out);
   return out;
+}
+
+// The lowering of a test, as mini-C's `lowerCond` lowers the test the exporter writes
+// (`MiniC.cpp`, `ifCond`): `a && b` tests `a`, then `b` if `a` holds; `a || b` tests `a`, then
+// `b` if `a` fails; `a == b` is `a <= b && a >= b`; `!e` is one test if it has a guard, else `e`
+// with the branches exchanged; a comparison of affine values is one test; any other test
+// (and a part with a field, a dereference, an array element or a call, which the exporter
+// writes as unknown values) is a choice of `cc.choice`, made where it is tested. The first
+// test has weight `w`, the others weight 0.
+std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e, std::uint64_t w,
+                                                     const BranchF& thenF, const BranchF& elseF,
+                                                     const cert::Assn& pre) {
+  auto plain = [](const Expr* x) {
+    struct V : RecursiveASTVisitor<V> {
+      bool ok = true;
+      bool VisitMemberExpr(MemberExpr*) { ok = false; return false; }
+      bool VisitArraySubscriptExpr(ArraySubscriptExpr*) { ok = false; return false; }
+      bool VisitCallExpr(CallExpr*) { ok = false; return false; }
+      bool VisitUnaryOperator(UnaryOperator* u) {
+        if (u->getOpcode() == UO_Deref) ok = false;
+        return ok;
+      }
+    } v;
+    v.TraverseStmt(const_cast<Expr*>(x));
+    return v.ok;
+  };
+  const Expr* x = e->IgnoreParenImpCasts();
+  if (const auto* bo = dyn_cast<BinaryOperator>(x)) {
+    if (bo->getOpcode() == BO_LAnd) {
+      BranchF inner = [&](const Assn& q) { return certCond(cc, bo->getRHS(), 0, thenF, elseF, q); };
+      return certCond(cc, bo->getLHS(), w, inner, elseF, pre);
+    }
+    if (bo->getOpcode() == BO_LOr) {
+      BranchF inner = [&](const Assn& q) { return certCond(cc, bo->getRHS(), 0, thenF, elseF, q); };
+      return certCond(cc, bo->getLHS(), w, thenF, inner, pre);
+    }
+    if (bo->getOpcode() == BO_EQ) {
+      // The exporter's `a <= b && a >= b`: two tests, each unknown if a side is not affine.
+      std::optional<PExp> a, b;
+      if (plain(bo->getLHS()) && plain(bo->getRHS())) {
+        a = certAffine(cc, bo->getLHS());
+        b = certAffine(cc, bo->getRHS());
+      }
+      std::optional<PExp> g1 = a && b ? addP(*a, *b, -1) : std::nullopt;
+      std::optional<PExp> g2 = a && b ? addP(*b, *a, -1) : std::nullopt;
+      if (g1) trimP(*g1);
+      if (g2) trimP(*g2);
+      BranchF inner = [&](const Assn& q) { return certLeaf(cc, g2, 0, thenF, elseF, q); };
+      return certLeaf(cc, g1, w, inner, elseF, pre);
+    }
+  }
+  if (const auto* uo = dyn_cast<UnaryOperator>(x); uo && uo->getOpcode() == UO_LNot) {
+    if (plain(x))
+      if (std::optional<PExp> g = certTest(cc, x)) return certLeaf(cc, g, w, thenF, elseF, pre);
+    return certCond(cc, uo->getSubExpr(), w, elseF, thenF, pre);
+  }
+  std::optional<PExp> g = plain(x) ? certTest(cc, x) : std::nullopt;
+  return certLeaf(cc, g, w, thenF, elseF, pre);
+}
+
+// One test of `certCond`: `if (g <= 0)`, or, without a guard, a choice of `cc.choice` and
+// `if (choice <= 0)` (mini-C `condLeaf`).
+std::optional<Analyzer::CertPiece> Analyzer::certLeaf(CertCtx& cc, const std::optional<cert::PExp>& g,
+                                                     std::uint64_t w, const BranchF& thenF,
+                                                     const BranchF& elseF, const cert::Assn& pre) {
+  if (g) return certIfThen(cc, *g, w, thenF, elseF, pre);
+  Assn start = cert::eliminate(pre, cc.choice);
+  std::optional<std::vector<Farkas>> pc = cert::farkasAll(pre, start);
+  if (!pc) return cc.failed("internal: choice"), std::nullopt;
+  Node h;
+  h.kind = Node::Havoc;
+  h.x = cc.choice;
+  CertPiece choose{weaken(start, *pc, 0, start, identityCerts(start), mk(h)), start, 0};
+  std::optional<CertPiece> t = certIfThen(cc, PExp{cert::unitVec(cc.choice), 0}, w, thenF, elseF, start);
+  if (!t) return std::nullopt;
+  return seqPiece(choose, *t);
 }
 
 namespace {
@@ -4848,6 +4759,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::optional<PExp> neD;
   const bool neDMode = cc.neDMode;
   cc.neDMode = false;  // not for the loops of the body
+  const Expr* doTest = cc.doTest;
+  cc.doTest = nullptr;
+  std::optional<PExp> doG;
+  if (doTest && !(doG = certTest(cc, doTest)))
+    return cc.failed("do loop test not in the fragment"), std::nullopt;
   if (neDiff) {
     auto nonneg = [](const PExp& a) { return Lin{cert::vsmul(-1, a.sv), {}, -a.c}; };
     std::optional<PExp> sgn;
@@ -4897,7 +4813,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // Named by the nesting depth of the loop (0: in no other loop), which the mini-C
   // exporter computes from the syntax.
   const std::string nest = std::to_string(cc.loopNest);
-  if (js.brk) ex.brk = cc.flagVar(cc.prefix + "?break" + nest);
+  if (js.brk || doTest) ex.brk = cc.flagVar(cc.prefix + "?break" + nest);
   if (js.cnt) ex.cnt = cc.flagVar(cc.prefix + "?continue" + nest);
   if (rets && cc.ret == CertCtx::none) cc.ret = cc.flagVar(cc.prefix + "?return");
   std::size_t choiceVar = nondet ? cc.freshVar(cc.prefix + "?test" + std::to_string(j)) : CertCtx::none;
@@ -4947,6 +4863,22 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (incAfter) add(certExpr(cc, testInc, acc.post));
     if (ok && ex.cnt != CertCtx::none) add(certAssign(cc, 0, ex.cnt, PExp{{}, 0}, acc.post));
     if (ok) add(certList(cc, stmts, 0, acc.post));
+    if (ok && doTest) {
+      // `if (!test) break;` at the end of the body, unless the body left the loop: the
+      // test's cost, and the break flag set when it fails.
+      const PExp& g = *doG;
+      const std::uint64_t tw = costOf(doTest) + w_.branch;
+      std::function<std::optional<CertPiece>(const Assn&)> testF;
+      auto setBrk = [&](const Assn& q) { return certAssign(cc, 0, ex.brk, PExp{{}, 1}, q); };
+      testF = [&](const Assn& q) { return certIfThen(cc, g, tw, skipF, setBrk, q); };
+      for (std::size_t f : exitFlags) {
+        auto inner = testF;
+        testF = [&, f, inner](const Assn& q) {
+          return certIfThen(cc, PExp{cert::unitVec(f), 0}, 0, inner, skipF, q);
+        };
+      }
+      add(testF(acc.post));
+    }
     if (ok && inc) {
       // The increment runs unless the body left the loop (continue does run it).
       std::function<std::optional<CertPiece>(const Assn&)> incF = [&](const Assn& q) {
@@ -5425,6 +5357,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     cc.fail = savedFail;
     return std::nullopt;
   };
+  bool sizeFallbackTried = false;
   for (const auto& [pot0, d] : potentials) {
   // The iteration that leaves by a jump need not decrease the potential: it is paid by
   // a term c * (1 - flags), which is c while the loop runs and 0 once a flag is set.
@@ -5595,9 +5528,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
     if (!qc) {
       // The invariant may have been found with the size facts at the head (`sizeHead`):
-      // the loop with size facts then proves it.
-      if (k)
+      // the loop with size facts then proves it (tried once per loop: each try lowers the
+      // body again).
+      if (k && !sizeFallbackTried) {
+        sizeFallbackTried = true;
         if (std::optional<CertPiece> sp = trySize(potc, d, *k, *posCert)) return sp;
+      }
       lastWhy = "the decrease of the potential could not be certified"; continue; }
     // A symbolic entry bound needs a constant body bound (the bound stays affine), and is
     // used only if it is no looser than the constant one at the largest parameter values
@@ -6080,7 +6016,22 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
       bool VisitGotoStmt(GotoStmt*) { any = true; return true; }
     } ja;
     ja.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
-    if (ja.any) return cc.failed("do loop with a jump or a switch in its body"), std::nullopt;
+    if (ja.any) {
+      // Left by `break` or `return` only (no `continue`, which would go to the test, no
+      // `switch` or `goto`): `for (;;) { body; if (!test) break; }`, the same executions.
+      struct Other : RecursiveASTVisitor<Other> {
+        bool any = false;
+        bool VisitContinueStmt(ContinueStmt*) { any = true; return true; }
+        bool VisitSwitchStmt(SwitchStmt*) { any = true; return true; }
+        bool VisitGotoStmt(GotoStmt*) { any = true; return true; }
+      } ot;
+      ot.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
+      Scan tsc = scanOf(dw->getCond(), cc.var);
+      if (ot.any || tsc.writes || tsc.calls)
+        return cc.failed("do loop with a jump or a switch in its body"), std::nullopt;
+      cc.doTest = dw->getCond();
+      return certLoop(cc, dw, nullptr, dw->getBody(), nullptr, pre);
+    }
     std::optional<CertPiece> first = certList(cc, flatten(dw->getBody()), 0, pre);
     if (!first) return std::nullopt;
     std::optional<CertPiece> l = certLoop(cc, dw, dw->getCond(), dw->getBody(), nullptr, first->post);

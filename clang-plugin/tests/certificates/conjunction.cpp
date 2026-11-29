@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
 // Released under the MIT license as described in the file LICENSE.
-// Conjunctions and equalities in the test of an `if`: nested tests (mini-C `iteAll`), so
+// Conjunctions and equalities in the test of an `if`: nested tests (mini-C `lowerCond`), so
 // that the branch knows every conjunct (`m > 0` for the loop below). And a nest whose inner
 // loop runs the outer potential down: the outer loop's ghost keeps `gamma >= 1`, a fact on
 // values the body does not write (a projection of the entry). Checked by the Lean checker

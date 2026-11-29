@@ -486,6 +486,26 @@ int ok_if_and_ne(int m, int n) {
   return i;
 }
 
+/* a negated disjunction: the branches exchanged; the then branch knows m >= 1 and n > m */
+int ok_if_not_or(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (!(m < 1 || n <= m)) {
+    i = n;
+    while (i > 0) i = i - m;
+  }
+  return i;
+}
+
+/* `&&` and `||` mixed, with a part the fragment does not model (`!=`) */
+int ok_if_mixed(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if ((m > 0 && n != 3) || (m > 1 && n > 5)) i = 10;
+  while (i > 0) i = i - 1;
+  return i;
+}
+
 /* a disjunction with an equality: an unknown test on both sides */
 int ok_if_or_eq(int x, int a, int b) {
   CROSSCHECK_REQUIRE(x >= -100 && x <= 100 && a >= -100 && a <= 100 && b >= -100 && b <= 100);
