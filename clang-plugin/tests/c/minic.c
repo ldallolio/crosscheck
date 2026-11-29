@@ -474,6 +474,18 @@ int ok_if_or(int m, int n) {
   return i;
 }
 
+/* a conjunction with a part the fragment does not model (`!=`): an unknown boolean for
+   it, and the branch keeps m >= 1, which the loop needs */
+int ok_if_and_ne(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (m > 0 && n != 3) {
+    i = n;
+    while (i > 0) i = i - m;
+  }
+  return i;
+}
+
 /* a disjunction with an equality: an unknown test on both sides */
 int ok_if_or_eq(int x, int a, int b) {
   CROSSCHECK_REQUIRE(x >= -100 && x <= 100 && a >= -100 && a <= 100 && b >= -100 && b <= 100);

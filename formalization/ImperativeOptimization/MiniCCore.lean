@@ -141,6 +141,20 @@ def MCond.anyTests : MCond → Option (List PExp)
   | .and _ _ => none
   | .other => none
 
+/-- The parts of a conjunction that have guards, from left to right, and whether some part
+    has none (a part the fragment does not model, such as `a != b` or a remainder). -/
+def MCond.knownParts : MCond → List PExp × Bool
+  | .and a b => (a.knownParts.1 ++ b.knownParts.1, a.knownParts.2 || b.knownParts.2)
+  | c => match c.test with
+    | some g => ([g], false)
+    | none => ([], true)
+
+/-- A conjunction with guards for some of its parts only: those guards (at least one). -/
+def MCond.partial (c : MCond) : Option (PExp × List PExp) :=
+  match c.knownParts with
+  | (g :: gs, true) => some (g, gs)
+  | _ => none
+
 /-- Variable `0` is the choice of an unmodelled test, variable `1` the variable that
     statements which only cost write (no assertion mentions it). -/
 def choiceVar : Nat := 0
@@ -171,12 +185,16 @@ def iteAny (w : Nat) (g : PExp) : List PExp → ACmd → ACmd → ACmd
   | h :: t, la, lb => .ite w g noSB noSB la (iteAny 0 h t la lb)
 
 /-- A conditional without annotations: nested tests for a conjunction or a disjunction of
-    comparisons, a choice of `choiceVar` for any other test. -/
+    comparisons; for a conjunction of which only some parts have guards, a choice of
+    `choiceVar` for the others, then nested tests on the guards and, last, on `choiceVar`;
+    a choice of `choiceVar` for any other test. -/
 def iteOf (w : Nat) (c : MCond) (la lb : ACmd) : ACmd :=
-  match c.tests, c.anyTests with
-  | some (g :: gs), _ => iteAll w g gs la lb
-  | _, some (g :: gs) => iteAny w g gs la lb
-  | _, _ => seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb)
+  match c.tests, c.anyTests, c.partial with
+  | some (g :: gs), _, _ => iteAll w g gs la lb
+  | _, some (g :: gs), _ => iteAny w g gs la lb
+  | _, _, some (g, gs) =>
+    seqOf (.havoc 0 choiceVar) (iteAll w g (gs ++ [⟨unit choiceVar, 0⟩]) la lb)
+  | _, _, _ => seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb)
 
 /-- `k·a - b + cst`. -/
 def linComb (a : PExp) (k : Int) (b : PExp) (cst : Int) : PExp :=

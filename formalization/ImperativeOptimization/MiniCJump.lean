@@ -60,12 +60,16 @@ def MPre (Φ : ℕ → Cmd ℕ Env) (s : MStmt) (σ : Env) (n : ℕ) : Prop :=
 
 /-- The test of a conditional: its value, the conjunction of its guards (or, for a
     disjunction, their disjunction), and the state after it (a test the fragment does not
-    model picks a value of `choiceVar`, as in `lower`). -/
+    model picks a value of `choiceVar`, as in `lower`; a conjunction of which only some
+    parts have guards is the conjunction of those guards and of `choiceVar ≤ 0`). -/
 def CondStep (c : MCond) (σ σ' : Env) (b : Bool) : Prop :=
   (∃ gs, c.tests = some gs ∧ σ' = σ ∧ b = gs.all (fun g => decide (g.eval σ ≤ 0))) ∨
   (c.tests = none ∧ ∃ gs, c.anyTests = some gs ∧ σ' = σ ∧
     b = gs.any (fun g => decide (g.eval σ ≤ 0))) ∨
-  (c.tests = none ∧ c.anyTests = none ∧
+  (c.tests = none ∧ c.anyTests = none ∧ ∃ g gs v, c.partial = some (g, gs) ∧
+    σ' = Function.update σ choiceVar v ∧
+    b = (g :: (gs ++ [⟨unit choiceVar, 0⟩])).all (fun g => decide (g.eval σ' ≤ 0))) ∨
+  (c.tests = none ∧ c.anyTests = none ∧ c.partial = none ∧
     ∃ v, σ' = Function.update σ choiceVar v ∧ b = decide (v ≤ 0))
 
 /-- The value of a loop test, a conjunction of comparisons of affine values. -/
@@ -427,6 +431,36 @@ theorem MCond.anyTests_ne_nil (c : MCond) : ∀ gs, c.anyTests = some gs → gs 
     obtain ⟨_, _, rfl⟩ := hgs
     simp
 
+/-- The guards of the parts of a conjunction do not read the variables it does not name. -/
+theorem MCond.knownParts_indep {G : List ℕ} (c : MCond) (hc : ∀ x ∈ c.vars, x ∉ G) :
+    ∀ g ∈ c.knownParts.1, Indep G g := by
+  have one : ∀ c : MCond, (∀ x ∈ c.vars, x ∉ G) →
+      ∀ g ∈ (match c.test with | some g => ([g], false) | none => ([], true)).1, Indep G g := by
+    intro c hc g hg
+    cases ht : c.test with
+    | none => simp [ht] at hg
+    | some g' =>
+      simp only [ht, List.mem_singleton] at hg; subst hg
+      exact c.test_indep hc g ht
+  induction c with
+  | and a b iha ihb =>
+    intro g hg
+    simp only [MCond.knownParts, List.mem_append] at hg
+    rcases hg with h | h
+    · exact iha (fun z hz => hc z (by simp [MCond.vars, hz])) g h
+    · exact ihb (fun z hz => hc z (by simp [MCond.vars, hz])) g h
+  | cmp op a b => exact one _ hc
+  | not c _ => exact one _ hc
+  | or a b _ _ => exact one _ hc
+  | other => exact one _ hc
+
+theorem MCond.partial_parts {c : MCond} {g : PExp} {gs : List PExp}
+    (h : c.partial = some (g, gs)) : c.knownParts.1 = g :: gs := by
+  unfold MCond.partial at h
+  split at h
+  · next _ _ hk => simp only [Option.some.injEq, Prod.mk.injEq] at h; obtain ⟨rfl, rfl⟩ := h; rw [hk]
+  · simp at h
+
 theorem Indep.withConst {G : List ℕ} {a : PExp} (ha : Indep G a) (k : ℤ) :
     Indep G ⟨a.sv, k⟩ := fun σ σ' h => by
   have e : ∀ s, (⟨a.sv, k⟩ : PExp).eval s = a.eval s - a.c + k := by
@@ -700,9 +734,21 @@ theorem lower_quiet (hW : ∀ x ∈ W, x ∈ G) (h0 : choiceVar ∉ G) (h1 : cos
       exact quiet_iteAny (hi g (by simp)) (fun k hk => hi k (List.mem_cons_of_mem _ hk)) qa qb
     | none, some [] => exact absurd rfl (c.anyTests_ne_nil [] hys)
     | none, none =>
-      rw [show iteOf w c la lb = seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb)
-        by simp [iteOf, hgs, hys]]
-      exact quiet_seqOf (quiet_havoc (fun h => h0 (hW _ h))) (quiet_ite (Indep.var h0) qa qb)
+      match hps : c.partial with
+      | some (g, gs) =>
+        rw [show iteOf w c la lb = seqOf (.havoc 0 choiceVar)
+            (iteAll w g (gs ++ [⟨unit choiceVar, 0⟩]) la lb) by simp [iteOf, hgs, hys, hps]]
+        have hi := c.knownParts_indep hcv
+        rw [MCond.partial_parts hps] at hi
+        refine quiet_seqOf (quiet_havoc (fun h => h0 (hW _ h)))
+          (quiet_iteAll (hi g (by simp)) (fun k hk => ?_) qa qb)
+        rcases List.mem_append.mp hk with hk | hk
+        · exact hi k (List.mem_cons_of_mem _ hk)
+        · simp only [List.mem_singleton] at hk; subst hk; exact Indep.var h0
+      | none =>
+        rw [show iteOf w c la lb = seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb)
+          by simp [iteOf, hgs, hys, hps]]
+        exact quiet_seqOf (quiet_havoc (fun h => h0 (hW _ h))) (quiet_ite (Indep.var h0) qa qb)
   | «while» w cs body ih =>
     intro d hv hcb h
     simp only [MStmt.callsBelow] at hcb
@@ -875,14 +921,25 @@ theorem lower_ite_any {w : ℕ} {c : MCond} {a b : MStmt} {d : ACmd} {g : PExp} 
   obtain ⟨la, ha, lb, hb, rfl⟩ := h
   exact ⟨la, lb, ha, hb, by simp [iteOf, hg, hy]⟩
 
+theorem lower_ite_partial {w : ℕ} {c : MCond} {a b : MStmt} {d : ACmd} {g : PExp}
+    {gs : List PExp} (hg : c.tests = none) (hy : c.anyTests = none)
+    (hp : c.partial = some (g, gs)) (h : lower (.ite w c a b) = some d) :
+    ∃ la lb, lower a = some la ∧ lower b = some lb ∧
+      d = seqOf (.havoc 0 choiceVar) (iteAll w g (gs ++ [⟨unit choiceVar, 0⟩]) la lb) := by
+  simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+    Option.some.injEq] at h
+  obtain ⟨la, ha, lb, hb, rfl⟩ := h
+  exact ⟨la, lb, ha, hb, by simp [iteOf, hg, hy, hp]⟩
+
 theorem lower_ite_other {w : ℕ} {c : MCond} {a b : MStmt} {d : ACmd}
-    (hg : c.tests = none) (hy : c.anyTests = none) (h : lower (.ite w c a b) = some d) :
+    (hg : c.tests = none) (hy : c.anyTests = none) (hp : c.partial = none)
+    (h : lower (.ite w c a b) = some d) :
     ∃ la lb, lower a = some la ∧ lower b = some lb ∧
       d = seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb) := by
   simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
     Option.some.injEq] at h
   obtain ⟨la, ha, lb, hb, rfl⟩ := h
-  exact ⟨la, lb, ha, hb, by simp [iteOf, hg, hy]⟩
+  exact ⟨la, lb, ha, hb, by simp [iteOf, hg, hy, hp]⟩
 
 theorem lower_unlessF {f : ℕ} {a : MStmt} {d : ACmd} (h : lower (unlessF f a) = some d) :
     ∃ la, lower a = some la ∧ d = .ite 0 ⟨unit f, 0⟩ noSB noSB la .skip := by
@@ -1542,7 +1599,8 @@ theorem ite_entry (h0 : choiceVar ∉ Gh) (hr : r ∈ Gh) {ctx : List Frame} (hw
       FlagsOK r ctx σ₁' ∧
       (∀ τ n, Exec Φ (if bv then la else lb).toCmd σ₁' τ n → Exec Φ d.toCmd σ' τ (w + n)) ∧
       (∀ n, Pre Φ (if bv then la else lb).toCmd σ₁' n → Pre Φ d.toCmd σ' (w + n)) := by
-  rcases hc with ⟨gs, hg, hσ, hb⟩ | ⟨hg, gs, hy, hσ, hb⟩ | ⟨hg, hy, v, hσ, hb⟩
+  rcases hc with ⟨gs, hg, hσ, hb⟩ | ⟨hg, gs, hy, hσ, hb⟩ | ⟨hg, hy, g, gs, v, hp, hσ, hb⟩ |
+    ⟨hg, hy, hp, v, hσ, hb⟩
   · subst hσ
     obtain ⟨g, t, rfl⟩ : ∃ g t, gs = g :: t := by
       cases gs with
@@ -1566,7 +1624,35 @@ theorem ite_entry (h0 : choiceVar ∉ Gh) (hr : r ∈ Gh) {ctx : List Frame} (hw
     refine ⟨σ', la, lb, hla, hlb, ha, hok, fun τ n e => iteAny_exec (by rw [hb']; exact e),
       fun n e => iteAny_pre (by rw [hb']; exact e)⟩
   · subst hσ
-    obtain ⟨la, lb, hla, hlb, rfl⟩ := lower_ite_other hg hy hd
+    obtain ⟨la, lb, hla, hlb, rfl⟩ := lower_ite_partial hg hy hp hd
+    have hne : choiceVar ≠ r := fun e => h0 (e ▸ hr)
+    have hk := c.knownParts_indep (disjoint_spec hcl)
+    rw [MCond.partial_parts hp] at hk
+    have hc0 : choiceVar ∉ costVar :: Gh := by
+      simp only [List.mem_cons, not_or]; exact ⟨by decide, h0⟩
+    have hind : ∀ k ∈ g :: (gs ++ [(⟨unit choiceVar, 0⟩ : PExp)]), Indep (costVar :: Gh) k := by
+      intro k hk'
+      rcases List.mem_cons.mp hk' with rfl | hk'
+      · exact hk _ (by simp)
+      rcases List.mem_append.mp hk' with hk' | hk'
+      · exact hk k (List.mem_cons_of_mem _ hk')
+      · simp only [List.mem_singleton] at hk'; subst hk'; exact Indep.var hc0
+    have hag : Agree (costVar :: Gh) (Function.update σ choiceVar v)
+        (Function.update σ' choiceVar v) := ha.update _ _
+    have hb' : (g :: (gs ++ [(⟨unit choiceVar, 0⟩ : PExp)])).all
+        (fun g => decide (g.eval (Function.update σ' choiceVar v) ≤ 0)) = bv := by
+      rw [← all_indep hind hag]; exact hb.symm
+    refine ⟨Function.update σ' choiceVar v, la, lb, hla, hlb, hag,
+      JumpOK.update (o := .normal) hne (notin_okFlags hr hw h0) v hok, fun τ n e => ?_,
+      fun n e => ?_⟩
+    · have e2 := iteAll_exec (Φ := Φ) (w := w) (g := g) (gs := gs ++ [⟨unit choiceVar, 0⟩])
+        (la := la) (lb := lb) (by rw [hb']; exact e)
+      simpa [seqOf, ACmd.toCmd] using Exec.seq (exec_havoc (Φ := Φ) 0 choiceVar σ' v) e2
+    · have e2 := iteAll_pre (Φ := Φ) (w := w) (g := g) (gs := gs ++ [⟨unit choiceVar, 0⟩])
+        (la := la) (lb := lb) (by rw [hb']; exact e)
+      simpa [seqOf, ACmd.toCmd] using Pre.seqRight (exec_havoc (Φ := Φ) 0 choiceVar σ' v) e2
+  · subst hσ
+    obtain ⟨la, lb, hla, hlb, rfl⟩ := lower_ite_other hg hy hp hd
     have hne : choiceVar ≠ r := fun e => h0 (e ▸ hr)
     refine ⟨Function.update σ' choiceVar v, la, lb, hla, hlb, ha.update _ _,
       JumpOK.update (o := .normal) hne (notin_okFlags hr hw h0) v hok, fun τ n e => ?_,

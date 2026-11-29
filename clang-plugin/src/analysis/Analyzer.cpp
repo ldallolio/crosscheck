@@ -4561,6 +4561,56 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
       if (calls) return seqPiece(*calls, *out);
       return out;
     }
+    // A conjunction of which only some parts have guards (`ge > gs && n != 1`): an unknown
+    // boolean for the others, chosen first, then nested tests on the guards and, last, on
+    // the choice (Lean `MCond.partial`, `iteOf`): the branch keeps the guards.
+    // A part counts only if the mini-C exporter models its syntax too (no field, dereference,
+    // array element or call: those are unknown values there), so that the source validates.
+    auto plain = [](const Expr* e) {
+      struct V : RecursiveASTVisitor<V> {
+        bool ok = true;
+        bool VisitMemberExpr(MemberExpr*) { ok = false; return false; }
+        bool VisitArraySubscriptExpr(ArraySubscriptExpr*) { ok = false; return false; }
+        bool VisitCallExpr(CallExpr*) { ok = false; return false; }
+        bool VisitUnaryOperator(UnaryOperator* u) {
+          if (u->getOpcode() == UO_Deref) ok = false;
+          return ok;
+        }
+      } v;
+      v.TraverseStmt(const_cast<Expr*>(e));
+      return v.ok;
+    };
+    std::function<bool(const Expr*)> partList = [&](const Expr* e) {
+      const Expr* x = e->IgnoreParenImpCasts();
+      if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LAnd)
+        return partList(bo->getLHS()) && partList(bo->getRHS());
+      if (!plain(e)) { nondet = true; return true; }
+      return certTestList(cc, e, gs, nondet, nullptr);
+    };
+    gs.clear();
+    nondet = false;
+    if (!constLeaf(is->getCond()) && partList(is->getCond()) && nondet && !gs.empty()) {
+      Assn start = cert::eliminate(pre0, cc.choice);
+      std::optional<std::vector<Farkas>> pc = cert::farkasAll(pre0, start);
+      if (!pc) return cc.failed("internal: choice"), std::nullopt;
+      Node h;
+      h.kind = Node::Havoc;
+      h.x = cc.choice;
+      CertPiece choose{weaken(start, *pc, 0, start, identityCerts(start), mk(h)), start, 0};
+      gs.push_back(PExp{cert::unitVec(cc.choice), 0});
+      auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
+      std::function<std::optional<CertPiece>(std::size_t, const Assn&)> level =
+          [&](std::size_t i, const Assn& p) -> std::optional<CertPiece> {
+        if (i == gs.size()) return certList(cc, thenList, 0, p);
+        return certIfThen(cc, gs[i], i == 0 ? w : 0,
+                          [&, i](const Assn& q) { return level(i + 1, q); }, elseF, p);
+      };
+      std::optional<CertPiece> out = level(0, start);
+      if (!out) return std::nullopt;
+      CertPiece res = seqPiece(choose, *out);
+      if (calls) return seqPiece(*calls, res);
+      return res;
+    }
     // A disjunction of comparisons (`||`), each `<`, `<=`, `>`, `>=` or a negation of one,
     // none constant (Lean `MCond.anyTests`): nested tests, the inner ones of weight 0, the
     // then branch at each level (`if (g1 || g2) T else E` is `if (g1) T else if (g2) T
@@ -4578,7 +4628,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
       const Expr* x = e->IgnoreParenImpCasts();
       if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LOr)
         return orLeaves(bo->getLHS()) && orLeaves(bo->getRHS());
-      if (!cmpShape(e) || constantValue(e)) return false;
+      if (!cmpShape(e) || constantValue(e) || !plain(e)) return false;
       leaves.push_back(e);
       return true;
     };

@@ -150,7 +150,9 @@ cond  ::= {"c":"cmp","op":"<"|"<="|">"|">=","a":exp,"b":exp} | {"c":"not","a":co
 writes `a && b` as `and`, and `a == b` as the `and` of `a <= b` and `a >= b`. Its guards
 are those of its parts, from left to right (`MCond.tests`), and the conditional is lowered
 to nested tests (`iteAll`): `if (g1) { if (g2) A else B } else B`, the inner tests of
-weight 0. If a part has no guard, the whole test is unknown. In a loop test, `and` is
+weight 0. If some parts have no guard and at least one has, a choice of the unknown variable
+comes first and its test `x_c <= 0` is the last of the nested tests (`MCond.partial`); if no
+part has a guard, the whole test is unknown. In a loop test, `and` is
 outside the fragment (loop tests are lists of conjuncts already).
 
 `or` (Lean `MCond.or`) is a disjunction, in the test of a conditional: the exporter writes
@@ -537,6 +539,11 @@ trusted row), excerpt:
   comparison `<`, `<=`, `>`, `>=` (or a negation of one) of affine values and none is
   constant, becomes `if (g1) T else { if (g2) T else E }` (`T` lowered once per level), like
   mini-C's `iteAny`; otherwise the test is an unknown boolean as before.
+- **Conjunctions with parts the fragment cannot express** (2026-11-29): `if (ge > gs && n
+  != 1)` becomes a choice of an unknown boolean, then nested tests on the parts that are
+  comparisons of affine values (with no field, dereference, array element or call, which
+  the mini-C exporter writes as unknown values) and, last, on the boolean, like mini-C's
+  `MCond.partial`: the branch keeps `ge > gs`.
 - **Second attempt** (`preferSize`, for a function whose certificate failed and that has a
   loop with size changes): besides the size facts, the candidate invariants of a loop
   include its entry's own facts and every fact of the projection of the entry on the
