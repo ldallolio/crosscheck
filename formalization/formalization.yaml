@@ -78,9 +78,13 @@ statements:
     note: "small imperative language, cost semantics (terminating executions and prefixes), cost triples"
     module: ImperativeOptimization.Language
     lean: [Cmd, Exec, Pre, Valid, Specs, Derivable]
+  - paper_labels: [prop:loop-potential]
+    note: "the potential rule of loops (potential method, Tarjan; invariant potential of Carbonneaux et al.'s Q:Loop): one induction on executions and prefixes, of which valid_while, valid_whileSum and valid_whileMono are instances"
+    module: ImperativeOptimization.Language
+    lean: [valid_whilePot, whilePot_exec, whilePot_pre]
   - paper_labels: [thm:cost-logic-soundness]
     module: ImperativeOptimization.Language
-    lean: [soundness, valid_skip, valid_atom, valid_unreachable, valid_seq, valid_ite, valid_while, valid_call, valid_conseq, while_exec_bound, while_pre_bound, derivable_cost_le, countLoop_derivable, countLoop_cost, down_derivable, down_cost]
+    lean: [soundness, valid_skip, valid_atom, valid_unreachable, valid_seq, valid_ite, valid_while, valid_call, valid_conseq, derivable_cost_le, countLoop_derivable, countLoop_cost, down_derivable, down_cost]
   - paper_labels: [prop:no-divergence]
     module: ImperativeOptimization.Divergence
     lean: [DivStep, Div, Div.unfold, PosWeights, div_prefixes_unbounded, valid_no_div, derivable_no_div, spin_div, spin_prefixes, spin_no_bound]
@@ -114,7 +118,7 @@ statements:
   - paper_labels: [prop:amortised-loop]
     note: "amortised loop rule (body cost a function of the potential): (1) cost growing with the potential, closed form for a + c*V (the checker's triOk); (2) a monotone bound of the potential itself, closed form for a + c*(K - V) (the checker's upOk, node whileUp); the closed forms are in Checker"
     module: ImperativeOptimization.Language
-    lean: [valid_whileSum, whileSum_exec, whileSum_pre, triBound2_step, triBound2_ge, valid_whileMono, whileMono_exec, whileMono_pre, upSum_closed, upSum_mono, upSum_ge]
+    lean: [valid_whileSum, infAbove, infAbove_le, infAbove_spec, triBound2_step, triBound2_ge, valid_whileMono, upSum_closed, upSum_mono, upSum_ge]
   - paper_labels: [prop:size-facts]
     note: "size facts of a loop (Brockschmidt et al. 2016, Section 4.2, for one loop): growth at most h per iteration, at most N = floor(K/d) iterations, f <= U + max(h,0)*N after the loop and f <= U + max(h,0)*(N-1) at each iteration's start; checker node whileSz (sizeloop_sound in Checker); per-step statements on runs in Certificate"
     module: ImperativeOptimization.Language

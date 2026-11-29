@@ -1,6 +1,6 @@
 # Part 7 — Lean 4: enough to read and change this repository
 
-`formalization/`: 36 modules, about 20,000 lines, 880 theorems (Paper I: about 12,000 lines and 550 theorems; Paper III: the nine `Cycles*`/`Thumb*` modules, about 7,900 lines and 330 theorems), plus `CheckerMain.lean` (the
+`formalization/`: 36 modules, about 20,000 lines, 879 theorems (Paper I: about 12,600 lines and 549 theorems; Paper III: the nine `Cycles*`/`Thumb*` modules, about 7,900 lines and 330 theorems), plus `CheckerMain.lean` (the
 checker program). Lean `v4.36.0`, mathlib `v4.36.0` (`v4.16.0` up to the release `v1.0`).
 
 ## 1. The mental model
@@ -67,7 +67,7 @@ def dot : List ℤ → Env → ℤ                 -- structural recursion on th
 Rules of thumb: arithmetic side condition → `omega` (ℕ, ℤ) or `linarith` (ℚ);
 an identity → `ring`; induction on a relation with a fixed command → first
 `generalize hW : Cmd.while w b c = W at h`, then `induction h`, closing the other cases by
-`cases hW` (see `while_exec_bound`).
+`cases hW` (see `whilePot_exec`).
 
 ## 4. Numbers and coercions
 
@@ -137,7 +137,7 @@ flowchart LR
 | `Certificate` | 280 | relational rational potentials `ranking_bound_floor`; invariants/contexts `ranking_bound_of_context`, `call_bound_of_context`; `farkas_sound`; `while_cost_bound`; `lex_potential`, `lex_ranking_bound`, `log_ranking_bound` |
 | `Arity` | 230 | trees of any arity, `callTree_size_le_geom`, `callTree_size_le_potential` |
 | `Branching` | 380 | trees with a fixed branching factor `b` (`KTree b`): the paper's tree order, grafting, powers, full trees and the execution tree of a `b`-ary recursion (`KRecurrence.exec_least`, `bigStep_iff`) |
-| `Language` | 852 | `Cmd`, `Exec`, `Pre`, `Valid`, `Derivable` (9 rules), **`soundness`**, `ValidSym`, `validSym_call`; **`valid_whileSum`** (amortised loop rule: body cost a function of the potential, Paper I `prop:amortised-loop`(1)), **`valid_whileMono`** (part (2): a monotone bound of the potential itself, for costs that grow as the potential falls); **`valid_whileSize`** (size facts of a loop, Paper I `prop:size-facts`); examples `countLoop_cost`, `down_cost` |
+| `Language` | 760 | `Cmd`, `Exec`, `Pre`, `Valid`, `Derivable` (9 rules), **`soundness`**, `ValidSym`, `validSym_call`; **`valid_whilePot`** (the potential rule of loops, Paper I `prop:loop-potential`: the one induction on loop executions, of which the three loop rules below are instances); **`valid_whileSum`** (amortised loop rule: body cost a function of the potential, Paper I `prop:amortised-loop`(1)), **`valid_whileMono`** (part (2): a monotone bound of the potential itself, for costs that grow as the potential falls); **`valid_whileSize`** (size facts of a loop, Paper I `prop:size-facts`); examples `countLoop_cost`, `down_cost` |
 | `Divergence` | 170 | infinite executions (`Div`, a greatest fixed point: Lean 4 has no coinductive types) and **`div_prefixes_unbounded`**: with positive loop-test and call weights, an infinite execution has prefixes of every cost, so a valid bound excludes it (`derivable_no_div`) |
 | `CheckerCore` | 574 | the checker's definitions, no mathlib: `Lin`, `PExp`, `entails1`, symbolic bounds `SB` (with quadratic terms `q`, `qsub`, `SB.mul`, `SB.qcomb`), `ACmd` (with `whileAnd`, `whileLog`, `whileGrow`, `whileUp`, `whileSz`, `whileNe`, `assume`, `call`), `ilog` (structural, so `decide` evaluates it), `FunCert`, **`check`**, **`checkProgram`** |
 | `Checker` | 2,854 | **`check_sound`** (triple and frame, given `FunSpec` of the callees), `loop_sound`, `triloop_sound` (amortised form `triOk`: body bound `a + c·γⱼ`, closed form `triBound2`; example `triCert_checks`, `triCert_69_rejected`, `triCert_cost`), `SB.qcomb_ge`, `SB.eval_mul`, `dotQ_crossQ` (quadratic bounds; example `prodCert_checks`, `prodCert_5_rejected`, `prodCert_cost`), `uploop_sound` (node `whileUp`: `γⱼ = k − pot` in the body, closed form `upSum_closed`/`upBound2`; example `upCert_checks`, `upCert_53_rejected`, `upCert_cost`), `sizeloop_sound` (node `whileSz`: size facts `f ≤ U` on entry, growing by at most `h` per iteration, give `f ≤ U + max(h,0)·⌊k/d⌋` after the loop; example `szCert_checks`, `szCert_exit`, three refused variants), the node `whileNe` (a test `a ≠ 0` with an invariant that keeps `a ≥ 0`: the body gets `a ≥ 1`, the exit `a = 0`; example `neCert_exec`, after TPDB's `Cairo`: `while (x != 0) x--`, and two refused variants), `logloop_sound`, `growloop_sound` (logarithmic loops via the same loop rule), `ilog_eq`, `loopBoundOk_sound`, **`program_sound`** (induction over the functions; contracts as hypotheses), `certified_cost_le`; examples by `decide`: `countCert_checks`, `countSym_checks` (bound `1 + 2·max(0,n)`), `exProgram_checks` and `exMain_cost` (a call), `exProgram_17_rejected` |
@@ -184,7 +184,8 @@ variable `γⱼ` to the current potential with `Function.update ρ j (pot.eval s
 **`triloop_sound`** (`Checker`): a new derived rule, `valid_whileSum` (`Language`): if an
 iteration from `s` costs at most `W (V s)` and `V` drops by `d`, any `F` with `F X ≥ w`
 and `w + W v + F (X − d) ≤ F X` (for `d ≤ v ≤ X`) bounds the loop from `V ≤ K` by `F K`
-(induction on the execution, as `valid_while`, with `X` in place of the iteration count).
+(an instance of the potential rule `valid_whilePot`, with the potential `infAbove F (V s)`, the least
+`F X` with `X ≥ V s`).
 For `W v = a + c·v` the checker uses the closed form `triBound2` (doubled, no division):
 `triBound2_step` is the step identity (`ring` once `⌊X/d⌋ = ⌊(X−d)/d⌋ + 1`), `triBound2_ge`
 the base case. In the proof `γⱼ` is set to the potential before the iteration, as in
