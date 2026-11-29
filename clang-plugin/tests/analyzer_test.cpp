@@ -821,6 +821,59 @@ TEST(Unsound, DisjunctiveGuardCasesStayApart) {
   EXPECT_FALSE(fn(r, "f").bounded);
 }
 
+// A loop split on a case of its entry: each case must be bounded. For `x < 0` the body
+// moves away from 0 (`x - 1` in both arms), so the loop does not terminate.
+TEST(Unsound, EntryCaseOneDiverges) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int x) {
+      while (x != 0) {
+        if (x > 0) x = x - 1;
+        else x = x - 1;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// A case that the loop does not keep: `fwd` changes sign in every iteration, so `i` goes
+// up and down forever when 0 < i < n - 1; the split on `fwd > 0` must not help.
+TEST(Unsound, EntryCaseNotKept) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int i, CROSSCHECK_RANGE(-10, 10) int n,
+                              CROSSCHECK_RANGE(-10, 10) int fwd) {
+      while (0 < i && i < n) {
+        if (fwd > 0) { ++i; fwd = -1; }
+        else { --i; fwd = 1; }
+      }
+      return i;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// Loops bounded once per case of their entry (a direction fixed on entry): bounded, and
+// certified.
+TEST(EntryCases, DirectionCertified) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-100, 100) int i, CROSSCHECK_RANGE(-100, 100) int n,
+                              CROSSCHECK_RANGE(-100, 100) int fwd) {
+      while (0 < i && i < n) {
+        if (fwd > 0) ++i;
+        else --i;
+      }
+      return i;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded);
+  EXPECT_EQ(f.certificate, "emitted");
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_EQ(f.loops[0].bound, 200u);  // n - i or i on entry, at most 200 in the ranges
+}
+
 // Disjunctive loop tests (Lean `whileOr`): bounded, and certified.
 TEST(Disjunction, LoopTestCertified) {
   Options o;

@@ -109,7 +109,14 @@ Open, by expected effect:
   `x - y > 2 || y - x > 2`), loops in phases or that change direction (`GopanReps`),
   counters that are reset (`speedpldi2`). Multiphase / disjunctive potentials: read
   the prior work first (Ben-Amram and Genaim on multiphase ranking functions; Gulwani et al.,
-  SPEED) before any Paper I result.
+  SPEED) before any Paper I result. On branch `unify-tests` (2026-11-29, measured locally
+  on the programs only, not the full run): disjunctive loop tests (`whileOr`: wise x2,
+  Parallel, svcomp_b.12/13, Gothenburg_v2) and loops bounded once per case of their entry
+  (`if (c) L1 else L2`, test of weight 0, dropped by mini-C's `nf`, `ite_same`: Fig8a,
+  Fig8a-modified, exclusive_phases, speed_pldi09_fig4_5, Loopus2011_ex3), all certified.
+  Left: case changes inside the loop (Fig8b, svcomp_flag, Lobnya: a potential per case
+  with transitions), DivMinus2 (the inner loop's effect on the outer potential), aaron1
+  (3 alternatives), multiphase (GopanReps, MenloPark).
 - **The 29 still without a range**: exponential growth in an earlier loop (8: `size14`
   `b = b*b`, sums of variables; KoAT's "scaled sums"), relations between two variables
   (`end <= i`: `Loopus2015_big`, `CPU2006_XNU`), an inner loop's effect on a value that the

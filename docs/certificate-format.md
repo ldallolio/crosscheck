@@ -537,6 +537,18 @@ trusted row), excerpt:
   The analyser starts the body on one path per case of such a test (`condAlts`: the cases
   of `a || b`, `!(a && b)` and of a disequality, at most 8). Mini-C does not export these
   loops (a loop test that is not a conjunction), so their translation stays trusted.
+- **Loops bounded once per case of their entry** (2026-11-29): when no potential holds for
+  every entry, the analyser (`execLoop`) analyses the loop again from the entry with a case
+  `c` as a fact and with its negation (`c`: an orientation `a <= b` of a disequality of the
+  test or of an `if` of the body, or a comparison of such an `if`, evaluated at the head;
+  not one that the entry decides; at most 4 cases, and 2 at the second of at most two
+  nested splits; loops without inner loops and not `do` loops); each case is a loop
+  analysis of its own, so what it derives is proved there. The bound is the larger of
+  the two; `LoopPotential::caseT`/`caseF` hold the cases' potentials. The generator
+  (`certLoop`) emits an `ite` node of weight 0 on `c` whose branches are the loop lowered
+  with each case's potential (checked by the ordinary `ite` case); mini-C's normal form
+  drops a test of weight 0 whose branches have the same normal form (Lean `MiniC.nf`,
+  `ite_same`), so such a certificate is validated against the loop.
 - **`do` loops left by `break` or `return`** (2026-11-29; no `continue`, `switch` or
   `goto` in the body, a test with no call or write): `for (;;) { body; if (!test) break; }`,
   the test, with its cost, unless the body left the loop; the mini-C exporter refuses them

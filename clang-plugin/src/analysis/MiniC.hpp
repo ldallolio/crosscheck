@@ -17,6 +17,10 @@
 
 namespace crosscheck::minic {
 
+/// An integer expression used as a test (`if (v)`), not a comparison, a logical operator or a
+/// negation: the exporter writes it `!(v == 0)` and the certificate generator lowers it so.
+bool integerTest(const clang::Expr* x);
+
 /// Where a function is in the certificate file: its number, and the variables of its
 /// tracked integer parameters (the others are not listed). `plain` is false when its
 /// certificate has logical variables other than those of its parameters (option

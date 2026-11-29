@@ -329,21 +329,27 @@ class Exporter {
   }
 
   /// The test of a conditional: `a && b` and `a == b` (as `a <= b && a >= b`) are
-  /// conjunctions (Lean `MCond.and`), `a || b` a disjunction (Lean `MCond.or`), `!e` the
+  /// conjunctions (Lean `MCond.and`), `a != b` and an integer `v` tested as a boolean are
+  /// `!(a == b)` and `!(v == 0)`, `a || b` a disjunction (Lean `MCond.or`), `!e` the
   /// negation of the test of `e`, all lowered to nested tests (Lean `lowerCond`); anything
   /// else as `cond`.
   std::string ifCond(const Expr* e) const {
+    auto eq = [&](const std::string& l, const std::string& r) {
+      return "{\"c\":\"and\",\"a\":{\"c\":\"cmp\",\"op\":\"<=\",\"a\":" + l + ",\"b\":" + r +
+             "},\"b\":{\"c\":\"cmp\",\"op\":\">=\",\"a\":" + l + ",\"b\":" + r + "}}";
+    };
     const Expr* x = e->IgnoreParenImpCasts();
+    // An integer as a test (`if (v)`): `!(v == 0)`.
+    if (integerTest(x)) return "{\"c\":\"not\",\"a\":" + eq(exp(x), "{\"e\":\"lit\",\"k\":0}") + "}";
     if (const auto* b = dyn_cast<BinaryOperator>(x)) {
+      // `a != b`: `!(a == b)`.
+      if (b->getOpcode() == BO_NE)
+        return "{\"c\":\"not\",\"a\":" + eq(exp(b->getLHS()), exp(b->getRHS())) + "}";
       if (b->getOpcode() == BO_LAnd)
         return "{\"c\":\"and\",\"a\":" + ifCond(b->getLHS()) + ",\"b\":" + ifCond(b->getRHS()) + "}";
       if (b->getOpcode() == BO_LOr)
         return "{\"c\":\"or\",\"a\":" + ifCond(b->getLHS()) + ",\"b\":" + ifCond(b->getRHS()) + "}";
-      if (b->getOpcode() == BO_EQ) {
-        std::string l = exp(b->getLHS()), r = exp(b->getRHS());
-        return "{\"c\":\"and\",\"a\":{\"c\":\"cmp\",\"op\":\"<=\",\"a\":" + l + ",\"b\":" + r +
-               "},\"b\":{\"c\":\"cmp\",\"op\":\">=\",\"a\":" + l + ",\"b\":" + r + "}}";
-      }
+      if (b->getOpcode() == BO_EQ) return eq(exp(b->getLHS()), exp(b->getRHS()));
     }
     if (const auto* u = dyn_cast<UnaryOperator>(x); u && u->getOpcode() == UO_LNot)
       return "{\"c\":\"not\",\"a\":" + ifCond(u->getSubExpr()) + "}";
@@ -910,6 +916,14 @@ Result exportFunction(const FunctionDecl* def, ASTContext& ctx, const Inputs& in
     r.reason = e.why;
   }
   return r;
+}
+
+bool integerTest(const clang::Expr* x) {
+  using namespace clang;
+  x = x->IgnoreParenImpCasts();
+  if (const auto* b = dyn_cast<BinaryOperator>(x); b && (b->isComparisonOp() || b->isLogicalOp())) return false;
+  if (const auto* u = dyn_cast<UnaryOperator>(x); u && u->getOpcode() == UO_LNot) return false;
+  return x->getType()->isIntegerType() && !x->getType()->isBooleanType();
 }
 
 }  // namespace crosscheck::minic

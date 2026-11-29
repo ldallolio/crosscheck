@@ -474,12 +474,12 @@ int ok_if_or(int m, int n) {
   return i;
 }
 
-/* a conjunction with a part the fragment does not model (`!=`): an unknown boolean for
-   it, and the branch keeps m >= 1, which the loop needs */
+/* a conjunction with a part the fragment does not model (a product): an unknown boolean
+   for it, and the branch keeps m >= 1, which the loop needs */
 int ok_if_and_ne(int m, int n) {
   CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
   int i = 0;
-  if (m > 0 && n != 3) {
+  if (m > 0 && n * m != 3) {
     i = n;
     while (i > 0) i = i - m;
   }
@@ -497,11 +497,11 @@ int ok_if_not_or(int m, int n) {
   return i;
 }
 
-/* `&&` and `||` mixed, with a part the fragment does not model (`!=`) */
+/* `&&` and `||` mixed, with a part the fragment does not model (a product) */
 int ok_if_mixed(int m, int n) {
   CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
   int i = 0;
-  if ((m > 0 && n != 3) || (m > 1 && n > 5)) i = 10;
+  if ((m > 0 && n * m != 3) || (m > 1 && n > 5)) i = 10;
   while (i > 0) i = i - 1;
   return i;
 }
@@ -512,6 +512,33 @@ int ok_if_or_eq(int x, int a, int b) {
   if (a == b || x > 50) x = 0;
   while (x > 0) x = x - 1;
   return x;
+}
+
+/* a disequality, `!(a == b)`: the else branch knows a = b, which the loop needs */
+int ok_if_ne(int x, int a, int b) {
+  CROSSCHECK_REQUIRE(x >= -100 && x <= 100 && a >= -100 && a <= 100 && b >= -100 && b <= 100);
+  if (a != b) x = 0;
+  else while (x >= 0) x = x + a - b - 1;
+  return x;
+}
+
+/* an integer as a test, `!(v == 0)`: the else branch knows v = 0 */
+int ok_if_int(int x, int v) {
+  CROSSCHECK_REQUIRE(x >= -100 && x <= 100 && v >= -100 && v <= 100);
+  if (v) x = 0;
+  else while (x >= 0) x = x - 1 + v;
+  return x;
+}
+
+/* a loop bounded once per case of its entry: `if (fwd > 0) L1 else L2`, the test of
+   weight 0 dropped by the normal form */
+int ok_entry_cases(int i, int n, int fwd) {
+  CROSSCHECK_REQUIRE(i >= -100 && i <= 100 && n >= -100 && n <= 100 && fwd >= -100 && fwd <= 100);
+  while (0 < i && i < n) {
+    if (fwd > 0) ++i;
+    else --i;
+  }
+  return i;
 }
 
 static int positive(int v) { return v > 0; }
@@ -529,5 +556,13 @@ int no_if_and_call(int m, int n) {
   CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
   int i = 0;
   if (m > 0 && positive(n)) i = 1;
+  return i;
+}
+
+/* an integer as a test, with a call: the exporter refuses the test */
+int no_if_int_call(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (positive(n)) i = m;
   return i;
 }

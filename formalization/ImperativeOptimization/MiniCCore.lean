@@ -269,7 +269,8 @@ def app : ACmd → ACmd → ACmd
 
 /-- The normal form: annotations replaced by fixed values, `weaken` and `dead` removed
     (they do not change the program), sequences flattened, `skip` removed, affine
-    expressions without trailing zeros. -/
+    expressions without trailing zeros, and a test of weight 0 whose branches have the same
+    normal form removed. -/
 def nf : ACmd → ACmd
   | .skip => .skip
   | .assign w x a => .assign w x (canon a)
@@ -277,7 +278,11 @@ def nf : ACmd → ACmd
   | .havocC w x cs => .havocC w x (cs.map canon)
   | .assume w cs => .assume w (cs.map canon)
   | .seq a _ _ _ b => app (nf a) (nf b)
-  | .ite w g _ _ a b => .ite w (canon g) noSB noSB (nf a) (nf b)
+  | .ite w g _ _ a b =>
+      -- a test of weight 0 between two copies of the same program is no test (a loop
+      -- certified once per case of its entry: `if (g) L₁ else L₂`, `L₁`, `L₂` with
+      -- different annotations)
+      if w = 0 ∧ nf a = nf b then nf a else .ite w (canon g) noSB noSB (nf a) (nf b)
   | .while w g _ _ _ _ _ _ _ _ b => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
   | .whileAnd w gs _ _ _ _ _ _ _ _ b =>
       .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)

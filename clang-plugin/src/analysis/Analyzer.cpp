@@ -444,6 +444,14 @@ struct LoopPotential {
   /// the certificate (Lean `whileSz`), which the checker proves again.
   struct Change { bool hasLo = false, hasHi = false; std::int64_t lo = 0, hi = 0; };
   std::map<const VarDecl*, Change> sizes;
+  /// A loop bounded once per case of its entry: `caseT` where `sum_i caseW_i * slot_i +
+  /// caseC <= 0` holds on entry, `caseF` where it does not (each may split again). The
+  /// generator lowers the loop once per case, `if (form <= 0) L1 else L2` with a test of
+  /// weight 0 (Lean `valid_ite`; mini-C `nf` drops the test when `L1`, `L2` are the same
+  /// program, `MiniC.ite_same`).
+  std::vector<std::int64_t> caseW;
+  std::int64_t caseC = 0;
+  std::shared_ptr<const LoopPotential> caseT, caseF;
 };
 
 struct FnCtx {
@@ -460,6 +468,7 @@ struct FnCtx {
   std::vector<RecSite> recSites;
   bool recImprecise = false;          ///< self-call lists are not path-exact
   unsigned speculative = 0;
+  unsigned caseDepth = 0;      ///< loops being analysed once per case of their entry
   bool symbolicLoops = false;  ///< a loop (or a callee) bounded by a potential only
   std::size_t errorCount = 0;  ///< errors reported so far (not in trial runs)
   unsigned loopDepth = 0;
@@ -943,6 +952,7 @@ class Analyzer {
   /// Is the search budget of the function being analysed (option `budget`) left? Marks
   /// the report when it is not. Certificate lowerings count 100 units each.
   bool runGuardSplit_ = true;  ///< split a loop guard's disequality into two paths
+  bool lastLoopOk_ = false;    ///< the loop `execLoop` just analysed has a bound or a potential
   bool searchBudgetLeft() {
     if (opts_.budget == 0 || stack_.empty()) return true;
     FnCtx& f = cur();
@@ -2662,29 +2672,144 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
   fc.switchStack.pop_back();
   --fc.loopDepth;
 
-  // The proved invariants as forms over the slots, for the certificate generator.
-  std::vector<std::pair<std::vector<std::int64_t>, std::int64_t>> invForms;
-  {
-    std::map<SymId, std::size_t> slotOf;
-    for (std::size_t i = 0; i < slots.size(); ++i) {
-      auto h = headSym.find(slots[i]);
-      if (h != headSym.end()) { slotOf[h->second] = i; continue; }
-      const LinExpr& e = head.val.at(slots[i]);
-      if (!e.poisoned() && e.constantTerm() == 0 && e.terms().size() == 1 && e.terms().begin()->second == 1)
-        slotOf.emplace(e.terms().begin()->first, i);
+  // Forms over the slots (`sum_i w_i * slot_i + c`) of expressions over the head symbols,
+  // for the certificate generator.
+  std::map<SymId, std::size_t> slotOf;
+  for (std::size_t i = 0; i < slots.size(); ++i) {
+    auto h = headSym.find(slots[i]);
+    if (h != headSym.end()) { slotOf[h->second] = i; continue; }
+    const LinExpr& e = head.val.at(slots[i]);
+    if (!e.poisoned() && e.constantTerm() == 0 && e.terms().size() == 1 && e.terms().begin()->second == 1)
+      slotOf.emplace(e.terms().begin()->first, i);
+  }
+  auto formOf = [&](const LinExpr& e) -> std::optional<std::pair<std::vector<std::int64_t>, std::int64_t>> {
+    if (e.poisoned()) return std::nullopt;
+    std::vector<std::int64_t> w(slots.size(), 0);
+    for (const auto& [id, co] : e.terms()) {
+      auto s = slotOf.find(id);
+      if (s == slotOf.end()) return std::nullopt;
+      w[s->second] += co;
     }
-    for (const Candidate& c : candidates) {
-      if (c.inv.e.poisoned()) continue;
-      std::vector<std::int64_t> w(slots.size(), 0);
-      bool ok = true;
-      for (const auto& [id, co] : c.inv.e.terms()) {
-        auto s = slotOf.find(id);
-        if (s == slotOf.end()) { ok = false; break; }
-        w[s->second] += co;
+    return std::make_pair(std::move(w), e.constantTerm());
+  };
+
+  // No potential: the loop once per case of its entry (`L` is `if (c) L else L`). A case is
+  // a disequality of the test (`a <= b` or not) or a test of a conditional of the body,
+  // evaluated at the head; where the loop keeps its case, each may have an affine potential
+  // of its own (`while (x != 0) { if (x > 0) x--; else x++; }`: `x` if `x >= 1` on entry,
+  // `-x` otherwise; `if (fwd > 0) i++; else i--;`: `n - i` or `i`). Each case is analysed
+  // as a loop of its own, from the entry with the case as a fact, so whatever it derives is
+  // proved there. At most two nested splits, for loops without inner loops.
+  if (!rank && !logp && !growp && !symRank && !user && !isDo && reachable && fc.caseDepth < 2 &&
+      searchBudgetLeft()) {
+    std::function<bool(const Stmt*)> hasLoop = [&](const Stmt* st) {
+      if (!st) return false;
+      if (isa<WhileStmt>(st) || isa<DoStmt>(st) || isa<ForStmt>(st) || isa<CXXForRangeStmt>(st)) return true;
+      if (isa<LambdaExpr>(st)) return false;
+      for (const Stmt* ch : st->children())
+        if (hasLoop(ch)) return true;
+      return false;
+    };
+    std::vector<Constraint> cases;
+    const std::size_t maxCases = fc.caseDepth == 0 ? 4 : 2;
+    auto addCase = [&](const Constraint& c) {
+      if (c.e.poisoned() || c.e.isConstant() || cases.size() >= maxCases) return;
+      for (const auto& [id, co] : c.e.terms())
+        if (id >= headMark) return;
+      for (const Constraint& o : cases)
+        if (o == c) return;
+      // (not a case that the entry already decides)
+      const Constraint cT{c.e.substitute(toEntry)};
+      if (cT.e.poisoned() || entails(syms_, origin.facts, cT) ||
+          entails(syms_, origin.facts, Constraint{LinExpr::constant(1) - cT.e}))
+        return;
+      cases.push_back(c);
+    };
+    if (!hasLoop(body)) {
+      ++fc.speculative;
+      State probe = head;
+      for (const Candidate& c : candidates) probe.facts.push_back(c.inv);
+      if (cond && !cond->HasSideEffects(ctx_)) {
+        State q = probe;
+        for (const auto& [a, b] : evalCond(cond, q).neqTrue) {
+          addCase(le(a, b));
+          addCase(le(b, a));
+        }
       }
-      if (ok) invForms.push_back({std::move(w), c.inv.e.constantTerm()});
+      std::function<void(const Stmt*)> walk = [&](const Stmt* st) {
+        if (!st || isa<LambdaExpr>(st)) return;
+        if (const auto* is = dyn_cast<IfStmt>(st); is && is->getCond() && !is->getCond()->HasSideEffects(ctx_)) {
+          State q = probe;
+          CondResult r = evalCond(is->getCond(), q);
+          // (both orientations: at depth 1, `a <= b` known, `a >= b` separates `a = b`)
+          for (const auto* neq : {&r.neqTrue, &r.neqFalse})
+            for (const auto& [a, b] : *neq) {
+              addCase(le(a, b));
+              addCase(le(b, a));
+            }
+          for (const Constraint& c : r.ifTrue) addCase(c);
+        }
+        for (const Stmt* ch : st->children()) walk(ch);
+      };
+      walk(body);
+      --fc.speculative;
+    }
+    for (const Constraint& c : cases) {
+      auto form = formOf(c.e);
+      if (!form || !searchBudgetLeft()) continue;
+      const Constraint cT{c.e.substitute(toEntry)}, cF{LinExpr::constant(1) - cT.e};
+      std::vector<State> sT{origin}, sF{origin};
+      sT[0].facts.push_back(cT);
+      sF[0].facts.push_back(cF);
+      std::optional<LoopPotential> pT, pF;
+      LoopReport rT, rF;
+      auto runCase = [&](std::vector<State>& st, std::optional<LoopPotential>& p, LoopReport& r, Cost& cost) {
+        fc.potentials.erase(loop);
+        cost = execLoop(loop, cond, body, inc, false, annotated, st);
+        if (auto f = fc.potentials.find(loop); f != fc.potentials.end()) p = f->second;
+        if (auto f = fc.loops.find(loop); f != fc.loops.end()) r = f->second;
+        return lastLoopOk_;
+      };
+      Cost costT{}, costF{};
+      ++fc.caseDepth;
+      const bool ok = runCase(sT, pT, rT, costT) && runCase(sF, pF, rF, costF);
+      --fc.caseDepth;
+      fc.potentials.erase(loop);
+      if (!ok) continue;
+      if (!fc.speculative) {
+        if (pT && pF) {
+          LoopPotential lp;
+          lp.slots = slots;
+          lp.caseW = form->first;
+          lp.caseC = form->second;
+          lp.caseT = std::make_shared<const LoopPotential>(std::move(*pT));
+          lp.caseF = std::make_shared<const LoopPotential>(std::move(*pF));
+          fc.potentials[loop] = std::move(lp);
+        }
+        RankingResult cr;
+        for (std::int64_t x : form->first) cr.weights.push_back(Rational{x, 1});
+        cr.offset = Rational{form->second, 1};
+        LoopReport lr = rT;
+        lr.verified = rT.verified && rF.verified;
+        lr.bound = std::max(rT.bound, rF.bound);
+        lr.potential = "if " + potentialString(cr, names) + " <= 0: " + rT.potential + "; else " + rF.potential;
+        lr.invariants.clear();
+        lr.variant.clear();
+        fc.loops[loop] = std::move(lr);
+      }
+      for (std::vector<State>* g : {&sT, &sF})
+        for (State& x : *g) out.push_back(std::move(x));
+      states = std::move(out);
+      limitStates(states);
+      lastLoopOk_ = true;
+      return alt(costT, costF);
     }
   }
+
+  // The proved invariants as forms over the slots, for the certificate generator.
+  std::vector<std::pair<std::vector<std::int64_t>, std::int64_t>> invForms;
+  for (const Candidate& c : candidates)
+    if (auto f = formOf(c.inv.e)) invForms.push_back(std::move(*f));
 
   bool useGrow = growp && (!logp || growp->iters < logp->iters) && (!rank || growp->iters < rank->bound) &&
                  (!user || growp->iters <= *user);
@@ -2791,10 +2916,12 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
                 "affine or logarithmic combination of the loop's variables is proved to decrease on each of the " +
                 std::to_string(it.complete.size()) + " path(s) through its body";
     }
-    error(loc, "cannot derive an iteration bound for this loop" + (cause.empty() ? "" : " (" + cause + ")") +
-               "; make the bound provable "
-               "(CROSSCHECK_RANGE / CROSSCHECK_REQUIRE / CROSSCHECK_ASSUME on its inputs) or "
-               "state it with CROSSCHECK_LOOP_BOUND(n)");
+    // (one case of a loop split on its entry: the enclosing analysis tries another case)
+    if (fc.caseDepth == 0)
+      error(loc, "cannot derive an iteration bound for this loop" + (cause.empty() ? "" : " (" + cause + ")") +
+                 "; make the bound provable "
+                 "(CROSSCHECK_RANGE / CROSSCHECK_REQUIRE / CROSSCHECK_ASSUME on its inputs) or "
+                 "state it with CROSSCHECK_LOOP_BOUND(n)");
   }
   // The report counts executions of the body (the convention of flow facts and of the
   // observed counts): for a do-while, the first body plus the k iterations bounded
@@ -2930,6 +3057,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
   // iteration that leaves the loop early.
   Cost total = seq(times(symbolicLoop ? Sat::infinite() : Sat::of(k), seq(seq(it.test, it.body), it.inc)), it.test);
   if (early) total = seq(total, it.body);
+  lastLoopOk_ = lr.verified || symbolicLoop || user.has_value();
   return seq(pre, total);
 }
 
@@ -3540,6 +3668,13 @@ struct Analyzer::CertCtx {
   }
   /// The function whose code is being lowered (the analysed one, or an inlined callee).
   const std::map<const Stmt*, LoopPotential>* potentials = nullptr;
+  /// The potential of one case of a loop split on its entry (`LoopPotential::caseT`).
+  std::map<const Stmt*, const LoopPotential*> potOverride;
+  const LoopPotential* potFor(const Stmt* loop) const {
+    if (auto o = potOverride.find(loop); o != potOverride.end()) return o->second;
+    auto p = potentials->find(loop);
+    return p == potentials->end() ? nullptr : &p->second;
+  }
   const std::map<const CallExpr*, SummaryKey>* callKeys = nullptr;
   std::set<const FunctionDecl*> inlining;
   std::string prefix;      ///< for the names of inlined variables
@@ -4674,8 +4809,27 @@ std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e
     v.TraverseStmt(const_cast<Expr*>(x));
     return v.ok;
   };
+  // `a == b` as the exporter's `a <= b && a >= b` (`b` absent: 0): two tests, each unknown if a
+  // side is not affine.
+  auto eqCase = [&](const Expr* l, const Expr* r, const BranchF& t, const BranchF& f) {
+    std::optional<PExp> a, b;
+    if (plain(l) && (!r || plain(r))) {
+      a = certAffine(cc, l);
+      b = r ? certAffine(cc, r) : std::optional<PExp>(PExp{});
+    }
+    std::optional<PExp> g1 = a && b ? addP(*a, *b, -1) : std::nullopt;
+    std::optional<PExp> g2 = a && b ? addP(*b, *a, -1) : std::nullopt;
+    if (g1) trimP(*g1);
+    if (g2) trimP(*g2);
+    BranchF inner = [&, g2](const Assn& q) { return certLeaf(cc, g2, 0, t, f, q); };
+    return certLeaf(cc, g1, w, inner, f, pre);
+  };
   const Expr* x = e->IgnoreParenImpCasts();
+  // An integer as a test (`if (v)`, not a comparison or a logical operator): `!(v == 0)`, as
+  // the exporter writes it.
+  if (minic::integerTest(x)) return eqCase(x, nullptr, elseF, thenF);
   if (const auto* bo = dyn_cast<BinaryOperator>(x)) {
+    if (bo->getOpcode() == BO_NE) return eqCase(bo->getLHS(), bo->getRHS(), elseF, thenF);
     if (bo->getOpcode() == BO_LAnd) {
       BranchF inner = [&](const Assn& q) { return certCond(cc, bo->getRHS(), 0, thenF, elseF, q); };
       return certCond(cc, bo->getLHS(), w, inner, elseF, pre);
@@ -4684,20 +4838,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e
       BranchF inner = [&](const Assn& q) { return certCond(cc, bo->getRHS(), 0, thenF, elseF, q); };
       return certCond(cc, bo->getLHS(), w, thenF, inner, pre);
     }
-    if (bo->getOpcode() == BO_EQ) {
-      // The exporter's `a <= b && a >= b`: two tests, each unknown if a side is not affine.
-      std::optional<PExp> a, b;
-      if (plain(bo->getLHS()) && plain(bo->getRHS())) {
-        a = certAffine(cc, bo->getLHS());
-        b = certAffine(cc, bo->getRHS());
-      }
-      std::optional<PExp> g1 = a && b ? addP(*a, *b, -1) : std::nullopt;
-      std::optional<PExp> g2 = a && b ? addP(*b, *a, -1) : std::nullopt;
-      if (g1) trimP(*g1);
-      if (g2) trimP(*g2);
-      BranchF inner = [&](const Assn& q) { return certLeaf(cc, g2, 0, thenF, elseF, q); };
-      return certLeaf(cc, g1, w, inner, elseF, pre);
-    }
+    if (bo->getOpcode() == BO_EQ) return eqCase(bo->getLHS(), bo->getRHS(), thenF, elseF);
   }
   if (const auto* uo = dyn_cast<UnaryOperator>(x); uo && uo->getOpcode() == UO_LNot) {
     if (plain(x))
@@ -4758,6 +4899,32 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
                                                      const cert::Assn& pre) {
   cc.neUnsigned.reset();
   std::string failBefore = cc.fail;
+  // A loop that the analysis bounded once per case of its entry: `if (case) L1 else L2`,
+  // the test of weight 0, each copy with the potential of its case.
+  if (const LoopPotential* lpp = cc.potFor(loop); lpp && lpp->caseT && lpp->caseF) {
+    PExp g;
+    for (std::size_t i = 0; i < lpp->slots.size() && i < lpp->caseW.size(); ++i) {
+      if (lpp->caseW[i] == 0) continue;
+      auto it = cc.var.find(lpp->slots[i]);
+      if (it == cc.var.end()) return cc.failed("loop case over a variable outside the fragment"), std::nullopt;
+      if (g.sv.size() <= it->second) g.sv.resize(it->second + 1, 0);
+      g.sv[it->second] += lpp->caseW[i];
+    }
+    g.c = lpp->caseC;
+    trimP(g);
+    auto withCase = [&](const LoopPotential* sub) {
+      return [&, sub](const Assn& q) -> std::optional<CertPiece> {
+        auto saved = cc.potOverride.find(loop);
+        const LoopPotential* old = saved == cc.potOverride.end() ? nullptr : saved->second;
+        cc.potOverride[loop] = sub;
+        std::optional<CertPiece> r = certLoop(cc, loop, cond, body, inc, q);
+        if (old) cc.potOverride[loop] = old;
+        else cc.potOverride.erase(loop);
+        return r;
+      };
+    };
+    return certIfThen(cc, g, 0, withCase(lpp->caseT.get()), withCase(lpp->caseF.get()), pre);
+  }
   // A test `a || b` (each a conjunction of comparisons, no side effect): first as a
   // `whileOr` loop, the body once given `a` and once given `b`.
   if (const auto* bo = cond ? dyn_cast<BinaryOperator>(cond->IgnoreParenImpCasts()) : nullptr;
@@ -4829,11 +4996,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
 std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stmt* loop, const Expr* cond,
                                                          const Stmt* body, const Expr* inc,
                                                          const cert::Assn& pre) {
-  auto pit = cc.potentials->find(loop);
+  const LoopPotential* lpp = cc.potFor(loop);
   // Code that is not reached has no potential; inside a dead node nothing is checked,
   // so the potential 0 serves (the node only records the program).
   static const LoopPotential zeroPotential{};
-  if (pit == cc.potentials->end() && !cc.inDead)
+  if (!lpp && !cc.inDead)
     return cc.failed("loop without a derived potential (annotated or not bounded)"), std::nullopt;
   Scan sc = scanOf(cond, cc.var);
   // A test that is one comparison with `v++`, `v--`, `++v` or `--v` (v tracked) on one
@@ -4906,7 +5073,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::uint64_t w = cond ? costOf(cond) + w_.branch : 0;
 
   // The potential, scaled to integer coefficients: pot = D * V, decrease d = D.
-  const LoopPotential& lp = pit == cc.potentials->end() ? zeroPotential : pit->second;
+  const LoopPotential& lp = lpp ? *lpp : zeroPotential;
   std::int64_t den = std::max<std::int64_t>(1, lp.rank.offset.den);
   for (const Rational& q : lp.rank.weights) den = std::lcm(den, std::max<std::int64_t>(1, q.den));
   PExp pot;

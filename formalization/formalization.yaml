@@ -102,7 +102,7 @@ statements:
   - paper_labels: [def:minic, lem:nf-equiv, thm:validated]
     note: "validation of a certificate against its mini-C source (translation validation); MiniCCore has the definitions (no mathlib), MiniC the proofs"
     module: ImperativeOptimization.MiniC
-    lean: [MStmt, MExp, MCond, lower, nf, app, validate, CEquiv, nf_equiv, app_equiv, seq_assoc, seq_skip_left, seq_skip_right, CImp.while, dot_trim, equiv_of_nf_eq, validate_lower, validated_sound, countCert_validated, countCert_not_validated, lowerCond, condLeaf, andCmd_validated, andCmd_not_validated, orCmd_validated, orCmd_not_validated, partCmd_validated, partCmd_not_validated]
+    lean: [MStmt, MExp, MCond, lower, nf, app, validate, CEquiv, nf_equiv, ite_same, app_equiv, seq_assoc, seq_skip_left, seq_skip_right, CImp.while, dot_trim, equiv_of_nf_eq, validate_lower, validated_sound, countCert_validated, countCert_not_validated, lowerCond, condLeaf, andCmd_validated, andCmd_not_validated, orCmd_validated, orCmd_not_validated, partCmd_validated, partCmd_not_validated, caseCmd_validated, caseCmd_costly_not_validated]
   - paper_labels: [def:minic-jumps, thm:validated-jumps]
     note: "mini-C with break, continue, return, switch and do loops: direct semantics with outcomes (JExec), elimination of the jumps with flag variables computed by the checker (tr, elim, validateJ; MiniCJumpCore, no mathlib), simulation proved (sim), quietness of called functions checked syntactically (quietCmd)"
     module: ImperativeOptimization.MiniCJump
