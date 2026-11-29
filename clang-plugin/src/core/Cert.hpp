@@ -117,6 +117,9 @@ std::uint64_t logIters(std::uint64_t b, std::int64_t k);
 /// Is the conjunction satisfiable over the rationals? "Unknown" counts as yes.
 bool feasible(const Assn& p);
 /// Integer Farkas multipliers for `p |- g`, if `g` follows rationally from `p`.
+/// Number of Z3 problems solved by this module so far (feasibility, Farkas, bounds): a
+/// measure of the generator's work that does not depend on the machine.
+std::uint64_t& z3Calls();
 std::optional<Farkas> farkas(const Assn& p, const Lin& g);
 /// One certificate per goal, or nothing if one goal does not follow.
 std::optional<std::vector<Farkas>> farkasAll(const Assn& p, const Assn& goals);

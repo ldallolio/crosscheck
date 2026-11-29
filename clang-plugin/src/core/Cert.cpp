@@ -380,6 +380,7 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
 
 bool feasible(const Assn& p) {
   try {
+    ++z3Calls();
     z3::context ctx;
     z3::solver s(ctx);
     z3::params prm(ctx);
@@ -390,6 +391,11 @@ bool feasible(const Assn& p) {
   } catch (const z3::exception&) {
     return true;
   }
+}
+
+std::uint64_t& z3Calls() {
+  static std::uint64_t n = 0;
+  return n;
 }
 
 std::optional<Farkas> farkas(const Assn& p, const Lin& g) {
@@ -416,6 +422,7 @@ std::optional<Farkas> farkas(const Assn& p, const Lin& g) {
   }
   try {
     // Find rational lam >= 0 with  g - sum lam_i p_i  = constant <= 0.
+    ++z3Calls();
     z3::context ctx;
     z3::solver s(ctx);
     z3::params prm(ctx);
@@ -487,6 +494,7 @@ std::optional<std::vector<Farkas>> farkasAll(const Assn& p, const Assn& goals) {
 
 std::optional<std::int64_t> upperBound(const Assn& p, const PExp& e) {
   try {
+    ++z3Calls();
     z3::context ctx;
     z3::optimize o(ctx);
     z3::params prm(ctx);

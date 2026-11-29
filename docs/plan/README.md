@@ -16,7 +16,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 235 of them certified (166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions); 168 certified for all inputs (`symbolic`, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 238 of them certified (166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 168 certified for all inputs (`symbolic`, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
@@ -90,9 +90,16 @@ Open, by expected effect:
   `def:minic`, `def:minic-jumps`). TPDB 234 -> 235, `symbolic` 167 -> 168
   (`cBench_sendMTFValues`), TACLeBench unchanged (a first version gave guards to a field
   comparison that mini-C reads as unknown: one `powerwindow` function no longer validated).
-- **The 14 bounded TPDB functions still without a certificate**: the potential unbounded on
-  entry 1 (`CPU2006_xdr3dfcoord`), the potential not shown positive
-  3 (`heapsort`, `t62`, `cBench_set_color_ht`), the decrease of the potential 4 (`rank1`,
+- **A richer second attempt** (2026-11-29, generator only): run for every function whose
+  first certificate failed; the potential shifted by a pre-update in the test; a potential
+  raised by a constant when the invariant bounds it below; an outermost loop not shown
+  positive lowered once more with entry intervals and flag-weakened facts as candidates
+  (gated by the first lowering's Z3 work, `cert::z3Calls`, <= 4000; Houdini <= 6 rounds:
+  without the gates `heapsort` and `analyse_other` exceeded 120 s); the size-fact node
+  tried when the body does not prove an invariant found with size facts. TPDB 235 -> 238
+  (`t62`, `set_color_ht`, `xdr3dfcoord`), DEBIE's `InitData_RAM` certified (480 -> 481).
+- **The 11 bounded TPDB functions still without a certificate**: the potential not shown positive
+  1 (`heapsort`: positive after the first iteration only, a disjunctive invariant), the decrease of the potential 4 (`rank1`,
   `complex`, `AliasDarteFeautrierGonnord-SAS2010-Fig1`), `do` loops with a jump 2,
   logarithmic with an early exit 2, a label 1, a test with an assignment 1.
 - **Runs on the 40-core machine** (2026-11-28, the author's request): session directory

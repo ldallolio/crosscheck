@@ -3397,6 +3397,11 @@ struct Analyzer::CertCtx {
   /// their size facts (constant entry bound) whenever they can be, also instead of an
   /// entry bound in the parameters, so that the code after them may use the facts.
   bool preferSize = false;
+  /// Second attempt, a loop lowered again with more candidate invariants after its
+  /// potential was not shown positive (1; `certLoopCore`).
+  /// The loops inside it are lowered with the usual candidates only (`tiered`).
+  int tierMode = 0;
+  bool tiered = false;
   /// While a loop test `v-- > c` / `--v >= c` is lowered: that increment or decrement
   /// reads as `v` (its update is placed around the test by `certLoop`).
   const UnaryOperator* incAsVar = nullptr;
@@ -5030,6 +5035,50 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // In the second attempt (`preferSize`), the entry's own facts too: a relation that the
   // entry sets and the body keeps (`b = size`, then `b = t` with `t < b`: `b <= size`).
   if (cc.preferSize && entry.size() <= 64) cands.insert(cands.end(), entry.begin(), entry.end());
+  // When the loop is lowered again (`tierMode`, below): the interval at the entry of each
+  // variable (`y >= -1000` from `y = h`, `h >= -1000`), and, with exit flags, those facts
+  // and the entry's on the variables of the potential weakened by a flag, `e - M*f <= 0`
+  // (M = 1, 2, 4): they need to hold only while the loop runs (`y >= -1000 - f` when the
+  // iteration that breaks leaves `y = h - 1`). Not more: assertions are cut at 64
+  // constraints (`cert::eliminate`), and too many candidates lose facts inner loops need.
+  std::vector<Assn> tiers{{}};
+  const std::uint64_t z3AtStart = cert::z3Calls();
+  const int myTier = cc.tierMode;
+  cc.tierMode = 0;
+  if (myTier != 0) {
+    auto tier = [&](bool potOnly, std::size_t maxBase, std::int64_t maxM) {
+      Assn out, ivs;
+      for (const auto& [vd, x] : cc.var) {
+        if (potOnly && cert::coeff(pot.sv, x) == 0) continue;
+        const PExp px{cert::unitVec(x), 0}, nx{cert::vsmul(-1, cert::unitVec(x)), 0};
+        if (std::optional<std::int64_t> hi = cert::upperBound(entry, px)) ivs.push_back(Lin{px.sv, {}, -*hi});
+        if (std::optional<std::int64_t> lo = cert::upperBound(entry, nx)) ivs.push_back(Lin{nx.sv, {}, -*lo});
+      }
+      out = ivs;
+      if (!exitFlags.empty() && entry.size() <= 64) {
+        auto onPot = [&](const Lin& e) {
+          for (std::size_t x = 0; x < pot.sv.size(); ++x)
+            if (pot.sv[x] != 0 && cert::coeff(e.sv, x) != 0) return true;
+          return false;
+        };
+        Assn base;
+        for (const Lin& e : ivs) if (onPot(e)) base.push_back(e);
+        for (const Lin& e : entry) if (onPot(e)) base.push_back(e);
+        base = cert::normalize(base);
+        if (base.size() <= maxBase)
+          for (const Lin& e : base)
+            for (std::size_t f : exitFlags)
+              for (std::int64_t m = 1; m <= maxM; m *= 2) {
+                Lin w = e;
+                if (w.sv.size() <= f) w.sv.resize(f + 1, 0);
+                w.sv[f] -= m;
+                out.push_back(std::move(w));
+              }
+      }
+      return out;
+    };
+    tiers = {tier(false, 12, 4)};
+  }
   // The invariants of the analysis, as further candidates.
   for (const auto& [ws, c0] : lp.invs) {
     Lin e;
@@ -5069,17 +5118,24 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       const std::int64_t N0 = *k0 <= 0 ? 0 : *k0 / static_cast<std::int64_t>(dA);
       if (std::optional<Assn> h0 = cert::szAfter(sizeFacts(), N0 - 1)) sizeHead = *h0;
     }
+  const Assn cands0 = cands;
+  for (std::size_t t = 0; t < tiers.size(); ++t) {
+  cands = cands0;
+  cands.insert(cands.end(), tiers[t].begin(), tiers[t].end());
+  cands = cert::normalize(cands);
   cands.erase(std::remove_if(cands.begin(), cands.end(),
                              [&](const Lin& e) {
                                return cert::coeff(e.lv, j) != 0 || !cert::farkas(entry, e);
                              }),
               cands.end());
+  bool failed = false;
   for (std::size_t round = 0; round <= cands.size() + 1; ++round) {
+    if (myTier != 0 && round >= 6) { failed = true; break; }
     Assn p = testLins();
     p.insert(p.end(), cands.begin(), cands.end());
     p.insert(p.end(), sizeHead.begin(), sizeHead.end());
     std::optional<CertPiece> b = runBody(p, cands);
-    if (!b) return std::nullopt;
+    if (!b) { failed = true; break; }
     Assn kept;
     for (const Lin& e : cands)
       if (cert::farkas(b->post, e)) kept.push_back(e);
@@ -5118,6 +5174,30 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     }
     if (kept.size() == cands.size()) break;
     cands = std::move(kept);
+  }
+  if (!failed) break;
+  if (t + 1 == tiers.size()) return std::nullopt;
+  }
+  // A fact weakened by a flag is implied by the same fact with a smaller weight (`f >= 0`):
+  // keep the strongest.
+  if (myTier != 0 && !exitFlags.empty()) {
+    auto implies = [&](const Lin& u, const Lin& w) {
+      if (u.lv != w.lv || u.c != w.c || &u == &w) return false;
+      bool weaker = false;
+      const std::size_t n = std::max(u.sv.size(), w.sv.size());
+      for (std::size_t x = 0; x < n; ++x) {
+        const std::int64_t a = cert::coeff(u.sv, x), b = cert::coeff(w.sv, x);
+        if (a == b) continue;
+        if (std::find(exitFlags.begin(), exitFlags.end(), x) == exitFlags.end() || b > a) return false;
+        weaker = true;
+      }
+      return weaker;
+    };
+    Assn pruned;
+    for (const Lin& w : cands)
+      if (std::none_of(cands.begin(), cands.end(), [&](const Lin& u) { return implies(u, w); }))
+        pruned.push_back(w);
+    cands = std::move(pruned);
   }
   const Assn& inv = cands;
 
@@ -5237,6 +5317,16 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (!(gp.sv == pot.sv && gp.c == pot.c)) potentials.push_back({gp, 1});
   }
   potentials.push_back({pot, dA});
+  // With `--x` or `++x` in the test, the analysis' potential is of the value before the
+  // update, the certificate's loop head after it: also the potential shifted by the update
+  // (`i + 1` for `for (i = n; --i >= 0; )`).
+  if (incBefore)
+    if (const auto* dr = dyn_cast<DeclRefExpr>(testInc->getSubExpr()->IgnoreParenImpCasts()))
+      if (const auto* v = dyn_cast<VarDecl>(dr->getDecl()); v && cc.var.count(v)) {
+        const std::int64_t a = cert::coeff(pot.sv, cc.var.at(v));
+        const std::int64_t delta = testInc->isIncrementOp() ? 1 : -1;
+        if (a != 0) potentials.push_back({PExp{pot.sv, pot.c - a * delta}, dA});
+      }
   // A potential whose entry bound is a fraction of a parameter (`blockSize >> 2`) has a
   // summary once scaled: `a*pot` with decrease `a*d`. Tried first (a tie keeps it).
   if (cc.gammas) {
@@ -5361,6 +5451,21 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (neD && posCert) {
       negCert = cert::farkas(withFirst(neNegLin()), posGoal);
       if (!negCert) posCert.reset();
+    }
+    // Not positive, but bounded below by the invariant: the potential plus a constant
+    // (`y + 1001` where the first iteration may start from `y = h >= -1000`).
+    if (!posCert && !neD) {
+      const PExp negPot{cert::vsmul(-1, potc.sv), -potc.c};
+      if (std::optional<std::int64_t> m = cert::upperBound(guardInv, negPot))  // potc >= -m
+        if (*m < 1000000) {
+          const std::int64_t shift = static_cast<std::int64_t>(d) + *m;
+          PExp shifted{potc.sv, potc.c + shift};
+          const Lin goal{cert::vsmul(-1, shifted.sv), {}, static_cast<std::int64_t>(d) - shifted.c};
+          if (std::optional<Farkas> pc2 = cert::farkas(guardInv, goal)) {
+            potc = shifted;
+            posCert = pc2;
+          }
+        }
     }
     if (!posCert) { lastWhy = "the potential is not shown positive by the invariant"; continue; }
     // Entry bound: symbolic in the parameters if possible, else a constant.
@@ -5488,7 +5593,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       }
     }
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
-    if (!qc) { lastWhy = "the decrease of the potential could not be certified"; continue; }
+    if (!qc) {
+      // The invariant may have been found with the size facts at the head (`sizeHead`):
+      // the loop with size facts then proves it.
+      if (k)
+        if (std::optional<CertPiece> sp = trySize(potc, d, *k, *posCert)) return sp;
+      lastWhy = "the decrease of the potential could not be certified"; continue; }
     // A symbolic entry bound needs a constant body bound (the bound stays affine), and is
     // used only if it is no looser than the constant one at the largest parameter values
     // (a bound in the enclosing loops' potentials is always used: the enclosing loop
@@ -5585,6 +5695,25 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   }
   }
   if (best) return best;
+  // Second attempt: an outermost loop again with more candidate invariants (`tierMode`),
+  // its inner loops lowered with the usual ones (not for inner loops: an enclosing loop
+  // lowers them many times), at most six rounds of the invariant search, and only if the
+  // first lowering cost at most 4000 Z3 problems (work, not time: the same on every
+  // machine; a loop that is costly to lower is costly to lower again).
+  if (cc.preferSize && !cc.tiered && myTier == 0 && cc.loopNest == 0 && searchBudgetLeft() &&
+      cert::z3Calls() - z3AtStart <= 4000 &&
+      lastWhy == "the potential is not shown positive by the invariant") {
+    const std::string why = lastWhy;
+    for (int t : {1}) {
+      cc.tierMode = t;
+      cc.tiered = true;
+      std::optional<CertPiece> r = certLoopCore(cc, loop, cond, body, inc, pre);
+      cc.tiered = false;
+      cc.tierMode = 0;
+      if (r) return r;
+    }
+    lastWhy = why;
+  }
   return cc.failed(lastWhy), std::nullopt;
 }
 
@@ -6242,9 +6371,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   std::vector<const Stmt*> list(body->body_begin(), body->body_end());
   const CertCtx initial = cc;
   std::optional<CertPiece> p = certList(cc, list, 0, pre);
-  if (!p && searchBudgetLeft() &&
-      std::any_of(fc.potentials.begin(), fc.potentials.end(),
-                  [](const auto& e) { return !e.second.sizes.empty(); })) {
+  if (!p && searchBudgetLeft()) {
     const std::string why = cc.fail;
     cc = initial;
     cc.preferSize = true;

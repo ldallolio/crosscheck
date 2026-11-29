@@ -214,9 +214,9 @@ copy in the work directory only:
 | ROSACE, each of the 5 threads | 86 | 73 | 73 | 23 | 7 | 1 |
 | DEBIE | 187 | 111 | 110 | 76 | 30 | 26 |
 
-All 480 certificates of the run are accepted by the checker (475 of the 476 bounded
-functions; DEBIE's `InitData_RAM` is bounded but its certificate generator does not show
-the decrease of a potential), and **309 are validated against their source**. **One not validated**:
+All 481 certificates of the run are accepted by the checker (all 476 bounded functions;
+DEBIE's `InitData_RAM` since 2026-11-29, when the generator's second attempt learned to fall
+back to size facts when the body does not prove the invariant), and **309 are validated against their source**. **One not validated**:
 `Switch_SU_State`, where the generator tracks `SU_setting->SU_number` (a field read
 through a pointer) as a variable and assigns it to `self_test_SU_number`, while the
 exporter writes that read as an unknown value; the checker refuses the match, as it should

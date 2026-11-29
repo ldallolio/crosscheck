@@ -167,10 +167,10 @@ python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
     --checker=formalization/.lake/build/bin/crosscheck-check
 ```
 
-In the second mode (inputs in [-K, K]), **235 of the 249 bounded entry functions are
+In the second mode (inputs in [-K, K]), **238 of the 249 bounded entry functions are
 certified, all accepted by the checker** (2026-11-29): 130 with a *summary* affine in their
-parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 105 with a
-constant bound, 14 not certified. For 94 of the 130, KoAT2 also reports a linear bound.
+parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 108 with a
+constant bound, 11 not certified. For 94 of the 130, KoAT2 also reports a linear bound.
 Earlier figures: 159 of 215 (97 + 62) on 2026-11-17; on 2026-11-28, 166 (99 + 67) before
 the size facts in certificates, 172 (99 + 73) before the `assume` node and 195 (112 + 83)
 before the generator lowered loop tests with calls (`while (y <= m && nondet())`: the
@@ -204,19 +204,26 @@ return`), `CPU2006_analyse_other`; and 234 before a conjunction of which only so
 are comparisons of affine values (`if (ge > gs && nPart != nGroups && ... % 2 == 1)`) was
 lowered as a choice for the other parts followed by nested tests on the comparisons and the
 choice, instead of a choice for the whole test (mini-C `MCond.partial`, `CondStep` proved to
-agree): `cBench_sendMTFValues`.
-16 certificates use the loop node with size facts (`whileSz`, Lean `sizeloop_sound`), all
+agree): `cBench_sendMTFValues`; and 235 before three generator changes in its second
+attempt (now run for every function whose first certificate failed): the analysis'
+potential shifted by an update in the test (`i + 1` for `for (i = nx; --i >= 0; )`), a
+potential raised by a constant when the invariant bounds it below, an outermost loop
+whose potential is not shown positive lowered once more with the entry intervals of the
+variables and facts weakened by an exit flag as candidate invariants (`y >= -1000 - f`,
+`l - h + 1 - 2f <= 0`: they hold while the loop runs), only if its first lowering cost at
+most 4000 Z3 problems, and the loop with size facts tried when the body does not prove an
+invariant found with them: `t62`, `cBench_set_color_ht`, `CPU2006_xdr3dfcoord`.
+19 certificates use the loop node with size facts (`whileSz`, Lean `sizeloop_sound`), all
 made in the generator's second attempt at a function whose first certificate failed; 27
 use the node `assume` for the harness's `CROSSCHECK_ASSUME` on a value read from the
 nondeterministic input function (the bound holds for the executions in which the value is
-in the range, as the report's assumptions say). With `--minic`, 155 of the 235 are
-validated against their source, none fails, 80 are not exported (a call in a test 35 or
-in a loop test 9, a trusted annotation 19, a loop test with an equality or a disequality
-13, an assignment in a loop test 4), which mini-C does not model: for these the
-translation from C is trusted. The 14 not certified, by the generator's reason: the
-potential unbounded on entry 1 (`CPU2006_xdr3dfcoord`), the
-potential not shown positive by the invariant 3 (`heapsort`, `t62`,
-`cBench_set_color_ht`), the decrease of the potential 4 (`rank1`, `complex`), a `do` loop
+in the range, as the report's assumptions say). With `--minic`, 155 of the 238 are
+validated against their source, none fails, 83 are not exported (a call in a test 36 or
+in a loop test 10, a trusted annotation 19, a loop test with an equality or a disequality
+13, an assignment in a loop test 5), which mini-C does not model: for these the
+translation from C is trusted. The 11 not certified, by the generator's reason: the
+potential not shown positive by the invariant 1 (`heapsort`: positive after the first
+iteration only), the decrease of the potential 4 (`rank1`, `complex`), a `do` loop
 with a jump 2, a logarithmic loop with an early exit 2, a label 1, a test with an
 assignment 1.
 Measured on the 40-core machine (`--jobs 30`, both modes in about 90 s; the same figures

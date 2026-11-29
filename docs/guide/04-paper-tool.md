@@ -181,7 +181,7 @@ Since 2026-11-29 the paper compares these bounds by class (Table `tab:tpdb`: Cro
 constant, 102 linear, 52 quadratic; KoAT2 23 / 178 / 70 and 17 higher): it is the only
 comparison where both sides give bounds valid for all inputs. On the 168, CrossCheck's degree
 equals the better tool's for 147 and is higher for 21 (17 nests that would need amortisation),
-never lower. The run with ranges (249 bounded, 235 certified) is presented as a diagnostic of
+never lower. The run with ranges (249 bounded, 238 certified) is presented as a diagnostic of
 what the analysis lacks, not as a comparison.
 
 ### CMSIS-DSP

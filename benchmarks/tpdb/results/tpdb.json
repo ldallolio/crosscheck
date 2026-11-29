@@ -3905,7 +3905,7 @@
     "entry": "t62",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -5375,7 +5375,7 @@
     "entry": "xdr3dfcoord",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "none",
     "cofloco": "none"
   },
@@ -5505,7 +5505,7 @@
     "entry": "set_color_ht_extracted",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n^2)",
     "cofloco": "O(n^2)"
   },

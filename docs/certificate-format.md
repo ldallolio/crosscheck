@@ -544,13 +544,18 @@ trusted row), excerpt:
   comparisons of affine values (with no field, dereference, array element or call, which
   the mini-C exporter writes as unknown values) and, last, on the boolean, like mini-C's
   `MCond.partial`: the branch keeps `ge > gs`.
-- **Second attempt** (`preferSize`, for a function whose certificate failed and that has a
-  loop with size changes): besides the size facts, the candidate invariants of a loop
+- **Second attempt** (`preferSize`, for a function whose certificate failed): besides the size facts, the candidate invariants of a loop
   include its entry's own facts and every fact of the projection of the entry on the
   values the body does not write; the join of two arms also tries, for each variable they
   write, the hull of its intervals in the arms, and the sums of two facts of an arm on
   those variables (arms that swap two values, `x3 = x1, x4 = x2` and `x3 = x2, x4 = x1`,
-  agree only on `x3 + x4 = x1 + x2`).
+  agree only on `x3 + x4 = x1 + x2`). Also (2026-11-29): the potential of the analysis shifted
+  by an update in the test (`i + 1` for `--i >= 0`); a potential raised by a constant when
+  the invariant bounds it below; an outermost loop whose potential is not shown positive
+  lowered once more with the intervals of the variables at its entry and facts weakened by
+  an exit flag (`e - M*f <= 0`, M = 1, 2, 4) as candidates, only if its first lowering cost
+  at most 4000 Z3 problems (`cert::z3Calls`) and with at most six rounds of Houdini; the
+  loop with size facts when the body does not prove an invariant found with them.
 - **Conditional expressions** `x = c ? a : b` (signed `x`, `c` a comparison, `a`, `b`
   affine, no write or call): `if (c) x = a; else x = b;`, the test of weight 0, each store of
   the whole expression's weight; join candidates from what the precondition says of `a` and
