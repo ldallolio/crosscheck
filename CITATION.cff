@@ -43,7 +43,15 @@ references:
         orcid: "https://orcid.org/0009-0006-8839-5909"
     year: 2026
     doi: "10.5281/zenodo.24444576"
-    notes: "Preprint, Zenodo"
+    url: "https://arxiv.org/abs/2611.31430"
+    identifiers:
+      - type: other
+        value: "arXiv:2611.31430"
+        description: "arXiv preprint"
+      - type: doi
+        value: "10.5281/zenodo.24444576"
+        description: "Zenodo preprint"
+    notes: "Preprint, arXiv:2611.31430; also on Zenodo"
   - type: article
     title: "CrossCheck II: A Compiler Plugin for Certified Cost Bounds of Real-Time C and C++ Code, and its Evaluation"
     authors:
@@ -52,4 +60,12 @@ references:
         orcid: "https://orcid.org/0009-0006-8839-5909"
     year: 2026
     doi: "10.5281/zenodo.24444646"
-    notes: "Preprint, Zenodo"
+    url: "https://arxiv.org/abs/2611.31449"
+    identifiers:
+      - type: other
+        value: "arXiv:2611.31449"
+        description: "arXiv preprint"
+      - type: doi
+        value: "10.5281/zenodo.24444646"
+        description: "Zenodo preprint"
+    notes: "Preprint, arXiv:2611.31449; also on Zenodo"
