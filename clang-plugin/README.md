@@ -368,7 +368,8 @@ that summary instead of inlining the callee; functions with a trusted cost
 (`CROSSCHECK_COST`, contract files) are assumed contracts, printed `ASSUMED` by the checker.
 
 The fragment covers assignments, conditionals, `for`/`while` loops (with `break`,
-`continue` and `return` inside, and `&&` tests), `switch` (with fall-through), calls
+`continue` and `return` inside, and `&&` tests), conditionals with `&&`, `==` or `||`
+tests (as nested tests), `switch` (with fall-through), calls
 (as summaries, or inlined in their calling context), contracts, and signed and unsigned
 integer variables. Unsigned stores carry an explicit wrap-around test whose wrapping
 branch the checker must prove dead. How each construct is lowered:

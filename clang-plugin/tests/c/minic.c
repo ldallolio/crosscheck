@@ -461,7 +461,36 @@ int ok_if_eq(int x, int a, int b) {
   return x;
 }
 
+/* a disjunction: the else branch knows m >= 1 and n > m, which the loop needs */
+int ok_if_or(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (m < 1 || n <= m) {
+    i = 1;
+  } else {
+    i = n;
+    while (i > 0) i = i - m;
+  }
+  return i;
+}
+
+/* a disjunction with an equality: an unknown test on both sides */
+int ok_if_or_eq(int x, int a, int b) {
+  CROSSCHECK_REQUIRE(x >= -100 && x <= 100 && a >= -100 && a <= 100 && b >= -100 && b <= 100);
+  if (a == b || x > 50) x = 0;
+  while (x > 0) x = x - 1;
+  return x;
+}
+
 static int positive(int v) { return v > 0; }
+
+/* a call in a disjunction: the exporter refuses the test */
+int no_if_or_call(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (m > 0 || positive(n)) i = 1;
+  return i;
+}
 
 /* a call in a conjunction: the exporter refuses the test */
 int no_if_and_call(int m, int n) {

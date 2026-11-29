@@ -16,7 +16,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 228 of them certified (166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`); 166 certified for all inputs (`symbolic`, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 234 of them certified (166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests); 167 certified for all inputs (`symbolic`, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
@@ -74,10 +74,20 @@ Open, by expected effect:
   `loopT_sound`, whose body premise may use the whole test; example `gcdCert_sound`; Paper
   I `def:certificate` and the checker's proof). Tried only after the other forms. TPDB 226
   -> 228, `symbolic` 164 -> 166 (`gcd`, `BradleyMannaSipma`), TACLeBench unchanged.
-- **The 21 bounded TPDB functions still without a certificate**: the potential unbounded on
-  entry 7 (`amir2`, `terminatorbubble`, `size11`), the potential not shown positive 4
-  (`heapsort`, `t62`), the decrease of the potential 4 (`rank1`, `complex`), `do` loops
-  with a jump 2, logarithmic with an early exit 2, other 2.
+- **Disjunctions in `if` tests, a richer second attempt**: done on 2026-11-29. `if (a || b)`
+  lowered as `if (a) T else if (b) T else E` (generator; mini-C `MCond.or`, `iteAny`,
+  `iteOf`, `CondStep` a disjunction, `iteAny_exec` in Lean, Paper I `def:minic`,
+  `def:minic-jumps`); in the second attempt (`preferSize`), the entry's facts and its
+  whole projection as candidate invariants, and joins with interval hulls and sums of two
+  facts. TPDB 228 -> 234 (`amir2`, `amir3`, `size11`, `Loopus2015_ex2`,
+  `terminatorbubble`, `CPU2006_analyse_other`), `symbolic` 166 -> 167, TACLeBench kernels
+  161 -> 163 certified (`fft_bit_reduct`, `fft_main`), 152 -> 154 validated; the second
+  attempt costs time (`fft` 4 s -> 18 s, `ludcmp` 58 s -> 89 s on the 40-core machine).
+- **The 15 bounded TPDB functions still without a certificate**: the potential unbounded on
+  entry 2 (`CPU2006_xdr3dfcoord`, `cBench_sendMTFValues`), the potential not shown positive
+  3 (`heapsort`, `t62`, `cBench_set_color_ht`), the decrease of the potential 4 (`rank1`,
+  `complex`, `AliasDarteFeautrierGonnord-SAS2010-Fig1`), `do` loops with a jump 2,
+  logarithmic with an early exit 2, a label 1, a test with an assignment 1.
 - **Runs on the 40-core machine** (2026-11-28, the author's request): session directory
   `s1128` (a clone of `main`; build and runs there), TPDB both modes in 90 s, TACLeBench's
   three categories in 12.5 min; same figures as the 4-core machine.
@@ -93,7 +103,7 @@ Open, by expected effect:
   parameter without a range in the harness (`CPU2006_SingleLinkCluster`).
 - **How to report bounds in the parameters** (unchanged): the comparison "as is" (11
   programs) is unfair; complexity tools give bounds in the parameters, CrossCheck numeric
-  bounds with ranges and symbolic ones only as certificates (`symbolic`, 166). Decide how to
+  bounds with ranges and symbolic ones only as certificates (`symbolic`, 167). Decide how to
   report them before comparing again.
 - The trial run costs time on deep nests: `cjpeg_transupp` 197 s -> 278 s (TACLeBench
   sequential category).

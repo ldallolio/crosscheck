@@ -329,12 +329,15 @@ class Exporter {
   }
 
   /// The test of a conditional: `a && b` and `a == b` (as `a <= b && a >= b`) are
-  /// conjunctions (Lean `MCond.and`, lowered to nested tests), anything else as `cond`.
+  /// conjunctions (Lean `MCond.and`, lowered to nested tests), `a || b` a disjunction
+  /// (Lean `MCond.or`), anything else as `cond`.
   std::string ifCond(const Expr* e) const {
     const Expr* x = e->IgnoreParenImpCasts();
     if (const auto* b = dyn_cast<BinaryOperator>(x)) {
       if (b->getOpcode() == BO_LAnd)
         return "{\"c\":\"and\",\"a\":" + ifCond(b->getLHS()) + ",\"b\":" + ifCond(b->getRHS()) + "}";
+      if (b->getOpcode() == BO_LOr)
+        return "{\"c\":\"or\",\"a\":" + ifCond(b->getLHS()) + ",\"b\":" + ifCond(b->getRHS()) + "}";
       if (b->getOpcode() == BO_EQ) {
         std::string l = exp(b->getLHS()), r = exp(b->getRHS());
         return "{\"c\":\"and\",\"a\":{\"c\":\"cmp\",\"op\":\"<=\",\"a\":" + l + ",\"b\":" + r +

@@ -345,4 +345,23 @@ def andCmdWrong : ACmd :=
 
 theorem andCmd_not_validated : validate andCmdWrong andSrc = false := by decide
 
+/-- `if (x₂ < 1 || x₂ >= x₃) x₂ = 0;`: a disjunction of two guards, lowered to nested tests
+    with the then branch at each level. -/
+def orSrc : MStmt :=
+  .ite 1 (.or (.cmp .lt (.var 2) (.lit 1)) (.cmp .ge (.var 2) (.var 3))) (.assign 1 2 (.lit 0)) .skip
+
+/-- The program of a certificate for `orSrc`. -/
+def orCmd : ACmd :=
+  .ite 1 ⟨[0, 0, 1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩)
+    (.ite 0 ⟨[0, 0, -1, 1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip)
+
+theorem orCmd_validated : validate orCmd orSrc = true := by decide
+
+/-- The nesting of a conjunction (`x₂ < 1 && x₂ >= x₃`): not validated. -/
+def orCmdWrong : ACmd :=
+  .ite 1 ⟨[0, 0, 1], 0⟩ noSB noSB
+    (.ite 0 ⟨[0, 0, -1, 1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip) .skip
+
+theorem orCmd_not_validated : validate orCmdWrong orSrc = false := by decide
+
 end ImperativeOptimization.MiniC

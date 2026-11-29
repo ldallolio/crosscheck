@@ -78,6 +78,7 @@ def MCond.vars : MCond → List Nat
   | .cmp _ a b => a.vars ++ b.vars
   | .not c => c.vars
   | .and a b => a.vars ++ b.vars
+  | .or a b => a.vars ++ b.vars
   | .other => []
 
 /-- Every variable a statement names (read or written). The variables that the lowering

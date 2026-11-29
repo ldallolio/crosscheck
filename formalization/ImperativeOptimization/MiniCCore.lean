@@ -46,11 +46,13 @@ inductive Cmp where
   deriving Repr, DecidableEq
 
 /-- Tests: comparisons, negations, conjunctions (`and`: `&&` and `a == b` in the test of a
-    conditional); `other` is a test the fragment does not model. -/
+    conditional), disjunctions (`or`: `||` in the test of a conditional); `other` is a test
+    the fragment does not model. -/
 inductive MCond where
   | cmp (op : Cmp) (a b : MExp)
   | not (c : MCond)
   | and (a b : MCond)
+  | or (a b : MCond)
   | other
   deriving Repr, DecidableEq
 
@@ -118,6 +120,7 @@ def MCond.test : MCond → Option PExp
       | .ge => pure (padd q (pscale (-1) p))
   | .not c => do let g ← c.test; pure (padd (pscale (-1) g) ⟨[], 1⟩)
   | .and _ _ => none
+  | .or _ _ => none
   | .other => none
 
 /-- A test as a list of guards `g ≤ 0` that must all hold: a conjunction is the list of
@@ -126,6 +129,16 @@ def MCond.tests : MCond → Option (List PExp)
   | .and a b => do let x ← a.tests; let y ← b.tests; pure (x ++ y)
   | .cmp op a b => (MCond.cmp op a b).test.map fun g => [g]
   | .not c => (MCond.not c).test.map fun g => [g]
+  | .or _ _ => none
+  | .other => none
+
+/-- A disjunction as the list of its guards `g ≤ 0`, one of which must hold: a disjunction
+    of comparisons is the list of its parts, a comparison the list of its one guard. -/
+def MCond.anyTests : MCond → Option (List PExp)
+  | .or a b => do let x ← a.anyTests; let y ← b.anyTests; pure (x ++ y)
+  | .cmp op a b => (MCond.cmp op a b).test.map fun g => [g]
+  | .not c => (MCond.not c).test.map fun g => [g]
+  | .and _ _ => none
   | .other => none
 
 /-- Variable `0` is the choice of an unmodelled test, variable `1` the variable that
@@ -150,6 +163,20 @@ def seqOf (a b : ACmd) : ACmd := .seq a [] noSB noSB b
 def iteAll (w : Nat) (g : PExp) : List PExp → ACmd → ACmd → ACmd
   | [], la, lb => .ite w g noSB noSB la lb
   | h :: t, la, lb => .ite w g noSB noSB (iteAll 0 h t la lb) lb
+
+/-- `if (g ∨ g₁ ∨ … ∨ gₙ) a else b` as nested tests, the outer one of weight `w`, the inner
+    ones of weight 0, `a` in the then branch of each. -/
+def iteAny (w : Nat) (g : PExp) : List PExp → ACmd → ACmd → ACmd
+  | [], la, lb => .ite w g noSB noSB la lb
+  | h :: t, la, lb => .ite w g noSB noSB la (iteAny 0 h t la lb)
+
+/-- A conditional without annotations: nested tests for a conjunction or a disjunction of
+    comparisons, a choice of `choiceVar` for any other test. -/
+def iteOf (w : Nat) (c : MCond) (la lb : ACmd) : ACmd :=
+  match c.tests, c.anyTests with
+  | some (g :: gs), _ => iteAll w g gs la lb
+  | _, some (g :: gs) => iteAny w g gs la lb
+  | _, _ => seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb)
 
 /-- `k·a - b + cst`. -/
 def linComb (a : PExp) (k : Int) (b : PExp) (cst : Int) : PExp :=
@@ -226,9 +253,7 @@ def lower : MStmt → Option ACmd
   | .ite w c a b => do
       let la ← lower a
       let lb ← lower b
-      match c.tests with
-      | some (g :: gs) => pure (iteAll w g gs la lb)
-      | _ => pure (seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb))
+      pure (iteOf w c la lb)
   | .while w cs body => do
       let gs ← cs.mapM MCond.test
       let lb ← lower body

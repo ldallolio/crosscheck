@@ -262,6 +262,7 @@ partial def parseMCond (j : Json) : Except String MCond := do
     pure (.cmp op (← parseMExp (← field j "a")) (← parseMExp (← field j "b")))
   | "not" => pure (.not (← parseMCond (← field j "a")))
   | "and" => pure (.and (← parseMCond (← field j "a")) (← parseMCond (← field j "b")))
+  | "or" => pure (.or (← parseMCond (← field j "a")) (← parseMCond (← field j "b")))
   | "other" => pure .other
   | o => throw s!"unknown test '{o}'"
 

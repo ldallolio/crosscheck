@@ -143,7 +143,7 @@ stmt  ::= {"s":"skip"} | {"s":"assign","w":W,"x":X,"e":exp} | {"s":"cost","w":W}
 exp   ::= {"e":"var","x":X} | {"e":"lit","k":K} | {"e":"add"|"sub"|"mul","a":exp,"b":exp}
         | {"e":"neg","a":exp} | {"e":"other"}
 cond  ::= {"c":"cmp","op":"<"|"<="|">"|">=","a":exp,"b":exp} | {"c":"not","a":cond}
-        | {"c":"and","a":cond,"b":cond} | {"c":"other"}
+        | {"c":"and","a":cond,"b":cond} | {"c":"or","a":cond,"b":cond} | {"c":"other"}
 ```
 
 `and` (Lean `MCond.and`) is a conjunction, in the test of a conditional: the exporter
@@ -152,6 +152,13 @@ are those of its parts, from left to right (`MCond.tests`), and the conditional 
 to nested tests (`iteAll`): `if (g1) { if (g2) A else B } else B`, the inner tests of
 weight 0. If a part has no guard, the whole test is unknown. In a loop test, `and` is
 outside the fragment (loop tests are lists of conjuncts already).
+
+`or` (Lean `MCond.or`) is a disjunction, in the test of a conditional: the exporter writes
+`a || b` as `or`. If every part is a comparison or a negation of one with an affine form,
+its guards are those of its parts, from left to right (`MCond.anyTests`), and the
+conditional is lowered to `if (g1) A else { if (g2) A else B }` (`iteAny`, the inner tests
+of weight 0); otherwise (a part that is a conjunction, an equality, or has no affine form)
+the whole test is unknown. A conjunction is tried first (`iteOf`).
 
 `div` is `x = y op c` for a constant `c` (a right shift by `k` is written as `div` by
 `2^k`): `x` receives an unknown value constrained by the facts of Lean `divFacts` (for
@@ -526,6 +533,17 @@ trusted row), excerpt:
   affine values, become nested tests, `if (g1) { if (g2) T else E } else E` (the inner tests
   of weight 0, `E` lowered once per level), like mini-C's `iteAll`; with a constant
   conjunct, or one the fragment cannot express, the test is an unknown boolean as before.
+- **Disjunctions in the test of an `if`** (2026-11-29): `if (a || b)`, when every part is a
+  comparison `<`, `<=`, `>`, `>=` (or a negation of one) of affine values and none is
+  constant, becomes `if (g1) T else { if (g2) T else E }` (`T` lowered once per level), like
+  mini-C's `iteAny`; otherwise the test is an unknown boolean as before.
+- **Second attempt** (`preferSize`, for a function whose certificate failed and that has a
+  loop with size changes): besides the size facts, the candidate invariants of a loop
+  include its entry's own facts and every fact of the projection of the entry on the
+  values the body does not write; the join of two arms also tries, for each variable they
+  write, the hull of its intervals in the arms, and the sums of two facts of an arm on
+  those variables (arms that swap two values, `x3 = x1, x4 = x2` and `x3 = x2, x4 = x1`,
+  agree only on `x3 + x4 = x1 + x2`).
 - **Conditional expressions** `x = c ? a : b` (signed `x`, `c` a comparison, `a`, `b`
   affine, no write or call): `if (c) x = a; else x = b;`, the test of weight 0, each store of
   the whole expression's weight; join candidates from what the precondition says of `a` and

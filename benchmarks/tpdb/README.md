@@ -167,10 +167,10 @@ python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
     --checker=formalization/.lake/build/bin/crosscheck-check
 ```
 
-In the second mode (inputs in [-K, K]), **228 of the 249 bounded entry functions are
+In the second mode (inputs in [-K, K]), **234 of the 249 bounded entry functions are
 certified, all accepted by the checker** (2026-11-29): 129 with a *summary* affine in their
-parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 99 with a
-constant bound, 21 not certified. For 93 of the 129, KoAT2 also reports a linear bound.
+parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 105 with a
+constant bound, 15 not certified. For 93 of the 129, KoAT2 also reports a linear bound.
 Earlier figures: 159 of 215 (97 + 62) on 2026-11-17; on 2026-11-28, 166 (99 + 67) before
 the size facts in certificates, 172 (99 + 73) before the `assume` node and 195 (112 + 83)
 before the generator lowered loop tests with calls (`while (y <= m && nondet())`: the
@@ -192,19 +192,29 @@ the 8 programs: `Stockholm`, `speedpldi2`, `speedpldi3`, `speedpldi4`,
 node `whileNeD` (2026-11-29, Lean `check_sound` through `loopT_sound`, example
 `gcdCert_sound`): a disequality whose sign changes between iterations, the body checked once
 given `a >= 1` and once given `a <= -1` (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`, the
-subtractive gcd; KoAT2 bounds neither, CoFloCo both).
-11 certificates use the loop node with size facts (`whileSz`, Lean `sizeloop_sound`), all
-made in the generator's second attempt at a function whose first certificate failed; 26
+subtractive gcd; KoAT2 bounds neither, CoFloCo both); and 228 before the `||` test of an
+`if` was lowered as nested tests (`if (g1) T else if (g2) T else E`; mini-C `MCond.or`,
+`CondStep` a disjunction, proved to agree, `iteAny_exec`) and before the second attempt
+also took the entry's facts and its whole projection on the unwritten values as
+candidate invariants and joined two arms with the hull of their intervals and the sums
+of two facts (arms that swap two values): `amir2`, `amir3`, `size11` (a value grown by
+an unwritten one, `x1 = x3 + x4` with `x3`, `x4` the swapped `x1`, `x2`),
+`Loopus2015_ex2` (`x = m1` or `x = m2`), `terminatorbubble` (`if (1 > t || t >= b)
+return`), `CPU2006_analyse_other`.
+16 certificates use the loop node with size facts (`whileSz`, Lean `sizeloop_sound`), all
+made in the generator's second attempt at a function whose first certificate failed; 27
 use the node `assume` for the harness's `CROSSCHECK_ASSUME` on a value read from the
 nondeterministic input function (the bound holds for the executions in which the value is
-in the range, as the report's assumptions say). With `--minic`, 155 of the 228 are
-validated against their source, none fails, 73 are not exported (a call in a test 32 or
-in a loop test 8, a trusted annotation 18, a loop test with an equality or a disequality
-13, an assignment in a loop test 2), which mini-C does not model: for these the
-translation from C is trusted. The 21 not certified, by the generator's reason: the
-potential unbounded on entry 7 (`amir2`, `terminatorbubble`), the potential not shown
-positive by the invariant 4 (`heapsort`, `t62`), the decrease of the potential 4
-(`rank1`), a `do` loop with a jump 2, a logarithmic loop with an early exit 2, other 2.
+in the range, as the report's assumptions say). With `--minic`, 155 of the 234 are
+validated against their source, none fails, 79 are not exported (a call in a test 35 or
+in a loop test 8, a trusted annotation 19, a loop test with an equality or a disequality
+13, an assignment in a loop test 4), which mini-C does not model: for these the
+translation from C is trusted. The 15 not certified, by the generator's reason: the
+potential unbounded on entry 2 (`CPU2006_xdr3dfcoord`, `cBench_sendMTFValues`), the
+potential not shown positive by the invariant 3 (`heapsort`, `t62`,
+`cBench_set_color_ht`), the decrease of the potential 4 (`rank1`, `complex`), a `do` loop
+with a jump 2, a logarithmic loop with an early exit 2, a label 1, a test with an
+assignment 1.
 Measured on the 40-core machine (`--jobs 30`, both modes in about 90 s; the same figures
 as the 4-core machine with `--jobs 2`). Run with `--jobs 2` on a 4-core machine: with 4 jobs,
 the 4-deep nest `textbook_ex3` (about 45 s alone) exceeded the 120 s limit.
@@ -239,16 +249,16 @@ after a loop stay unknown.
 
 | Entry functions (553 programs) | |
 |---|---:|
-| certificate accepted, bound in the parameters | **152** |
+| certificate accepted, bound in the parameters | **153** |
 | certificate accepted, constant bound | 14 |
-| potentials for every loop, no certificate | 76 |
+| potentials for every loop, no certificate | 75 |
 | a loop without a potential, or another error | 311 |
 | timeout | 0 |
 
-- All 166 certificates are accepted by the checker: these bounds hold **for all inputs**,
+- All 167 certificates are accepted by the checker: these bounds hold **for all inputs**,
   with no annotation and no assumption on ranges (signed overflow is assumed absent, as
-  everywhere). All 166 programs are also bounded by KoAT2 or CoFloCo; on the 152 with a
-  bound in the parameters KoAT2 answers `O(n)` for 110, `O(n^2)` for 35, `O(1)` for 4
+  everywhere). All 167 programs are also bounded by KoAT2 or CoFloCo; on the 153 with a
+  bound in the parameters KoAT2 answers `O(n)` for 110, `O(n^2)` for 36, `O(1)` for 4
   (there our bound is looser than necessary) and none for 3 (CoFloCo bounds them: `gcd`,
   `BradleyMannaSipma-CAV2005-Fig1` and one more). Before
   quadratic terms were added to the checker (2026-11-17) the count was 103; before loop
@@ -256,7 +266,8 @@ after a loop stay unknown.
   (133 + 14); before conditional expressions, equalities and disequalities in loop tests
   (the same day), 152 (138 + 14); before conjunctions and equalities in the tests of `if`
   and the invariant candidates on an enclosing loop's logical variable (the same day), 157
-  (143 + 14); before `whileNeD` (2026-11-29), 164 (150 + 14).
+  (143 + 14); before `whileNeD` (2026-11-29), 164 (150 + 14); before `||` tests of `if`
+  (the same day), 166 (152 + 14): `terminatorbubble`.
 - Before the two changes that followed the first run of this mode the count was 59 (45 +
   14): logical variables for `-x` and `x - y` (a loop `while (a < 30)` costs
   `max(0, -a)`), and nondeterministic inputs as parameters.

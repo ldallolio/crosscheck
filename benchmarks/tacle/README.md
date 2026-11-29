@@ -82,17 +82,18 @@ the certificate fragment (see `docs/certificate-format.md`), and with
 `--checker=formalization/.lake/build/bin/crosscheck-check` it runs the verified Lean
 checker on them and fails if one is rejected.
 
-**161 of the 165 bounded functions** get a certificate, **all accepted by the checker**
-(2026-11-21), including the entry functions `<kernel>_main` of 11 kernels. 146 certified
+**163 of the 165 bounded functions** get a certificate, **all accepted by the checker**
+(2026-11-29), including the entry functions `<kernel>_main` of 12 kernels. 148 certified
 bounds equal the plugin's bound and 14 are lower: forward assertions show that an expensive
 branch cannot follow an earlier test (`__kernel_cosf` and its callers, in four kernels),
 the iteration that leaves `bsort`'s loop by `break` is counted without the increment, and
 the triangular nests of `ludcmp_main` are amortised (Paper I `prop:amortised-loop`: 3,474
 instead of 4,907, and `main` 4,643 instead of 6,076); 1 is larger (earlier runs found
-loop entry bounds rounded up and both arms of a `?:` inlined as causes). Not certified: `fft_bit_reduct` and
-`fft_main` (bounded, but the generator's invariant does not show their logarithmic
-potential positive), an assignment inside an expression (`bitcount_bit_shifter`) and a loop
-whose potential has no upper bound in the certificate's entry assertion (`ludcmp_test`).
+loop entry bounds rounded up and both arms of a `?:` inlined as causes). Not certified: an assignment inside an expression (`bitcount_bit_shifter`) and a loop
+whose potential the generator's invariant does not show positive (`ludcmp_test`).
+`fft_bit_reduct` and `fft_main` (161 before, 2026-11-29) are certified since the generator's
+second attempt at a function takes the facts of a loop's entry as candidate invariants;
+the attempt makes the run of `fft` 14 s longer and that of `ludcmp` 30 s longer.
 The script prints the reason for each function that is not certified. 120 calls are checked
 against the callee's own certificate (a summary) instead of being inlined; no kernel
 function has a summary that depends on its parameters, since the kernels' loops have
@@ -112,11 +113,11 @@ python3 benchmarks/tacle/run_tacle.py --extra-arg=--gcc-install-dir=/usr/lib/gcc
 
 The run with certificates and validation takes about two and a half minutes.
 
-Kernels (161 certified): **152 certificates validated** (jumps, `switch` and `do` are
+Kernels (163 certified): **154 certificates validated** (jumps, `switch` and `do` are
 exported as they are and eliminated by the checker, `MiniC.elim`);
-146 are validated together with every function they call; 37 contain loops (61 of the
-83 loops of the certified programs), 8 are entry functions `<kernel>_main`
-(`binarysearch`, `bsort`, `complex_updates`, `countnegative`, `iir`, `jfdctint`,
+148 are validated together with every function they call; 38 contain loops (67 of the
+89 loops of the certified programs), 9 are entry functions `<kernel>_main`
+(`binarysearch`, `bsort`, `complex_updates`, `countnegative`, `fft`, `iir`, `jfdctint`,
 `matrix1`, `st`; all but `st` with all their callees); many of the others are small
 (initialisations, `*_return`). Refused by the exporter: calls of functions without an
 entry in the certificate file (6), calls in tests (2). **One not validated**:

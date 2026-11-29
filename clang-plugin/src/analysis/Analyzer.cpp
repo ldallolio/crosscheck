@@ -983,6 +983,7 @@ class Analyzer {
                                   const std::vector<const Stmt*>& elseList, const cert::Assn& pre);
   std::optional<CertPiece> certCall(CertCtx& cc, const CallExpr* call, const cert::Assn& pre);
   std::optional<CertPiece> certSwitch(CertCtx& cc, const SwitchStmt* ss, const cert::Assn& pre);
+  void armSums(const CertPiece& b1, const CertPiece& b2, cert::Assn& cands) const;
   std::optional<CertPiece> certIfThen(CertCtx& cc, const cert::PExp& g, std::uint64_t w,
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& thenF,
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& elseF,
@@ -4319,6 +4320,36 @@ cert::NodeP Analyzer::deadCode(CertCtx& cc, const std::function<std::optional<Ce
   return p ? p->node : nullptr;
 }
 
+// In the second attempt (`preferSize`), the join of two arms also tries the sums of two
+// facts of an arm on the variables the arms write: arms that swap two values (`x3 = x1,
+// x4 = x2` and `x3 = x2, x4 = x1`) agree only on the sum (`x3 + x4 = x1 + x2`).
+void Analyzer::armSums(const CertPiece& b1, const CertPiece& b2, cert::Assn& cands) const {
+  std::vector<std::vector<std::size_t>> mods;
+  for (const cert::FunJson& f : certFuns_) mods.push_back(f.mods);
+  std::vector<std::size_t> ws = cert::writes(*b1.node, mods);
+  for (std::size_t x : cert::writes(*b2.node, mods)) ws.push_back(x);
+  // And the hull of the arms' intervals of each written variable (`x = m1` or `x = m2`).
+  std::sort(ws.begin(), ws.end());
+  ws.erase(std::unique(ws.begin(), ws.end()), ws.end());
+  for (std::size_t x : ws) {
+    const PExp px{cert::unitVec(x), 0}, nx{cert::vsmul(-1, cert::unitVec(x)), 0};
+    std::optional<std::int64_t> h1 = cert::upperBound(b1.post, px), h2 = cert::upperBound(b2.post, px);
+    if (h1 && h2) cands.push_back(Lin{px.sv, {}, -std::max(*h1, *h2)});
+    std::optional<std::int64_t> l1 = cert::upperBound(b1.post, nx), l2 = cert::upperBound(b2.post, nx);
+    if (l1 && l2) cands.push_back(Lin{nx.sv, {}, -std::max(*l1, *l2)});
+  }
+  for (const Assn* arm : {&b1.post, &b2.post}) {
+    Assn on;
+    for (const Lin& e : *arm)
+      if (std::any_of(ws.begin(), ws.end(), [&](std::size_t x) { return cert::coeff(e.sv, x) != 0; }))
+        on.push_back(e);
+    if (on.size() > 12) continue;
+    for (std::size_t a = 0; a < on.size(); ++a)
+      for (std::size_t b = a + 1; b < on.size(); ++b)
+        cands.push_back(Lin{cert::vadd(on[a].sv, on[b].sv), cert::vadd(on[a].lv, on[b].lv), on[a].c + on[b].c});
+  }
+}
+
 std::optional<Analyzer::CertPiece> Analyzer::certIfThen(
     CertCtx& cc, const cert::PExp& g, std::uint64_t w,
     const std::function<std::optional<CertPiece>(const cert::Assn&)>& thenF,
@@ -4344,6 +4375,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certIfThen(
     Assn cands = b1->post;
     cands.insert(cands.end(), b2->post.begin(), b2->post.end());
     for (const Assn& h : cc.hints) cands.insert(cands.end(), h.begin(), h.end());
+    if (cc.preferSize) armSums(*b1, *b2, cands);
     for (const Lin& e : cert::normalize(cands))
       if (cert::farkas(b1->post, e) && cert::farkas(b2->post, e)) join.push_back(e);
   }
@@ -4529,6 +4561,48 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
       if (calls) return seqPiece(*calls, *out);
       return out;
     }
+    // A disjunction of comparisons (`||`), each `<`, `<=`, `>`, `>=` or a negation of one,
+    // none constant (Lean `MCond.anyTests`): nested tests, the inner ones of weight 0, the
+    // then branch at each level (`if (g1 || g2) T else E` is `if (g1) T else if (g2) T
+    // else E`, Lean `iteAny`).
+    std::function<bool(const Expr*)> cmpShape = [&](const Expr* e) {
+      const Expr* x = e->IgnoreParenImpCasts();
+      if (const auto* u = dyn_cast<UnaryOperator>(x); u && u->getOpcode() == UO_LNot)
+        return cmpShape(u->getSubExpr());
+      const auto* bo = dyn_cast<BinaryOperator>(x);
+      return bo && (bo->getOpcode() == BO_LT || bo->getOpcode() == BO_LE || bo->getOpcode() == BO_GT ||
+                    bo->getOpcode() == BO_GE);
+    };
+    std::vector<const Expr*> leaves;
+    std::function<bool(const Expr*)> orLeaves = [&](const Expr* e) {
+      const Expr* x = e->IgnoreParenImpCasts();
+      if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LOr)
+        return orLeaves(bo->getLHS()) && orLeaves(bo->getRHS());
+      if (!cmpShape(e) || constantValue(e)) return false;
+      leaves.push_back(e);
+      return true;
+    };
+    std::vector<PExp> ds;
+    if (orLeaves(is->getCond()) && leaves.size() >= 2)
+      for (const Expr* l : leaves) {
+        std::optional<PExp> t = certTest(cc, l);
+        if (!t) { ds.clear(); break; }
+        ds.push_back(*t);
+      }
+    if (ds.size() >= 2) {
+      auto thenF = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
+      auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
+      std::function<std::optional<CertPiece>(std::size_t, const Assn&)> level =
+          [&](std::size_t i, const Assn& p) -> std::optional<CertPiece> {
+        if (i + 1 == ds.size()) return certIfThen(cc, ds[i], i == 0 ? w : 0, thenF, elseF, p);
+        return certIfThen(cc, ds[i], i == 0 ? w : 0, thenF,
+                          [&, i](const Assn& q) { return level(i + 1, q); }, p);
+      };
+      std::optional<CertPiece> out = level(0, pre0);
+      if (!out) return std::nullopt;
+      if (calls) return seqPiece(*calls, *out);
+      return out;
+    }
   }
   Assn start = pre0;
   NodeP choose;
@@ -4564,6 +4638,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
     Assn cands = b1->post;
     cands.insert(cands.end(), b2->post.begin(), b2->post.end());
     for (const Assn& h : cc.hints) cands.insert(cands.end(), h.begin(), h.end());
+    if (cc.preferSize) armSums(*b1, *b2, cands);
     for (const Lin& e : cert::normalize(cands))
       if (cert::farkas(b1->post, e) && cert::farkas(b2->post, e)) join.push_back(e);
   }
@@ -4902,6 +4977,9 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     cands.push_back(Lin{cert::vsmul(-1, cert::unitVec(f)), {}, 0});  // f >= 0
     cands.push_back(Lin{cert::unitVec(f), {}, -1});                  // f <= 1
   }
+  // In the second attempt (`preferSize`), the entry's own facts too: a relation that the
+  // entry sets and the body keeps (`b = size`, then `b = t` with `t < b`: `b <= size`).
+  if (cc.preferSize && entry.size() <= 64) cands.insert(cands.end(), entry.begin(), entry.end());
   // The invariants of the analysis, as further candidates.
   for (const auto& [ws, c0] : lp.invs) {
     Lin e;
@@ -4961,6 +5039,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       // entry only through the written ones (`gamma >= 1` from `gamma = y - z`, `y > z`).
       // Only the facts on the ghosts of enclosing loops: those on the function's own
       // logical variables only (their definitions, in `symbolic` mode) crowd the invariant.
+      // In the second attempt (`preferSize`) all of them: the size facts of a value that
+      // grows by an unwritten one (`x1 += x2`) need that one's range in the invariant.
       auto mentionsOuterGhost = [&](const Lin& e) {
         for (std::size_t g = cc.depthBase; g < j; ++g)
           if (cert::coeff(e.lv, g) != 0) return true;
@@ -4978,7 +5058,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       std::size_t before = kept.size();
       if (done)
         for (const Lin& e : proj)
-          if (cert::coeff(e.lv, j) == 0 && mentionsOuterGhost(e) &&
+          if (cert::coeff(e.lv, j) == 0 && (cc.preferSize || mentionsOuterGhost(e)) &&
               std::find(kept.begin(), kept.end(), e) == kept.end())
             kept.push_back(e);
       if (kept.size() != before) {

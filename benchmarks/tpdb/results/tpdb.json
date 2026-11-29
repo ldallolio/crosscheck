@@ -65,7 +65,7 @@
     "entry": "amir2",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n^2)",
     "cofloco": "none"
   },
@@ -75,7 +75,7 @@
     "entry": "amir3",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(EXP)",
     "cofloco": "none"
   },
@@ -3985,7 +3985,7 @@
     "entry": "Loopus2015_ex2",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n)",
     "cofloco": "O(n)"
   },
@@ -4655,7 +4655,7 @@
     "entry": "terminatorbubble",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(n^2)",
     "cofloco": "O(n^2)"
   },
@@ -5025,7 +5025,7 @@
     "entry": "size11",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "O(EXP)",
     "cofloco": "none"
   },
@@ -5335,7 +5335,7 @@
     "entry": "analyse_other",
     "crosscheck_as-is": "none",
     "crosscheck_bounded": "bound",
-    "certificate": null,
+    "certificate": "constant",
     "koat": "none",
     "cofloco": "none"
   },

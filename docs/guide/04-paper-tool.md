@@ -139,8 +139,8 @@ flow fact.
 |---|---|---|
 | 29 kernels, 220 loops, for every call | 133 bounded, 105 equal to the flow fact | the rest are bounded only in context, or not at all |
 | … in context | 142 bounded, 131 equal to the flow fact; 12 of 29 `main` functions bounded | the calling contexts recover helper loops |
-| Certificates | 161 of 165 bounded functions certified, all accepted | the 4 others: an assignment inside an expression, a symbolic bound inside a symbolic loop, two logarithmic loops whose invariant is not shown positive |
-| Validation against mini-C | 152 of the 161 validated | one not validated (the generator inlined a call that the source keeps); the rest have callees outside the file or calls in loop tests |
+| Certificates | 163 of 165 bounded functions certified, all accepted | the 2 others: an assignment inside an expression, a loop whose invariant does not show its potential positive |
+| Validation against mini-C | 154 of the 163 validated | one not validated (the generator inlined a call that the source keeps); the rest have callees outside the file or calls in loop tests |
 
 ### Observed loop counts
 
@@ -175,7 +175,7 @@ TACLeBench favours CrossCheck (constant loop bounds). The complexity category of
 **Termination Problem Database** (553 C programs with integer parameters, symbolic costs)
 favours complexity analysers. With option `symbolic` (no input ranges needed; a potential
 is enough, and the certificate generator derives a bound in `max(0, x)`, `max(0, x − y)`
-terms, possibly quadratic), **166** programs get a certificate valid for all inputs; KoAT2
+terms, possibly quadratic), **167** programs get a certificate valid for all inputs; KoAT2
 and CoFloCo bound 288 and 264. CrossCheck is clearly weaker there, and the paper says so.
 
 ### CMSIS-DSP
@@ -238,8 +238,8 @@ translation unverified (or validated against mini-C).
 
 A compiler plugin bounds loops and recursion of real-time C/C++ at compile time, analysing
 callees in their calling contexts; for a linear fragment it emits certificates that a
-Lean-verified checker accepts (161 of 165 bounded TACLeBench kernel functions, 152 also
+Lean-verified checker accepts (163 of 165 bounded TACLeBench kernel functions, 154 also
 validated against the source). Its in-context loop bounds agree with oRange's on all but
 one common loop and are never below observed counts. Without annotations it certifies
-bounds valid for all inputs for 166 of 553 complexity benchmarks, where KoAT2 and CoFloCo
+bounds valid for all inputs for 167 of 553 complexity benchmarks, where KoAT2 and CoFloCo
 bound 288 and 264.
