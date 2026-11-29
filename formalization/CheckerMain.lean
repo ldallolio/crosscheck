@@ -221,6 +221,12 @@ partial def parseCmd (j : Json) : Except String ACmd := do
         (← getInt j "k") (← optNatList j "kl") (← getNat j "j")
         (← parseFarkas (← field j "posCert")) (← parseFarkas (← field j "negCert")) (← getSB j "Wb")
         (← parseCmd (← field j "pos")) (← parseCmd (← field j "neg")))
+  | "whileOr" =>
+      pure (.whileOr (← getNat j "w") (← parseArr j "gs1" parsePExp) (← parseArr j "gs2" parsePExp)
+        (← parseArr j "inv" parseLin) (← parsePExp (← field j "pot")) (← getNat j "d")
+        (← getInt j "k") (← optNatList j "kl") (← getNat j "j")
+        (← parseFarkas (← field j "cert1")) (← parseFarkas (← field j "cert2")) (← getSB j "Wb")
+        (← parseCmd (← field j "body1")) (← parseCmd (← field j "body2")))
   | "weaken" =>
       pure (.weaken (← parseArr j "P" parseLin) (← parseArr j "preCerts" parseFarkas)
         (← getSB j "B") (← parseArr j "Q" parseLin) (← parseArr j "postCerts" parseFarkas)
@@ -858,6 +864,14 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
       s!"    [test cost {w}; invariant {showAssn vars inv}; potential " ++
       s!"({showAffine vars pot.sv [] pot.c})/{d} <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; γ{j}; body bound {showSB Wb}]\n" ++
       s!"{ind}  if ({showAffine vars a.sv [] a.c} >= 1) \{\n" ++ showCmd vars (ind ++ "    ") b₁ ++
+      s!"{ind}  } else \{\n" ++ showCmd vars (ind ++ "    ") b₂ ++ s!"{ind}  }\n{ind}}\n"
+  | .whileOr w gs₁ gs₂ inv pot d k kl j _ _ Wb b₁ b₂ =>
+      let conj := fun (gs : List PExp) =>
+        "(" ++ " && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0") ++ ")"
+      s!"{ind}while ({conj gs₁} || {conj gs₂}) \{" ++
+      s!"    [test cost {w}; invariant {showAssn vars inv}; potential " ++
+      s!"({showAffine vars pot.sv [] pot.c})/{d} <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; γ{j}; body bound {showSB Wb}]\n" ++
+      s!"{ind}  if {conj gs₁} \{\n" ++ showCmd vars (ind ++ "    ") b₁ ++
       s!"{ind}  } else \{\n" ++ showCmd vars (ind ++ "    ") b₂ ++ s!"{ind}  }\n{ind}}\n"
   | .weaken _ _ _ _ _ c => showCmd vars ind c
   | .dead _ c => s!"{ind}// unreachable\n" ++ showCmd vars ind c

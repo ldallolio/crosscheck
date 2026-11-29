@@ -86,6 +86,7 @@ postcondition. Everything is integer data:
 | `whileSz w gs inv pot d k j posCert szs Wb body` | as `whileUp`, plus **size facts** `szs`, each `{f, h, ul, uc}`: an expression `f` of the program variables, at most `U = Σ ul[i]·γᵢ + uc` on entry (logical variables only), growing by at most `h` per iteration | `d ≥ 1`; `N = ⌊k/d⌋`; `P = (pot − k ≤ 0) :: (f − U ≤ 0 for each fact) ++ inv`; `Q = (f − U − max(h,0)·N ≤ 0 for each fact) ++` `Q` of `whileLog`; no logical variable from `j` on in `inv`, in the `ul` or in `Wb`; `posCert` proves `d − pot ≤ 0` from `gs ++ inv`; body accepted from `(pot − γⱼ ≤ 0) :: (fᵢ − γ_{j+1+i} ≤ 0)ᵢ ++ (f − U − max(h,0)·(N−1) ≤ 0)ᵢ ++ gs ++ inv` (`szGhosts`, `szAfter`) to `(pot − γⱼ + d ≤ 0) :: (fᵢ − γ_{j+1+i} − hᵢ ≤ 0)ᵢ ++ inv` (`szSteps`); `loopBoundOk w d k [] Wb B` (soundness `sizeloop_sound`, paper `prop:size-facts`) |
 | `whileNe w a gs inv pot d k kl j sgnCert posCert Wb body` | `while (a ≠ 0 ∧ gs) body`: a test with a **disequality** `a ≠ 0` (an expression of the program variables), the other annotations as `whileAnd` | `sgnCert` proves `a ≥ 0` (`-a ≤ 0`) from `inv`; then as `whileAnd` with the guards `(1 − a ≤ 0) :: gs` (`neLin`), except `Q = (a ≤ 0) :: inv` if `gs` is empty, else `Q = inv`; only the bound forms of `loopBoundOk` (not the amortised one) |
 | `whileNeD w a gs inv pot d k kl j posCert negCert Wb pos neg` | `while (a ≠ 0 ∧ gs) { if (1 − a ≤ 0) pos else neg }`, the inner test of weight 0: a **disequality whose sign may change** between iterations | `P = entryLin :: inv`, `Q = inv`; `posCert`/`negCert` prove `pot ≥ d` from `(1 − a ≤ 0) :: gs ++ inv` and `(a + 1 ≤ 0) :: gs ++ inv` (`neLin`, `neNegLin`); `pos` and `neg` checked with those guards after the ghost, bound `Wb`, postcondition `ghost(d) :: inv`; the bound forms of `loopBoundOk` (not the amortised one). Lean `loopT_sound` (the body may use the whole test), example `gcdCert_sound` |
+| `whileOr w gs1 gs2 inv pot d k kl j cert1 cert2 Wb body1 body2` | `while (gs1 ∨ gs2) { if (gs1) body1 else body2 }`, the inner test of weight 0, `gs1` and `gs2` conjunctions: a loop test that is a **disjunction** (2026-11-29) | `P = entryLin :: inv`, `Q = inv`; `cert1`/`cert2` prove `pot ≥ d` from `gs1 ++ inv` and from `gs2 ++ inv`; `body1` checked from `ghost(0) :: (gs1 ++ inv)`, `body2` from `ghost(0) :: (gs2 ++ inv)`, bound `Wb`, postcondition `ghost(d) :: inv`; the bound forms of `loopBoundOk` (not the amortised one). Lean `loopT_sound`, example `orCert_sound`; `whileNeD` is the case `gs1 = (1 − a ≤ 0) :: gs`, `gs2 = (a + 1 ≤ 0) :: gs` |
 | `call w f inst preCerts ubs ubCerts` | callee index `f` (an earlier function), expressions `inst[j]` for the callee's `γⱼ`, certificates of its precondition, symbolic bounds `ubs[j]` of `inst[j]` in the caller's `γ` with their certificates | `preCerts` prove the callee's `pre` with `γⱼ := inst[j]` from `P`; `ubCerts` prove `inst[j] ≤ ubs[j]`; `len(callee.co) ≤ len(ubs) ≤ len(inst)`, every `ubs[j]` linear and every index of `callee.q` below `len(ubs)`; `B ≥ w + callee.c + Σ callee.co[j]·ubs[j] + Σ a·ubs[i]·ubs[j]` over `callee.q` (`callBound`, `SB.qcomb`); `Q` = the constraints of `P` that do not mention the callee's `mods` |
 | `weaken P' preCerts B' Q' postCerts c` | inner triple and certificates | `P ⊢ P'` and `Q' ⊢ Q` constraint by constraint, `B' ≤ B`, `c` accepted for the inner triple |
 | `dead cert c` | certificate | `P ⊢ 1 ≤ 0` |
@@ -104,6 +105,7 @@ JSON field names: `skip`; `assign {w, x, a}`; `havoc {w, x}`; `seq {c1, mid, B1,
 `whileSz {w, gs, inv, pot, d, k, j, posCert, szs, Wb, body}` (each size fact `{f, h, ul, uc}`, `ul` optional);
 `whileNe {w, a, gs, inv, pot, d, k, kl, j, sgnCert, posCert, Wb, body}` (`kl` optional);
 `whileNeD {w, a, gs, inv, pot, d, k, kl, j, posCert, negCert, Wb, pos, neg}` (`kl` optional);
+`whileOr {w, gs1, gs2, inv, pot, d, k, kl, j, cert1, cert2, Wb, body1, body2}` (`kl` optional);
 `call {w, f, inst, preCerts, ubs, ubCerts}`; bounds `B1`, `B2`, `Wb`, `B`, `bound`, `ubs[j]` are
 symbolic bounds;
 `weaken {P, preCerts, B, Q, postCerts, c}`; `dead {cert, c}`; a Farkas certificate is
@@ -527,6 +529,14 @@ trusted row), excerpt:
   for a sign that changes between iterations, as in the subtractive `gcd`), and, if that
   fails, the disequality is an unknown boolean as before. Not with the amortised,
   logarithmic or size-fact nodes.
+- **Disjunctions in loop tests** (2026-11-29): a test `a || b` (no side effect, each side a
+  conjunction of comparisons of tracked values) is first lowered as a `whileOr` node: the
+  body once given the conjunction of `a` and once given that of `b`, the two posts joined as
+  for `whileNeD`, positivity under each alternative; the exit flags of the body are guards
+  of both alternatives. If that fails, the test is lowered as before (an unknown boolean).
+  The analyser starts the body on one path per case of such a test (`condAlts`: the cases
+  of `a || b`, `!(a && b)` and of a disequality, at most 8). Mini-C does not export these
+  loops (a loop test that is not a conjunction), so their translation stays trusted.
 - **`do` loops left by `break` or `return`** (2026-11-29; no `continue`, `switch` or
   `goto` in the body, a test with no call or write): `for (;;) { body; if (!test) break; }`,
   the test, with its cost, unless the body left the loop; the mini-C exporter refuses them

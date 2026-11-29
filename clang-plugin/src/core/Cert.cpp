@@ -353,7 +353,8 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
       case Node::HavocC: out.push_back(m.x); break;
       case Node::Seq:
       case Node::Ite:
-      case Node::WhileNeD: go(*m.c1); go(*m.c2); break;
+      case Node::WhileNeD:
+      case Node::WhileOr: go(*m.c1); go(*m.c2); break;
       case Node::While:
       case Node::WhileAnd:
       case Node::WhileLog:
@@ -711,6 +712,18 @@ std::string node(const Node& n) {
              ",\"inv\":" + assn(n.inv) + ",\"pot\":" + pexp(n.pot) + ",\"d\":" + u(n.d) + ",\"k\":" +
              std::to_string(n.k) + klField(n.kl) + ",\"j\":" + u(n.j) + ",\"posCert\":" + fk(n.posCert) +
              ",\"negCert\":" + fk(n.negCert) + ",\"Wb\":" + sb(n.b1) + ",\"pos\":" + node(*n.c1) + ",\"neg\":" + node(*n.c2) + "}";
+    }
+    case Node::WhileOr: {
+      auto list = [&](const std::vector<PExp>& gs) {
+        std::string g = "[";
+        for (std::size_t i = 0; i < gs.size(); ++i) g += (i ? "," : "") + pexp(gs[i]);
+        return g + "]";
+      };
+      return "{\"node\":\"whileOr\",\"w\":" + u(n.w) + ",\"gs1\":" + list(n.gs) + ",\"gs2\":" + list(n.gs2) +
+             ",\"inv\":" + assn(n.inv) + ",\"pot\":" + pexp(n.pot) + ",\"d\":" + u(n.d) + ",\"k\":" +
+             std::to_string(n.k) + klField(n.kl) + ",\"j\":" + u(n.j) + ",\"cert1\":" + fk(n.posCert) +
+             ",\"cert2\":" + fk(n.negCert) + ",\"Wb\":" + sb(n.b1) + ",\"body1\":" + node(*n.c1) +
+             ",\"body2\":" + node(*n.c2) + "}";
     }
     case Node::WhileSz: {
       std::string g = "[";

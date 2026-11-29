@@ -273,6 +273,8 @@ theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
     simp only [nf, ACmd.toCmd, canon_eval, all_canon]; exact ih.while
   | whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
     simp only [nf, ACmd.toCmd, canon_eval, all_canon, nePos_eval]; exact (ih₁.ite ih₂).while
+  | whileOr w gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
+    simp only [nf, ACmd.toCmd, all_canon]; exact (ih₁.ite ih₂).while
   | weaken _ _ _ _ _ c ih => exact ih
   | dead _ c ih => exact ih
   | call w f inst _ _ _ => exact CEquiv.refl _

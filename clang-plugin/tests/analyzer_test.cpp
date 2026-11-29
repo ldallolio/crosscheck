@@ -790,6 +790,55 @@ TEST(Unsound, DisequalityGuardOneSideStuck) {
   EXPECT_FALSE(fn(r, "f").bounded);
 }
 
+// A disjunctive loop test: the body starts once per alternative, and every case must
+// decrease the potential. Here the second case never ends (`y` grows while `x < 0`), so
+// the loop must stay unbounded, and the second alternative must not be dropped.
+TEST(Unsound, DisjunctiveGuardOneCaseDiverges) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int x, CROSSCHECK_RANGE(-10, 10) int y) {
+      while (x >= 0 || y >= 0) {
+        if (x >= 0) x = x - 1;
+        else y = y + 1;
+      }
+      return x + y;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// The cases of a disjunctive test are cases of the test only: facts of the first
+// alternative must not reach the second. With `x >= 5` taken as known in the second case,
+// `y` would look bounded by `x`; it is not (`y` grows without bound when `x < 5`).
+TEST(Unsound, DisjunctiveGuardCasesStayApart) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 10) int x, CROSSCHECK_RANGE(0, 10) int y) {
+      while (x >= 5 || y <= x + 100) {
+        if (x >= 5) x = x - 1;
+        else y = y - 1;
+      }
+      return y;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// Disjunctive loop tests (Lean `whileOr`): bounded, and certified.
+TEST(Disjunction, LoopTestCertified) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1, 50) int x, CROSSCHECK_RANGE(-1, 50) int y) {
+      while (x >= 0 || y >= 0) {
+        if (x >= 0) x--;
+        else y--;
+      }
+      return x + y;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded);
+  EXPECT_EQ(f.certificate, "emitted");
+}
+
 // A conditional expression whose arm may be 0: the selected value has no positive lower
 // bound, so the loop is not shown to decrease.
 TEST(Unsound, ConditionalArmMayBeZero) {
@@ -1136,9 +1185,10 @@ TEST(Certificates, OutsideTheFragmentSaysWhy) {
   Report r = check(R"(
     CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 10) int n) {
       int i = 0;
-      do { i++; if (i > 5) break; } while (i < n);
+      do { i++; if (i > 5) continue; i++; } while (i < n);
       return i;
     })", o);
+  // (a `do` loop left by `break` is in the fragment since 2026-11-29; `continue` is not)
   EXPECT_TRUE(fn(r, "f").ok);
   EXPECT_NE(fn(r, "f").certificate.find("do loop with a jump"), std::string::npos);
 }

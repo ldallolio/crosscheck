@@ -333,6 +333,15 @@ inductive ACmd where
   | whileNeD (w : Nat) (a : PExp) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
       (k : Int) (kl : List Nat) (j : Nat) (posCert negCert : Nat × List Nat) (Wb : SB)
       (body₁ body₂ : ACmd) : ACmd
+  /-- `while (gs₁ ∨ gs₂) { if (gs₁) body₁ else body₂ }`, the inner test of weight 0, each
+      `gsᵢ` a conjunction `g ≤ 0 ∧ …`: a loop whose test is a **disjunction** of two
+      conjunctions (`x ≥ 0 || y ≥ 0`). `body₁` is checked given `gs₁`, `body₂` given `gs₂`
+      (when the test holds and `gs₁` fails, `gs₂` holds), both with the bound `Wb`; the
+      potential is shown positive under each alternative (`cert₁`, `cert₂`); after the
+      loop, the invariant. `whileNeD` is the case `gs₁ = a ≥ 1 ∧ gs`, `gs₂ = a ≤ -1 ∧ gs`. -/
+  | whileOr (w : Nat) (gs₁ gs₂ : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
+      (k : Int) (kl : List Nat) (j : Nat) (cert₁ cert₂ : Nat × List Nat) (Wb : SB)
+      (body₁ body₂ : ACmd) : ACmd
   /-- Consequence: `c` is checked against `P'`, `B'`, `Q'`, and the surrounding triple
       follows by the given Farkas certificates. -/
   | weaken (P' : List Lin) (preCerts : List (Nat × List Nat)) (B' : SB) (Q' : List Lin)
@@ -469,6 +478,7 @@ def writes (fs : List FunCert) : ACmd → List Nat
   | .whileSz _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileNe _ _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileNeD _ _ _ _ _ _ _ _ _ _ _ _ b₁ b₂ => writes fs b₁ ++ writes fs b₂
+  | .whileOr _ _ _ _ _ _ _ _ _ _ _ _ b₁ b₂ => writes fs b₁ ++ writes fs b₂
   | .weaken _ _ _ _ _ c => writes fs c
   | .dead _ c => writes fs c
   | .call _ f _ _ _ _ => match fs[f]? with
@@ -568,6 +578,16 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
         (ghost pot j d :: inv) &&
       check fs (ghost pot j 0 :: ((neNegLin a :: gs.map PExp.toLin) ++ inv)) b₂ Wb
         (ghost pot j d :: inv) &&
+      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
+  | .whileOr w gs₁ gs₂ inv pot d k kl j cert₁ cert₂ Wb b₁ b₂, B, Q =>
+      decide (0 < d) &&
+      decide (P = entryLin pot k kl :: inv) &&
+      decide (Q = inv) &&
+      inv.all (fun e => decide (coeff e.lv j = 0)) &&
+      entails1 (gs₁.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ cert₁ &&
+      entails1 (gs₂.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ cert₂ &&
+      check fs (ghost pot j 0 :: (gs₁.map PExp.toLin ++ inv)) b₁ Wb (ghost pot j d :: inv) &&
+      check fs (ghost pot j 0 :: (gs₂.map PExp.toLin ++ inv)) b₂ Wb (ghost pot j d :: inv) &&
       decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
   | .weaken P' preCerts B' Q' postCerts c, B, Q =>
       entailsAll P P' preCerts && check fs P' c B' Q' && SB.le B' B &&

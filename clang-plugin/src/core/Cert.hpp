@@ -140,7 +140,7 @@ using NodeP = std::shared_ptr<const Node>;
 
 /// A node of the Lean type `ACmd`.
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, Assume, Weaken, Dead, Call } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, Assume, Weaken, Dead, Call } kind = Skip;
   std::uint64_t w = 0;          // Assign, Havoc, Ite, While
   std::size_t x = 0;            // Assign, Havoc
   PExp a;                       // Assign: expression; Ite, While: test `g <= 0`
@@ -164,7 +164,9 @@ struct Node {
   std::vector<Size> szs;        // WhileSz: the size facts
   PExp ne;                      // WhileNe, WhileNeD: the disequality `ne != 0` of the test (`gs`: the rest)
   Farkas sgnCert;               // WhileNe: `inv |- ne >= 0`
-  Farkas negCert;               // WhileNeD: the potential positive given `ne <= -1` (posCert: `ne >= 1`)
+  Farkas negCert;               // WhileNeD: the potential positive given `ne <= -1` (posCert: `ne >= 1`);
+                                // WhileOr: given `gs2` (posCert: given `gs`)
+  std::vector<PExp> gs2;        // WhileOr: the second alternative of the test `gs || gs2`
   NodeP c1, c2;                 // children (Seq, Ite: both; While, Weaken, Dead: c1; WhileNeD:
                                 // the bodies given `ne >= 1` (c1) and `ne <= -1` (c2))
 };

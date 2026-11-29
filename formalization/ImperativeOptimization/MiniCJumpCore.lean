@@ -389,6 +389,9 @@ def quietCmd (n : Nat) (G W : List Nat) : ACmd → Bool
       zeroOn G a.sv && gs.all (fun g => zeroOn G g.sv) && quietCmd n G W b
   | .whileNeD _ a gs _ _ _ _ _ _ _ _ _ b₁ b₂ =>
       zeroOn G a.sv && gs.all (fun g => zeroOn G g.sv) && quietCmd n G W b₁ && quietCmd n G W b₂
+  | .whileOr _ gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ =>
+      gs₁.all (fun g => zeroOn G g.sv) && gs₂.all (fun g => zeroOn G g.sv) &&
+        quietCmd n G W b₁ && quietCmd n G W b₂
   | .weaken _ _ _ _ _ c => quietCmd n G W c
   | .dead _ c => quietCmd n G W c
   | .call _ f _ _ _ _ => decide (f < n)

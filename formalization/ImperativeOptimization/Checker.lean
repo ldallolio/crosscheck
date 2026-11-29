@@ -613,6 +613,10 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ =>
       Cmd.while w (fun s => decide (a.eval s ≠ 0) && gs.all (fun e => decide (e.eval s ≤ 0)))
         (Cmd.ite 0 (fun s => decide ((nePos a).eval s ≤ 0)) b₁.toCmd b₂.toCmd)
+  | .whileOr w gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ =>
+      Cmd.while w (fun s => gs₁.all (fun e => decide (e.eval s ≤ 0)) ||
+          gs₂.all (fun e => decide (e.eval s ≤ 0)))
+        (Cmd.ite 0 (fun s => gs₁.all (fun e => decide (e.eval s ≤ 0))) b₁.toCmd b₂.toCmd)
   | .weaken _ _ _ _ _ c => c.toCmd
   | .dead _ c => c.toCmd
   | .call w f _ _ _ _ => Cmd.call w f
@@ -2005,6 +2009,63 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
       cases he with
       | iteTrue hb e => exact H₁.2 _ _ _ (pre₁ s hP hb) e x hx.1
       | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP ht hb) e x hx.2
+  | whileOr w gs₁ gs₂ inv pot d k kl j cert₁ cert₂ Wb b₁ b₂ ih₁ ih₂ =>
+    intro P Q B h ρ
+    simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, rfl⟩, hQ⟩, hinv⟩, hc₁⟩, hc₂⟩, hb₁⟩, hb₂⟩, hWj⟩, hWq⟩, hB⟩ := h
+    -- an alternative that holds gives its constraints, with the invariant
+    have alt : ∀ (gs : List PExp) (ρ s : Env), gs.all (fun e => decide (e.eval s ≤ 0)) = true →
+        holds inv ρ s → holds (gs.map PExp.toLin ++ inv) ρ s := by
+      intro gs ρ s hs hI e he
+      rcases List.mem_append.mp he with h | h
+      · simp only [List.all_eq_true, decide_eq_true_eq] at hs
+        obtain ⟨g, hg, rfl⟩ := List.mem_map.mp h
+        rw [PExp.toLin_eval]; exact hs g hg
+      · exact hI e h
+    have hpos : ∀ s, holds inv ρ s → (gs₁.all (fun e => decide (e.eval s ≤ 0)) ||
+        gs₂.all (fun e => decide (e.eval s ≤ 0))) = true → (d : ℤ) ≤ pot.eval s := by
+      intro s hI hs
+      rcases Bool.or_eq_true_iff.mp hs with h1 | h2
+      · have := entails1_sound hc₁ (ρ := ρ) (s := s) (alt gs₁ ρ s h1 hI)
+        simp only [Lin.eval, dot, dot_vsmul] at this
+        simp only [PExp.eval]; linarith
+      · have := entails1_sound hc₂ (ρ := ρ) (s := s) (alt gs₂ ρ s h2 hI)
+        simp only [Lin.eval, dot, dot_vsmul] at this
+        simp only [PExp.eval]; linarith
+    refine loopT_sound (G := []) (M := writes fs b₁ ++ writes fs b₂) ρ hd hinv
+      hWj hWq (fun _ _ _ e he => by simp at he) (by simp) hpos (fun ρ' => ?_) hB
+      (fun t hI _ => hQ ▸ hI)
+    have H₁ := ih₁ _ _ _ hb₁ ρ'
+    have H₂ := ih₂ _ _ _ hb₂ ρ'
+    -- the inner test picks an alternative that holds
+    have pre₁ : ∀ s, holds (ghost pot j 0 :: ([] ++ inv)) ρ' s →
+        gs₁.all (fun e => decide (e.eval s ≤ 0)) = true →
+        holds (ghost pot j 0 :: (gs₁.map PExp.toLin ++ inv)) ρ' s := by
+      intro s hP hb
+      rw [List.nil_append, holds_cons] at hP
+      rw [holds_cons]
+      exact ⟨hP.1, alt gs₁ ρ' s hb hP.2⟩
+    have pre₂ : ∀ s, holds (ghost pot j 0 :: ([] ++ inv)) ρ' s →
+        (gs₁.all (fun e => decide (e.eval s ≤ 0)) ||
+          gs₂.all (fun e => decide (e.eval s ≤ 0))) = true →
+        gs₁.all (fun e => decide (e.eval s ≤ 0)) = false →
+        holds (ghost pot j 0 :: (gs₂.map PExp.toLin ++ inv)) ρ' s := by
+      intro s hP ht hb
+      rw [hb, Bool.false_or] at ht
+      rw [List.nil_append, holds_cons] at hP
+      rw [holds_cons]
+      exact ⟨hP.1, alt gs₂ ρ' s ht hP.2⟩
+    refine ⟨?_, ?_⟩
+    · have hm : 0 + max (Wb.eval ρ') (Wb.eval ρ') ≤ Wb.eval ρ' := by simp
+      refine valid_conseq (fun _ h => h) (valid_ite ?_ ?_) hm (fun _ h => h)
+      · exact valid_conseq (fun s hs => pre₁ s hs.1.1 hs.2) H₁.1 (le_refl _) (fun _ h => h)
+      · exact valid_conseq (fun s hs => pre₂ s hs.1.1 hs.1.2 hs.2) H₂.1 (le_refl _)
+          (fun _ h => h)
+    · intro s t n hP ht he x hx
+      simp only [List.mem_append, not_or] at hx
+      cases he with
+      | iteTrue hb e => exact H₁.2 _ _ _ (pre₁ s hP hb) e x hx.1
+      | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP ht hb) e x hx.2
   | weaken P' preCerts B' Q' postCerts c ih =>
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true] at h
@@ -2317,6 +2378,58 @@ theorem gcdCert_sound (s : Env) (h0 : 1 ≤ s 0) (h1 : 1 ≤ s 1) (h : s 0 + s 1
   refine ⟨fun t n he => ?_, fun n hp => by simpa using H.1 n hp⟩
   have := H.2 t n he
   simp [holds, Lin.eval, dot] at this
+  omega
+
+/-! ### A loop test with a disjunction -/
+
+/-- The certificate of `while (x ≥ 0 ∨ y ≥ 0) { if (x ≥ 0) x := x - 1 else y := y - 1 }`
+    (variables `x₀ = x`, `x₁ = y`) with the invariant `x ≥ -1`, `y ≥ -1`: a `whileOr` whose
+    bodies are checked given `x ≥ 0` and given `y ≥ 0`; potential `x + y + 2`, at least `1`
+    under each alternative, entry bound `22` (from `x ≤ 10`, `y ≤ 10`). -/
+def orCertOf (inv : List Lin) (c₂ : ℕ × List ℕ) : ACmd :=
+  let pot : PExp := ⟨[1, 1], 2⟩
+  let post : List Lin := ghost pot 0 1 :: inv
+  .whileOr 1 [⟨[-1], 0⟩] [⟨[0, -1], 0⟩] inv pot 1 22 [] 0 (1, [1, 0, 1]) c₂ (SB.const 1)
+    (.weaken (post.map (fun l => l.subst 0 ⟨[1], -1⟩)) [(1, [1, 0, 0, 0]), (1, [0, 1, 0, 0]),
+        (1, [0, 0, 0, 1])] (SB.const 1) post [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])]
+      (.assign 1 0 ⟨[1], -1⟩))
+    (.weaken (post.map (fun l => l.subst 1 ⟨[0, 1], -1⟩)) [(1, [1, 0, 0, 0]), (1, [0, 0, 1, 0]),
+        (1, [0, 1, 0, 0])] (SB.const 1) post [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])]
+      (.assign 1 1 ⟨[0, 1], -1⟩))
+
+/-- The invariant `x ≥ -1`, `y ≥ -1`. -/
+def orInv : List Lin := [⟨[-1], [], -1⟩, ⟨[0, -1], [], -1⟩]
+
+/-- From `x + y + 2 ≤ 22` and the invariant, the loop costs at most `22 (1 + 1) + 1 = 45`. -/
+theorem orCert_checks :
+    check [] (entryLin ⟨[1, 1], 2⟩ 22 [] :: orInv) (orCertOf orInv (1, [1, 1, 0])) (SB.const 45)
+      orInv = true := by
+  decide
+
+/-- The bound `44` is refused. -/
+theorem orCert_44_rejected :
+    check [] (entryLin ⟨[1, 1], 2⟩ 22 [] :: orInv) (orCertOf orInv (1, [1, 1, 0])) (SB.const 44)
+      orInv = false := by
+  decide
+
+/-- Without `x ≥ -1` in the invariant the potential is not positive under the second
+    alternative (`y ≥ 0` alone allows `x + y + 2 ≤ 0`), and the loop is refused. -/
+theorem orCert_unpositive_rejected :
+    check [] (entryLin ⟨[1, 1], 2⟩ 22 [] :: [⟨[0, -1], [], -1⟩])
+      (orCertOf [⟨[0, -1], [], -1⟩] (1, [1, 0])) (SB.const 45) [⟨[0, -1], [], -1⟩] = false := by
+  decide
+
+/-- Every execution from `-1 ≤ x, y ≤ 10` ends with `x ≥ -1`, `y ≥ -1`, and every execution
+    prefix costs at most `45`. -/
+theorem orCert_sound (s : Env) (hx : -1 ≤ s 0) (hy : -1 ≤ s 1) (h : s 0 + s 1 ≤ 20) :
+    (∀ t n, Exec (fun _ => Cmd.skip) (orCertOf orInv (1, [1, 1, 0])).toCmd s t n →
+      -1 ≤ t 0 ∧ -1 ≤ t 1) ∧
+    (∀ n, Pre (fun _ => Cmd.skip) (orCertOf orInv (1, [1, 1, 0])).toCmd s n → n ≤ 45) := by
+  have H := ((check_sound [] (fun _ => Cmd.skip) (by simp) _ _ _ _ orCert_checks
+    (fun _ => 0)).1 s (by simp [orInv, entryLin, holds, Lin.eval, dot, vsmul]; omega))
+  refine ⟨fun t n he => ?_, fun n hp => by simpa using H.1 n hp⟩
+  have := H.2 t n he
+  simp [orInv, holds, Lin.eval, dot] at this
   omega
 
 /-! ### A loop with a size fact -/
