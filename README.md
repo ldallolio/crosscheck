@@ -2,8 +2,8 @@
 
 [![Lean 4 CI](https://github.com/ldallolio/crosscheck/actions/workflows/lean_build.yml/badge.svg)](https://github.com/ldallolio/crosscheck/actions/workflows/lean_build.yml)
 [![Clang plugin CI](https://github.com/ldallolio/crosscheck/actions/workflows/plugin_build.yml/badge.svg)](https://github.com/ldallolio/crosscheck/actions/workflows/plugin_build.yml)
-[![Paper I DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24444576.svg)](https://doi.org/10.5281/zenodo.24444576)
-[![Paper II DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24444646.svg)](https://doi.org/10.5281/zenodo.24444646)
+[![Paper I arXiv](https://img.shields.io/badge/arXiv-2611.31430-b31b1b.svg)](https://arxiv.org/abs/2611.31430)
+[![Paper II arXiv](https://img.shields.io/badge/arXiv-2611.31449-b31b1b.svg)](https://arxiv.org/abs/2611.31449)
 
 CrossCheck derives upper bounds on the execution cost of imperative programs (loops, linear
 and branching recursion) from ranking potentials, and lets a small checker, proved sound in
@@ -28,8 +28,8 @@ Papers I and II are in abstract units, not time.
 
 | | Source | Content | Preprint |
 |---|---|---|---|
-| I | `paper/theory/crosscheck-theory.tex` | theory, cost logic, certificate checker, Lean formalization | [doi:10.5281/zenodo.24444576](https://doi.org/10.5281/zenodo.24444576) |
-| II | `paper/tool/crosscheck-tool.tex` | the Clang plugin, certificate generation, evaluation | [doi:10.5281/zenodo.24444646](https://doi.org/10.5281/zenodo.24444646) |
+| I | `paper/theory/crosscheck-theory.tex` | theory, cost logic, certificate checker, Lean formalization | [arXiv:2611.31430](https://arxiv.org/abs/2611.31430) |
+| II | `paper/tool/crosscheck-tool.tex` | the Clang plugin, certificate generation, evaluation | [arXiv:2611.31449](https://arxiv.org/abs/2611.31449) |
 | III | `paper/binary/crosscheck-binary.tex` | certified cycle bounds of machine code, loop bounds included | not published |
 
 Build Paper I first (Papers II and III refer to its numbered results), then II, then III;
