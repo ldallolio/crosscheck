@@ -167,16 +167,36 @@ def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=Fals
         return {}
     out = {f["name"]: bool(f["ok"]) for f in json.loads(report.read_text())["functions"]}
     out["__symbolic__"] = {f["name"] for f in json.loads(report.read_text())["functions"] if f.get("symbolic")}
+    # certificates: per function, "symbolic" (a summary in the parameters), "constant" or absent,
+    # and the degree of the certified bound in the parameters
+    funcs = [f for f in json.loads(report.read_text())["functions"] if f.get("certificate") == "emitted"]
+    out["__certs__"] = {f["name"]: ("symbolic" if "max(" in (f.get("certificate_summary") or "") else "constant")
+                        for f in funcs}
+    out["__degree__"] = {f["name"]: summary_degree(f.get("certificate_summary") or "") for f in funcs}
     if mode == "symbolic" and "main_" in out:  # renamed by inputs_as_parameters
         out["main"] = out["main_"]
-        if "main_" in out["__certs__"]:
-            out["__certs__"]["main"] = out["__certs__"]["main_"]
+        for k in ("__certs__", "__degree__"):
+            if "main_" in out[k]:
+                out[k]["main"] = out[k]["main_"]
         if "main_" in out["__symbolic__"]:
             out["__symbolic__"].add("main")
-    # certificates: per function, "symbolic" (a summary in the parameters), "constant" or absent
-    out["__certs__"] = {f["name"]: ("symbolic" if "max(" in (f.get("certificate_summary") or "") else "constant")
-                        for f in json.loads(report.read_text())["functions"] if f.get("certificate") == "emitted"}
     return out
+
+
+def summary_degree(summary):
+    """Degree of a certified bound `c + a*max(0,x) + b*max(0,x)*max(0,y) + ...` in the
+    parameters: the largest number of `max(` factors in one term (0 for a constant)."""
+    return max((t.count("max(") for t in summary.split(" + ")), default=0)
+
+
+def degree_of(answer):
+    """Degree of a complexity class `O(1)`, `O(n)`, `O(n^k)`; `None` for `O(EXP)` or none."""
+    if answer == "O(1)":
+        return 0
+    if answer == "O(n)":
+        return 1
+    m = re.fullmatch(r"O\(n\^(\d+)\)", answer or "")
+    return int(m.group(1)) if m else None
 
 
 def koat_answer(tsv, fn):
@@ -255,6 +275,8 @@ def main():
             # certified for all inputs: a constant bound, or a summary in the parameters
             row["crosscheck_symbolic"] = ("timeout" if "__timeout__" in r else cert if cert else
                                           "potentials only" if entry in r.get("__symbolic__", ()) else "none")
+            if cert:
+                row["crosscheck_symbolic_degree"] = r.get("__degree__", {}).get(entry)
         row["koat"] = koat_answer(res / "koat2" / f"{key}.tsv", entry)
         row["cofloco"] = cofloco_answer(res / "cofloco" / f"{key}.tsv", entry)
         print(f"{rel}\t{entry}\t{row['crosscheck_as-is']}\t{row['crosscheck_bounded']}\t{row['koat']}\t{row['cofloco']}",
@@ -288,6 +310,31 @@ def main():
         print("  certified without ranges vs (KoAT2 or CoFloCo):", dict(other))
         lin = collections.Counter((r["koat"] or "none") for r in rows if r.get("crosscheck_symbolic") == "symbolic")
         print("  KoAT2's answers on those with a summary in the parameters:", dict(lin.most_common()))
+        # Bounds valid for all inputs, by degree: CrossCheck's certified bounds and the tools' answers.
+        def cls(d):
+            return {0: "O(1)", 1: "O(n)", 2: "O(n^2)"}.get(d, "higher") if d is not None else "higher"
+        cc = collections.Counter(cls(r.get("crosscheck_symbolic_degree")) for r in rows
+                                 if r.get("crosscheck_symbolic") in ("symbolic", "constant"))
+        ko = collections.Counter(cls(degree_of(r["koat"])) for r in rows if r["koat"] not in (None, "none"))
+        co = collections.Counter(cls(degree_of(r["cofloco"])) for r in rows if r["cofloco"] not in (None, "none"))
+        print("\n| Bounds for all inputs | CrossCheck (certified) | KoAT2 | CoFloCo |")
+        print("|---|---:|---:|---:|")
+        for k in ("O(1)", "O(n)", "O(n^2)", "higher"):
+            print(f"| {k} | {cc.get(k, 0)} | {ko.get(k, 0)} | {co.get(k, 0)} |")
+        print(f"| total | {sum(cc.values())} | {sum(ko.values())} | {sum(co.values())} |")
+        # On the programs that CrossCheck certifies: its degree against the best of the two tools.
+        cmp_ = collections.Counter()
+        for r in rows:
+            if r.get("crosscheck_symbolic") not in ("symbolic", "constant"):
+                continue
+            mine = r.get("crosscheck_symbolic_degree")
+            theirs = [d for d in (degree_of(r["koat"]), degree_of(r["cofloco"])) if d is not None]
+            if not theirs:
+                cmp_["no polynomial bound from either tool"] += 1
+            else:
+                best = min(theirs)
+                cmp_["same degree" if mine == best else "higher degree" if mine > best else "lower degree"] += 1
+        print("  CrossCheck's certified degree against the lower of KoAT2's and CoFloCo's:", dict(cmp_.most_common()))
         if a.checker:
             sfiles = sorted(str(p) for p in (pathlib.Path(a.certificates) / "symbolic").glob("*.json"))
             proc = subprocess.run([a.checker, *sfiles], capture_output=True, text=True)

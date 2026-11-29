@@ -216,7 +216,8 @@ Axioms: only Lean's standard `propext`, `Quot.sound`, `Classical.choice` may app
   numbers in subsection `subsec:tacle` must match `run_tacle.py --latex` output (state for each
   figure whether it is a bound for every call or in context) and
   `benchmarks/tacle/README.md`; `tab:tools` and the paragraph "Comparison with other tools" must
-  match `compare_tools.py` output; the paragraph "Complexity benchmarks" must match
+  match `compare_tools.py` output; the paragraph "Complexity benchmarks" and `tab:tpdb` (bounds for all inputs by class: certified
+  bounds of the option `symbolic` against KoAT2/CoFloCo; the run with ranges is a diagnostic) must match
   `run_tpdb.py` output and `benchmarks/tpdb/README.md`. Re-run before changing any figure; a change to the analyser
   that changes these figures must update the tables, the paper text and the READMEs together.
 - Build artifacts (`.aux`, `.log`, `.pdf`, …) are gitignored; don't commit them.

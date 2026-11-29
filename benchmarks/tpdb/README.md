@@ -259,6 +259,24 @@ after a loop stay unknown.
 | a loop without a potential, or another error | 311 |
 | timeout | 0 |
 
+By the class of the bound (`run_tpdb.py --symbolic` prints this table; Paper II `tab:tpdb`), the
+programs bounded for all inputs, for CrossCheck with a certificate accepted by the checker:
+
+| Bounds for all inputs | CrossCheck (certified) | KoAT2 | CoFloCo |
+|---|---:|---:|---:|
+| O(1) | 14 | 23 | 22 |
+| O(n) | 102 | 178 | 183 |
+| O(n^2) | 52 | 70 | 57 |
+| higher (KoAT2: 9 exponential) | 0 | 17 | 2 |
+| total | 168 | 288 | 264 |
+
+On the 168, the degree of the certified bound equals the lower of KoAT2's and CoFloCo's
+degrees for 147 and is higher for 21, never lower: quadratic against linear for 17 (nests
+whose inner loop continues a counter: `PastaB14`, `svcomp_b.16`, `speed_popl10_nested_*`,
+`t15`, `Log`, ...), linear against constant for 4 (`MinusBuiltIn`, `PastaB4`,
+`svcomp_b.04`, `ChenFlurMukhopadhyay-SAS2012-Ex1.03`). The degree of a certified bound is the
+largest number of `max(0, ·)` factors in a term of its summary.
+
 - All 168 certificates are accepted by the checker: these bounds hold **for all inputs**,
   with no annotation and no assumption on ranges (signed overflow is assumed absent, as
   everywhere). All 168 programs are also bounded by KoAT2 or CoFloCo; on the 154 with a

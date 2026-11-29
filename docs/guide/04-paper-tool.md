@@ -177,6 +177,12 @@ favours complexity analysers. With option `symbolic` (no input ranges needed; a 
 is enough, and the certificate generator derives a bound in `max(0, x)`, `max(0, x − y)`
 terms, possibly quadratic), **168** programs get a certificate valid for all inputs; KoAT2
 and CoFloCo bound 288 and 264. CrossCheck is clearly weaker there, and the paper says so.
+Since 2026-11-29 the paper compares these bounds by class (Table `tab:tpdb`: CrossCheck 14
+constant, 102 linear, 52 quadratic; KoAT2 23 / 178 / 70 and 17 higher): it is the only
+comparison where both sides give bounds valid for all inputs. On the 168, CrossCheck's degree
+equals the better tool's for 147 and is higher for 21 (17 nests that would need amortisation),
+never lower. The run with ranges (249 bounded, 235 certified) is presented as a diagnostic of
+what the analysis lacks, not as a comparison.
 
 ### CMSIS-DSP
 
