@@ -16,7 +16,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 238 of them certified (166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 168 certified for all inputs (`symbolic`, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 276 with inputs in [-1000, 1000] (249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 260 of them certified (238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 185 certified for all inputs (`symbolic`; 168 before the cases, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
@@ -32,9 +32,10 @@ TPDB used is 410 million), and the script's 120 s became a 30-minute backstop. O
 and of two runs under different loads, are the same, certificates byte for byte. The script
 caches results (a rerun redoes only what changed). Remaining:
 
-- the full TPDB run with this binary (it gives the figures again; the 7 programs lost at
-  120 s should come back), then Paper II `tab:tpdb` and the READMEs;
-- TACLeBench's runner already has long timeouts (1800 s); give it the same cache if it helps;
+- done 2026-11-30: full TPDB and TACLeBench runs on GitHub Actions, Paper II and the READMEs
+  updated (TPDB 276 / 260 / 185; TACLeBench kernels 164 certified, sequential and app 228);
+  `run_tacle.py` checks one certificate file at a time (a backstop per file) and records
+  each function's bound and certificate in its JSON;
 - GitHub Actions (author's go-ahead, 2026-11-30): `.github/workflows/benchmarks.yml` builds the
   tool with the author's toolchain (conda-forge Clang 18.1.8, Z3 5.1.0) and runs TPDB in 16
   shards (`run_tpdb.py --shard K/N`, merged by `--merge`), on a push to the branch
@@ -48,14 +49,14 @@ caches results (a rerun redoes only what changed). Remaining:
 Checker node `whileCase` (Lean `loopV_sound`, example `caseCert_sound` on Fig. 8b of Cook,
 See and Zuleger): a potential per case of a constraint `c ≤ 0`, four transitions each proved
 or shown impossible; the two-piece piecewise ranking template of Leike and Heizmann (TACAS
-2014, read). Analyser (`synthesizePiecewise`) and generator done the same day. TPDB (GitHub
-run of the work in progress, not yet in Paper II): bounded with ranges 264 -> 276, certified
-253 -> 260, certified for all inputs 179 -> 185, all accepted; among the gains `Piecewise`,
-`UrbanMine-ESOP2014-Fig3`, `Pure2Phase`, `min_rf`, `LeikeHeizmann-TACAS2014-Ex8`, which
-neither KoAT2 nor CoFloCo bounds. Not certified: bodies whose paths lower different pieces
+2014, read). Analyser (`synthesizePiecewise`) and generator done the same day. TPDB (in Paper II
+since 2026-11-30): bounded with ranges 264 -> 276, certified 253 -> 260, certified for all
+inputs 179 -> 185, all accepted; among the gains with ranges `Piecewise`,
+`UrbanMine-ESOP2014-Fig3`, `Pure2Phase`, `LeikeHeizmann-TACAS2014-Ex8`, which neither KoAT2
+nor CoFloCo bounds (`Piecewise` also certified for all inputs, `7 + 15*max(0,p)`), and
+`CookSeeZuleger-TACAS2013-Fig8b` for all inputs. TACLeBench: no change. Not certified: bodies whose paths lower different pieces
 (`TelAviv-Amir-Minimum`, `min_rf`: per-path transitions would need a node of their own),
-loops with early exits or updates in the test (3), symbolic entry bounds (2). Remaining: the
-Paper II figures (TPDB, TACLeBench) with this binary. Urban's piecewise-defined ranking
+loops with early exits or updates in the test (3), symbolic entry bounds (2). Urban's piecewise-defined ranking
 functions (SAS 2013) not read yet (no copy).
 
 ## Certificates exponential in the source (2026-11-30)
@@ -180,7 +181,7 @@ Open, by expected effect:
   parameter without a range in the harness (`CPU2006_SingleLinkCluster`).
 - **How to report bounds in the parameters** (unchanged): the comparison "as is" (11
   programs) is unfair; complexity tools give bounds in the parameters, CrossCheck numeric
-  bounds with ranges and symbolic ones only as certificates (`symbolic`, 168). Decide how to
+  bounds with ranges and symbolic ones only as certificates (`symbolic`, 185). Decide how to
   report them before comparing again.
 - The trial run costs time on deep nests: `cjpeg_transupp` 197 s -> 278 s (TACLeBench
   sequential category).

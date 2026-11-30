@@ -12,7 +12,7 @@ limitation, it says so.
 > for a small language with procedures and contracts is proved sound, including for
 > diverging runs. Its linear instance has certificates that a small verified checker
 > validates with integer arithmetic. A Clang plugin emits such certificates for real-time
-> C/C++: on the TACLeBench kernels, 163 of 165 bounded functions are certified. On the compiled
+> C/C++: on the TACLeBench kernels, 164 of 165 bounded functions are certified. On the compiled
 > binaries for a Cortex-M0, cycle bounds are certified on the machine code itself, the
 > checker decoding the code and, for many loops, re-proving the loop bounds on the
 > instructions. The ingredients are classical; the contribution is the end-to-end,
@@ -206,7 +206,7 @@ of responsibility; the papers carry no marks left for the author.
 1. **Translation gap**: certificates are checked; the C++ → certificate lowering is not.
    For the functions whose certificate is validated against their mini-C export, the
    generator is out of the trusted base, the exporter (syntactic) is in it.
-2. **Coverage**: 249 of 553 TPDB programs with input ranges (168 certified for all inputs without; 238 of the 249 certified with the ranges) vs 288 for KoAT2. Certificates give summaries
+2. **Coverage**: 276 of 553 TPDB programs with input ranges (185 certified for all inputs without; 260 of the 276 certified with the ranges) vs 288 for KoAT2. Certificates give summaries
    affine in the parameters; since option `symbolic` the analyser can propose potentials
    without ranges and the certificate carries the parametric bound, affine or quadratic
    (no degree above two).

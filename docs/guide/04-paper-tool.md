@@ -139,8 +139,8 @@ flow fact.
 |---|---|---|
 | 29 kernels, 220 loops, for every call | 133 bounded, 105 equal to the flow fact | the rest are bounded only in context, or not at all |
 | … in context | 142 bounded, 131 equal to the flow fact; 12 of 29 `main` functions bounded | the calling contexts recover helper loops |
-| Certificates | 163 of 165 bounded functions certified, all accepted | the 2 others: an assignment inside an expression, a loop whose invariant does not show its potential positive |
-| Validation against mini-C | 154 of the 163 validated | one not validated (the generator inlined a call that the source keeps); the rest have callees outside the file or calls in loop tests |
+| Certificates | 164 of 165 bounded functions certified, all accepted | the other: an assignment inside an expression |
+| Validation against mini-C | 154 of the 164 validated | two not validated (the generator inlined a call that the source keeps); the rest have callees outside the file or calls in tests |
 
 ### Observed loop counts
 
@@ -175,13 +175,13 @@ TACLeBench favours CrossCheck (constant loop bounds). The complexity category of
 **Termination Problem Database** (553 C programs with integer parameters, symbolic costs)
 favours complexity analysers. With option `symbolic` (no input ranges needed; a potential
 is enough, and the certificate generator derives a bound in `max(0, x)`, `max(0, x − y)`
-terms, possibly quadratic), **168** programs get a certificate valid for all inputs; KoAT2
+terms, possibly quadratic), **185** programs get a certificate valid for all inputs; KoAT2
 and CoFloCo bound 288 and 264. CrossCheck is clearly weaker there, and the paper says so.
-Since 2026-11-29 the paper compares these bounds by class (Table `tab:tpdb`: CrossCheck 14
-constant, 102 linear, 52 quadratic; KoAT2 23 / 178 / 70 and 17 higher): it is the only
-comparison where both sides give bounds valid for all inputs. On the 168, CrossCheck's degree
-equals the better tool's for 147 and is higher for 21 (17 nests that would need amortisation),
-never lower. The run with ranges (249 bounded, 238 certified) is presented as a diagnostic of
+Since 2026-11-29 the paper compares these bounds by class (Table `tab:tpdb`: CrossCheck 15
+constant, 118 linear, 52 quadratic; KoAT2 23 / 178 / 70 and 17 higher): it is the only
+comparison where both sides give bounds valid for all inputs. On the 184 that a tool also
+bounds, CrossCheck's degree equals the better tool's for 163 and is higher for 21 (17 nests that would need amortisation),
+never lower; one, `Piecewise`, neither tool bounds. The run with ranges (276 bounded, 260 certified) is presented as a diagnostic of
 what the analysis lacks, not as a comparison.
 
 ### CMSIS-DSP
@@ -244,8 +244,8 @@ translation unverified (or validated against mini-C).
 
 A compiler plugin bounds loops and recursion of real-time C/C++ at compile time, analysing
 callees in their calling contexts; for a linear fragment it emits certificates that a
-Lean-verified checker accepts (163 of 165 bounded TACLeBench kernel functions, 154 also
+Lean-verified checker accepts (164 of 165 bounded TACLeBench kernel functions, 154 also
 validated against the source). Its in-context loop bounds agree with oRange's on all but
 one common loop and are never below observed counts. Without annotations it certifies
-bounds valid for all inputs for 168 of 553 complexity benchmarks, where KoAT2 and CoFloCo
+bounds valid for all inputs for 185 of 553 complexity benchmarks, where KoAT2 and CoFloCo
 bound 288 and 264.
