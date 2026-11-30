@@ -530,6 +530,17 @@ int ok_if_int(int x, int v) {
   return x;
 }
 
+/* an integer the fragment does not model as a test (an array element), and a disequality
+   with such a side: each one unknown test (one choice), not two unknown comparisons */
+int ok_if_unknown_int(const int *a, int x) {
+  CROSSCHECK_REQUIRE(x >= -100 && x <= 100);
+  if (a[0]) x = 0;
+  else if (a[1] != x) x = 1;
+  else if (!a[2]) x = 2;
+  while (x > 0) x = x - 1;
+  return x;
+}
+
 /* a loop bounded once per case of its entry: `if (fwd > 0) L1 else L2`, the test of
    weight 0 dropped by the normal form */
 int ok_entry_cases(int i, int n, int fwd) {

@@ -1466,6 +1466,55 @@ TEST(Certificates, ConstantSummaryInlinedInContext) {
   EXPECT_LT(*f.certificateBound * 100, *c.certificateBound);
 }
 
+// An equality with a side the fragment does not model is one choice: a chain of `else if
+// (a[k])` (TACLeBench statemate) does not copy the rest of the chain at each test, which
+// made a certificate of 200 MB.
+TEST(Certificates, UnknownEqualityIsOneChoice) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(const int* a) {
+      int s = 0;
+      if (a[0]) s = 0;
+      else if (a[1]) s = 1;
+      else if (a[2]) s = 2;
+      else if (a[3]) s = 3;
+      else if (a[4]) s = 4;
+      else if (a[5]) s = 5;
+      else if (a[6]) s = 6;
+      else if (a[7]) s = 7;
+      else if (a[8]) s = 8;
+      else if (a[9]) s = 9;
+      else if (a[10]) s = 10;
+      else if (a[11]) s = 11;
+      else if (a[12]) s = 12;
+      else if (a[13]) s = 13;
+      else if (a[14]) s = 14;
+      else if (a[15]) s = 15;
+      return s;
+    })", o);
+  EXPECT_EQ(fn(r, "f").certificate, "emitted");
+  ASSERT_EQ(r.certificates.size(), 1u);
+  EXPECT_LT(r.certificates[0].size(), 200000u);
+}
+
+// Option cert-max-nodes: a certificate larger than the limit is not emitted.
+TEST(Certificates, TooLargeIsNotEmitted) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  ASSERT_TRUE(o.parse("cert-max-nodes=5"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 10) int n) {
+      int s = 0;
+      for (int i = 0; i < n; ++i) s += i;
+      if (s > 3) s = 3;
+      return s;
+    })", o);
+  EXPECT_NE(fn(r, "f").certificate.find("certificate too large"), std::string::npos) << fn(r, "f").certificate;
+}
+
 // --- library contracts (docs/contracts.md) ----------------------------------------
 
 namespace {

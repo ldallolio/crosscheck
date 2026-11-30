@@ -9,6 +9,7 @@
 
 #include <clang/AST/ExprCXX.h>
 #include <clang/AST/RecursiveASTVisitor.h>
+#include <llvm/Support/JSON.h>
 
 #include <vector>
 
@@ -328,13 +329,45 @@ class Exporter {
     return "{\"c\":\"other\"}";
   }
 
+  /// Lean `MExp.affine` on an expression as written (its JSON): whether it is affine, and
+  /// whether it mentions a variable (a product is affine if a factor does not).
+  static std::optional<bool> affineVars(const llvm::json::Value& v) {
+    const llvm::json::Object* o = v.getAsObject();
+    std::optional<llvm::StringRef> e = o ? o->getString("e") : std::nullopt;
+    if (!e) return std::nullopt;
+    auto side = [&](llvm::StringRef k) -> std::optional<bool> {
+      const llvm::json::Value* x = o->get(k);
+      return x ? affineVars(*x) : std::nullopt;
+    };
+    if (*e == "var") return true;
+    if (*e == "lit") return false;
+    if (*e == "neg") return side("a");
+    if (*e == "add" || *e == "sub" || *e == "mul") {
+      std::optional<bool> a = side("a"), b = side("b");
+      if (!a || !b) return std::nullopt;
+      if (*e == "mul" && *a && *b) return std::nullopt;
+      return *a || *b;
+    }
+    return std::nullopt;  // other
+  }
+  static bool affine(const std::string& json) {
+    llvm::Expected<llvm::json::Value> v = llvm::json::parse(json);
+    if (!v) {
+      llvm::consumeError(v.takeError());
+      return false;
+    }
+    return affineVars(*v).has_value();
+  }
+
   /// The test of a conditional: `a && b` and `a == b` (as `a <= b && a >= b`) are
   /// conjunctions (Lean `MCond.and`), `a != b` and an integer `v` tested as a boolean are
   /// `!(a == b)` and `!(v == 0)`, `a || b` a disjunction (Lean `MCond.or`), `!e` the
   /// negation of the test of `e`, all lowered to nested tests (Lean `lowerCond`); anything
-  /// else as `cond`.
+  /// else as `cond`. An equality with a side the fragment does not give exactly is one
+  /// unknown test (`other`, one choice), not two unknown comparisons.
   std::string ifCond(const Expr* e) const {
-    auto eq = [&](const std::string& l, const std::string& r) {
+    auto eq = [&](const std::string& l, const std::string& r) -> std::string {
+      if (!affine(l) || !affine(r)) return "{\"c\":\"other\"}";
       return "{\"c\":\"and\",\"a\":{\"c\":\"cmp\",\"op\":\"<=\",\"a\":" + l + ",\"b\":" + r +
              "},\"b\":{\"c\":\"cmp\",\"op\":\">=\",\"a\":" + l + ",\"b\":" + r + "}}";
     };

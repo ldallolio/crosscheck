@@ -97,6 +97,12 @@ struct Options {
   /// TPDB (2026-11-30, Z3 5.1.0) the most a certified program used was 410 million (about 5
   /// minutes on the author's machine); most use under 60 million.
   std::uint64_t certBudget = 500000000;
+  /// Largest certificate of a function, in nodes of its tree as written (shared parts counted
+  /// at each use; 0: none). The lowering of tests copies a branch (jumping code: `a == b` is
+  /// `a <= b && a >= b`), so a chain of tests can give a certificate exponential in the
+  /// source, which the checker would take hours to read (TACLeBench statemate: 600,000
+  /// nodes, 200 MB). Beyond it: no certificate, reason "certificate too large".
+  std::uint64_t certMaxNodes = 50000;
 
   /// Parses one `name=value` option (`weight-arith=3`, `max-paths=8`,
   /// `report=out.json`, `all`). Returns false if it is not understood.
@@ -144,6 +150,7 @@ struct Options {
     if (key == "interrupt-overhead") { interruptOverhead = n; return true; }
     if (key == "budget") { budget = n; return true; }
     if (key == "cert-budget") { certBudget = n; return true; }
+    if (key == "cert-max-nodes") { certMaxNodes = n; return true; }
     if (key == "max-paths") { maxPaths = n == 0 ? 1 : static_cast<unsigned>(n); return true; }
     if (key.rfind("weight-", 0) == 0) return weights.set(key.substr(7), n);
     return false;

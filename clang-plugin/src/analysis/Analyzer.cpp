@@ -4891,8 +4891,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e
     v.TraverseStmt(const_cast<Expr*>(x));
     return v.ok;
   };
-  // `a == b` as the exporter's `a <= b && a >= b` (`b` absent: 0): two tests, each unknown if a
-  // side is not affine.
+  // `a == b` as the exporter's `a <= b && a >= b` (`b` absent: 0): two tests; one unknown test
+  // (one choice, the exporter's `other`) if a side is not affine.
   auto eqCase = [&](const Expr* l, const Expr* r, const BranchF& t, const BranchF& f) {
     std::optional<PExp> a, b;
     if (plain(l) && (!r || plain(r))) {
@@ -4901,8 +4901,9 @@ std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e
     }
     std::optional<PExp> g1 = a && b ? addP(*a, *b, -1) : std::nullopt;
     std::optional<PExp> g2 = a && b ? addP(*b, *a, -1) : std::nullopt;
-    if (g1) trimP(*g1);
-    if (g2) trimP(*g2);
+    if (!g1 || !g2) return certLeaf(cc, std::nullopt, w, t, f, pre);
+    trimP(*g1);
+    trimP(*g2);
     BranchF inner = [&, g2](const Assn& q) { return certLeaf(cc, g2, 0, t, f, q); };
     return certLeaf(cc, g1, w, inner, f, pre);
   };
@@ -6951,6 +6952,21 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     return false;
   }
   NodeP top = weaken(pre, identityCerts(pre), p->bound, p->post, {}, p->node);
+  if (opts_.certMaxNodes) {
+    // The size of the tree as written, shared parts at each use; stopped past the limit.
+    std::uint64_t n = 0;
+    std::function<void(const cert::Node*)> count = [&](const cert::Node* x) {
+      if (!x || n > opts_.certMaxNodes) return;
+      ++n;
+      count(x->c1.get());
+      count(x->c2.get());
+    };
+    count(top.get());
+    if (n > opts_.certMaxNodes) {
+      reason = "certificate too large (above " + std::to_string(opts_.certMaxNodes) + " nodes, option cert-max-nodes)";
+      return false;
+    }
+  }
   bound = p->bound;
   std::vector<std::vector<std::size_t>> mods;
   for (const cert::FunJson& f : certFuns_) mods.push_back(f.mods);
