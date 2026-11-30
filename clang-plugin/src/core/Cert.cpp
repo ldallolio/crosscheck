@@ -421,7 +421,8 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
       case Node::Seq:
       case Node::Ite:
       case Node::WhileNeD:
-      case Node::WhileOr: go(*m.c1); go(*m.c2); break;
+      case Node::WhileOr:
+      case Node::WhileCase: go(*m.c1); go(*m.c2); break;
       case Node::While:
       case Node::WhileAnd:
       case Node::WhileLog:
@@ -858,6 +859,21 @@ std::string node(const Node& n) {
              std::to_string(n.k) + klField(n.kl) + ",\"j\":" + u(n.j) + ",\"cert1\":" + fk(n.posCert) +
              ",\"cert2\":" + fk(n.negCert) + ",\"Wb\":" + sb(n.b1) + ",\"body1\":" + node(*n.c1) +
              ",\"body2\":" + node(*n.c2) + "}";
+    }
+    case Node::WhileCase: {
+      std::string g = "[";
+      for (std::size_t i = 0; i < n.gs.size(); ++i) g += (i ? "," : "") + pexp(n.gs[i]);
+      g += "]";
+      auto b = [](bool x) { return std::string(x ? "true" : "false"); };
+      return "{\"node\":\"whileCase\",\"w\":" + u(n.w) + (n.hasNe ? ",\"ne\":" + pexp(n.ne) : std::string()) +
+             ",\"gs\":" + g + ",\"c\":" + pexp(n.a) + ",\"inv\":" + assn(n.inv) + ",\"potT\":" + pexp(n.pot) +
+             ",\"potF\":" + pexp(n.pot2) + ",\"d\":" + u(n.d) + ",\"k\":" + std::to_string(n.k) + klField(n.kl) +
+             ",\"j\":" + u(n.j) + ",\"startT\":" + b(n.startT) + ",\"sT\":" + b(n.sT) + ",\"sF\":" + b(n.sF) +
+             ",\"nT\":" + fk(n.nT) + ",\"nF\":" + fk(n.nF) + ",\"certT\":" + fk(n.posCert) +
+             ",\"certF\":" + fk(n.negCert) + ",\"QT\":" + assn(n.pre) + ",\"QF\":" + assn(n.post) +
+             ",\"iT\":" + fks(n.iT) + ",\"iF\":" + fks(n.iF) + ",\"tTT\":" + fk(n.tr[0]) +
+             ",\"tTF\":" + fk(n.tr[1]) + ",\"tFT\":" + fk(n.tr[2]) + ",\"tFF\":" + fk(n.tr[3]) +
+             ",\"Wb\":" + sb(n.b1) + ",\"bodyT\":" + node(*n.c1) + ",\"bodyF\":" + node(*n.c2) + "}";
     }
     case Node::WhileSz: {
       std::string g = "[";

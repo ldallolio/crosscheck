@@ -48,9 +48,15 @@ caches results (a rerun redoes only what changed). Remaining:
 Checker node `whileCase` (Lean `loopV_sound`, example `caseCert_sound` on Fig. 8b of Cook,
 See and Zuleger): a potential per case of a constraint `c ≤ 0`, four transitions each proved
 or shown impossible; the two-piece piecewise ranking template of Leike and Heizmann (TACAS
-2014, read). Remaining: the generator and the analyser (the synthesis of two potentials
-over the paths of the body, with transitions; targets Fig8b, svcomp_flag, Lobnya), then a
-remeasure. Urban's piecewise-defined ranking functions (SAS 2013) not read yet (no copy).
+2014, read). Analyser (`synthesizePiecewise`) and generator done the same day. TPDB (GitHub
+run of the work in progress, not yet in Paper II): bounded with ranges 264 -> 276, certified
+253 -> 260, certified for all inputs 179 -> 185, all accepted; among the gains `Piecewise`,
+`UrbanMine-ESOP2014-Fig3`, `Pure2Phase`, `min_rf`, `LeikeHeizmann-TACAS2014-Ex8`, which
+neither KoAT2 nor CoFloCo bounds. Not certified: bodies whose paths lower different pieces
+(`TelAviv-Amir-Minimum`, `min_rf`: per-path transitions would need a node of their own),
+loops with early exits or updates in the test (3), symbolic entry bounds (2). Remaining: the
+Paper II figures (TPDB, TACLeBench) with this binary. Urban's piecewise-defined ranking
+functions (SAS 2013) not read yet (no copy).
 
 ## Next: the TPDB gap (chosen 2026-11-28)
 

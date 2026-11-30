@@ -97,6 +97,26 @@ struct RankingResult {
 std::optional<RankingResult> synthesizeRanking(const SymbolTable& syms,
                                                const RankingProblem& problem, bool unbounded = false);
 
+/// A potential per case of a constraint `q(x) = sum_j qw_j * x_j + qc <= 0` over the slots:
+///   V(x) = VT(x) where q(x) <= 0,  VF(x) where q(x) >= 1,
+/// each affine. For each step and each pair of cases (before, after) whose premises are
+/// satisfiable, under its premises, the case before at `pre` and the case after at `post`:
+///   descent:     V_before(pre) - V_after(post) >= 1
+/// and for each step and case before, positivity V_before(pre) >= 1. On entry, the
+/// potential of each case that the entry facts allow is at most `K`, minimal. Then the
+/// number of steps is at most floor(K) (Lean `loopV_sound`, a potential that is any
+/// integer function; the piecewise ranking template of Leike and Heizmann, two pieces).
+struct PiecewiseResult {
+  RankingResult t, f;  ///< the pieces (their `bound` fields unused)
+  std::uint64_t bound = 0;
+  bool symbolic = false;
+};
+
+/// With `unbounded`, no constant entry bound is asked for (as for `synthesizeRanking`).
+std::optional<PiecewiseResult> synthesizePiecewise(const SymbolTable& syms, const RankingProblem& problem,
+                                                   const std::vector<std::int64_t>& qw, std::int64_t qc,
+                                                   bool unbounded = false);
+
 /// A *size potential* problem for a recursive function.
 ///
 /// Each path through the function body performs a (possibly empty) list of

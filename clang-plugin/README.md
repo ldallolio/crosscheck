@@ -315,6 +315,7 @@ The mathematical steps are machine-checked in Lean 4 (`../formalization`):
 | Step in the analyser | Lean theorem |
 |---|---|
 | potential decreasing by ≥ 1 and ≥ 1 on each step ⇒ at most `⌊V⌋` steps (relational, rational-valued) | `ranking_bound_floor`, `ranking_bound_of_le` (`Certificate`) |
+| a potential per case of a linear constraint (two affine pieces, decreasing by ≥ 1 on every transition from a case to a case, ≥ 1 in its case) ⇒ at most the potential of the entry case steps | `loopV_sound` (`Checker`: the loop case for any integer potential), `valid_whilePot` (`Language`) |
 | the same when the conditions hold only under proved loop invariants and the facts of a calling context | `ranking_bound_floor_of_invariant`, `ranking_bound_of_context` (`Certificate`) |
 | invariants hold at every loop head, hence at every exit (guard or `break`) | `run_invariant` (`Certificate`) |
 | size bounds: each step changes `v` by `[l, h]` ⇒ after `n` steps `v − v₀ ∈ [n·l, n·h]`, and within `[N·min(0, l), N·max(0, h)]` for `n ≤ N` | `size_bound`, `size_bound_of_le` (`Certificate`) |
@@ -325,7 +326,7 @@ The mathematical steps are machine-checked in Lean 4 (`../formalization`):
 | branch = max | `branch_supremum_bound`, `condTrace_cost_le` (`Dominance`) |
 | depth `D`, branching `b` ⇒ at most `1 + b + … + b^D` activations | `callTree_size_le_geom`, `geom_closed` (`Arity`) |
 | size potential ⇒ at most `⌊U⌋` activations | `callTree_size_le_potential` (`Arity`) |
-| an accepted certificate (nodes `assign`, `havoc`, `assume`, `seq`, `ite`, `while`, `whileAnd`, `whileSz`, `whileNe`, `whileNeD`, `weaken`, `dead`, `call`; symbolic bounds) ⇒ its bound holds for its program, given its callees' specifications | `check_sound` (`Checker`) |
+| an accepted certificate (nodes `assign`, `havoc`, `assume`, `seq`, `ite`, `while`, `whileAnd`, `whileSz`, `whileNe`, `whileNeD`, `whileOr`, `whileCase`, `weaken`, `dead`, `call`; symbolic bounds) ⇒ its bound holds for its program, given its callees' specifications | `check_sound` (`Checker`) |
 | an accepted program certificate ⇒ every function meets its summary, relative to the assumed contracts | `program_sound` (`Checker`) |
 | logarithmic loops (`x >>= k`, `x /= c`: `b·v' ≤ v`, `v ≥ 1`): at most `⌊log_b K⌋ + 1` iterations, certified by `whileLog` | `log_ranking_bound` (`Certificate`), `logloop_sound` (`Checker`) |
 | triangular nests (the inner loop's entry bound is the outer potential `γⱼ`, so the outer body costs `a + c·γⱼ`): the sum over the outer iterations, about half the product, certified by `while`/`whileAnd` in the amortised form (`triOk`) | `valid_whileSum` (`Language`), `triloop_sound` (`Checker`) |

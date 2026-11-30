@@ -105,6 +105,48 @@ jobs:
           name: tpdb-${{ matrix.shard }}
           path: out
 
+  # TACLeBench (benchmarks/tacle/run_tacle.py), one job per category; the tables of Paper II
+  # (`tab:tacle`) are its --latex output.
+  tacle:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        category: [kernel, sequential, app, parallel]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: crosscheck
+          create-args: >-
+            clangdev=18.1.8 llvmdev=18.1.8 libz3=5.1.0 cmake ninja gtest
+          cache-environment: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tools
+          path: tools
+
+      - name: TACLeBench, ${{ matrix.category }}
+        run: |
+          chmod +x tools/clang-plugin/build/crosscheck-tool tools/formalization/.lake/build/bin/crosscheck-check
+          mkdir -p out
+          cat=""
+          if [ "${{ matrix.category }}" != kernel ]; then cat="--category ${{ matrix.category }}"; fi
+          python3 benchmarks/tacle/run_tacle.py --tool tools/clang-plugin/build/crosscheck-tool $cat \
+            --markdown out/tacle-${{ matrix.category }}.md --latex out/tacle-${{ matrix.category }}.tex \
+            --json out/tacle-${{ matrix.category }}.json --certificates out/certs-${{ matrix.category }} \
+            --checker tools/formalization/.lake/build/bin/crosscheck-check --minic \
+            > out/tacle-${{ matrix.category }}.txt 2>&1 || true
+          cat out/tacle-${{ matrix.category }}.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tacle-${{ matrix.category }}
+          path: out
+
   merge:
     needs: tpdb
     runs-on: ubuntu-24.04
@@ -123,7 +165,9 @@ jobs:
           merge-multiple: true
 
       - name: Merge and check the certificates
+        shell: bash
         run: |
+          set -o pipefail
           chmod +x tools/formalization/.lake/build/bin/crosscheck-check
           python3 benchmarks/tpdb/run_tpdb.py --merge out/rows-*.json --symbolic --minic \
             --certificates out/certs --checker tools/formalization/.lake/build/bin/crosscheck-check \

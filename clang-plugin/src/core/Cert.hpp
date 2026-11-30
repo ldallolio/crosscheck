@@ -155,7 +155,7 @@ using NodeP = std::shared_ptr<const Node>;
 
 /// A node of the Lean type `ACmd`.
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, Assume, Weaken, Dead, Call } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call } kind = Skip;
   std::uint64_t w = 0;          // Assign, Havoc, Ite, While
   std::size_t x = 0;            // Assign, Havoc
   PExp a;                       // Assign: expression; Ite, While: test `g <= 0`
@@ -182,6 +182,17 @@ struct Node {
   Farkas negCert;               // WhileNeD: the potential positive given `ne <= -1` (posCert: `ne >= 1`);
                                 // WhileOr: given `gs2` (posCert: given `gs`)
   std::vector<PExp> gs2;        // WhileOr: the second alternative of the test `gs || gs2`
+  // WhileCase (a potential per case of `a <= 0`, Lean `whileCase`): `a` the case, `gs` the
+  // rest of the test, `pot`/`pot2` the potentials of the cases `a <= 0` / `a >= 1`, `hasNe`
+  // and `ne` the disequality of the test, `sT`/`sF` its sign in each case (true: `ne >= 0`)
+  // with `nT`/`nF`, `posCert`/`negCert` the positivity of each potential, `QT`/`QF` the
+  // bodies' postconditions (in `pre`/`post`), `iT`/`iF` the invariant from them, `tr` the
+  // four transitions (TT, TF, FT, FF), `startT` the case of the entry; bodies `c1`, `c2`.
+  PExp pot2;
+  bool hasNe = false, sT = true, sF = true, startT = true;
+  Farkas nT, nF;
+  std::vector<Farkas> iT, iF;
+  Farkas tr[4];
   NodeP c1, c2;                 // children (Seq, Ite: both; While, Weaken, Dead: c1; WhileNeD:
                                 // the bodies given `ne >= 1` (c1) and `ne <= -1` (c2))
 };

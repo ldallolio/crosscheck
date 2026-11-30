@@ -237,6 +237,9 @@ def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=Fals
     out["__certs__"] = {f["name"]: ("symbolic" if "max(" in (f.get("certificate_summary") or "") else "constant")
                         for f in funcs}
     out["__degree__"] = {f["name"]: summary_degree(f.get("certificate_summary") or "") for f in funcs}
+    # why a function has no certificate (the generator's reason), for the diagnosis
+    out["__why__"] = {f["name"]: f.get("certificate") for f in json.loads(report.read_text())["functions"]
+                      if f.get("certificate") not in (None, "emitted")}
     # work of the whole run (every function): analysis and certificate generator; and the
     # seconds of this run (about 0 for a result taken from the cache)
     fs = json.loads(report.read_text())["functions"]
@@ -337,7 +340,7 @@ def main():
             sys.exit("--shard K/N needs 0 <= K < N")
         files = files[k::n]
     TOOL_OPTS.extend(f"--opt={o}" for o in a.opt)
-    if not a.no_cache:
+    if not a.no_cache and not a.merge:
         CACHE["dir"] = str(pathlib.Path(a.cache) / "results")
         CACHE["tool"] = file_hash(a.tool)
     if a.list:
@@ -373,11 +376,15 @@ def main():
                 row[f"work_{mode}"] = r.get("__work__")
                 if mode == "bounded" and certdir:
                     row["certificate"] = r.get("__certs__", {}).get(entry)
+                    if r.get("__why__", {}).get(entry):
+                        row["certificate_why"] = r["__why__"][entry]
             if a.symbolic and certdir:
                 (certdir / "symbolic").mkdir(parents=True, exist_ok=True)
                 r = run_crosscheck(a.tool, f, "symbolic", pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir)
                 cert = r.get("__certs__", {}).get(entry)
                 row["work_symbolic"] = r.get("__work__")
+                if r.get("__why__", {}).get(entry):
+                    row["certificate_why_symbolic"] = r["__why__"][entry]
                 # certified for all inputs: a constant bound, or a summary in the parameters
                 row["crosscheck_symbolic"] = ("timeout" if "__timeout__" in r else cert if cert else
                                               "potentials only" if entry in r.get("__symbolic__", ()) else "none")

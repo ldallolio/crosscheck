@@ -404,6 +404,141 @@ std::optional<RankingResult> synthesizeRanking(const SymbolTable& syms,
   }
 }
 
+std::optional<PiecewiseResult> synthesizePiecewise(const SymbolTable& syms, const RankingProblem& problem,
+                                                   const std::vector<std::int64_t>& qw, std::int64_t qc,
+                                                   bool unbounded) {
+  const std::size_t n = problem.slots;
+  if (problem.entry.size() != n || qw.size() != n) return std::nullopt;
+  for (const LinExpr& e : problem.entry)
+    if (e.poisoned()) return std::nullopt;
+  auto qOf = [&](const std::vector<LinExpr>& x) {
+    LinExpr q = LinExpr::constant(qc);
+    for (std::size_t j = 0; j < n; ++j)
+      if (qw[j] != 0) q = q + x[j].scaled(qw[j]);
+    return q;
+  };
+  // The case `true` is q <= 0, the case `false` is 1 - q <= 0 (q is integer-valued).
+  auto inCase = [](const LinExpr& q, bool t) { return t ? Constraint{q} : Constraint{LinExpr::constant(1) - q}; };
+
+  struct Obligation {
+    std::vector<Constraint> premises;
+    const RankingProblem::Step* step;  // null for an entry fact
+    bool before, after;
+  };
+  std::vector<Obligation> descents, positives, entries;
+  {
+    const LinExpr qe = qOf(problem.entry);
+    for (bool t : {true, false}) {
+      std::vector<Constraint> f = problem.entryFacts;
+      f.push_back(inCase(qe, t));
+      std::vector<Constraint> closed = closePremises(syms, f, problem.entry);
+      if (feasibleClosed(closed)) entries.push_back(Obligation{std::move(closed), nullptr, t, t});
+    }
+  }
+  if (entries.empty()) {
+    PiecewiseResult z;
+    z.t.weights.assign(n, Rational{});
+    z.f.weights.assign(n, Rational{});
+    return z;  // a loop that cannot be entered performs no step
+  }
+  for (const RankingProblem::Step& s : problem.steps) {
+    if (s.pre.size() != n || s.post.size() != n) return std::nullopt;
+    std::vector<LinExpr> mentioned = s.pre;
+    mentioned.insert(mentioned.end(), s.post.begin(), s.post.end());
+    for (const LinExpr& e : mentioned)
+      if (e.poisoned()) return std::nullopt;
+    const LinExpr qa = qOf(s.pre), qb = qOf(s.post);
+    for (bool t : {true, false}) {
+      std::vector<Constraint> f = s.premises;
+      f.push_back(inCase(qa, t));
+      std::vector<Constraint> closed = closePremises(syms, f, mentioned);
+      if (!feasibleClosed(closed)) continue;
+      positives.push_back(Obligation{closed, &s, t, t});
+      for (bool u : {true, false}) {
+        std::vector<Constraint> g = f;
+        g.push_back(inCase(qb, u));
+        std::vector<Constraint> closed2 = closePremises(syms, g, mentioned);
+        if (feasibleClosed(closed2)) descents.push_back(Obligation{std::move(closed2), &s, t, u});
+      }
+    }
+  }
+
+  try {
+    z3::context ctx;
+    z3::optimize opt(ctx);
+    z3::params p(ctx);
+    z3limits::apply(p);
+    opt.set(p);
+    std::vector<z3::expr> wt, wf;
+    for (std::size_t j = 0; j < n; ++j) {
+      wt.push_back(ctx.real_const(("wt" + std::to_string(j)).c_str()));
+      wf.push_back(ctx.real_const(("wf" + std::to_string(j)).c_str()));
+    }
+    z3::expr ct = ctx.real_const("ct"), cf = ctx.real_const("cf"), bound = ctx.real_const("K");
+    auto W = [&](bool t) -> const std::vector<z3::expr>& { return t ? wt : wf; };
+    auto C = [&](bool t) -> z3::expr { return t ? ct : cf; };
+    unsigned fresh = 0;
+    for (const Obligation& o : descents) {
+      // V_after(post) - V_before(pre) + 1 <= 0
+      std::vector<TargetTerm> tgt;
+      for (std::size_t j = 0; j < n; ++j) {
+        tgt.push_back(TargetTerm{W(o.after)[j], o.step->post[j]});
+        tgt.push_back(TargetTerm{W(o.before)[j], -o.step->pre[j]});
+      }
+      addFarkas(ctx, opt, o.premises, tgt, C(o.after) - C(o.before) + realConst(ctx, 1), fresh);
+    }
+    for (const Obligation& o : positives) {
+      // 1 - V_before(pre) <= 0
+      std::vector<TargetTerm> tgt;
+      for (std::size_t j = 0; j < n; ++j) tgt.push_back(TargetTerm{W(o.before)[j], -o.step->pre[j]});
+      addFarkas(ctx, opt, o.premises, tgt, realConst(ctx, 1) - C(o.before), fresh);
+    }
+    if (!unbounded) {
+      for (const Obligation& o : entries) {
+        // V_case(entry) - K <= 0
+        std::vector<TargetTerm> tgt;
+        for (std::size_t j = 0; j < n; ++j) tgt.push_back(TargetTerm{W(o.before)[j], problem.entry[j]});
+        addFarkas(ctx, opt, o.premises, tgt, C(o.before) - bound, fresh);
+      }
+      opt.add(bound >= 0);
+      opt.minimize(bound);
+    } else {
+      z3::expr size = realConst(ctx, 0);
+      unsigned a = 0;
+      for (bool t : {true, false})
+        for (std::size_t j = 0; j <= n; ++j) {
+          z3::expr v = ctx.real_const(("a" + std::to_string(a++)).c_str());
+          const z3::expr& x = j < n ? W(t)[j] : (t ? ct : cf);
+          opt.add(v >= x && v >= -x);
+          size = size + v;
+        }
+      opt.add(bound == 0);
+      opt.minimize(size);
+    }
+    if (z3limits::check(opt) != z3::sat) return std::nullopt;
+    z3::model m = opt.get_model();
+    PiecewiseResult r;
+    for (bool t : {true, false}) {
+      RankingResult& piece = t ? r.t : r.f;
+      for (std::size_t j = 0; j < n; ++j) {
+        std::optional<Rational> x = toRational(m.eval(W(t)[j], true));
+        if (!x) return std::nullopt;
+        piece.weights.push_back(*x);
+      }
+      std::optional<Rational> off = toRational(m.eval(C(t), true));
+      if (!off) return std::nullopt;
+      piece.offset = *off;
+    }
+    std::optional<Rational> k = toRational(m.eval(bound, true));
+    if (!k || k->den <= 0 || k->num < 0) return std::nullopt;
+    r.bound = static_cast<std::uint64_t>(k->num / k->den);
+    r.symbolic = unbounded;
+    return r;
+  } catch (const z3::exception&) {
+    return std::nullopt;
+  }
+}
+
 std::optional<RankingResult> synthesizeSizePotential(const SymbolTable& syms,
                                                      const SizeProblem& problem) {
   const std::size_t n = problem.slots;

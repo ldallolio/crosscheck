@@ -553,6 +553,23 @@ trusted row), excerpt:
   with each case's potential (checked by the ordinary `ite` case); mini-C's normal form
   drops a test of weight 0 whose branches have the same normal form (Lean `MiniC.nf`,
   `ite_same`), so such a certificate is validated against the loop.
+- **Loops with a potential per case** (2026-11-30): when no case of the entry keeps a
+  potential, the analyser (`execLoop`) searches, for each of the same cases `c`, two affine
+  potentials `VT`, `VF` such that on every path of the body and for every pair (case at the
+  head, case after the body) whose premises are satisfiable the potential of the case before
+  exceeds that of the case after by at least 1, and each is at least 1 in its case
+  (`synthesizePiecewise` in `core/Solver.cpp`, one linear program; the potential of the entry
+  bounded by `K`, minimal over both cases; with `symbolic`, no constant `K`). Not inside a
+  loop bounded per case of its entry. `LoopPotential::pw` holds the case and the pieces. The
+  generator (`certLoop`) emits `if (c <= 0) L else L` with a test of weight 0, both copies
+  the same `whileCase` loop started in a different case (`CertCtx::pwStart`); the
+  disequality of the test is kept apart (`ne`) with its sign proved in each case; each body
+  is lowered from its case to its own postcondition, the transitions proved from it (or
+  shown impossible); a case that the invariant excludes (found from the entry of the other
+  case) is a `dead` body with the postcondition that makes the transitions immediate. Not
+  with early exits, calls or updates in the test. Not certified: bodies whose paths lower
+  different pieces (`TelAviv-Amir-Minimum`, `min_rf` of TPDB: the post of the body is one
+  conjunction, so `min(x, y)` falling is not expressed).
 - **`do` loops left by `break` or `return`** (2026-11-29; no `continue`, `switch` or
   `goto` in the body, a test with no call or write): `for (;;) { body; if (!test) break; }`,
   the test, with its cost, unless the body left the loop; the mini-C exporter refuses them

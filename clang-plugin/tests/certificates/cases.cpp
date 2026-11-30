@@ -38,3 +38,25 @@ CROSSCHECK_REALTIME int direction(CROSSCHECK_RANGE(1, 99) int m, CROSSCHECK_RANG
   }
   return i;
 }
+
+// A potential per case, the case changing inside the loop (Lean `whileCase`): Fig. 8b of
+// Cook, See and Zuleger, `M - x` where `x <= M` and `M + 1` where `x > M` (one reset).
+CROSSCHECK_REALTIME int reset(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(1, 100) int M) {
+  while (x != M) {
+    if (x > M) x = 0;
+    else x = x + 1;
+  }
+  return x;
+}
+
+// The flag of TPDB svcomp_flag: `flag` where `x >= y`, `y - x + 1` before; the case
+// `x < y` is dead in the copy that starts with `x >= y`.
+CROSSCHECK_REALTIME int flagged(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(-100, 100) int y) {
+  int flag = 1, c = 0;
+  while (flag != 0) {
+    if (x >= y) flag = 0;
+    x = x + 1;
+    c = c + 1;
+  }
+  return c;
+}

@@ -904,6 +904,64 @@ TEST(EntryCases, DirectionCertified) {
   EXPECT_EQ(f.loops[0].bound, 200u);  // n - i or i on entry, at most 200 in the ranges
 }
 
+// A potential per case, the case changing inside the loop (Lean `whileCase`): Fig. 8b of
+// Cook, See and Zuleger. `M - x` where `x <= M`, `M + 1` where `x > M` (one reset to 0).
+TEST(PiecewisePotential, ResetLoopBounded) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(1, 100) int M) {
+      while (x != M) {
+        if (x > M) x = 0;
+        else x = x + 1;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");  // a `whileCase` loop, once per case of the entry
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_GE(f.loops[0].bound, 200u);  // x = -100, M = 100: 200 iterations
+  EXPECT_LE(f.loops[0].bound, 201u);
+}
+
+// The flag of svcomp_flag (TPDB): `x - y` decreases until `x >= y`, after which the loop
+// ends at the next test; a potential per case of `x >= y`.
+TEST(PiecewisePotential, FlagLoopBounded) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(-100, 100) int y) {
+      int flag = 1, c = 0;
+      while (flag != 0) {
+        if (x >= y) flag = 0;
+        x = x + 1;
+        c = c + 1;
+      }
+      return c;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");  // the case `x < y` dead in the copy that starts with `x >= y`
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_GE(f.loops[0].bound, 201u);  // x = -100, y = 100: 201 iterations
+}
+
+// Must not be bounded: the reset leaves `x > M`, and from there the loop never ends.
+TEST(Unsound, PiecewiseResetThatStays) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(1, 100) int M) {
+      while (x != M) {
+        if (x > M) x = M + 1;
+        else x = x + 1;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
 // Disjunctive loop tests (Lean `whileOr`): bounded, and certified.
 TEST(Disjunction, LoopTestCertified) {
   Options o;

@@ -444,6 +444,13 @@ struct LoopPotential {
   /// the certificate (Lean `whileSz`), which the checker proves again.
   struct Change { bool hasLo = false, hasHi = false; std::int64_t lo = 0, hi = 0; };
   std::map<const VarDecl*, Change> sizes;
+  /// A potential per case of `sum_i pwW_i * slot_i + pwC <= 0`, the case changing inside the
+  /// loop (Lean `whileCase`): `pwT` where the form is at most 0, `pwF` where it is at least 1;
+  /// every iteration lowers the potential of its case by 1 into that of the next case.
+  bool pw = false;
+  std::vector<std::int64_t> pwW;
+  std::int64_t pwC = 0;
+  RankingResult pwT, pwF;
   /// A loop bounded once per case of its entry: `caseT` where `sum_i caseW_i * slot_i +
   /// caseC <= 0` holds on entry, `caseF` where it does not (each may split again). The
   /// generator lowers the loop once per case, `if (form <= 0) L1 else L2` with a test of
@@ -2693,6 +2700,12 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     return std::make_pair(std::move(w), e.constantTerm());
   };
 
+  // A potential per case, found below when no case of the entry keeps a potential.
+  std::optional<PiecewiseResult> pwp;
+  std::vector<std::int64_t> pwW;
+  std::int64_t pwC = 0;
+  std::string pwForm;
+
   // No potential: the loop once per case of its entry (`L` is `if (c) L else L`). A case is
   // a disequality of the test (`a <= b` or not) or a test of a conditional of the body,
   // evaluated at the head; where the loop keeps its case, each may have an affine potential
@@ -2804,6 +2817,28 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       lastLoopOk_ = true;
       return alt(costT, costF);
     }
+    // No case of the entry keeps a potential, since the case changes inside the loop: a
+    // potential per case, each iteration lowering the potential of its case into that of the
+    // case it leads to (Lean `whileCase`, `loopV_sound`; Leike and Heizmann's piecewise
+    // ranking template, two pieces): `while (x != M) { if (x <= M) x++; else x = 0; }`,
+    // `M - x` where `x <= M` and `M + 1` where `x > M`.
+    if (fc.caseDepth == 0)
+      for (const Constraint& c : cases) {
+        auto form = formOf(c.e);
+        if (!form || !searchBudgetLeft()) continue;
+        const RankingProblem problem = problemOf(it);
+        std::optional<PiecewiseResult> r = synthesizePiecewise(syms_, problem, form->first, form->second);
+        if (!r && opts_.symbolic) r = synthesizePiecewise(syms_, problem, form->first, form->second, true);
+        if (!r) continue;
+        pwp = std::move(r);
+        pwW = form->first;
+        pwC = form->second;
+        RankingResult cr;
+        for (std::int64_t x : pwW) cr.weights.push_back(Rational{x, 1});
+        cr.offset = Rational{pwC, 1};
+        pwForm = potentialString(cr, names);
+        break;
+      }
   }
 
   // The proved invariants as forms over the slots, for the certificate generator.
@@ -2870,6 +2905,29 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       fc.symbolicLoops = true;
     }
     lr.potential = potentialString(*symRank, names);
+  } else if (pwp && !user) {
+    // A potential per case: a number of iterations, or with the option `symbolic` a
+    // potential without a constant bound, left to the certificate generator.
+    if (pwp->symbolic) {
+      symbolicLoop = true;
+      if (!fc.speculative) fc.symbolicLoops = true;
+    } else {
+      k = pwp->bound;
+      lr.verified = true;
+    }
+    if (!fc.speculative) {
+      LoopPotential lp;
+      lp.slots = slots;
+      lp.invs = invForms;
+      lp.pw = true;
+      lp.pwW = pwW;
+      lp.pwC = pwC;
+      lp.pwT = pwp->t;
+      lp.pwF = pwp->f;
+      fc.potentials[loop] = std::move(lp);
+    }
+    lr.potential = "if " + pwForm + " <= 0: " + potentialString(pwp->t, names) + "; else " +
+                   potentialString(pwp->f, names);
   } else if (user) {
     k = *user;
     assume("loop at line " + std::to_string(lr.line) + " runs at most " + std::to_string(k) +
@@ -2946,6 +3004,9 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     leavingExtra = v.poisoned() ||
                    !entails(syms_, it.startFacts, Constraint{LinExpr::constant(den) - v});
   }
+  // (a potential per case: positivity at the start of an iteration that leaves early is not
+  // checked here; one more execution of the body is counted)
+  if (lr.verified && !rank && pwp && (it.early || bodyMayDiverge || it.complete.empty())) leavingExtra = true;
   lr.bound = (isDo && lr.verified ? k + 1 : k) + (leavingExtra ? 1 : 0);
   // For the ACSL export: the invariants as C expressions, and a variant. The variant must
   // be non-negative whenever an iteration starts, which is proved for the potentials
@@ -3662,6 +3723,9 @@ struct Analyzer::CertCtx {
   /// The next loop lowered (`certLoopCore`) takes a test `a || b` as a `whileOr` loop (the
   /// body once given `a`, once given `b`).
   bool orMode = false;
+  /// The next loop lowered (`certLoopCore`) has a potential per case (`whileCase`) and starts
+  /// in the case `c <= 0` (true) or `c >= 1` (false), set by `certLoop`.
+  std::optional<bool> pwStart;
   std::size_t depthBase = 0;  ///< `depth` outside every loop (the number of parameters' variables)
   int inDead = 0;          ///< lowering code that is not reached (inside a dead node)
   std::size_t gammas = 0;  ///< logical variables 0..gammas-1 are the parameters' values
@@ -4943,6 +5007,30 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
     };
     return certIfThen(cc, g, 0, withCase(lpp->caseT.get()), withCase(lpp->caseF.get()), pre);
   }
+  // A loop with a potential per case (Lean `whileCase`): the case of the entry decides which
+  // potential bounds the loop, `if (c <= 0) L else L` with a test of weight 0, both copies
+  // the same `whileCase` loop started in a different case.
+  if (const LoopPotential* lpp = cc.potFor(loop); lpp && lpp->pw && !cc.pwStart) {
+    PExp g;
+    for (std::size_t i = 0; i < lpp->slots.size() && i < lpp->pwW.size(); ++i) {
+      if (lpp->pwW[i] == 0) continue;
+      auto it = cc.var.find(lpp->slots[i]);
+      if (it == cc.var.end()) return cc.failed("loop case over a variable outside the fragment"), std::nullopt;
+      if (g.sv.size() <= it->second) g.sv.resize(it->second + 1, 0);
+      g.sv[it->second] += lpp->pwW[i];
+    }
+    g.c = lpp->pwC;
+    trimP(g);
+    auto withStart = [&](bool t) {
+      return [&, t](const Assn& q) -> std::optional<CertPiece> {
+        cc.pwStart = t;
+        std::optional<CertPiece> r = certLoopCore(cc, loop, cond, body, inc, q);
+        cc.pwStart.reset();
+        return r;
+      };
+    };
+    return certIfThen(cc, g, 0, withStart(true), withStart(false), pre);
+  }
   // A test `a || b` (each a conjunction of comparisons, no side effect): first as a
   // `whileOr` loop, the body once given `a` and once given `b`.
   if (const auto* bo = cond ? dyn_cast<BinaryOperator>(cond->IgnoreParenImpCasts()) : nullptr;
@@ -5015,6 +5103,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
                                                          const Stmt* body, const Expr* inc,
                                                          const cert::Assn& pre) {
   const LoopPotential* lpp = cc.potFor(loop);
+  const std::optional<bool> pwStart = cc.pwStart;
+  cc.pwStart.reset();  // not for the loops of the body
   // Code that is not reached has no potential; inside a dead node nothing is checked,
   // so the potential 0 serves (the node only records the program).
   static const LoopPotential zeroPotential{};
@@ -5070,7 +5160,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::optional<PExp> doG;
   if (doTest && !(doG = certTest(cc, doTest)))
     return cc.failed("do loop test not in the fragment"), std::nullopt;
-  if (neDiff) {
+  // With a potential per case, the disequality stays apart (Lean `whileCase`: `ne`), with
+  // its sign proved in each case.
+  std::optional<PExp> pwNe;
+  if (neDiff && lpp && lpp->pw && pwStart) {
+    pwNe = neDiff;
+  } else if (neDiff) {
     auto nonneg = [](const PExp& a) { return Lin{cert::vsmul(-1, a.sv), {}, -a.c}; };
     std::optional<PExp> sgn;
     if (cert::farkas(pre, nonneg(*neDiff))) sgn = neDiff;
@@ -5129,7 +5224,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::size_t nC = gs.size();  // conjuncts of the C test
   for (std::size_t f : exitFlags) gs.push_back(PExp{cert::unitVec(f), 0});
   if (nondet) gs.push_back(PExp{cert::unitVec(choiceVar), 0});
-  if (gs.empty() && !neD && !alts) return cc.failed("loop without a test or a break"), std::nullopt;
+  if (gs.empty() && !neD && !alts && !pwNe) return cc.failed("loop without a test or a break"), std::nullopt;
   bool single = gs.size() == 1 && exitFlags.empty() && !nondet;
 
   // Prologue: flags cleared, the unknown part of the test chosen.
@@ -5550,6 +5645,185 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (!pc) return cc.failed("internal: loop entry"), std::nullopt;
     CertPiece piece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
     return seqPiece(prolog, piece);
+  }
+
+  // A potential per case of `c <= 0` (Lean `whileCase`), started in the case `pwStart`.
+  if (lp.pw && pwStart) {
+    if (!exitFlags.empty() || nondet || twoBodies || alts || neGuard || incBefore || incAfter || doTest ||
+        testCalls)
+      return cc.failed("loop with a potential per case and an early exit, a call or an update in its test "
+                       "(not in the fragment yet)"),
+             std::nullopt;
+    std::int64_t D = 1;
+    for (const RankingResult* r : {&lp.pwT, &lp.pwF}) {
+      D = std::lcm(D, std::max<std::int64_t>(1, r->offset.den));
+      for (const Rational& q : r->weights) D = std::lcm(D, std::max<std::int64_t>(1, q.den));
+    }
+    auto overVars = [&](const std::vector<std::int64_t>& ws, std::int64_t c0) -> std::optional<PExp> {
+      PExp e;
+      for (std::size_t i = 0; i < lp.slots.size() && i < ws.size(); ++i) {
+        if (ws[i] == 0) continue;
+        auto it = cc.var.find(lp.slots[i]);
+        if (it == cc.var.end()) return std::nullopt;
+        if (e.sv.size() <= it->second) e.sv.resize(it->second + 1, 0);
+        e.sv[it->second] += ws[i];
+      }
+      e.c = c0;
+      trimP(e);
+      return e;
+    };
+    auto scaled = [&](const RankingResult& r) {
+      std::vector<std::int64_t> ws;
+      for (const Rational& q : r.weights) ws.push_back(q.num * (D / std::max<std::int64_t>(1, q.den)));
+      return overVars(ws, r.offset.num * (D / std::max<std::int64_t>(1, r.offset.den)));
+    };
+    std::optional<PExp> cP = overVars(lp.pwW, lp.pwC), pT = scaled(lp.pwT), pF = scaled(lp.pwF);
+    if (!cP || !pT || !pF) return cc.failed("potential over a variable outside the fragment"), std::nullopt;
+    const std::uint64_t d = static_cast<std::uint64_t>(D);
+    const Lin cT = cert::toLin(*cP), cF = cert::negLin(*cP);
+    const Assn gsL = testLins();
+    // The sign of the disequality in each case, from the case and the invariant.
+    auto signOf = [&](const Lin& cl, bool& pos, Farkas& fk) {
+      if (!pwNe) return true;
+      Assn C{cl};
+      C.insert(C.end(), inv.begin(), inv.end());
+      if (std::optional<Farkas> f = cert::farkas(C, Lin{cert::vsmul(-1, pwNe->sv), {}, -pwNe->c})) {
+        pos = true;
+        fk = *f;
+        return true;
+      }
+      if (std::optional<Farkas> f = cert::farkas(C, cert::toLin(*pwNe))) {
+        pos = false;
+        fk = *f;
+        return true;
+      }
+      return false;
+    };
+    bool sT = true, sF = true;
+    Farkas nT, nF;
+    if (!signOf(cT, sT, nT) || !signOf(cF, sF, nF))
+      return cc.failed("the sign of the disequality of the test is not shown in a case"), std::nullopt;
+    // The constraints of each case (the checker's order: case, disequality, test, invariant).
+    auto caseLins = [&](const Lin& cl, bool pos) {
+      Assn g{cl};
+      if (pwNe) g.push_back(pos ? cert::negLin(*pwNe) : Lin{pwNe->sv, {}, pwNe->c + 1});
+      g.insert(g.end(), gsL.begin(), gsL.end());
+      g.insert(g.end(), inv.begin(), inv.end());
+      return g;
+    };
+    const Assn GT = caseLins(cT, sT), GF = caseLins(cF, sF);
+    auto posGoal = [&](const PExp& e) { return Lin{cert::vsmul(-1, e.sv), {}, static_cast<std::int64_t>(d) - e.c}; };
+    std::optional<Farkas> certT = cert::farkas(GT, posGoal(*pT)), certF = cert::farkas(GF, posGoal(*pF));
+    if (!certT || !certF) return cc.failed("the potential of a case is not shown positive by the invariant"), std::nullopt;
+    Assn hint = inv;
+    hint.push_back(cert::ghost(*pT, j, static_cast<std::int64_t>(d)));
+    hint.push_back(cert::ghost(*pF, j, static_cast<std::int64_t>(d)));
+    Assn PT = GT, PF = GF;
+    PT.insert(PT.begin(), cert::ghost(*pT, j, 0));
+    PF.insert(PF.begin(), cert::ghost(*pF, j, 0));
+    std::optional<CertPiece> bT = runBody1(PT, hint);
+    if (!bT) return std::nullopt;
+    std::optional<CertPiece> bF = runBody1(PF, hint);
+    if (!bF) return std::nullopt;
+    // A case that the invariant excludes (the invariant was found from the entry of the
+    // other case: `x >= y` stays once it holds): its body is dead code, whose node allows any
+    // postcondition; the one that makes the transitions and the invariant immediate.
+    Assn qT = bT->post, qF = bF->post;
+    NodeP bodyNT = weaken(PT, identityCerts(PT), bT->bound, bT->post, identityCerts(bT->post), bT->node);
+    NodeP bodyNF = weaken(PF, identityCerts(PF), bF->bound, bF->post, identityCerts(bF->post), bF->node);
+    {
+      Assn deadQ{cert::ghost(*pT, j, static_cast<std::int64_t>(d)), cert::ghost(*pF, j, static_cast<std::int64_t>(d))};
+      deadQ.insert(deadQ.end(), inv.begin(), inv.end());
+      if (std::optional<NodeP> dn = deadNode(PT, bT->node)) {
+        qT = deadQ;
+        bodyNT = *dn;
+      }
+      if (std::optional<NodeP> dn = deadNode(PF, bF->node)) {
+        qF = deadQ;
+        bodyNF = *dn;
+      }
+    }
+    std::optional<std::vector<Farkas>> iT = cert::farkasAll(qT, inv), iF = cert::farkasAll(qF, inv);
+    if (!iT || !iF) return cc.failed("the invariant after the body of a case could not be certified"), std::nullopt;
+    // Each transition lowers the potential into that of the case after, or cannot happen.
+    auto trans = [&](const Assn& Q, const Lin& cl, const PExp& e) -> std::optional<Farkas> {
+      Assn A{cl};
+      A.insert(A.end(), Q.begin(), Q.end());
+      if (std::optional<Farkas> f = cert::farkas(A, cert::ghost(e, j, static_cast<std::int64_t>(d)))) return f;
+      return cert::farkas(A, Lin{{}, {}, 1});
+    };
+    std::optional<Farkas> tr[4] = {trans(qT, cT, *pT), trans(qT, cF, *pF), trans(qF, cT, *pT), trans(qF, cF, *pF)};
+    for (const auto& t : tr)
+      if (!t) return cc.failed("a transition between the cases does not lower the potential"), std::nullopt;
+    // Entry: the potential of the case of the entry.
+    const bool st = *pwStart;
+    const PExp& p0 = st ? *pT : *pF;
+    std::optional<std::pair<std::int64_t, std::vector<std::uint64_t>>> sym;
+    if (cc.gammas) {
+      sym = cert::symbolicUpper(entry, p0, cc.temp(), cc.gammas);
+      if (sym && sym->second.empty()) sym.reset();
+    }
+    std::optional<std::int64_t> k = cert::upperBound(entry, p0);
+    if (!k && !sym && cc.inDead) k = 0;
+    const cert::SB wb = cert::smax(bT->bound, bF->bound);
+    bool useSym = sym && wb.constant();
+    if (useSym && k) {
+      std::vector<std::uint64_t> hi;
+      for (const auto& h : cc.gammaHi) hi.push_back(h ? *h : 0);
+      if (!cc.atHi(sym->first, sym->second) ||
+          cert::sbAt(cert::whileBoundSym(sym->first, sym->second, d, w, wb.c), hi) > cert::whileBound(*k, d, w, wb).c)
+        useSym = false;
+    }
+    const bool useProd = !useSym && !k && sym && d == 1 && wb.q.empty();
+    if (!useSym && !k && !useProd)
+      return cc.failed("the potential of the entry case is unbounded on entry"), std::nullopt;
+    const std::int64_t kk = (useSym || useProd) ? sym->first : *k;
+    const std::vector<std::uint64_t> kl = (useSym || useProd) ? sym->second : std::vector<std::uint64_t>{};
+    cert::SB kSB(static_cast<std::uint64_t>(std::max<std::int64_t>(0, kk)));
+    kSB.co = kl;
+    const cert::SB bw = useProd  ? cert::sbMul(cert::SB(w) + wb, kSB, false) + cert::SB(w)
+                        : useSym ? cert::whileBoundSym(kk, kl, d, w, wb.c)
+                                 : cert::whileBound(kk, d, w, wb);
+    Node wn;
+    wn.kind = Node::WhileCase;
+    wn.w = w;
+    wn.hasNe = pwNe.has_value();
+    if (pwNe) wn.ne = *pwNe;
+    wn.gs = gs;
+    wn.a = *cP;
+    wn.inv = inv;
+    wn.pot = *pT;
+    wn.pot2 = *pF;
+    wn.d = d;
+    wn.k = kk;
+    wn.kl = kl;
+    wn.j = j;
+    wn.startT = st;
+    wn.sT = sT;
+    wn.sF = sF;
+    wn.nT = nT;
+    wn.nF = nF;
+    wn.posCert = *certT;
+    wn.negCert = *certF;
+    wn.pre = qT;
+    wn.post = qF;
+    wn.iT = *iT;
+    wn.iF = *iF;
+    for (int i = 0; i < 4; ++i) wn.tr[i] = *tr[i];
+    wn.b1 = wb;
+    wn.c1 = bodyNT;
+    wn.c2 = bodyNF;
+    Assn pw = inv;
+    pw.insert(pw.begin(), st ? cT : cF);
+    {
+      Vec lv;
+      for (std::uint64_t x : kl) lv.push_back(-static_cast<std::int64_t>(x));
+      pw.insert(pw.begin(), Lin{p0.sv, lv, p0.c - kk});
+    }
+    std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+    if (!pc) return cc.failed("internal: loop entry (potential per case)"), std::nullopt;
+    const Assn qw = inv;
+    return seqPiece(prolog, CertPiece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw});
   }
 
   // Potentials to try. In a function with parameters, first the one the loop test
