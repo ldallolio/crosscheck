@@ -93,6 +93,7 @@ jobs:
       - name: TPDB, shard ${{ matrix.shard }} of ${{ inputs.shards || '16' }}
         run: |
           chmod +x tools/clang-plugin/build/crosscheck-tool
+          mkdir -p out
           subset=""
           if [ -n "${{ inputs.subset }}" ]; then subset="--subset ${{ inputs.subset }}"; fi
           python3 benchmarks/tpdb/run_tpdb.py --tool tools/clang-plugin/build/crosscheck-tool --jobs 4 \
