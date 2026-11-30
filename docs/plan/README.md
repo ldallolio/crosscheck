@@ -58,6 +58,24 @@ loops with early exits or updates in the test (3), symbolic entry bounds (2). Re
 Paper II figures (TPDB, TACLeBench) with this binary. Urban's piecewise-defined ranking
 functions (SAS 2013) not read yet (no copy).
 
+## Certificates exponential in the source (2026-11-30)
+
+The lowering of tests copies a branch, as mini-C's `lowerCond` does (jumping code without
+labels: `a == b` is `a <= b`, then `a >= b`, the else branch in both failures; `a && b` copies
+the else branch, `a || b` the then branch). Since `if (v)` and `a != b` are negated equalities
+(2026-11-29), chains of such tests grow exponentially: TACLeBench statemate's certificate went
+from 1.6 MB to 166 MB (`KINDERSICHERUNG_CTRL`: 600,000 nodes, 4,500 outside dead branches,
+which keep their command for `nf` and `writes`), and the checker did not finish it in hours.
+Now: a size limit (`cert-max-nodes`, 50,000 nodes; beyond it no certificate), and an equality
+with a side the fragment does not model is one choice (halves statemate). Lost: statemate's
+`KINDERSICHERUNG_CTRL` (too large) and `FH_TUERMODUL_CTRL` (generator budget), both certified
+before the lowering. The fix of the cause is a test that copies nothing: a node `iteEq`
+(`if (g = 0) T else E`, `E` checked once, given the precondition without the disequality,
+or given each side `g >= 1`, `g <= -1` with one set of annotations), with `lowerCond`
+lowering an equality to it and `lowerCond_exec`, `nf_equiv` extended; `&&`/`||` would need
+the same (a node with a shared continuation). Not started: it is a change to the checker's
+language, to be decided with the author.
+
 ## Next: the TPDB gap (chosen 2026-11-28)
 
 The programs bounded by KoAT2 or CoFloCo and not by CrossCheck with input ranges: 107 on

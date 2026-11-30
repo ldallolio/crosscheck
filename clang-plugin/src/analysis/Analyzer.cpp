@@ -3826,6 +3826,18 @@ struct Analyzer::CertCtx {
   }
 };
 
+namespace {
+/// The proofs of a loop's entry assertion. Inside a dead node nothing is checked (the
+/// checker reads its command only for `nf` and `writes`), and its precondition, though
+/// contradictory, need not prove the assertion term by term: placeholders then.
+std::optional<std::vector<cert::Farkas>> entryProofs(const Analyzer::CertCtx& cc, const cert::Assn& entry,
+                                                     const cert::Assn& goals) {
+  if (auto p = cert::farkasAll(entry, goals)) return p;
+  if (cc.inDead) return std::vector<cert::Farkas>(goals.size());
+  return std::nullopt;
+}
+}  // namespace
+
 struct Analyzer::CertPiece {
   cert::NodeP node;
   cert::Assn post;
@@ -5592,7 +5604,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     Assn qw = inv;
     if (gs.size() == 1) qw.insert(qw.begin(), cert::negLin(gs[0]));
     cert::SB bw(cert::logIters(base, *K) * (w + b->bound.c) + w);
-    std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
     if (!pc) return cc.failed("internal: loop entry (growing potential below 1)"), std::nullopt;
     CertPiece piece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
     return seqPiece(prolog, piece);
@@ -5642,7 +5654,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     Assn qw = inv;
     if (gs.size() == 1) qw.insert(qw.begin(), cert::negLin(gs[0]));
     cert::SB bw(cert::logIters(base, *k) * (w + b->bound.c) + w);
-    std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
     if (!pc) return cc.failed("internal: loop entry"), std::nullopt;
     CertPiece piece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
     return seqPiece(prolog, piece);
@@ -5821,7 +5833,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       for (std::uint64_t x : kl) lv.push_back(-static_cast<std::int64_t>(x));
       pw.insert(pw.begin(), Lin{p0.sv, lv, p0.c - kk});
     }
-    std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
     if (!pc) return cc.failed("internal: loop entry (potential per case)"), std::nullopt;
     const Assn qw = inv;
     return seqPiece(prolog, CertPiece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw});
@@ -5939,7 +5951,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       if (gs.size() == 1) qw.push_back(cert::negLin(gs[0]));
       for (const Lin& e : inv) qw.push_back(e);
       cert::SB bw = cert::whileBound(k, d, w, b->bound);
-      std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+      std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
       if (!pc) break;
       cc.fail = savedFail;
       return seqPiece(prolog, CertPiece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw});
@@ -6060,7 +6072,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
           Assn qw = inv;
           if (gs.size() == 1) qw.insert(qw.begin(), cert::negLin(gs[0]));
           cert::SB bw(*tb);
-          if (std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw)) {
+          if (std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw)) {
             CertPiece tp{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
             if (!best || *tb < bestValue) {
               best = seqPiece(prolog, tp);
@@ -6099,7 +6111,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
         Assn qw = inv;
         if (single) qw.insert(qw.begin(), cert::negLin(gs[0]));
         cert::SB bw(*tb);
-        if (std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw)) {
+        if (std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw)) {
           CertPiece tp{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
           if (!best || *tb < bestValue) {
             best = seqPiece(prolog, tp);
@@ -6214,7 +6226,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       wn.c1 = weaken(p1, *e1, b->bound, b->post, *qc, it.c1);  // p1 proved from P1
       wn.c2 = weaken(p2, *e2, b->bound, b->post, *qc, it.c2);
     }
-    std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
     if (!pc) { lastWhy = "internal: loop entry"; continue; }
     CertPiece lp{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
     std::uint64_t value = cert::sbAt(bw, hiVec);

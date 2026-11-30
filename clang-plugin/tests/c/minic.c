@@ -541,6 +541,15 @@ int ok_if_unknown_int(const int *a, int x) {
   return x;
 }
 
+/* equalities in a disjunction (TACLeBench ndes_ks): the lowering copies the else branch, a
+   loop, into paths that cannot be taken; there it is a dead node that keeps the loop */
+int ok_or_equalities(int n) {
+  int g = 0;
+  if (n == 1 || n == 2 || n == 9 || n == 16) g = 1;
+  else for (int i = 1; i <= 2; i++) g = g + 2;
+  return g;
+}
+
 /* a loop bounded once per case of its entry: `if (fwd > 0) L1 else L2`, the test of
    weight 0 dropped by the normal form */
 int ok_entry_cases(int i, int n, int fwd) {
