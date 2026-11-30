@@ -566,3 +566,15 @@ int no_if_int_call(int m, int n) {
   if (positive(n)) i = m;
   return i;
 }
+
+/* a loop without a test, left by a break (TPDB speed_pldi09_fig1): the checker eliminates
+   the flags of such a loop only if nothing leaves it, so the exporter refuses it */
+void no_forever_break(int n) {
+  CROSSCHECK_REQUIRE(n >= -100 && n <= 100);
+  int x = 0, y = 0;
+  for (;;) {
+    if (x < n) { y = y + 1; x = x + 1; }
+    else if (y > 0) y = y - 1;
+    else break;
+  }
+}

@@ -307,6 +307,11 @@ def main():
     ap.add_argument("--list", action="store_true", help="only print the files and their entry functions")
     ap.add_argument("--opt", action="append", default=[], help="an option of the tool (--opt=NAME=VALUE), "
                                                                "passed as --opt=NAME=VALUE")
+    ap.add_argument("--shard", help="K/N: only every N-th program from the K-th (0 <= K < N), for runs "
+                                    "split over machines; --merge combines their --json files")
+    ap.add_argument("--merge", nargs="+", metavar="JSON",
+                    help="analyse nothing: report on the rows of these --json files (of the shards of one run), "
+                         "with --certificates the directory that holds all their certificates")
     ap.add_argument("--no-cache", action="store_true", help="run every program again (no result cache)")
     ap.add_argument("--subset", help="only the programs listed in this file (one path relative to "
                                      f"{SUBDIR} per line, # comments), e.g. subset.txt")
@@ -326,6 +331,11 @@ def main():
         if missing:
             sys.exit(f"--subset: not in TPDB: {sorted(missing)}")
         files = [f for f in files if str(f.relative_to(base)) in want]
+    if a.shard:
+        k, n = (int(x) for x in a.shard.split("/"))
+        if not 0 <= k < n:
+            sys.exit("--shard K/N needs 0 <= K < N")
+        files = files[k::n]
     TOOL_OPTS.extend(f"--opt={o}" for o in a.opt)
     if not a.no_cache:
         CACHE["dir"] = str(pathlib.Path(a.cache) / "results")
@@ -336,44 +346,52 @@ def main():
         return
     res = pathlib.Path(a.results)
 
-    def one(f):
-        rel = f.relative_to(base)
-        text = f.read_text(errors="replace")
-        entry = entry_function(text)
-        key = str(rel).replace("/", "__")[:-2]
-        row = dict(file=str(rel), family=rel.parts[0], entry=entry)
-        certdir = pathlib.Path(a.certificates) if a.certificates else None
-        if certdir:
-            certdir.mkdir(parents=True, exist_ok=True)
-        for mode in ("as-is", "bounded"):
-            if a.only_symbolic:
-                row[f"crosscheck_{mode}"] = "none"
-                continue
-            r = run_crosscheck(a.tool, f, mode, pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir, a.minic)
-            row[f"crosscheck_{mode}"] = "timeout" if "__timeout__" in r else (
-                "bound" if r.get(entry) else "none")
-            row[f"work_{mode}"] = r.get("__work__")
-            if mode == "bounded" and certdir:
-                row["certificate"] = r.get("__certs__", {}).get(entry)
-        if a.symbolic and certdir:
-            (certdir / "symbolic").mkdir(parents=True, exist_ok=True)
-            r = run_crosscheck(a.tool, f, "symbolic", pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir)
-            cert = r.get("__certs__", {}).get(entry)
-            row["work_symbolic"] = r.get("__work__")
-            # certified for all inputs: a constant bound, or a summary in the parameters
-            row["crosscheck_symbolic"] = ("timeout" if "__timeout__" in r else cert if cert else
-                                          "potentials only" if entry in r.get("__symbolic__", ()) else "none")
-            if cert:
-                row["crosscheck_symbolic_degree"] = r.get("__degree__", {}).get(entry)
-        row["koat"] = koat_answer(res / "koat2" / f"{key}.tsv", entry)
-        row["cofloco"] = cofloco_answer(res / "cofloco" / f"{key}.tsv", entry)
-        print(f"{rel}\t{entry}\t{row['crosscheck_as-is']}\t{row['crosscheck_bounded']}\t{row['koat']}\t{row['cofloco']}",
-              file=sys.stderr)
-        return row
+    if a.merge:
+        rows = []
+        for m in a.merge:
+            rows += json.loads(pathlib.Path(m).read_text())
+        rows.sort(key=lambda r: r["file"])
+        if len({r["file"] for r in rows}) != len(rows):
+            sys.exit("--merge: a program occurs in two shards")
+    else:
+        def one(f):
+            rel = f.relative_to(base)
+            text = f.read_text(errors="replace")
+            entry = entry_function(text)
+            key = str(rel).replace("/", "__")[:-2]
+            row = dict(file=str(rel), family=rel.parts[0], entry=entry)
+            certdir = pathlib.Path(a.certificates) if a.certificates else None
+            if certdir:
+                certdir.mkdir(parents=True, exist_ok=True)
+            for mode in ("as-is", "bounded"):
+                if a.only_symbolic:
+                    row[f"crosscheck_{mode}"] = "none"
+                    continue
+                r = run_crosscheck(a.tool, f, mode, pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir, a.minic)
+                row[f"crosscheck_{mode}"] = "timeout" if "__timeout__" in r else (
+                    "bound" if r.get(entry) else "none")
+                row[f"work_{mode}"] = r.get("__work__")
+                if mode == "bounded" and certdir:
+                    row["certificate"] = r.get("__certs__", {}).get(entry)
+            if a.symbolic and certdir:
+                (certdir / "symbolic").mkdir(parents=True, exist_ok=True)
+                r = run_crosscheck(a.tool, f, "symbolic", pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir)
+                cert = r.get("__certs__", {}).get(entry)
+                row["work_symbolic"] = r.get("__work__")
+                # certified for all inputs: a constant bound, or a summary in the parameters
+                row["crosscheck_symbolic"] = ("timeout" if "__timeout__" in r else cert if cert else
+                                              "potentials only" if entry in r.get("__symbolic__", ()) else "none")
+                if cert:
+                    row["crosscheck_symbolic_degree"] = r.get("__degree__", {}).get(entry)
+            row["koat"] = koat_answer(res / "koat2" / f"{key}.tsv", entry)
+            row["cofloco"] = cofloco_answer(res / "cofloco" / f"{key}.tsv", entry)
+            print(f"{rel}\t{entry}\t{row['crosscheck_as-is']}\t{row['crosscheck_bounded']}\t{row['koat']}\t{row['cofloco']}",
+                  file=sys.stderr)
+            return row
 
-    # programs in parallel (each run is its own process; the rows keep the order of the files)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as pool:
-        rows = list(pool.map(one, files))
+        # programs in parallel (each run is its own process; the rows keep the order of the files)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.jobs)) as pool:
+            rows = list(pool.map(one, files))
     fams = sorted({r["family"] for r in rows})
     tools = ("crosscheck_as-is", "crosscheck_bounded", "koat", "cofloco")
     print("| Family | Programs | CrossCheck as is | CrossCheck, inputs in [-%d, %d] | KoAT2 | CoFloCo |" % (K, K))
