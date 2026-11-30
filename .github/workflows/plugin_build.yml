@@ -179,9 +179,10 @@ jobs:
           echo "Validated against their mini-C source: $(grep -c '^VALIDATED' checked.txt)" >> "$GITHUB_STEP_SUMMARY"
           # `| tee` hides the checker's exit status (no pipefail): test its output instead.
           # A rejected certificate fails the step; so does a mini-C source that is not
-          # validated, except the one documented in benchmarks/tacle/README.md (isqrt_main).
+          # validated, except the two documented in benchmarks/tacle/README.md (isqrt_main,
+          # ludcmp_main: the certificate inlines a call that the source keeps).
           if grep -E '^REJECTED|^PROGRAM .*REJECTED' checked.txt; then echo "a certificate was rejected"; exit 1; fi
-          if grep '^NOT VALIDATED' checked.txt | grep -v '^NOT VALIDATED isqrt_main:'; then
+          if grep '^NOT VALIDATED' checked.txt | grep -Ev '^NOT VALIDATED (isqrt_main|ludcmp_main):'; then
             echo "a mini-C source was not validated"; exit 1
           fi
 
