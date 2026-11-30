@@ -342,6 +342,25 @@ inductive ACmd where
   | whileOr (w : Nat) (gs₁ gs₂ : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
       (k : Int) (kl : List Nat) (j : Nat) (cert₁ cert₂ : Nat × List Nat) (Wb : SB)
       (body₁ body₂ : ACmd) : ACmd
+  /-- `while (a ≠ 0 ∧ gs) { if (c ≤ 0) bodyT else bodyF }`, the inner test of weight 0 (no
+      disequality when `ne = none`): a loop with **a potential per case** of the constraint
+      `c ≤ 0`, `potT / d` where it holds and `potF / d` where it fails (`c ≥ 1`); the case may
+      change from one iteration to the next. In each case the disequality has a sign
+      (`sT`, `sF`: `a ≥ 0` or `a ≤ 0`, Farkas certificates `nT`, `nF` from the case and the
+      invariant), so that the body is given `a ≥ 1` or `a ≤ -1`. Each body is checked given
+      its case, with the potential of its case in the logical variable `j`, against a
+      postcondition of its own (`QT`, `QF`) that implies the invariant (`iT`, `iF`); each of
+      the four transitions (case before, case after) is a Farkas certificate that the
+      potential of the case after is below `γⱼ - d`, or that the transition cannot happen
+      (`tTT`, `tTF`, `tFT`, `tFF`); each
+      potential is shown at least `d` in its case (`certT`, `certF`). On entry the loop is in
+      the case `startT`, whose potential is bounded by `k + Σ kl`; after the loop, the
+      invariant. -/
+  | whileCase (w : Nat) (ne : Option PExp) (gs : List PExp) (c : PExp) (inv : List Lin)
+      (potT potF : PExp) (d : Nat) (k : Int) (kl : List Nat) (j : Nat) (startT : Bool)
+      (sT sF : Bool) (nT nF : Nat × List Nat)
+      (certT certF : Nat × List Nat) (QT QF : List Lin) (iT iF : List (Nat × List Nat))
+      (tTT tTF tFT tFF : Nat × List Nat) (Wb : SB) (bodyT bodyF : ACmd) : ACmd
   /-- Consequence: `c` is checked against `P'`, `B'`, `Q'`, and the surrounding triple
       follows by the given Farkas certificates. -/
   | weaken (P' : List Lin) (preCerts : List (Nat × List Nat)) (B' : SB) (Q' : List Lin)
@@ -479,6 +498,7 @@ def writes (fs : List FunCert) : ACmd → List Nat
   | .whileNe _ _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileNeD _ _ _ _ _ _ _ _ _ _ _ _ b₁ b₂ => writes fs b₁ ++ writes fs b₂
   | .whileOr _ _ _ _ _ _ _ _ _ _ _ _ b₁ b₂ => writes fs b₁ ++ writes fs b₂
+  | .whileCase _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF => writes fs bT ++ writes fs bF
   | .weaken _ _ _ _ _ c => writes fs c
   | .dead _ c => writes fs c
   | .call _ f _ _ _ _ => match fs[f]? with
@@ -488,6 +508,24 @@ def writes (fs : List FunCert) : ACmd → List Nat
 /-- The constraints of `P` that do not mention the variables `M`. -/
 def frameOf (M : List Nat) (P : List Lin) : List Lin :=
   P.filter (fun e => M.all (fun x => decide (coeff e.sv x = 0)))
+
+/-- What a loop test `a ≠ 0 ∧ gs` gives on `a` in a case where `a` has the sign `pos`:
+    `a ≥ 1` (`pos`) or `a ≤ -1`; nothing without a disequality. -/
+def neFacts : Option PExp → Bool → List Lin
+  | none, _ => []
+  | some a, pos => [if pos then neLin a else neNegLin a]
+
+/-- `ps ⊢ g`, or `ps` contradictory (a transition into a case that cannot follow), by the
+    Farkas certificate `cert`. -/
+def entailsOrNone (ps : List Lin) (g : Lin) (cert : Nat × List Nat) : Bool :=
+  entails1 ps g cert || entails1 ps ⟨[], [], 1⟩ cert
+
+/-- The sign of `a` in a case, from the constraints `C`: `a ≥ 0` (`pos`) or `a ≤ 0`, by the
+    Farkas certificate `cert`; always true without a disequality. -/
+def neSignOk (ne : Option PExp) (C : List Lin) (pos : Bool) (cert : Nat × List Nat) : Bool :=
+  match ne with
+  | none => true
+  | some a => entails1 C (if pos then nonnegLin a else a.toLin) cert
 
 /-- **The checker.** `fs` are the functions that calls may refer to. -/
 def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
@@ -588,6 +626,25 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
       entails1 (gs₂.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ cert₂ &&
       check fs (ghost pot j 0 :: (gs₁.map PExp.toLin ++ inv)) b₁ Wb (ghost pot j d :: inv) &&
       check fs (ghost pot j 0 :: (gs₂.map PExp.toLin ++ inv)) b₂ Wb (ghost pot j d :: inv) &&
+      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
+  | .whileCase w ne gs c inv potT potF d k kl j st sT sF nT nF certT certF QT QF iT iF
+      tTT tTF tFT tFF Wb bT bF, B, Q =>
+      let GT := c.toLin :: (neFacts ne sT ++ (gs.map PExp.toLin ++ inv))
+      let GF := c.negLin :: (neFacts ne sF ++ (gs.map PExp.toLin ++ inv))
+      decide (0 < d) &&
+      decide (P = entryLin (if st then potT else potF) k kl ::
+        (if st then c.toLin else c.negLin) :: inv) &&
+      decide (Q = inv) &&
+      inv.all (fun e => decide (coeff e.lv j = 0)) &&
+      neSignOk ne (c.toLin :: inv) sT nT && neSignOk ne (c.negLin :: inv) sF nF &&
+      entails1 GT ⟨vsmul (-1) potT.sv, [], d - potT.c⟩ certT &&
+      entails1 GF ⟨vsmul (-1) potF.sv, [], d - potF.c⟩ certF &&
+      check fs (ghost potT j 0 :: GT) bT Wb QT && check fs (ghost potF j 0 :: GF) bF Wb QF &&
+      entailsAll QT inv iT && entailsAll QF inv iF &&
+      entailsOrNone (c.toLin :: QT) (ghost potT j d) tTT &&
+      entailsOrNone (c.negLin :: QT) (ghost potF j d) tTF &&
+      entailsOrNone (c.toLin :: QF) (ghost potT j d) tFT &&
+      entailsOrNone (c.negLin :: QF) (ghost potF j d) tFF &&
       decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
   | .weaken P' preCerts B' Q' postCerts c, B, Q =>
       entailsAll P P' preCerts && check fs P' c B' Q' && SB.le B' B &&

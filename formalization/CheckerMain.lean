@@ -160,6 +160,23 @@ def optNatList (j : Json) (k : String) : Except String (List Nat) :=
   | .ok v => natList v k
   | .error _ => .ok []
 
+/-- An optional field: a `PExp`, a Boolean (default `true`), a Farkas certificate (default
+    none: `(1, [])`, which proves nothing). -/
+def optPExp (j : Json) (k : String) : Except String (Option PExp) :=
+  match j.getObjVal? k with
+  | .ok v => do pure (some (← parsePExp v))
+  | .error _ => .ok none
+
+def optBool (j : Json) (k : String) : Except String Bool :=
+  match j.getObjVal? k with
+  | .ok v => v.getBool?
+  | .error _ => .ok true
+
+def optFarkas (j : Json) (k : String) : Except String (Nat × List Nat) :=
+  match j.getObjVal? k with
+  | .ok v => parseFarkas v
+  | .error _ => .ok (1, [])
+
 def parseSize (j : Json) : Except String Size := do
   pure ⟨← parsePExp (← field j "f"), ← getInt j "h", ← optIntList j "ul", ← getInt j "uc"⟩
 
@@ -227,6 +244,19 @@ partial def parseCmd (j : Json) : Except String ACmd := do
         (← getInt j "k") (← optNatList j "kl") (← getNat j "j")
         (← parseFarkas (← field j "cert1")) (← parseFarkas (← field j "cert2")) (← getSB j "Wb")
         (← parseCmd (← field j "body1")) (← parseCmd (← field j "body2")))
+  | "whileCase" =>
+      pure (.whileCase (← getNat j "w") (← optPExp j "ne") (← parseArr j "gs" parsePExp)
+        (← parsePExp (← field j "c")) (← parseArr j "inv" parseLin)
+        (← parsePExp (← field j "potT")) (← parsePExp (← field j "potF"))
+        (← getNat j "d") (← getInt j "k") (← optNatList j "kl") (← getNat j "j")
+        (← (← field j "startT").getBool?) (← optBool j "sT") (← optBool j "sF")
+        (← optFarkas j "nT") (← optFarkas j "nF")
+        (← parseFarkas (← field j "certT")) (← parseFarkas (← field j "certF"))
+        (← parseArr j "QT" parseLin) (← parseArr j "QF" parseLin)
+        (← parseArr j "iT" parseFarkas) (← parseArr j "iF" parseFarkas)
+        (← parseFarkas (← field j "tTT")) (← parseFarkas (← field j "tTF"))
+        (← parseFarkas (← field j "tFT")) (← parseFarkas (← field j "tFF")) (← getSB j "Wb")
+        (← parseCmd (← field j "bodyT")) (← parseCmd (← field j "bodyF")))
   | "weaken" =>
       pure (.weaken (← parseArr j "P" parseLin) (← parseArr j "preCerts" parseFarkas)
         (← getSB j "B") (← parseArr j "Q" parseLin) (← parseArr j "postCerts" parseFarkas)
@@ -873,6 +903,16 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
       s!"({showAffine vars pot.sv [] pot.c})/{d} <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; γ{j}; body bound {showSB Wb}]\n" ++
       s!"{ind}  if {conj gs₁} \{\n" ++ showCmd vars (ind ++ "    ") b₁ ++
       s!"{ind}  } else \{\n" ++ showCmd vars (ind ++ "    ") b₂ ++ s!"{ind}  }\n{ind}}\n"
+  | .whileCase w ne gs c inv potT potF d k kl j st _ _ _ _ _ _ _ _ _ _ _ _ _ _ Wb bT bF =>
+      s!"{ind}while ({" && ".intercalate ((ne.toList.map fun a => showAffine vars a.sv [] a.c ++ " != 0") ++
+          gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
+      s!"    [test cost {w}; invariant {showAssn vars inv}; potential per case: " ++
+      s!"({showAffine vars potT.sv [] potT.c})/{d} if {showAffine vars c.sv [] c.c} <= 0, " ++
+      s!"({showAffine vars potF.sv [] potF.c})/{d} otherwise; on entry the " ++
+      s!"{if st then "first" else "second"} case, <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; " ++
+      s!"γ{j}; body bound {showSB Wb}]\n" ++
+      s!"{ind}  if ({showAffine vars c.sv [] c.c} <= 0) \{\n" ++ showCmd vars (ind ++ "    ") bT ++
+      s!"{ind}  } else \{\n" ++ showCmd vars (ind ++ "    ") bF ++ s!"{ind}  }\n{ind}}\n"
   | .weaken _ _ _ _ _ c => showCmd vars ind c
   | .dead _ c => s!"{ind}// unreachable\n" ++ showCmd vars ind c
   | .call w f inst _ _ _ =>

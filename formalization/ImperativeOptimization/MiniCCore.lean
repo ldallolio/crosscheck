@@ -309,6 +309,16 @@ def nf : ACmd → ACmd
   | .whileOr w gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ =>
       .whileOr w (gs₁.map canon) (gs₂.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB
         (nf b₁) (nf b₂)
+  | .whileCase w ne gs c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF =>
+      -- the body of a loop with a potential per case: as the conditional of weight 0 that
+      -- it is (`nf` of `ite`), so that two copies of the same body are one
+      match ne, gs with
+      | none, [g] => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB
+          (if nf bT = nf bF then nf bT else .ite 0 (canon c) noSB noSB (nf bT) (nf bF))
+      | none, _ => .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB
+          (if nf bT = nf bF then nf bT else .ite 0 (canon c) noSB noSB (nf bT) (nf bF))
+      | some a, _ => .whileNe w (canon a) (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB
+          (if nf bT = nf bF then nf bT else .ite 0 (canon c) noSB noSB (nf bT) (nf bF))
   | .weaken _ _ _ _ _ c => nf c
   | .dead _ c => nf c
   | .call w f inst _ _ _ => .call w f (inst.map canon) [] [] []

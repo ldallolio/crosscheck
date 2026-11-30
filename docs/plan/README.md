@@ -35,8 +35,22 @@ caches results (a rerun redoes only what changed). Remaining:
 - the full TPDB run with this binary (it gives the figures again; the 7 programs lost at
   120 s should come back), then Paper II `tab:tpdb` and the READMEs;
 - TACLeBench's runner already has long timeouts (1800 s); give it the same cache if it helps;
-- open (author's decision): more machines, either GitHub Actions shards (free for a public
-  repository) or a cloud VM; with work limits any machine gives the same figures.
+- GitHub Actions (author's go-ahead, 2026-11-30): `.github/workflows/benchmarks.yml` builds the
+  tool with the author's toolchain (conda-forge Clang 18.1.8, Z3 5.1.0) and runs TPDB in 16
+  shards (`run_tpdb.py --shard K/N`, merged by `--merge`), on a push to the branch
+  `run-benchmarks`; a cloud VM stays open (OTAWA, faster builds).
+- found on the way: speed_pldi09_fig1 (a gain of the entry-case split) was exported to mini-C
+  though the checker cannot eliminate the `break` of a loop without a test; the exporter now
+  refuses those loops (`no_forever_break`), so its certificate is accepted and not exported.
+
+## Loops whose case changes inside the loop (2026-11-30)
+
+Checker node `whileCase` (Lean `loopV_sound`, example `caseCert_sound` on Fig. 8b of Cook,
+See and Zuleger): a potential per case of a constraint `c ≤ 0`, four transitions each proved
+or shown impossible; the two-piece piecewise ranking template of Leike and Heizmann (TACAS
+2014, read). Remaining: the generator and the analyser (the synthesis of two potentials
+over the paths of the body, with transitions; targets Fig8b, svcomp_flag, Lobnya), then a
+remeasure. Urban's piecewise-defined ranking functions (SAS 2013) not read yet (no copy).
 
 ## Next: the TPDB gap (chosen 2026-11-28)
 
