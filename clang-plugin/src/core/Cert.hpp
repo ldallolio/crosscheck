@@ -88,6 +88,9 @@ Vec unitVec(std::size_t i);
 std::int64_t coeff(const Vec& a, std::size_t i);
 Lin toLin(const PExp& g);      ///< the test `g <= 0` as a constraint
 Lin negLin(const PExp& g);     ///< its negation over the integers: `1 - g <= 0`
+Lin nonnegLin(const PExp& g);  ///< `-g <= 0` (Lean `nonnegLin`)
+Lin neLin(const PExp& g);      ///< `1 - g <= 0`, i.e. `g >= 1` (Lean `neLin`)
+Lin neNegLin(const PExp& g);   ///< `g + 1 <= 0`, i.e. `g <= -1` (Lean `neNegLin`)
 Lin subst(const Lin& e, std::size_t x, const PExp& a);  ///< `e[a/x]`
 Lin ghost(const PExp& pot, std::size_t j, std::int64_t extra);  ///< `pot - gamma_j + extra <= 0`
 Lin ghostMul(const PExp& pot, std::size_t j, std::uint64_t b);  ///< `b*pot - gamma_j <= 0` (Lean `ghostMul`)
@@ -155,7 +158,7 @@ using NodeP = std::shared_ptr<const Node>;
 
 /// A node of the Lean type `ACmd`.
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call } kind = Skip;
   std::uint64_t w = 0;          // Assign, Havoc, Ite, While
   std::size_t x = 0;            // Assign, Havoc
   PExp a;                       // Assign: expression; Ite, While: test `g <= 0`
@@ -178,7 +181,7 @@ struct Node {
   Farkas deadCert;              // Dead
   std::vector<Size> szs;        // WhileSz: the size facts
   PExp ne;                      // WhileNe, WhileNeD: the disequality `ne != 0` of the test (`gs`: the rest)
-  Farkas sgnCert;               // WhileNe: `inv |- ne >= 0`
+  Farkas sgnCert;               // WhileNe: `inv |- ne >= 0`; IteEq: the sign of `a` (`hasNe`, `sT`)
   Farkas negCert;               // WhileNeD: the potential positive given `ne <= -1` (posCert: `ne >= 1`);
                                 // WhileOr: given `gs2` (posCert: given `gs`)
   std::vector<PExp> gs2;        // WhileOr: the second alternative of the test `gs || gs2`
@@ -193,7 +196,10 @@ struct Node {
   Farkas nT, nF;
   std::vector<Farkas> iT, iF;
   Farkas tr[4];
-  NodeP c1, c2;                 // children (Seq, Ite: both; While, Weaken, Dead: c1; WhileNeD:
+  // IteEq (`if (a = 0) c1 else c2`, Lean `iteEq`): `hasNe` when the else branch is given
+  // the sign of `a` left by the disequality, `sT` true for `a >= 1` (the precondition gives
+  // `a >= 0`), false for `a <= -1`, proved by `sgnCert`.
+  NodeP c1, c2;                 // children (Seq, Ite, IteEq: both; While, Weaken, Dead: c1; WhileNeD:
                                 // the bodies given `ne >= 1` (c1) and `ne <= -1` (c2))
 };
 

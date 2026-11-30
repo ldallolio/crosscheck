@@ -112,7 +112,7 @@ Options are passed as `-fplugin-arg-crosscheck-<option>`:
 | `minic` | with `certificates`: also export each certified function as mini-C, which the checker validates against the certificate (see [Validation against the source](#validation-against-the-source-minic)) |
 | `budget=N` | search budget per function, in solver work (constraints sent to the solver; default 500000, `0`: none). Once spent, the optional searches stop (the retry with more candidate invariants, the certificate candidates in the enclosing potentials and the amortised nests) and the refinement of candidate invariants stops after two rounds, dropping a set that is not yet inductive. Never unsound, only less precise; the report says so (`search_budget_exhausted`, with `solver_work`). Counted in work, not seconds, so that results do not depend on the machine; for the same reason each Z3 query is limited by Z3's resource counter (`rlimit`, 50 million units; an exhausted query counts as not proved), with a 10 s timeout only as a backstop (some Z3 versions, such as Ubuntu 24.04's 4.8.12, do not stop every query by the counter): the report's `solver_timeouts` counts the queries it stopped, whose answers may depend on the machine (0 on every function of the TACLeBench kernels with Z3 5.1.0 and with 4.8.12, which give the same bounds); `CROSSCHECK_Z3_DUMP=DIR` writes those queries to DIR |
 | `cert-budget=N` | work budget of the certificate generator per function (Z3's resource count of its queries, `rlimit count`, plus 1000 per query; default 500000000, `0`: none; answers repeated queries from a cache, which costs nothing). Once spent, every further query counts as not proved, so the generator stops with no certificate: `no certificate: certificate search budget spent (...)`, `certificate_budget_spent` in the report, with `certificate_work` and `certificate_queries`. Never unsound (the checker decides). Counted in work, not seconds, so that whether a certificate is emitted does not depend on the machine or its load (for a given Z3 version). On TPDB the most a certified program used was 410 million, most use under 60 million |
-| `cert-max-nodes=N` | largest certificate of a function, in nodes of its tree as written (default 50000, `0`: none). The lowering of tests copies a branch (`a == b` is tested as `a <= b`, then `a >= b`, as mini-C's `lowerCond` does), so a chain of tests can give a certificate exponential in the source; beyond the limit: `no certificate: certificate too large (...)` |
+| `cert-max-nodes=N` | largest certificate of a function, in nodes of its tree as written (default 50000, `0`: none). The lowering of tests copies a branch (`a && b` copies the else branch, `a \|\| b` the then branch, as mini-C's `lowerCond` does; an equality `a == b` is one node `iteEq`, its else branch once), so a chain of tests can give a certificate exponential in the source; beyond the limit: `no certificate: certificate too large (...)` |
 | `input-range=LO,HI` | assume every integer input without a declared range in `[LO,HI]` (unsigned) or `[-HI,HI]` (signed); listed as an assumption |
 | `contracts=FILE` | library contracts: trusted costs linear in the arguments (see [`docs/contracts.md`](../docs/contracts.md)) |
 | `flowfacts=FILE` | write the derived loop bounds as flow facts for WCET tools (see [Flow facts, SARIF and CI](#flow-facts-sarif-and-ci)) |
@@ -327,13 +327,13 @@ The mathematical steps are machine-checked in Lean 4 (`../formalization`):
 | branch = max | `branch_supremum_bound`, `condTrace_cost_le` (`Dominance`) |
 | depth `D`, branching `b` ⇒ at most `1 + b + … + b^D` activations | `callTree_size_le_geom`, `geom_closed` (`Arity`) |
 | size potential ⇒ at most `⌊U⌋` activations | `callTree_size_le_potential` (`Arity`) |
-| an accepted certificate (nodes `assign`, `havoc`, `assume`, `seq`, `ite`, `while`, `whileAnd`, `whileSz`, `whileNe`, `whileNeD`, `whileOr`, `whileCase`, `weaken`, `dead`, `call`; symbolic bounds) ⇒ its bound holds for its program, given its callees' specifications | `check_sound` (`Checker`) |
+| an accepted certificate (nodes `assign`, `havoc`, `assume`, `seq`, `ite`, `iteEq`, `while`, `whileAnd`, `whileSz`, `whileNe`, `whileNeD`, `whileOr`, `whileCase`, `weaken`, `dead`, `call`; symbolic bounds) ⇒ its bound holds for its program, given its callees' specifications | `check_sound` (`Checker`) |
 | an accepted program certificate ⇒ every function meets its summary, relative to the assumed contracts | `program_sound` (`Checker`) |
 | logarithmic loops (`x >>= k`, `x /= c`: `b·v' ≤ v`, `v ≥ 1`): at most `⌊log_b K⌋ + 1` iterations, certified by `whileLog` | `log_ranking_bound` (`Certificate`), `logloop_sound` (`Checker`) |
 | triangular nests (the inner loop's entry bound is the outer potential `γⱼ`, so the outer body costs `a + c·γⱼ`): the sum over the outer iterations, about half the product, certified by `while`/`whileAnd` in the amortised form (`triOk`) | `valid_whileSum` (`Language`), `triloop_sound` (`Checker`) |
 | triangular nests with increasing cost (an inner loop from `0` to the outer counter: in the outer body `γⱼ = k − pot`, what the outer potential has lost, so the outer body costs `a + c·γⱼ`): the sum over the outer iterations, certified by `whileUp` | `valid_whileMono` (`Language`), `uploop_sound` (`Checker`) |
 | growing loops (`len <<= 1`: `v ≥ 1` on entry, `v' ≥ b·v`, `v ≤ K` under the test): at most `⌊log_b K⌋ + 1` iterations, certified by `whileGrow` | `growloop_sound` (`Checker`) |
-| a certificate validated against the function's mini-C source (`minic`) ⇒ its bound holds for the source program | `validated_sound`, `nf_equiv` (`MiniC`) |
+| a certificate validated against the function's mini-C source (`minic`) ⇒ its bound holds for the source program | `validated_sound`, `nf_equiv`, `vmatch_equiv` (calls inlined in the certificate) (`MiniC`) |
 | response time under sporadic interrupt handlers | `response_time_bound`, `rtaHolds_sound` (`Interrupts`) |
 
 **Not verified:** the C++ implementation (the translation from the Clang AST to
@@ -384,7 +384,9 @@ With `--opt=minic` as well, each certified function is also exported as a *mini-
 program (`src/analysis/MiniC.cpp`), written from the C syntax alone: it does not use the
 certificate generator or any analysis result, only the variable numbering and the cost
 model. The checker lowers it with the Lean definition of mini-C and compares it with the
-certificate's program (without annotations); it prints `VALIDATED f` when they agree.
+certificate's program (without annotations); it prints `VALIDATED f` when they agree (a
+call of the source may appear in the certificate as the callee's certified body, inlined:
+`VALIDATED f ... (with calls inlined)`).
 Then the bound holds for the mini-C program (`MiniC.validated_sound`): the generator is
 no longer trusted, the exporter is. The exporter is short and meant to be read: reads of
 untracked variables and of memory are unknown values, writes to them only cost, signed

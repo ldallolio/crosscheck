@@ -355,11 +355,12 @@ def ghostSet (r : Nat) (j : JStmt) : List Nat := r :: j.ghosts
 def elim (r n : Nat) (j : JStmt) : Option MStmt := tr r n (ghostSet r j) [] j .skip
 
 /-- The program of the certificate `c` of the function numbered `n` is the lowering of `j`
-    once its jumps are eliminated; the return flag is `r`. -/
-def validateJ (n : Nat) (c : ACmd) (r : Nat) (j : JStmt) : Bool :=
+    once its jumps are eliminated, up to calls inlined from the bodies `bs` of the file's
+    functions (`vmatch`); the return flag is `r`. -/
+def validateJ (bs : List (Option ACmd)) (n : Nat) (c : ACmd) (r : Nat) (j : JStmt) : Bool :=
   !(ghostSet r j).contains choiceVar && !(ghostSet r j).contains costVar &&
   match elim r n j with
-  | some s => validate c s
+  | some s => validate bs c s
   | none => false
 
 /-! ### Programs that do not touch the ghost variables -/
@@ -379,6 +380,7 @@ def quietCmd (n : Nat) (G W : List Nat) : ACmd → Bool
   | .assume _ cs => cs.all (fun g => zeroOn G g.sv)
   | .seq a _ _ _ b => quietCmd n G W a && quietCmd n G W b
   | .ite _ g _ _ a b => zeroOn G g.sv && quietCmd n G W a && quietCmd n G W b
+  | .iteEq _ g _ _ _ _ a b => zeroOn G g.sv && quietCmd n G W a && quietCmd n G W b
   | .while _ g _ _ _ _ _ _ _ _ b => zeroOn G g.sv && quietCmd n G W b
   | .whileAnd _ gs _ _ _ _ _ _ _ _ b => gs.all (fun g => zeroOn G g.sv) && quietCmd n G W b
   | .whileLog _ gs _ _ _ _ _ _ _ b => gs.all (fun g => zeroOn G g.sv) && quietCmd n G W b

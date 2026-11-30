@@ -404,6 +404,7 @@ theorem quiet_lowerCond (c : MCond) (hc : ∀ v ∈ c.vars, v ∉ G)
   induction c with
   | and a b iha ihb =>
     intro w x y hx hy
+    rw [lowerCond_and_toCmd]
     exact iha (fun v hv => hc v (by simp [MCond.vars, hv]))
       (ihb (fun v hv => hc v (by simp [MCond.vars, hv])) hx hy) hy
   | or a b iha ihb =>
@@ -1356,9 +1357,10 @@ theorem lowerCond_exec {c : MCond} {σ σ₁ : Env} {b : Bool} (h : CondStep c �
     intro w la lb τ n e
     simp only [lowerCond, hg]
     exact ih (by cases ‹Bool› <;> simpa using e)
-  | andF _ ih => intro w la lb τ n e; exact ih (by simpa using e)
+  | andF _ ih => intro w la lb τ n e; rw [lowerCond_and_toCmd]; exact ih (by simpa using e)
   | andT _ _ iha ihb =>
     intro w la lb τ n e
+    rw [lowerCond_and_toCmd]
     have e' := ihb (w := 0) (la := la) (lb := lb) e
     rw [Nat.zero_add] at e'
     exact iha (by simpa using e')
@@ -1381,9 +1383,10 @@ theorem lowerCond_pre {c : MCond} {σ σ₁ : Env} {b : Bool} (h : CondStep c σ
     intro w la lb n e
     simp only [lowerCond, hg]
     exact ih (by cases ‹Bool› <;> simpa using e)
-  | andF _ ih => intro w la lb n e; exact ih (by simpa using e)
+  | andF _ ih => intro w la lb n e; rw [lowerCond_and_toCmd]; exact ih (by simpa using e)
   | andT _ _ iha ihb =>
     intro w la lb n e
+    rw [lowerCond_and_toCmd]
     have e' := ihb (w := 0) (la := la) (lb := lb) e
     rw [Nat.zero_add] at e'
     exact iha (by simpa using e')
@@ -2395,6 +2398,11 @@ theorem quiet_of_quietB {nq : ℕ} {G W : List ℕ} : ∀ c : ACmd, quietCmd nq 
   | ite w g _ _ a b iha ihb =>
     intro h; simp only [quietCmd, Bool.and_eq_true] at h
     exact quiet_ite (indep_of_zeroOn h.1.1) (iha h.1.2) (ihb h.2)
+  | iteEq w g _ _ _ _ a b iha ihb =>
+    intro h; simp only [quietCmd, Bool.and_eq_true] at h
+    have ig := indep_of_zeroOn h.1.1
+    exact ⟨fun σ σ' ha => by simp only [ig σ σ' ha],
+      ⟨fun σ σ' ha => by simp only [ig σ σ' ha], iha h.1.2, ihb h.2⟩, ihb h.2⟩
   | «while» w g _ _ _ _ _ _ _ _ b ih =>
     intro h; simp only [quietCmd, Bool.and_eq_true] at h
     have ig := indep_of_zeroOn h.1
@@ -2882,7 +2890,7 @@ theorem validatedJ_sound (fs : List FunCert) (h : checkProgram fs = true)
     (hbody : ∀ i F b, fs[i]? = some F → F.body = some b → Φ i = b.toCmd)
     (hcontract : ∀ i F, fs[i]? = some F → F.body = none → FunSpec Φ i F)
     {i : ℕ} {F : FunCert} {b : ACmd} (hF : fs[i]? = some F) (hb : F.body = some b)
-    {r : ℕ} {j : JStmt} (hv : validateJ i b r j = true)
+    {r : ℕ} {j : JStmt} (hv : validateJ (fs.map FunCert.body) i b r j = true)
     (hΦ : ∀ p, p < i → Quiet i (costVar :: ghostSet r j) (ghostSet r j) (Φ p)) :
     ∀ ρ σ, holds F.pre ρ σ →
       (∀ τ n, JExecD Φ j σ τ .stop n → n ≤ F.bound.eval ρ) ∧

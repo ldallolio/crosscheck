@@ -279,6 +279,15 @@ inductive ACmd where
   | seq (c₁ : ACmd) (mid : List Lin) (B₁ B₂ : SB) (c₂ : ACmd) : ACmd
   /-- `if (g ≤ 0) c₁ else c₂`, the test costing `w`, with the bounds of the branches. -/
   | ite (w : Nat) (g : PExp) (B₁ B₂ : SB) (c₁ c₂ : ACmd) : ACmd
+  /-- `if (g = 0) c₁ else c₂`, the test costing `w`: an **equality**, with the meaning of
+      the nested tests that compilers emit for it, `if (g ≤ 0) { if (0 ≤ g) c₁ else c₂ }
+      else c₂` (the inner test of weight 0), but with the else branch written and checked
+      once. `c₁` is checked given `-g ≤ 0` and `g ≤ 0`; `c₂` given the precondition and,
+      when `sgn` is given, what the disequality leaves of the sign of `g`: `g ≥ 1` when the
+      precondition gives `g ≥ 0` (`sgn = some true`), `g ≤ -1` when it gives `g ≤ 0`
+      (`some false`), by the Farkas certificate `sgnCert`. -/
+  | iteEq (w : Nat) (g : PExp) (sgn : Option Bool) (sgnCert : Nat × List Nat) (B₁ B₂ : SB)
+      (c₁ c₂ : ACmd) : ACmd
   /-- `while (g ≤ 0) body`, the test costing `w`, with: the invariant `inv`; the
       potential `pot / d`; an upper bound `k + Σ kl[j] γⱼ` of `pot` on entry; a logical
       variable `j` not used by `inv`; the Farkas certificate of `inv ∧ g ⊢ pot ≥ d`; the
@@ -489,6 +498,7 @@ def writes (fs : List FunCert) : ACmd → List Nat
   | .assume _ _ => []
   | .seq c₁ _ _ _ c₂ => writes fs c₁ ++ writes fs c₂
   | .ite _ _ _ _ c₁ c₂ => writes fs c₁ ++ writes fs c₂
+  | .iteEq _ _ _ _ _ _ c₁ c₂ => writes fs c₁ ++ writes fs c₂
   | .while _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileAnd _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileLog _ _ _ _ _ _ _ _ _ body => writes fs body
@@ -527,6 +537,18 @@ def neSignOk (ne : Option PExp) (C : List Lin) (pos : Bool) (cert : Nat × List 
   | none => true
   | some a => entails1 C (if pos then nonnegLin a else a.toLin) cert
 
+/-- What the else branch of an equality test `g = 0` is given beyond the precondition:
+    `g ≥ 1` (`some true`), `g ≤ -1` (`some false`), or nothing. -/
+def eqElse (g : PExp) : Option Bool → List Lin
+  | none => []
+  | some pos => [if pos then neLin g else neNegLin g]
+
+/-- The sign of `g` that `eqElse` uses, from the precondition `P`: `g ≥ 0` (`some true`) or
+    `g ≤ 0` (`some false`), by the Farkas certificate `cert`; nothing to prove for `none`. -/
+def eqSignOk (P : List Lin) (g : PExp) : Option Bool → (Nat × List Nat) → Bool
+  | none, _ => true
+  | some pos, cert => entails1 P (if pos then nonnegLin g else g.toLin) cert
+
 /-- **The checker.** `fs` are the functions that calls may refer to. -/
 def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
   | .skip, _, Q => decide (P = Q)
@@ -541,6 +563,10 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
       check fs P c₁ B₁ mid && check fs mid c₂ B₂ Q && SB.le (B₁.add B₂) B
   | .ite w g B₁ B₂ c₁ c₂, B, Q =>
       check fs (g.toLin :: P) c₁ B₁ Q && check fs (g.negLin :: P) c₂ B₂ Q &&
+        SB.le ((SB.const w).add B₁) B && SB.le ((SB.const w).add B₂) B
+  | .iteEq w g sgn sgnCert B₁ B₂ c₁ c₂, B, Q =>
+      eqSignOk P g sgn sgnCert &&
+      check fs (nonnegLin g :: g.toLin :: P) c₁ B₁ Q && check fs (eqElse g sgn ++ P) c₂ B₂ Q &&
         SB.le ((SB.const w).add B₁) B && SB.le ((SB.const w).add B₂) B
   | .while w g inv pot d k kl j posCert Wb body, B, Q =>
       decide (0 < d) &&

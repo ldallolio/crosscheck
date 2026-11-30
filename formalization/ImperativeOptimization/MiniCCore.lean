@@ -147,13 +147,24 @@ def condLeaf (w : Nat) (c : MCond) (la lb : ACmd) : ACmd :=
   | some g => .ite w g noSB noSB la lb
   | none => seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb)
 
+/-- The guard `x - y` of an equality `x = y`, written by the exporter as the conjunction
+    `x ≤ y ∧ x ≥ y` of two comparisons of the same affine sides; `none` for any other
+    conjunction. -/
+def MCond.eqTest : MCond → MCond → Option PExp
+  | .cmp .le x y, .cmp .ge x' y' => if x = x' ∧ y = y' then (MCond.cmp .le x y).test else none
+  | _, _ => none
+
 /-- **The lowering of a test** (jumping code, as compilers lower `&&` and `||`): `a ∧ b`
     tests `a`, then `b` if `a` holds; `a ∨ b` tests `a`, then `b` if `a` fails; the
     negation of a test without a guard of its own exchanges the branches; a comparison is
     one test, a test the fragment does not model a choice. The outer test has weight `w`,
-    the others weight 0. -/
+    the others weight 0. An equality `x ≤ y ∧ x ≥ y` is the node `iteEq`, whose meaning is
+    these two nested tests but whose else branch is written once. -/
 def lowerCond (w : Nat) : MCond → ACmd → ACmd → ACmd
-  | .and a b, la, lb => lowerCond w a (lowerCond 0 b la lb) lb
+  | .and a b, la, lb =>
+    match MCond.eqTest a b with
+    | some g => .iteEq w g none (1, []) noSB noSB la lb
+    | none => lowerCond w a (lowerCond 0 b la lb) lb
   | .or a b, la, lb => lowerCond w a la (lowerCond 0 b la lb)
   | .not c, la, lb =>
     match (MCond.not c).test with
@@ -283,6 +294,7 @@ def nf : ACmd → ACmd
       -- certified once per case of its entry: `if (g) L₁ else L₂`, `L₁`, `L₂` with
       -- different annotations)
       if w = 0 ∧ nf a = nf b then nf a else .ite w (canon g) noSB noSB (nf a) (nf b)
+  | .iteEq w g _ _ _ _ a b => .iteEq w (canon g) none (1, []) noSB noSB (nf a) (nf b)
   | .while w g _ _ _ _ _ _ _ _ b => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
   | .whileAnd w gs _ _ _ _ _ _ _ _ b =>
       .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
@@ -323,10 +335,62 @@ def nf : ACmd → ACmd
   | .dead _ c => nf c
   | .call w f inst _ _ _ => .call w f (inst.map canon) [] [] []
 
-/-- The program of the certificate `c` is the lowering of the mini-C statement `s`. -/
-def validate (c : ACmd) (s : MStmt) : Bool :=
+/-- The statements of `p` (a normal form: a right-nested sequence without `skip`) begin
+    the sequence `c`: what follows them. -/
+def dropPrefix : ACmd → ACmd → Option ACmd
+  | .skip, c => some c
+  | .seq h _ _ _ p, .seq h' _ _ _ c => if h = h' then dropPrefix p c else none
+  | h, .seq h' _ _ _ c => if h = h' then some c else none
+  | _, _ => none
+
+/-- **The program of a certificate against the lowering of the source**, both in normal
+    form: equal, except that a call `call 0 f` of the source may appear in the certificate
+    as the normal form of the body of function `f` (`bs[f]`), **inlined** (a callee
+    certified again in its calling context). The tests, weights and statements other than
+    calls must be the same. -/
+def vmatch (bs : List (Option ACmd)) : ACmd → ACmd → Bool
+  | c, .seq x m B₁ B₂ rest =>
+      (match c with
+       | .seq y _ _ _ c' => vmatch bs y x && vmatch bs c' rest
+       | _ => false) ||
+      (match x with
+       | .call 0 f _ _ _ _ =>
+           match bs[f]? with
+           | some (some bf) =>
+               match dropPrefix (nf bf) c with
+               | some c' => vmatch bs c' rest
+               | none => false
+           | _ => false
+       | _ => false) ||
+      decide (c = .seq x m B₁ B₂ rest)
+  | c, .call w f i p u uc =>
+      decide (c = .call w f i p u uc) ||
+      (w == 0 && match bs[f]? with
+        | some (some bf) => decide (c = nf bf)
+        | _ => false)
+  | c, .ite w g _ _ a b =>
+      match c with
+      | .ite w' g' _ _ a' b' => w == w' && decide (g = g') && vmatch bs a' a && vmatch bs b' b
+      | _ => false
+  | c, .iteEq w g sg sc B₁ B₂ a b =>
+      match c with
+      | .iteEq w' g' _ _ _ _ a' b' => w == w' && decide (g = g') && vmatch bs a' a && vmatch bs b' b
+      | _ => decide (c = .iteEq w g sg sc B₁ B₂ a b)
+  | c, .while w g inv pot dd k kl j pc Wb body =>
+      match c with
+      | .while w' g' _ _ _ _ _ _ _ _ body' => w == w' && decide (g = g') && vmatch bs body' body
+      | _ => decide (c = .while w g inv pot dd k kl j pc Wb body)
+  | c, .whileAnd w gs inv pot dd k kl j pc Wb body =>
+      match c with
+      | .whileAnd w' gs' _ _ _ _ _ _ _ _ body' => w == w' && decide (gs = gs') && vmatch bs body' body
+      | _ => decide (c = .whileAnd w gs inv pot dd k kl j pc Wb body)
+  | c, d => decide (c = d)
+
+/-- The program of the certificate `c` is the lowering of the mini-C statement `s`, up to
+    calls inlined from the functions `bs` of the certificate file (`vmatch`). -/
+def validate (bs : List (Option ACmd)) (c : ACmd) (s : MStmt) : Bool :=
   match lower s with
-  | some d => decide (nf c = nf d)
+  | some d => vmatch bs (nf c) (nf d)
   | none => false
 
 end ImperativeOptimization.MiniC
