@@ -33,7 +33,7 @@ and of two runs under different loads, are the same, certificates byte for byte.
 caches results (a rerun redoes only what changed). Remaining:
 
 - done 2026-11-30: full TPDB and TACLeBench runs on GitHub Actions, Paper II and the READMEs
-  updated (TPDB 276 / 260 / 185; TACLeBench kernels 164 certified, sequential and app 228);
+  updated (TPDB 276 / 260 / 185; TACLeBench kernels 164 certified, sequential and app 228; 230 since the equality node, 2026-12-01);
   `run_tacle.py` checks one certificate file at a time (a backstop per file) and records
   each function's bound and certificate in its JSON;
 - GitHub Actions (author's go-ahead, 2026-11-30): `.github/workflows/benchmarks.yml` builds the
@@ -67,15 +67,20 @@ the else branch, `a || b` the then branch). Since `if (v)` and `a != b` are nega
 (2026-11-29), chains of such tests grow exponentially: TACLeBench statemate's certificate went
 from 1.6 MB to 166 MB (`KINDERSICHERUNG_CTRL`: 600,000 nodes, 4,500 outside dead branches,
 which keep their command for `nf` and `writes`), and the checker did not finish it in hours.
-Now: a size limit (`cert-max-nodes`, 50,000 nodes; beyond it no certificate), and an equality
-with a side the fragment does not model is one choice (halves statemate). Lost: statemate's
-`KINDERSICHERUNG_CTRL` (too large) and `FH_TUERMODUL_CTRL` (generator budget), both certified
-before the lowering. The fix of the cause is a test that copies nothing: a node `iteEq`
-(`if (g = 0) T else E`, `E` checked once, given the precondition without the disequality,
-or given each side `g >= 1`, `g <= -1` with one set of annotations), with `lowerCond`
-lowering an equality to it and `lowerCond_exec`, `nf_equiv` extended; `&&`/`||` would need
-the same (a node with a shared continuation). Not started: it is a change to the checker's
-language, to be decided with the author.
+Then: a size limit (`cert-max-nodes`, 50,000 nodes; beyond it no certificate), and an equality
+with a side the fragment does not model is one choice (halves statemate).
+Done 2026-12-01: the checker node `iteEq` (`if (g = 0) T else E`, `E` written and checked once,
+given the precondition and the sign of `g` when proved; its meaning is the jumping code, so
+`lowerCond_exec` is unchanged, `lowerCond_and_toCmd`); `lowerCond` emits it for the exporter's
+`x <= y && x >= y`. Statemate's certificates total 35 MB, all its bounded functions certified;
+sequential and app 228 -> 230 certified, 192 -> 194 validated; TPDB unchanged. `&&` and `||`
+still copy a branch (a node with a shared continuation would be needed); no function reaches
+the size limit now.
+
+Done the same day: validation with calls inlined by the generator (`MiniC.vmatch`, a call of
+weight 0 of the source matched by the callee's certified body; the generator reuses the
+callee's variables when it inlines it): `isqrt_main`, `ludcmp_main` validated, kernels
+154 -> 156 validated, none failing.
 
 ## Next: the TPDB gap (chosen 2026-11-28)
 

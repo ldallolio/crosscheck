@@ -140,7 +140,7 @@ flow fact.
 | 29 kernels, 220 loops, for every call | 133 bounded, 105 equal to the flow fact | the rest are bounded only in context, or not at all |
 | … in context | 142 bounded, 131 equal to the flow fact; 12 of 29 `main` functions bounded | the calling contexts recover helper loops |
 | Certificates | 164 of 165 bounded functions certified, all accepted | the other: an assignment inside an expression |
-| Validation against mini-C | 154 of the 164 validated | two not validated (the generator inlined a call that the source keeps); the rest have callees outside the file or calls in tests |
+| Validation against mini-C | 156 of the 164 validated, none failing | two with a call inlined by the generator, accepted as the callee's certified body; the rest are not exported (callees outside the file or calls in tests) |
 
 ### Observed loop counts
 
@@ -244,7 +244,7 @@ translation unverified (or validated against mini-C).
 
 A compiler plugin bounds loops and recursion of real-time C/C++ at compile time, analysing
 callees in their calling contexts; for a linear fragment it emits certificates that a
-Lean-verified checker accepts (164 of 165 bounded TACLeBench kernel functions, 154 also
+Lean-verified checker accepts (164 of 165 bounded TACLeBench kernel functions, 156 also
 validated against the source). Its in-context loop bounds agree with oRange's on all but
 one common loop and are never below observed counts. Without annotations it certifies
 bounds valid for all inputs for 185 of 553 complexity benchmarks, where KoAT2 and CoFloCo

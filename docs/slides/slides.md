@@ -372,7 +372,7 @@ Loop bounds compared with the benchmarks' **flow facts** (maxima for fixed input
 | in the calling contexts of `main` | 142 | 131 | 9 | 2 |
 
 - None of the bounds below a flow fact is below an **observed** count (208 loops reached; two flow facts are themselves below the observed count)
-- 165 functions bounded; **163 certified**, all accepted; **154 validated** against mini-C
+- 165 functions bounded; **164 certified**, all accepted; **156 validated** against mini-C
 - Larger programs (23 sequential + 2 app, up to 10,000 lines): 572 loops, 330 bounded in context; ROSACE and DEBIE: 481 certificates, all accepted
 - With 84 trusted loop annotations in 18 kernels: `main` bounded in 23 of 29 (10 without)
 
