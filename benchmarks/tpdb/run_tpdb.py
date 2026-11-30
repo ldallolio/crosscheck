@@ -29,11 +29,14 @@ file calls (the last one if there are several).
 import argparse
 import collections
 import concurrent.futures
+import hashlib
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
+import time
 
 REPO = "https://github.com/TermCOMP/TPDB"
 REV = "bf19a3c906ac76a49251779e41c3adf144caa16c"  # master, 2025-08-19
@@ -144,6 +147,65 @@ def harness(text, ranges=True):
     return "#include <crosscheck/attributes.hpp>\n" + out
 
 
+# --- result cache ------------------------------------------------------------------
+# A run's outputs (report, certificates) are stored under .cache/results/<key>, the key
+# being a hash of everything the run depends on: the tool binary, the annotation header,
+# the command line (without the output paths) and the analysed source. A rerun with the same tool redoes only the
+# programs whose source changed; a rebuilt tool redoes them all. The analysis is
+# deterministic (work limits, not time; `solver_timeouts` is 0 on every run measured), so a
+# cached result is the one the run would give. `--no-cache` disables it.
+CACHE = {"dir": None, "tool": None}
+TOOL_OPTS = []  # --opt: options of the tool (e.g. --opt=cert-budget=N)
+TIME_LIMIT = 1800  # seconds: a backstop only (results are limited by work, not time)
+
+
+def file_hash(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def cached_run(cmd, src, outputs):
+    """Run `cmd` (or take its outputs from the cache). False if the backstop stopped it."""
+    key = None
+    if CACHE["dir"]:
+        h = hashlib.sha256()
+        h.update(CACHE["tool"].encode())
+        h.update(file_hash(ROOT / "clang-plugin/include/crosscheck/attributes.hpp").encode())
+        # the command without where its outputs go: the same run written elsewhere
+        def anon(x):
+            for i, o in enumerate(outputs):
+                x = x.replace(str(o), f"<out{i}>")
+            return x
+        h.update("\0".join(map(anon, cmd)).encode())
+        h.update(pathlib.Path(src).read_bytes())
+        key = h.hexdigest()
+        d = pathlib.Path(CACHE["dir"]) / key
+        if (d / "done").exists():
+            for i, o in enumerate(outputs):
+                o.unlink(missing_ok=True)
+                if (d / str(i)).exists():
+                    o.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(d / str(i), o)
+            return True
+    for o in outputs:  # no stale output of an earlier run
+        o.unlink(missing_ok=True)
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=TIME_LIMIT)
+    except subprocess.TimeoutExpired:
+        return False
+    if key:
+        d = pathlib.Path(CACHE["dir"]) / key
+        d.mkdir(parents=True, exist_ok=True)
+        for i, o in enumerate(outputs):
+            if o.exists():
+                shutil.copyfile(o, d / str(i))
+        (d / "done").write_text("")
+    return True
+
+
 def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=False):
     work.mkdir(parents=True, exist_ok=True)
     report = work / f"{stem}.{mode}.json"
@@ -158,11 +220,13 @@ def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=Fals
         certs = ["--opt=symbolic", f"--opt=certificates={certdir / 'symbolic' / (stem + '.json')}"]
     if certs and minic:  # mini-C sources, validated by the checker
         certs.append("--opt=minic")
-    try:
-        subprocess.run([str(tool), "--all", f"--report={report}", *certs, str(src), "--", *args, *extra],
-                       capture_output=True, text=True, timeout=120)
-    except subprocess.TimeoutExpired:
+    cmd = [str(tool), "--all", f"--report={report}", *certs, *TOOL_OPTS, str(src), "--", *args, *extra]
+    outputs = [report] + [pathlib.Path(c[len("--opt=certificates="):]) for c in certs
+                          if c.startswith("--opt=certificates=")]
+    t0 = time.monotonic()
+    if not cached_run(cmd, src, outputs):
         return {"__timeout__": True}
+    elapsed = time.monotonic() - t0
     if not report.exists():
         return {}
     out = {f["name"]: bool(f["ok"]) for f in json.loads(report.read_text())["functions"]}
@@ -173,6 +237,13 @@ def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=Fals
     out["__certs__"] = {f["name"]: ("symbolic" if "max(" in (f.get("certificate_summary") or "") else "constant")
                         for f in funcs}
     out["__degree__"] = {f["name"]: summary_degree(f.get("certificate_summary") or "") for f in funcs}
+    # work of the whole run (every function): analysis and certificate generator; and the
+    # seconds of this run (about 0 for a result taken from the cache)
+    fs = json.loads(report.read_text())["functions"]
+    out["__work__"] = dict(solver=sum(f.get("solver_work", 0) for f in fs),
+                           certificate=sum(f.get("certificate_work", 0) for f in fs),
+                           cert_budget_spent=any(f.get("certificate_budget_spent") for f in fs),
+                           seconds=round(elapsed, 1))
     if mode == "symbolic" and "main_" in out:  # renamed by inputs_as_parameters
         out["main"] = out["main_"]
         for k in ("__certs__", "__degree__"):
@@ -234,6 +305,11 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--jobs", type=int, default=1, help="programs analysed in parallel")
     ap.add_argument("--list", action="store_true", help="only print the files and their entry functions")
+    ap.add_argument("--opt", action="append", default=[], help="an option of the tool (--opt=NAME=VALUE), "
+                                                               "passed as --opt=NAME=VALUE")
+    ap.add_argument("--no-cache", action="store_true", help="run every program again (no result cache)")
+    ap.add_argument("--subset", help="only the programs listed in this file (one path relative to "
+                                     f"{SUBDIR} per line, # comments), e.g. subset.txt")
     ap.add_argument("--certificates", help="emit certificates (inputs-in-range mode) into this directory")
     ap.add_argument("--checker", help="crosscheck-check executable: check them (needs --certificates)")
     ap.add_argument("--minic", action="store_true", help="also export mini-C sources and validate the certificates")
@@ -244,6 +320,16 @@ def main():
     a = ap.parse_args()
     base = fetch(pathlib.Path(a.cache))
     files = sorted(base.rglob("*.c"))
+    if a.subset:
+        want = {l.split("#")[0].strip() for l in pathlib.Path(a.subset).read_text().splitlines()} - {""}
+        missing = want - {str(f.relative_to(base)) for f in files}
+        if missing:
+            sys.exit(f"--subset: not in TPDB: {sorted(missing)}")
+        files = [f for f in files if str(f.relative_to(base)) in want]
+    TOOL_OPTS.extend(f"--opt={o}" for o in a.opt)
+    if not a.no_cache:
+        CACHE["dir"] = str(pathlib.Path(a.cache) / "results")
+        CACHE["tool"] = file_hash(a.tool)
     if a.list:
         for f in files:
             print(f"{f.relative_to(base)}\t{entry_function(f.read_text(errors='replace'))}")
@@ -266,12 +352,14 @@ def main():
             r = run_crosscheck(a.tool, f, mode, pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir, a.minic)
             row[f"crosscheck_{mode}"] = "timeout" if "__timeout__" in r else (
                 "bound" if r.get(entry) else "none")
+            row[f"work_{mode}"] = r.get("__work__")
             if mode == "bounded" and certdir:
                 row["certificate"] = r.get("__certs__", {}).get(entry)
         if a.symbolic and certdir:
             (certdir / "symbolic").mkdir(parents=True, exist_ok=True)
             r = run_crosscheck(a.tool, f, "symbolic", pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir)
             cert = r.get("__certs__", {}).get(entry)
+            row["work_symbolic"] = r.get("__work__")
             # certified for all inputs: a constant bound, or a summary in the parameters
             row["crosscheck_symbolic"] = ("timeout" if "__timeout__" in r else cert if cert else
                                           "potentials only" if entry in r.get("__symbolic__", ()) else "none")

@@ -18,9 +18,22 @@ CrossCheck is weak.
 python3 benchmarks/tpdb/run_tpdb.py --json=out.json [--jobs N]
 #   on the author's machine add --extra-arg=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13
 #   --jobs N: N programs in parallel (the same results; under a minute with 30 jobs)
+#   --subset benchmarks/tpdb/subset.txt: 73 programs for day-to-day checks (the slow ones,
+#     the recent gains, every 12th program); the figures below are of the full run
+#   results are cached in .cache/results/ by a hash of the tool binary, the annotation
+#     header, the command line and the source: a rerun redoes only what changed
+#     (--no-cache: every program again)
+#   --opt=NAME=VALUE: an option of the tool (e.g. --opt=cert-budget=N)
 # KoAT2 and CoFloCo answers (stored in results/; to regenerate, several hours with 4 jobs):
 benchmarks/tpdb/tools_in_containers.sh 4
 ```
+
+Results are limited by work, not time, so they do not depend on the machine or its
+load: the analyser's search by `budget` and Z3's resource counter, the certificate
+generator by `cert-budget` (see `clang-plugin/README.md`). The script stops a run only
+after 30 minutes, as a backstop (`timeout` in the tables); until 2026-11-30 it stopped every run after 120 s, so that a program near that
+limit could be bounded on one machine and not on a loaded one. The rows of `--json` give
+each run's work (`work_<mode>`: solver, certificate, seconds).
 
 ## How each tool is run
 

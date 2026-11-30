@@ -3573,7 +3573,25 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
       std::string reason, summary;
       cert::SB cb;
       std::optional<std::uint64_t> numeric;
-      if (certificate(def, reason, cb, numeric, summary)) {
+      cert::CertStats& cs = cert::certStats();
+      const cert::CertStats atStart = cs;
+      // The generator's budget for this function (work done meanwhile for other functions,
+      // analysed for its calls, counts towards it too).
+      const std::uint64_t outerLimit = cs.limit;
+      const bool outerSpent = cs.spent;
+      if (opts_.certBudget) {
+        const std::uint64_t mine = atStart.work + opts_.certBudget;
+        cs.limit = outerLimit ? std::min(outerLimit, mine) : mine;
+      }
+      cs.spent = false;
+      const bool made = certificate(def, reason, cb, numeric, summary);
+      rep.certWork = cs.work - atStart.work;
+      rep.certQueries = cs.queries - atStart.queries;
+      rep.certBudgetSpent = cs.spent;
+      cs.limit = outerLimit;
+      cs.spent = outerSpent || cs.spent;
+      if (!made && rep.certBudgetSpent) reason = "certificate search budget spent (" + reason + ")";
+      if (made) {
         rep.certificate = "emitted";
         rep.certificateBound = numeric;
         rep.certificateSummary = summary;

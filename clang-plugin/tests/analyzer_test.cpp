@@ -651,6 +651,36 @@ TEST(Budget, ExhaustedSearchStaysSound) {
   EXPECT_TRUE(fn(full, "g").bounded);
 }
 
+// Option `cert-budget`: once the generator's work budget is spent, it stops with no
+// certificate and says why; with a large budget the same function gets one. The work is
+// counted, so the point where it stops does not depend on the machine.
+TEST(Budget, CertificateBudgetSpent) {
+  const char* src = R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 20) int n) {
+      int s = 0;
+      for (int i = 0; i < n; i++) for (int j = 0; j < i; j++) s++;
+      return s;
+    })";
+  Options tiny;
+  ASSERT_TRUE(tiny.parse("certificates=unused.json"));
+  tiny.certificatesPath.clear();
+  ASSERT_TRUE(tiny.parse("cert-budget=1"));
+  const Report rt = check(src, tiny);
+  const FunctionReport& t = fn(rt, "f");
+  EXPECT_TRUE(t.bounded);
+  EXPECT_NE(t.certificate, "emitted");
+  EXPECT_TRUE(t.certBudgetSpent);
+  EXPECT_NE(t.certificate.find("budget spent"), std::string::npos) << t.certificate;
+  Options big;
+  ASSERT_TRUE(big.parse("certificates=unused.json"));
+  big.certificatesPath.clear();
+  const Report rb = check(src, big);
+  const FunctionReport& b = fn(rb, "f");
+  EXPECT_EQ(b.certificate, "emitted");
+  EXPECT_FALSE(b.certBudgetSpent);
+  EXPECT_GT(b.certWork, 0u);
+}
+
 // A static local is initialised once, before the first call: at each call its value is
 // whatever the previous calls left, so a loop bounded by a static counter that grows from
 // call to call has no bound (the analysis once re-ran the initialiser at every call).

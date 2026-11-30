@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <numeric>
+#include <map>
 #include <set>
 #include <sstream>
 
@@ -17,6 +19,71 @@ namespace crosscheck::cert {
 namespace {
 
 constexpr std::size_t kMaxConstraints = 64;
+/// Work charged for each query sent to Z3, besides Z3's own resource count (`charge`): the
+/// building of the query.
+constexpr std::uint64_t kQueryWork = 1000;
+
+/// One Z3 context per thread for the generator's queries (each query has its own solver),
+/// renewed now and then so that its tables do not grow without limit; a context per query
+/// dominated the generator's time (most queries are small), as in core/Solver.cpp.
+/// Z3's resource count of the shared context so far (`rlimit count`, cumulative over the
+/// context's queries), as last read by `charge`.
+std::uint64_t& lastCount() {
+  static thread_local std::uint64_t n = 0;
+  return n;
+}
+
+z3::context& sharedContext() {
+  static thread_local std::unique_ptr<z3::context> ctx;
+  static thread_local unsigned uses = 0;
+  if (!ctx || ++uses > 20000) {
+    ctx.reset();
+    ctx = std::make_unique<z3::context>();
+    uses = 0;
+    lastCount() = 0;
+  }
+  return *ctx;
+}
+
+/// Answers of the generator's queries, by query: the generator asks the same question
+/// many times (tiers of candidate invariants, cases of an entry, retries). A key is the
+/// exact query (premises in order, since multipliers are indexed by premise; trailing
+/// zero coefficients dropped), so a cached answer is the one the query would get.
+/// Cleared when it grows large, so that memory stays bounded.
+void keyVec(std::string& k, const Vec& v) {
+  std::size_t n = v.size();
+  while (n > 0 && v[n - 1] == 0) --n;
+  k += std::to_string(n);
+  k += ':';
+  for (std::size_t i = 0; i < n; ++i) {
+    k += std::to_string(v[i]);
+    k += ',';
+  }
+}
+void keyLin(std::string& k, const Lin& e) {
+  keyVec(k, e.sv);
+  k += '|';
+  keyVec(k, e.lv);
+  k += std::to_string(e.c);
+  k += ';';
+}
+std::string keyOf(char kind, const Assn& p, const Lin* g, const PExp* e) {
+  std::string k(1, kind);
+  for (const Lin& x : p) keyLin(k, x);
+  k += '#';
+  if (g) keyLin(k, *g);
+  if (e) {
+    keyVec(k, e->sv);
+    k += std::to_string(e->c);
+  }
+  return k;
+}
+template <class T>
+std::map<std::string, T>& memo() {
+  static thread_local std::map<std::string, T> m;
+  if (m.size() > 200000) m.clear();
+  return m;
+}
 
 std::int64_t at(const Vec& v, std::size_t i) { return i < v.size() ? v[i] : 0; }
 
@@ -379,16 +446,26 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
 
 // --- reasoning -------------------------------------------------------------------
 
-bool feasible(const Assn& p) {
+/// Adds the resources of the query just checked by `s` (Z3's `rlimit count`, the counter its
+/// `rlimit` limits; deterministic for a given Z3 version) to the generator's work.
+template <class S>
+static void charge(S& s) {
+  std::uint64_t now = z3limits::used(s);
+  if (now >= lastCount()) certStats().work += now - lastCount();
+  lastCount() = now;
+}
+
+static bool feasibleRaw(const Assn& p) {
   try {
-    ++z3Calls();
-    z3::context ctx;
+    z3::context& ctx = sharedContext();
     z3::solver s(ctx);
     z3::params prm(ctx);
     z3limits::apply(prm);
     s.set(prm);
     for (const Lin& e : p) s.add(eval(ctx, e) <= 0);
-    return z3limits::check(s) != z3::unsat;
+    bool r = z3limits::check(s) != z3::unsat;
+    charge(s);
+    return r;
   } catch (const z3::exception&) {
     return true;
   }
@@ -399,7 +476,7 @@ std::uint64_t& z3Calls() {
   return n;
 }
 
-std::optional<Farkas> farkas(const Assn& p, const Lin& g) {
+static std::optional<Farkas> farkasRaw(const Assn& p, const Lin& g) {
   // Fast paths: the goal is a premise, or a trivially true constant.
   for (std::size_t i = 0; i < p.size(); ++i)
     if (p[i] == g || (p[i].c == g.c && [&] {
@@ -423,8 +500,7 @@ std::optional<Farkas> farkas(const Assn& p, const Lin& g) {
   }
   try {
     // Find rational lam >= 0 with  g - sum lam_i p_i  = constant <= 0.
-    ++z3Calls();
-    z3::context ctx;
+    z3::context& ctx = sharedContext();
     z3::solver s(ctx);
     z3::params prm(ctx);
     z3limits::apply(prm);
@@ -449,7 +525,9 @@ std::optional<Farkas> farkas(const Assn& p, const Lin& g) {
     for (std::size_t i = 0; i < p.size(); ++i)
       if (p[i].c != 0) q = q + lam[i] * ctx.real_val(static_cast<int64_t>(p[i].c));
     s.add(ctx.real_val(static_cast<int64_t>(g.c)) - q <= 0);
-    if (z3limits::check(s) != z3::sat) return std::nullopt;
+    z3::check_result res = z3limits::check(s);
+    charge(s);
+    if (res != z3::sat) return std::nullopt;
     z3::model m = s.get_model();
     std::vector<std::int64_t> num(p.size()), den(p.size());
     std::int64_t l = 1;
@@ -483,6 +561,61 @@ std::optional<Farkas> farkas(const Assn& p, const Lin& g) {
   }
 }
 
+static std::optional<std::int64_t> upperBoundRaw(const Assn& p, const PExp& e);
+
+CertStats& certStats() {
+  static thread_local CertStats st;
+  return st;
+}
+
+/// Past the limit, a query that is not in the cache gets the answer "not proved" without
+/// Z3 (and that answer is not cached); `spent` records it.
+static bool overBudget() {
+  CertStats& st = certStats();
+  if (st.limit == 0 || st.work < st.limit) return false;
+  st.spent = true;
+  return true;
+}
+
+bool feasible(const Assn& p) {
+  auto& m = memo<bool>();
+  std::string k = keyOf('F', p, nullptr, nullptr);
+  ++certStats().queries;
+  if (auto it = m.find(k); it != m.end()) return it->second;
+  if (overBudget()) return true;  // unknown counts as yes
+  ++z3Calls();
+  certStats().work += kQueryWork;
+  bool r = feasibleRaw(p);
+  memo<bool>().emplace(std::move(k), r);
+  return r;
+}
+
+std::optional<Farkas> farkas(const Assn& p, const Lin& g) {
+  auto& m = memo<std::optional<Farkas>>();
+  std::string k = keyOf('K', p, &g, nullptr);
+  ++certStats().queries;
+  if (auto it = m.find(k); it != m.end()) return it->second;
+  if (overBudget()) return std::nullopt;
+  ++z3Calls();
+  certStats().work += kQueryWork;
+  std::optional<Farkas> r = farkasRaw(p, g);
+  memo<std::optional<Farkas>>().emplace(std::move(k), r);
+  return r;
+}
+
+std::optional<std::int64_t> upperBound(const Assn& p, const PExp& e) {
+  auto& m = memo<std::optional<std::int64_t>>();
+  std::string k = keyOf('U', p, nullptr, &e);
+  ++certStats().queries;
+  if (auto it = m.find(k); it != m.end()) return it->second;
+  if (overBudget()) return std::nullopt;
+  ++z3Calls();
+  certStats().work += kQueryWork;
+  std::optional<std::int64_t> r = upperBoundRaw(p, e);
+  memo<std::optional<std::int64_t>>().emplace(std::move(k), r);
+  return r;
+}
+
 std::optional<std::vector<Farkas>> farkasAll(const Assn& p, const Assn& goals) {
   std::vector<Farkas> out;
   for (const Lin& g : goals) {
@@ -493,10 +626,9 @@ std::optional<std::vector<Farkas>> farkasAll(const Assn& p, const Assn& goals) {
   return out;
 }
 
-std::optional<std::int64_t> upperBound(const Assn& p, const PExp& e) {
+static std::optional<std::int64_t> upperBoundRaw(const Assn& p, const PExp& e) {
   try {
-    ++z3Calls();
-    z3::context ctx;
+    z3::context& ctx = sharedContext();
     z3::optimize o(ctx);
     z3::params prm(ctx);
     z3limits::apply(prm);
@@ -504,7 +636,9 @@ std::optional<std::int64_t> upperBound(const Assn& p, const PExp& e) {
     for (const Lin& c : p) o.add(eval(ctx, c) <= 0);
     z3::expr t = linExpr(ctx, e.sv, "x") + ctx.real_val(static_cast<int64_t>(e.c));
     z3::optimize::handle h = o.maximize(t);
-    if (z3limits::check(o) != z3::sat) return std::nullopt;
+    z3::check_result res = z3limits::check(o);
+    charge(o);
+    if (res != z3::sat) return std::nullopt;
     z3::expr v = o.upper(h);
     std::int64_t num, den;
     if (!rational(v, num, den) || den <= 0) return std::nullopt;

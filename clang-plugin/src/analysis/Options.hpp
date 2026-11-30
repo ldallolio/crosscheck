@@ -89,6 +89,14 @@ struct Options {
   /// the report says when the budget ran out. Counted in work, not seconds, so that
   /// results do not depend on the machine.
   std::uint64_t budget = 500000;
+  /// Work budget of the certificate generator per function (`cert::CertStats`: Z3's resource
+  /// count of its queries plus a constant per query; 0: none). Once it is spent, every query
+  /// not answered before gets "not proved", so the generator fails there: no certificate,
+  /// reason "certificate search budget spent". Never unsound (the checker decides). Counted in
+  /// work, not seconds, so that the result does not depend on the machine or its load. On
+  /// TPDB (2026-11-30, Z3 5.1.0) the most a certified program used was 410 million (about 5
+  /// minutes on the author's machine); most use under 60 million.
+  std::uint64_t certBudget = 500000000;
 
   /// Parses one `name=value` option (`weight-arith=3`, `max-paths=8`,
   /// `report=out.json`, `all`). Returns false if it is not understood.
@@ -135,6 +143,7 @@ struct Options {
     std::uint64_t n = std::stoull(value);
     if (key == "interrupt-overhead") { interruptOverhead = n; return true; }
     if (key == "budget") { budget = n; return true; }
+    if (key == "cert-budget") { certBudget = n; return true; }
     if (key == "max-paths") { maxPaths = n == 0 ? 1 : static_cast<unsigned>(n); return true; }
     if (key.rfind("weight-", 0) == 0) return weights.set(key.substr(7), n);
     return false;

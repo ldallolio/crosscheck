@@ -20,6 +20,24 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
+## Measurement independent of the machine (2026-11-30)
+
+The TPDB script stopped every run after 120 s, so a loaded machine lost programs near that
+limit (7 on 2026-11-29, at a load of about 11 on 4 cores). Profiling showed the time in the
+certificate generator's Z3 queries (`cert::farkas`), which no budget counted. Now: the
+generator's queries share one Z3 context and a cache of answers, its work is Z3's resource
+count (`cert-budget`, default 500 million per function; the most a certified program of
+TPDB used is 410 million), and the script's 120 s became a 30-minute backstop. On the
+73-program subset (`benchmarks/tpdb/subset.txt`) the results with and without the budget,
+and of two runs under different loads, are the same, certificates byte for byte. The script
+caches results (a rerun redoes only what changed). Remaining:
+
+- the full TPDB run with this binary (it gives the figures again; the 7 programs lost at
+  120 s should come back), then Paper II `tab:tpdb` and the READMEs;
+- TACLeBench's runner already has long timeouts (1800 s); give it the same cache if it helps;
+- open (author's decision): more machines, either GitHub Actions shards (free for a public
+  repository) or a cloud VM; with work limits any machine gives the same figures.
+
 ## Next: the TPDB gap (chosen 2026-11-28)
 
 The programs bounded by KoAT2 or CoFloCo and not by CrossCheck with input ranges: 107 on

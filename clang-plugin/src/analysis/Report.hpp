@@ -85,6 +85,11 @@ struct FunctionReport {
   /// Z3 queries of the analysis stopped by the wall-clock backstop (`solverTimeouts`): when not
   /// 0, the result may differ on another machine.
   std::uint64_t solverTimeouts = 0;
+  /// Work of the certificate generator for this function (`cert::certStats`: premises + 1 of
+  /// each query sent to Z3), and the number of its queries, cached ones included.
+  std::uint64_t certWork = 0;
+  std::uint64_t certQueries = 0;
+  bool certBudgetSpent = false;  ///< the generator's budget (option `cert-budget`) ran out
   /// The search budget (option `budget`) ran out: optional searches were skipped.
   bool budgetExhausted = false;
   std::vector<std::string> assumptions;  ///< everything trusted, not proved

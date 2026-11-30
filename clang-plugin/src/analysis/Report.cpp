@@ -87,6 +87,9 @@ std::string Report::toJson() const {
     if (f.deadlineUs) out += ",\n      \"deadline_us\": " + std::to_string(*f.deadlineUs);
     out += ",\n      \"solver_work\": " + std::to_string(f.solverWork);
     out += ",\n      \"solver_timeouts\": " + std::to_string(f.solverTimeouts);
+    out += ",\n      \"certificate_work\": " + std::to_string(f.certWork);
+    out += ",\n      \"certificate_queries\": " + std::to_string(f.certQueries);
+    out += ",\n      \"certificate_budget_spent\": " + std::string(f.certBudgetSpent ? "true" : "false");
     out += ",\n      \"search_budget_exhausted\": " + std::string(f.budgetExhausted ? "true" : "false");
     out += ",\n      \"assumptions\": " + strings(f.assumptions);
     out += ",\n      \"errors\": " + strings(f.errors);

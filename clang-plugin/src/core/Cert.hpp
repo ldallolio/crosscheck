@@ -116,10 +116,25 @@ std::uint64_t logIters(std::uint64_t b, std::int64_t k);
 // --- reasoning (rational; results are checked by the Lean checker) -----------
 /// Is the conjunction satisfiable over the rationals? "Unknown" counts as yes.
 bool feasible(const Assn& p);
-/// Integer Farkas multipliers for `p |- g`, if `g` follows rationally from `p`.
 /// Number of Z3 problems solved by this module so far (feasibility, Farkas, bounds): a
 /// measure of the generator's work that does not depend on the machine.
 std::uint64_t& z3Calls();
+
+/// The generator's queries (`feasible`, `farkas`, `upperBound`) in this thread: how many
+/// were asked, and the work of those that went to Z3 (premises + 1 each; an answer from
+/// the cache costs none). Work, not time, so that a limit on it gives the same result
+/// on every machine and under any load.
+/// With `limit` set (not 0), once `work` reaches it every query not in the cache is
+/// answered "not proved" (no certificate, infeasible not shown, no bound) without Z3, and
+/// `spent` is set: the generator then fails, on every machine at the same point.
+struct CertStats {
+  std::uint64_t queries = 0;
+  std::uint64_t work = 0;
+  std::uint64_t limit = 0;
+  bool spent = false;
+};
+CertStats& certStats();
+/// Integer Farkas multipliers for `p |- g`, if `g` follows rationally from `p`.
 std::optional<Farkas> farkas(const Assn& p, const Lin& g);
 /// One certificate per goal, or nothing if one goal does not follow.
 std::optional<std::vector<Farkas>> farkasAll(const Assn& p, const Assn& goals);
