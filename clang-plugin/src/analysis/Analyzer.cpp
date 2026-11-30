@@ -444,6 +444,21 @@ struct LoopPotential {
   /// the certificate (Lean `whileSz`), which the checker proves again.
   struct Change { bool hasLo = false, hasHi = false; std::int64_t lo = 0, hi = 0; };
   std::map<const VarDecl*, Change> sizes;
+  /// A potential per case of `sum_i pwW_i * slot_i + pwC <= 0`, the case changing inside the
+  /// loop (Lean `whileCase`): `pwT` where the form is at most 0, `pwF` where it is at least 1;
+  /// every iteration lowers the potential of its case by 1 into that of the next case.
+  bool pw = false;
+  std::vector<std::int64_t> pwW;
+  std::int64_t pwC = 0;
+  RankingResult pwT, pwF;
+  /// A loop bounded once per case of its entry: `caseT` where `sum_i caseW_i * slot_i +
+  /// caseC <= 0` holds on entry, `caseF` where it does not (each may split again). The
+  /// generator lowers the loop once per case, `if (form <= 0) L1 else L2` with a test of
+  /// weight 0 (Lean `valid_ite`; mini-C `nf` drops the test when `L1`, `L2` are the same
+  /// program, `MiniC.ite_same`).
+  std::vector<std::int64_t> caseW;
+  std::int64_t caseC = 0;
+  std::shared_ptr<const LoopPotential> caseT, caseF;
 };
 
 struct FnCtx {
@@ -460,6 +475,7 @@ struct FnCtx {
   std::vector<RecSite> recSites;
   bool recImprecise = false;          ///< self-call lists are not path-exact
   unsigned speculative = 0;
+  unsigned caseDepth = 0;      ///< loops being analysed once per case of their entry
   bool symbolicLoops = false;  ///< a loop (or a callee) bounded by a potential only
   std::size_t errorCount = 0;  ///< errors reported so far (not in trial runs)
   unsigned loopDepth = 0;
@@ -904,6 +920,14 @@ class Analyzer {
   LinExpr evalBinary(const BinaryOperator* bo, State& s);
   LinExpr arith(BinaryOperatorKind op, const LinExpr& a, const LinExpr& b, QualType t, State& s);
   CondResult evalCond(const Expr* e, State& s);
+  /// The cases of a test without side effects when it has the value `value`: a list of
+  /// conjunctions of facts, one of which holds (a disjunctive normal form; `a || b` true is
+  /// `a` or `!a && b`, `a != b` is `a < b` or `a > b`). Empty when more than `cap` cases.
+  std::vector<std::vector<Constraint>> condAlts(const Expr* e, const State& s, bool value,
+                                                std::size_t cap);
+  /// Whether `e` has a `||` true or a `&&` false at its top (under negations): a test
+  /// whose truth is a disjunction.
+  static bool disjunctive(const Expr* e, bool value);
   void assignVar(const VarDecl* v, const LinExpr& value, State& s);
   void checkContract(const FunctionDecl* callee, const std::vector<LinExpr>& args,
                      const std::vector<const Expr*>& argExprs, SourceLocation loc, State& s);
@@ -935,6 +959,7 @@ class Analyzer {
   /// Is the search budget of the function being analysed (option `budget`) left? Marks
   /// the report when it is not. Certificate lowerings count 100 units each.
   bool runGuardSplit_ = true;  ///< split a loop guard's disequality into two paths
+  bool lastLoopOk_ = false;    ///< the loop `execLoop` just analysed has a bound or a potential
   bool searchBudgetLeft() {
     if (opts_.budget == 0 || stack_.empty()) return true;
     FnCtx& f = cur();
@@ -984,6 +1009,11 @@ class Analyzer {
   std::optional<CertPiece> certCall(CertCtx& cc, const CallExpr* call, const cert::Assn& pre);
   std::optional<CertPiece> certSwitch(CertCtx& cc, const SwitchStmt* ss, const cert::Assn& pre);
   void armSums(const CertPiece& b1, const CertPiece& b2, cert::Assn& cands) const;
+  using BranchF = std::function<std::optional<CertPiece>(const cert::Assn&)>;
+  std::optional<CertPiece> certCond(CertCtx& cc, const Expr* e, std::uint64_t w, const BranchF& thenF,
+                                    const BranchF& elseF, const cert::Assn& pre);
+  std::optional<CertPiece> certLeaf(CertCtx& cc, const std::optional<cert::PExp>& g, std::uint64_t w,
+                                    const BranchF& thenF, const BranchF& elseF, const cert::Assn& pre);
   std::optional<CertPiece> certIfThen(CertCtx& cc, const cert::PExp& g, std::uint64_t w,
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& thenF,
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& elseF,
@@ -1405,6 +1435,77 @@ LinExpr Analyzer::eval(const Expr* e, State& s) {
   }
   evalChildren(e, s);
   return unknown(t);
+}
+
+bool Analyzer::disjunctive(const Expr* e, bool value) {
+  e = e->IgnoreParenImpCasts();
+  if (const auto* uo = dyn_cast<UnaryOperator>(e); uo && uo->getOpcode() == UO_LNot)
+    return disjunctive(uo->getSubExpr(), !value);
+  if (const auto* bo = dyn_cast<BinaryOperator>(e)) {
+    if (bo->getOpcode() == BO_LOr)
+      return value || disjunctive(bo->getLHS(), false) || disjunctive(bo->getRHS(), false);
+    if (bo->getOpcode() == BO_LAnd)
+      return !value || disjunctive(bo->getLHS(), true) || disjunctive(bo->getRHS(), true);
+  }
+  return false;
+}
+
+std::vector<std::vector<Constraint>> Analyzer::condAlts(const Expr* e, const State& s, bool value,
+                                                        std::size_t cap) {
+  using Alts = std::vector<std::vector<Constraint>>;
+  auto product = [&](const Alts& a, const Alts& b) {
+    Alts out;
+    for (const auto& x : a)
+      for (const auto& y : b) {
+        if (out.size() >= cap) return Alts{};
+        std::vector<Constraint> z = x;
+        z.insert(z.end(), y.begin(), y.end());
+        out.push_back(std::move(z));
+      }
+    return out;
+  };
+  auto join = [&](Alts a, const Alts& b) {
+    if (a.empty() || b.empty() || a.size() + b.size() > cap) return Alts{};
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
+  };
+  const Expr* x = e->IgnoreParens();
+  if (const auto* fe = dyn_cast<FullExpr>(x)) x = fe->getSubExpr()->IgnoreParens();
+  if (const auto* ce = dyn_cast<ImplicitCastExpr>(x); ce && ce->getCastKind() == CK_NoOp)
+    return condAlts(ce->getSubExpr(), s, value, cap);
+  if (const auto* uo = dyn_cast<UnaryOperator>(x); uo && uo->getOpcode() == UO_LNot)
+    return condAlts(uo->getSubExpr(), s, !value, cap);
+  if (const auto* bo = dyn_cast<BinaryOperator>(x);
+      bo && (bo->getOpcode() == BO_LAnd || bo->getOpcode() == BO_LOr)) {
+    // `a && b` true and `a || b` false: both operands decide; otherwise the first that does.
+    const bool both = (bo->getOpcode() == BO_LAnd) == value;
+    Alts l = condAlts(bo->getLHS(), s, value, cap);
+    if (both) {
+      Alts r = condAlts(bo->getRHS(), s, value, cap);
+      return l.empty() || r.empty() ? Alts{} : product(l, r);
+    }
+    Alts lNot = condAlts(bo->getLHS(), s, !value, cap);
+    Alts r = condAlts(bo->getRHS(), s, value, cap);
+    if (lNot.empty() || r.empty()) return Alts{};
+    return join(l, product(lNot, r));
+  }
+  // A test of its own: its facts, and a disequality that the facts of `s` do not order
+  // split into its two strict cases.
+  State probe = s;
+  CondResult r = evalCond(x, probe);
+  std::vector<Constraint> facts = value ? r.ifTrue : r.ifFalse;
+  for (const auto& [a, b] : value ? r.neqTrue : r.neqFalse) {
+    if (a.poisoned() || b.poisoned()) continue;
+    if (entails(syms_, s.facts, le(a, b))) facts.push_back(lt(a, b));
+    else if (entails(syms_, s.facts, ge(a, b))) facts.push_back(gt(a, b));
+    else {
+      std::vector<Constraint> lo = facts, hi = facts;
+      lo.push_back(lt(a, b));
+      hi.push_back(gt(a, b));
+      return Alts{lo, hi};
+    }
+  }
+  return Alts{facts};
 }
 
 CondResult Analyzer::evalCond(const Expr* e, State& s) {
@@ -2248,7 +2349,20 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
           split = std::make_pair(a, b);
           break;
         }
-    if (split) {
+    // A test whose truth is a disjunction (`a || b`, `!(a && b)`): the body starts on one
+    // path per case, each with the facts of its case; cases that contradict the facts are
+    // dropped.
+    std::vector<std::vector<Constraint>> alts;
+    if (cond && runGuardSplit_ && !cond->HasSideEffects(ctx_) && disjunctive(cond, true))
+      alts = condAlts(cond, s, true, 8);
+    if (alts.size() > 1) {
+      for (auto& a : alts) {
+        State x = s;
+        x.facts.insert(x.facts.end(), a.begin(), a.end());
+        if (!entails(syms_, x.facts, contradiction())) st.push_back(std::move(x));
+      }
+      if (st.empty()) st.push_back(std::move(s));
+    } else if (split) {
       State lo = s, hi = s;
       lo.facts.push_back(lt(split->first, split->second));
       hi.facts.push_back(gt(split->first, split->second));
@@ -2565,29 +2679,172 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
   fc.switchStack.pop_back();
   --fc.loopDepth;
 
+  // Forms over the slots (`sum_i w_i * slot_i + c`) of expressions over the head symbols,
+  // for the certificate generator.
+  std::map<SymId, std::size_t> slotOf;
+  for (std::size_t i = 0; i < slots.size(); ++i) {
+    auto h = headSym.find(slots[i]);
+    if (h != headSym.end()) { slotOf[h->second] = i; continue; }
+    const LinExpr& e = head.val.at(slots[i]);
+    if (!e.poisoned() && e.constantTerm() == 0 && e.terms().size() == 1 && e.terms().begin()->second == 1)
+      slotOf.emplace(e.terms().begin()->first, i);
+  }
+  auto formOf = [&](const LinExpr& e) -> std::optional<std::pair<std::vector<std::int64_t>, std::int64_t>> {
+    if (e.poisoned()) return std::nullopt;
+    std::vector<std::int64_t> w(slots.size(), 0);
+    for (const auto& [id, co] : e.terms()) {
+      auto s = slotOf.find(id);
+      if (s == slotOf.end()) return std::nullopt;
+      w[s->second] += co;
+    }
+    return std::make_pair(std::move(w), e.constantTerm());
+  };
+
+  // A potential per case, found below when no case of the entry keeps a potential.
+  std::optional<PiecewiseResult> pwp;
+  std::vector<std::int64_t> pwW;
+  std::int64_t pwC = 0;
+  std::string pwForm;
+
+  // No potential: the loop once per case of its entry (`L` is `if (c) L else L`). A case is
+  // a disequality of the test (`a <= b` or not) or a test of a conditional of the body,
+  // evaluated at the head; where the loop keeps its case, each may have an affine potential
+  // of its own (`while (x != 0) { if (x > 0) x--; else x++; }`: `x` if `x >= 1` on entry,
+  // `-x` otherwise; `if (fwd > 0) i++; else i--;`: `n - i` or `i`). Each case is analysed
+  // as a loop of its own, from the entry with the case as a fact, so whatever it derives is
+  // proved there. At most two nested splits, for loops without inner loops.
+  if (!rank && !logp && !growp && !symRank && !user && !isDo && reachable && fc.caseDepth < 2 &&
+      searchBudgetLeft()) {
+    std::function<bool(const Stmt*)> hasLoop = [&](const Stmt* st) {
+      if (!st) return false;
+      if (isa<WhileStmt>(st) || isa<DoStmt>(st) || isa<ForStmt>(st) || isa<CXXForRangeStmt>(st)) return true;
+      if (isa<LambdaExpr>(st)) return false;
+      for (const Stmt* ch : st->children())
+        if (hasLoop(ch)) return true;
+      return false;
+    };
+    std::vector<Constraint> cases;
+    const std::size_t maxCases = fc.caseDepth == 0 ? 4 : 2;
+    auto addCase = [&](const Constraint& c) {
+      if (c.e.poisoned() || c.e.isConstant() || cases.size() >= maxCases) return;
+      for (const auto& [id, co] : c.e.terms())
+        if (id >= headMark) return;
+      for (const Constraint& o : cases)
+        if (o == c) return;
+      // (not a case that the entry already decides)
+      const Constraint cT{c.e.substitute(toEntry)};
+      if (cT.e.poisoned() || entails(syms_, origin.facts, cT) ||
+          entails(syms_, origin.facts, Constraint{LinExpr::constant(1) - cT.e}))
+        return;
+      cases.push_back(c);
+    };
+    if (!hasLoop(body)) {
+      ++fc.speculative;
+      State probe = head;
+      for (const Candidate& c : candidates) probe.facts.push_back(c.inv);
+      if (cond && !cond->HasSideEffects(ctx_)) {
+        State q = probe;
+        for (const auto& [a, b] : evalCond(cond, q).neqTrue) {
+          addCase(le(a, b));
+          addCase(le(b, a));
+        }
+      }
+      std::function<void(const Stmt*)> walk = [&](const Stmt* st) {
+        if (!st || isa<LambdaExpr>(st)) return;
+        if (const auto* is = dyn_cast<IfStmt>(st); is && is->getCond() && !is->getCond()->HasSideEffects(ctx_)) {
+          State q = probe;
+          CondResult r = evalCond(is->getCond(), q);
+          // (both orientations: at depth 1, `a <= b` known, `a >= b` separates `a = b`)
+          for (const auto* neq : {&r.neqTrue, &r.neqFalse})
+            for (const auto& [a, b] : *neq) {
+              addCase(le(a, b));
+              addCase(le(b, a));
+            }
+          for (const Constraint& c : r.ifTrue) addCase(c);
+        }
+        for (const Stmt* ch : st->children()) walk(ch);
+      };
+      walk(body);
+      --fc.speculative;
+    }
+    for (const Constraint& c : cases) {
+      auto form = formOf(c.e);
+      if (!form || !searchBudgetLeft()) continue;
+      const Constraint cT{c.e.substitute(toEntry)}, cF{LinExpr::constant(1) - cT.e};
+      std::vector<State> sT{origin}, sF{origin};
+      sT[0].facts.push_back(cT);
+      sF[0].facts.push_back(cF);
+      std::optional<LoopPotential> pT, pF;
+      LoopReport rT, rF;
+      auto runCase = [&](std::vector<State>& st, std::optional<LoopPotential>& p, LoopReport& r, Cost& cost) {
+        fc.potentials.erase(loop);
+        cost = execLoop(loop, cond, body, inc, false, annotated, st);
+        if (auto f = fc.potentials.find(loop); f != fc.potentials.end()) p = f->second;
+        if (auto f = fc.loops.find(loop); f != fc.loops.end()) r = f->second;
+        return lastLoopOk_;
+      };
+      Cost costT{}, costF{};
+      ++fc.caseDepth;
+      const bool ok = runCase(sT, pT, rT, costT) && runCase(sF, pF, rF, costF);
+      --fc.caseDepth;
+      fc.potentials.erase(loop);
+      if (!ok) continue;
+      if (!fc.speculative) {
+        if (pT && pF) {
+          LoopPotential lp;
+          lp.slots = slots;
+          lp.caseW = form->first;
+          lp.caseC = form->second;
+          lp.caseT = std::make_shared<const LoopPotential>(std::move(*pT));
+          lp.caseF = std::make_shared<const LoopPotential>(std::move(*pF));
+          fc.potentials[loop] = std::move(lp);
+        }
+        RankingResult cr;
+        for (std::int64_t x : form->first) cr.weights.push_back(Rational{x, 1});
+        cr.offset = Rational{form->second, 1};
+        LoopReport lr = rT;
+        lr.verified = rT.verified && rF.verified;
+        lr.bound = std::max(rT.bound, rF.bound);
+        lr.potential = "if " + potentialString(cr, names) + " <= 0: " + rT.potential + "; else " + rF.potential;
+        lr.invariants.clear();
+        lr.variant.clear();
+        fc.loops[loop] = std::move(lr);
+      }
+      for (std::vector<State>* g : {&sT, &sF})
+        for (State& x : *g) out.push_back(std::move(x));
+      states = std::move(out);
+      limitStates(states);
+      lastLoopOk_ = true;
+      return alt(costT, costF);
+    }
+    // No case of the entry keeps a potential, since the case changes inside the loop: a
+    // potential per case, each iteration lowering the potential of its case into that of the
+    // case it leads to (Lean `whileCase`, `loopV_sound`; Leike and Heizmann's piecewise
+    // ranking template, two pieces): `while (x != M) { if (x <= M) x++; else x = 0; }`,
+    // `M - x` where `x <= M` and `M + 1` where `x > M`.
+    if (fc.caseDepth == 0)
+      for (const Constraint& c : cases) {
+        auto form = formOf(c.e);
+        if (!form || !searchBudgetLeft()) continue;
+        const RankingProblem problem = problemOf(it);
+        std::optional<PiecewiseResult> r = synthesizePiecewise(syms_, problem, form->first, form->second);
+        if (!r && opts_.symbolic) r = synthesizePiecewise(syms_, problem, form->first, form->second, true);
+        if (!r) continue;
+        pwp = std::move(r);
+        pwW = form->first;
+        pwC = form->second;
+        RankingResult cr;
+        for (std::int64_t x : pwW) cr.weights.push_back(Rational{x, 1});
+        cr.offset = Rational{pwC, 1};
+        pwForm = potentialString(cr, names);
+        break;
+      }
+  }
+
   // The proved invariants as forms over the slots, for the certificate generator.
   std::vector<std::pair<std::vector<std::int64_t>, std::int64_t>> invForms;
-  {
-    std::map<SymId, std::size_t> slotOf;
-    for (std::size_t i = 0; i < slots.size(); ++i) {
-      auto h = headSym.find(slots[i]);
-      if (h != headSym.end()) { slotOf[h->second] = i; continue; }
-      const LinExpr& e = head.val.at(slots[i]);
-      if (!e.poisoned() && e.constantTerm() == 0 && e.terms().size() == 1 && e.terms().begin()->second == 1)
-        slotOf.emplace(e.terms().begin()->first, i);
-    }
-    for (const Candidate& c : candidates) {
-      if (c.inv.e.poisoned()) continue;
-      std::vector<std::int64_t> w(slots.size(), 0);
-      bool ok = true;
-      for (const auto& [id, co] : c.inv.e.terms()) {
-        auto s = slotOf.find(id);
-        if (s == slotOf.end()) { ok = false; break; }
-        w[s->second] += co;
-      }
-      if (ok) invForms.push_back({std::move(w), c.inv.e.constantTerm()});
-    }
-  }
+  for (const Candidate& c : candidates)
+    if (auto f = formOf(c.inv.e)) invForms.push_back(std::move(*f));
 
   bool useGrow = growp && (!logp || growp->iters < logp->iters) && (!rank || growp->iters < rank->bound) &&
                  (!user || growp->iters <= *user);
@@ -2648,6 +2905,29 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       fc.symbolicLoops = true;
     }
     lr.potential = potentialString(*symRank, names);
+  } else if (pwp && !user) {
+    // A potential per case: a number of iterations, or with the option `symbolic` a
+    // potential without a constant bound, left to the certificate generator.
+    if (pwp->symbolic) {
+      symbolicLoop = true;
+      if (!fc.speculative) fc.symbolicLoops = true;
+    } else {
+      k = pwp->bound;
+      lr.verified = true;
+    }
+    if (!fc.speculative) {
+      LoopPotential lp;
+      lp.slots = slots;
+      lp.invs = invForms;
+      lp.pw = true;
+      lp.pwW = pwW;
+      lp.pwC = pwC;
+      lp.pwT = pwp->t;
+      lp.pwF = pwp->f;
+      fc.potentials[loop] = std::move(lp);
+    }
+    lr.potential = "if " + pwForm + " <= 0: " + potentialString(pwp->t, names) + "; else " +
+                   potentialString(pwp->f, names);
   } else if (user) {
     k = *user;
     assume("loop at line " + std::to_string(lr.line) + " runs at most " + std::to_string(k) +
@@ -2694,10 +2974,12 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
                 "affine or logarithmic combination of the loop's variables is proved to decrease on each of the " +
                 std::to_string(it.complete.size()) + " path(s) through its body";
     }
-    error(loc, "cannot derive an iteration bound for this loop" + (cause.empty() ? "" : " (" + cause + ")") +
-               "; make the bound provable "
-               "(CROSSCHECK_RANGE / CROSSCHECK_REQUIRE / CROSSCHECK_ASSUME on its inputs) or "
-               "state it with CROSSCHECK_LOOP_BOUND(n)");
+    // (one case of a loop split on its entry: the enclosing analysis tries another case)
+    if (fc.caseDepth == 0)
+      error(loc, "cannot derive an iteration bound for this loop" + (cause.empty() ? "" : " (" + cause + ")") +
+                 "; make the bound provable "
+                 "(CROSSCHECK_RANGE / CROSSCHECK_REQUIRE / CROSSCHECK_ASSUME on its inputs) or "
+                 "state it with CROSSCHECK_LOOP_BOUND(n)");
   }
   // The report counts executions of the body (the convention of flow facts and of the
   // observed counts): for a do-while, the first body plus the k iterations bounded
@@ -2722,6 +3004,9 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     leavingExtra = v.poisoned() ||
                    !entails(syms_, it.startFacts, Constraint{LinExpr::constant(den) - v});
   }
+  // (a potential per case: positivity at the start of an iteration that leaves early is not
+  // checked here; one more execution of the body is counted)
+  if (lr.verified && !rank && pwp && (it.early || bodyMayDiverge || it.complete.empty())) leavingExtra = true;
   lr.bound = (isDo && lr.verified ? k + 1 : k) + (leavingExtra ? 1 : 0);
   // For the ACSL export: the invariants as C expressions, and a variant. The variant must
   // be non-negative whenever an iteration starts, which is proved for the potentials
@@ -2833,6 +3118,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
   // iteration that leaves the loop early.
   Cost total = seq(times(symbolicLoop ? Sat::infinite() : Sat::of(k), seq(seq(it.test, it.body), it.inc)), it.test);
   if (early) total = seq(total, it.body);
+  lastLoopOk_ = lr.verified || symbolicLoop || user.has_value();
   return seq(pre, total);
 }
 
@@ -3348,7 +3634,25 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
       std::string reason, summary;
       cert::SB cb;
       std::optional<std::uint64_t> numeric;
-      if (certificate(def, reason, cb, numeric, summary)) {
+      cert::CertStats& cs = cert::certStats();
+      const cert::CertStats atStart = cs;
+      // The generator's budget for this function (work done meanwhile for other functions,
+      // analysed for its calls, counts towards it too).
+      const std::uint64_t outerLimit = cs.limit;
+      const bool outerSpent = cs.spent;
+      if (opts_.certBudget) {
+        const std::uint64_t mine = atStart.work + opts_.certBudget;
+        cs.limit = outerLimit ? std::min(outerLimit, mine) : mine;
+      }
+      cs.spent = false;
+      const bool made = certificate(def, reason, cb, numeric, summary);
+      rep.certWork = cs.work - atStart.work;
+      rep.certQueries = cs.queries - atStart.queries;
+      rep.certBudgetSpent = cs.spent;
+      cs.limit = outerLimit;
+      cs.spent = outerSpent || cs.spent;
+      if (!made && rep.certBudgetSpent) reason = "certificate search budget spent (" + reason + ")";
+      if (made) {
         rep.certificate = "emitted";
         rep.certificateBound = numeric;
         rep.certificateSummary = summary;
@@ -3401,6 +3705,10 @@ struct Analyzer::CertCtx {
   /// potential was not shown positive (1; `certLoopCore`).
   /// The loops inside it are lowered with the usual candidates only (`tiered`).
   int tierMode = 0;
+  /// The test of a `do` loop whose body leaves it by `break` or `return` (no `continue`):
+  /// the loop is lowered as `for (;;) { body; if (!test) break; }` (read once by
+  /// `certLoopCore`).
+  const Expr* doTest = nullptr;
   bool tiered = false;
   /// While a loop test `v-- > c` / `--v >= c` is lowered: that increment or decrement
   /// reads as `v` (its update is placed around the test by `certLoop`).
@@ -3412,6 +3720,12 @@ struct Analyzer::CertCtx {
   /// The next loop lowered (`certLoopCore`) takes a disequality without a sign as a
   /// `whileNeD` loop (the body once per sign of the difference).
   bool neDMode = false;
+  /// The next loop lowered (`certLoopCore`) takes a test `a || b` as a `whileOr` loop (the
+  /// body once given `a`, once given `b`).
+  bool orMode = false;
+  /// The next loop lowered (`certLoopCore`) has a potential per case (`whileCase`) and starts
+  /// in the case `c <= 0` (true) or `c >= 1` (false), set by `certLoop`.
+  std::optional<bool> pwStart;
   std::size_t depthBase = 0;  ///< `depth` outside every loop (the number of parameters' variables)
   int inDead = 0;          ///< lowering code that is not reached (inside a dead node)
   std::size_t gammas = 0;  ///< logical variables 0..gammas-1 are the parameters' values
@@ -3436,6 +3750,13 @@ struct Analyzer::CertCtx {
   }
   /// The function whose code is being lowered (the analysed one, or an inlined callee).
   const std::map<const Stmt*, LoopPotential>* potentials = nullptr;
+  /// The potential of one case of a loop split on its entry (`LoopPotential::caseT`).
+  std::map<const Stmt*, const LoopPotential*> potOverride;
+  const LoopPotential* potFor(const Stmt* loop) const {
+    if (auto o = potOverride.find(loop); o != potOverride.end()) return o->second;
+    auto p = potentials->find(loop);
+    return p == potentials->end() ? nullptr : &p->second;
+  }
   const std::map<const CallExpr*, SummaryKey>* callKeys = nullptr;
   std::set<const FunctionDecl*> inlining;
   std::string prefix;      ///< for the names of inlined variables
@@ -3504,6 +3825,18 @@ struct Analyzer::CertCtx {
     return false;
   }
 };
+
+namespace {
+/// The proofs of a loop's entry assertion. Inside a dead node nothing is checked (the
+/// checker reads its command only for `nf` and `writes`), and its precondition, though
+/// contradictory, need not prove the assertion term by term: placeholders then.
+std::optional<std::vector<cert::Farkas>> entryProofs(const Analyzer::CertCtx& cc, const cert::Assn& entry,
+                                                     const cert::Assn& goals) {
+  if (auto p = cert::farkasAll(entry, goals)) return p;
+  if (cc.inDead) return std::vector<cert::Farkas>(goals.size());
+  return std::nullopt;
+}
+}  // namespace
 
 struct Analyzer::CertPiece {
   cert::NodeP node;
@@ -4538,186 +4871,95 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
   }
   const Assn& pre0 = calls ? calls->post : pre;
   std::uint64_t w = costOf(is->getCond()) + w_.branch;
-  std::optional<PExp> g = certTest(cc, is->getCond());
-  if (!g) {
-    // A conjunction of comparisons (`&&`, `a == b` as two): nested tests, the inner ones of
-    // weight 0, the else branch at each level (`if (g1 && g2) T else E` is
-    // `if (g1) { if (g2) T else E } else E`).
-    // (Not with a constant conjunct: the mini-C source reads that test as unknown.)
-    std::function<bool(const Expr*)> constLeaf = [&](const Expr* e) {
-      const Expr* x = e->IgnoreParenImpCasts();
-      if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LAnd)
-        return constLeaf(bo->getLHS()) || constLeaf(bo->getRHS());
-      return constantValue(e).has_value();
-    };
-    std::vector<PExp> gs;
-    bool nondet = false;
-    if (!constLeaf(is->getCond()) && certTestList(cc, is->getCond(), gs, nondet, nullptr) && !nondet &&
-        gs.size() >= 2) {
-      auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
-      std::function<std::optional<CertPiece>(std::size_t, const Assn&)> level =
-          [&](std::size_t i, const Assn& p) -> std::optional<CertPiece> {
-        if (i == gs.size()) return certList(cc, thenList, 0, p);
-        return certIfThen(cc, gs[i], i == 0 ? w : 0,
-                          [&, i](const Assn& q) { return level(i + 1, q); }, elseF, p);
-      };
-      std::optional<CertPiece> out = level(0, pre0);
-      if (!out) return std::nullopt;
-      if (calls) return seqPiece(*calls, *out);
-      return out;
-    }
-    // A conjunction of which only some parts have guards (`ge > gs && n != 1`): an unknown
-    // boolean for the others, chosen first, then nested tests on the guards and, last, on
-    // the choice (Lean `MCond.partial`, `iteOf`): the branch keeps the guards.
-    // A part counts only if the mini-C exporter models its syntax too (no field, dereference,
-    // array element or call: those are unknown values there), so that the source validates.
-    auto plain = [](const Expr* e) {
-      struct V : RecursiveASTVisitor<V> {
-        bool ok = true;
-        bool VisitMemberExpr(MemberExpr*) { ok = false; return false; }
-        bool VisitArraySubscriptExpr(ArraySubscriptExpr*) { ok = false; return false; }
-        bool VisitCallExpr(CallExpr*) { ok = false; return false; }
-        bool VisitUnaryOperator(UnaryOperator* u) {
-          if (u->getOpcode() == UO_Deref) ok = false;
-          return ok;
-        }
-      } v;
-      v.TraverseStmt(const_cast<Expr*>(e));
-      return v.ok;
-    };
-    std::function<bool(const Expr*)> partList = [&](const Expr* e) {
-      const Expr* x = e->IgnoreParenImpCasts();
-      if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LAnd)
-        return partList(bo->getLHS()) && partList(bo->getRHS());
-      if (!plain(e)) { nondet = true; return true; }
-      return certTestList(cc, e, gs, nondet, nullptr);
-    };
-    gs.clear();
-    nondet = false;
-    if (!constLeaf(is->getCond()) && partList(is->getCond()) && nondet && !gs.empty()) {
-      Assn start = cert::eliminate(pre0, cc.choice);
-      std::optional<std::vector<Farkas>> pc = cert::farkasAll(pre0, start);
-      if (!pc) return cc.failed("internal: choice"), std::nullopt;
-      Node h;
-      h.kind = Node::Havoc;
-      h.x = cc.choice;
-      CertPiece choose{weaken(start, *pc, 0, start, identityCerts(start), mk(h)), start, 0};
-      gs.push_back(PExp{cert::unitVec(cc.choice), 0});
-      auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
-      std::function<std::optional<CertPiece>(std::size_t, const Assn&)> level =
-          [&](std::size_t i, const Assn& p) -> std::optional<CertPiece> {
-        if (i == gs.size()) return certList(cc, thenList, 0, p);
-        return certIfThen(cc, gs[i], i == 0 ? w : 0,
-                          [&, i](const Assn& q) { return level(i + 1, q); }, elseF, p);
-      };
-      std::optional<CertPiece> out = level(0, start);
-      if (!out) return std::nullopt;
-      CertPiece res = seqPiece(choose, *out);
-      if (calls) return seqPiece(*calls, res);
-      return res;
-    }
-    // A disjunction of comparisons (`||`), each `<`, `<=`, `>`, `>=` or a negation of one,
-    // none constant (Lean `MCond.anyTests`): nested tests, the inner ones of weight 0, the
-    // then branch at each level (`if (g1 || g2) T else E` is `if (g1) T else if (g2) T
-    // else E`, Lean `iteAny`).
-    std::function<bool(const Expr*)> cmpShape = [&](const Expr* e) {
-      const Expr* x = e->IgnoreParenImpCasts();
-      if (const auto* u = dyn_cast<UnaryOperator>(x); u && u->getOpcode() == UO_LNot)
-        return cmpShape(u->getSubExpr());
-      const auto* bo = dyn_cast<BinaryOperator>(x);
-      return bo && (bo->getOpcode() == BO_LT || bo->getOpcode() == BO_LE || bo->getOpcode() == BO_GT ||
-                    bo->getOpcode() == BO_GE);
-    };
-    std::vector<const Expr*> leaves;
-    std::function<bool(const Expr*)> orLeaves = [&](const Expr* e) {
-      const Expr* x = e->IgnoreParenImpCasts();
-      if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->getOpcode() == BO_LOr)
-        return orLeaves(bo->getLHS()) && orLeaves(bo->getRHS());
-      if (!cmpShape(e) || constantValue(e) || !plain(e)) return false;
-      leaves.push_back(e);
-      return true;
-    };
-    std::vector<PExp> ds;
-    if (orLeaves(is->getCond()) && leaves.size() >= 2)
-      for (const Expr* l : leaves) {
-        std::optional<PExp> t = certTest(cc, l);
-        if (!t) { ds.clear(); break; }
-        ds.push_back(*t);
-      }
-    if (ds.size() >= 2) {
-      auto thenF = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
-      auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
-      std::function<std::optional<CertPiece>(std::size_t, const Assn&)> level =
-          [&](std::size_t i, const Assn& p) -> std::optional<CertPiece> {
-        if (i + 1 == ds.size()) return certIfThen(cc, ds[i], i == 0 ? w : 0, thenF, elseF, p);
-        return certIfThen(cc, ds[i], i == 0 ? w : 0, thenF,
-                          [&, i](const Assn& q) { return level(i + 1, q); }, p);
-      };
-      std::optional<CertPiece> out = level(0, pre0);
-      if (!out) return std::nullopt;
-      if (calls) return seqPiece(*calls, *out);
-      return out;
-    }
-  }
-  Assn start = pre0;
-  NodeP choose;
-  if (!g) {
-    // A test the fragment cannot express: a nondeterministic choice.
-    start = cert::eliminate(pre0, cc.choice);
-    std::optional<std::vector<Farkas>> pc = cert::farkasAll(pre0, start);
-    if (!pc) return cc.failed("internal: choice"), std::nullopt;
-    Node h;
-    h.kind = Node::Havoc;
-    h.x = cc.choice;
-    choose = weaken(start, *pc, 0, start, identityCerts(start), mk(h));
-    g = PExp{cert::unitVec(cc.choice), 0};
-  }
-  Assn pre1 = start, pre2 = start;
-  pre1.insert(pre1.begin(), cert::toLin(*g));
-  pre2.insert(pre2.begin(), cert::negLin(*g));
-  auto branch = [&](const std::vector<const Stmt*>& l, const Assn& p) -> std::optional<CertPiece> {
-    if (!cert::feasible(p))
-      if (auto d = deadNode(p, deadCode(cc, [&] { return certList(cc, l, 0, p); })))
-        return CertPiece{*d, {Lin{{}, {}, 1}}, 0};
-    return certList(cc, l, 0, p);
-  };
-  std::optional<CertPiece> b1 = branch(thenList, pre1);
-  if (!b1) return std::nullopt;
-  std::optional<CertPiece> b2 = branch(elseList, pre2);
-  if (!b2) return std::nullopt;
-  bool dead1 = b1->node->kind == Node::Dead, dead2 = b2->node->kind == Node::Dead;
-  Assn join;
-  if (dead1) join = b2->post;
-  else if (dead2) join = b1->post;
-  else {
-    Assn cands = b1->post;
-    cands.insert(cands.end(), b2->post.begin(), b2->post.end());
-    for (const Assn& h : cc.hints) cands.insert(cands.end(), h.begin(), h.end());
-    if (cc.preferSize) armSums(*b1, *b2, cands);
-    for (const Lin& e : cert::normalize(cands))
-      if (cert::farkas(b1->post, e) && cert::farkas(b2->post, e)) join.push_back(e);
-  }
-  auto wrap = [&](CertPiece& b, const Assn& p) -> std::optional<NodeP> {
-    if (b.node->kind == Node::Dead) return b.node;
-    std::optional<std::vector<Farkas>> qc = cert::farkasAll(b.post, join);
-    if (!qc) return std::nullopt;
-    return weaken(p, identityCerts(p), b.bound, b.post, *qc, b.node);
-  };
-  std::optional<NodeP> n1 = wrap(*b1, pre1), n2 = wrap(*b2, pre2);
-  if (!n1 || !n2) return cc.failed("internal: join"), std::nullopt;
-  Node n;
-  n.kind = Node::Ite;
-  n.w = w;
-  n.a = *g;
-  n.b1 = b1->bound;
-  n.b2 = b2->bound;
-  n.c1 = *n1;
-  n.c2 = *n2;
-  cert::SB bound = cert::SB(w) + cert::smax(b1->bound, b2->bound);
-  CertPiece out{mk(n), join, bound};
-  if (choose) out = seqPiece(CertPiece{choose, start, 0}, out);
-  if (calls) out = seqPiece(*calls, out);
+  auto thenF = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
+  auto elseF = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
+  std::optional<CertPiece> out = certCond(cc, is->getCond(), w, thenF, elseF, pre0);
+  if (!out) return std::nullopt;
+  if (calls) return seqPiece(*calls, *out);
   return out;
+}
+
+// The lowering of a test, as mini-C's `lowerCond` lowers the test the exporter writes
+// (`MiniC.cpp`, `ifCond`): `a && b` tests `a`, then `b` if `a` holds; `a || b` tests `a`, then
+// `b` if `a` fails; `a == b` is `a <= b && a >= b`; `!e` is one test if it has a guard, else `e`
+// with the branches exchanged; a comparison of affine values is one test; any other test
+// (and a part with a field, a dereference, an array element or a call, which the exporter
+// writes as unknown values) is a choice of `cc.choice`, made where it is tested. The first
+// test has weight `w`, the others weight 0.
+std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e, std::uint64_t w,
+                                                     const BranchF& thenF, const BranchF& elseF,
+                                                     const cert::Assn& pre) {
+  auto plain = [](const Expr* x) {
+    struct V : RecursiveASTVisitor<V> {
+      bool ok = true;
+      bool VisitMemberExpr(MemberExpr*) { ok = false; return false; }
+      bool VisitArraySubscriptExpr(ArraySubscriptExpr*) { ok = false; return false; }
+      bool VisitCallExpr(CallExpr*) { ok = false; return false; }
+      bool VisitUnaryOperator(UnaryOperator* u) {
+        if (u->getOpcode() == UO_Deref) ok = false;
+        return ok;
+      }
+    } v;
+    v.TraverseStmt(const_cast<Expr*>(x));
+    return v.ok;
+  };
+  // `a == b` as the exporter's `a <= b && a >= b` (`b` absent: 0): two tests; one unknown test
+  // (one choice, the exporter's `other`) if a side is not affine.
+  auto eqCase = [&](const Expr* l, const Expr* r, const BranchF& t, const BranchF& f) {
+    std::optional<PExp> a, b;
+    if (plain(l) && (!r || plain(r))) {
+      a = certAffine(cc, l);
+      b = r ? certAffine(cc, r) : std::optional<PExp>(PExp{});
+    }
+    std::optional<PExp> g1 = a && b ? addP(*a, *b, -1) : std::nullopt;
+    std::optional<PExp> g2 = a && b ? addP(*b, *a, -1) : std::nullopt;
+    if (!g1 || !g2) return certLeaf(cc, std::nullopt, w, t, f, pre);
+    trimP(*g1);
+    trimP(*g2);
+    BranchF inner = [&, g2](const Assn& q) { return certLeaf(cc, g2, 0, t, f, q); };
+    return certLeaf(cc, g1, w, inner, f, pre);
+  };
+  const Expr* x = e->IgnoreParenImpCasts();
+  // An integer as a test (`if (v)`, not a comparison or a logical operator): `!(v == 0)`, as
+  // the exporter writes it.
+  if (minic::integerTest(x)) return eqCase(x, nullptr, elseF, thenF);
+  if (const auto* bo = dyn_cast<BinaryOperator>(x)) {
+    if (bo->getOpcode() == BO_NE) return eqCase(bo->getLHS(), bo->getRHS(), elseF, thenF);
+    if (bo->getOpcode() == BO_LAnd) {
+      BranchF inner = [&](const Assn& q) { return certCond(cc, bo->getRHS(), 0, thenF, elseF, q); };
+      return certCond(cc, bo->getLHS(), w, inner, elseF, pre);
+    }
+    if (bo->getOpcode() == BO_LOr) {
+      BranchF inner = [&](const Assn& q) { return certCond(cc, bo->getRHS(), 0, thenF, elseF, q); };
+      return certCond(cc, bo->getLHS(), w, thenF, inner, pre);
+    }
+    if (bo->getOpcode() == BO_EQ) return eqCase(bo->getLHS(), bo->getRHS(), thenF, elseF);
+  }
+  if (const auto* uo = dyn_cast<UnaryOperator>(x); uo && uo->getOpcode() == UO_LNot) {
+    if (plain(x))
+      if (std::optional<PExp> g = certTest(cc, x)) return certLeaf(cc, g, w, thenF, elseF, pre);
+    return certCond(cc, uo->getSubExpr(), w, elseF, thenF, pre);
+  }
+  std::optional<PExp> g = plain(x) ? certTest(cc, x) : std::nullopt;
+  return certLeaf(cc, g, w, thenF, elseF, pre);
+}
+
+// One test of `certCond`: `if (g <= 0)`, or, without a guard, a choice of `cc.choice` and
+// `if (choice <= 0)` (mini-C `condLeaf`).
+std::optional<Analyzer::CertPiece> Analyzer::certLeaf(CertCtx& cc, const std::optional<cert::PExp>& g,
+                                                     std::uint64_t w, const BranchF& thenF,
+                                                     const BranchF& elseF, const cert::Assn& pre) {
+  if (g) return certIfThen(cc, *g, w, thenF, elseF, pre);
+  Assn start = cert::eliminate(pre, cc.choice);
+  std::optional<std::vector<Farkas>> pc = cert::farkasAll(pre, start);
+  if (!pc) return cc.failed("internal: choice"), std::nullopt;
+  Node h;
+  h.kind = Node::Havoc;
+  h.x = cc.choice;
+  CertPiece choose{weaken(start, *pc, 0, start, identityCerts(start), mk(h)), start, 0};
+  std::optional<CertPiece> t = certIfThen(cc, PExp{cert::unitVec(cc.choice), 0}, w, thenF, elseF, start);
+  if (!t) return std::nullopt;
+  return seqPiece(choose, *t);
 }
 
 namespace {
@@ -4752,6 +4994,66 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
                                                      const cert::Assn& pre) {
   cc.neUnsigned.reset();
   std::string failBefore = cc.fail;
+  // A loop that the analysis bounded once per case of its entry: `if (case) L1 else L2`,
+  // the test of weight 0, each copy with the potential of its case.
+  if (const LoopPotential* lpp = cc.potFor(loop); lpp && lpp->caseT && lpp->caseF) {
+    PExp g;
+    for (std::size_t i = 0; i < lpp->slots.size() && i < lpp->caseW.size(); ++i) {
+      if (lpp->caseW[i] == 0) continue;
+      auto it = cc.var.find(lpp->slots[i]);
+      if (it == cc.var.end()) return cc.failed("loop case over a variable outside the fragment"), std::nullopt;
+      if (g.sv.size() <= it->second) g.sv.resize(it->second + 1, 0);
+      g.sv[it->second] += lpp->caseW[i];
+    }
+    g.c = lpp->caseC;
+    trimP(g);
+    auto withCase = [&](const LoopPotential* sub) {
+      return [&, sub](const Assn& q) -> std::optional<CertPiece> {
+        auto saved = cc.potOverride.find(loop);
+        const LoopPotential* old = saved == cc.potOverride.end() ? nullptr : saved->second;
+        cc.potOverride[loop] = sub;
+        std::optional<CertPiece> r = certLoop(cc, loop, cond, body, inc, q);
+        if (old) cc.potOverride[loop] = old;
+        else cc.potOverride.erase(loop);
+        return r;
+      };
+    };
+    return certIfThen(cc, g, 0, withCase(lpp->caseT.get()), withCase(lpp->caseF.get()), pre);
+  }
+  // A loop with a potential per case (Lean `whileCase`): the case of the entry decides which
+  // potential bounds the loop, `if (c <= 0) L else L` with a test of weight 0, both copies
+  // the same `whileCase` loop started in a different case.
+  if (const LoopPotential* lpp = cc.potFor(loop); lpp && lpp->pw && !cc.pwStart) {
+    PExp g;
+    for (std::size_t i = 0; i < lpp->slots.size() && i < lpp->pwW.size(); ++i) {
+      if (lpp->pwW[i] == 0) continue;
+      auto it = cc.var.find(lpp->slots[i]);
+      if (it == cc.var.end()) return cc.failed("loop case over a variable outside the fragment"), std::nullopt;
+      if (g.sv.size() <= it->second) g.sv.resize(it->second + 1, 0);
+      g.sv[it->second] += lpp->pwW[i];
+    }
+    g.c = lpp->pwC;
+    trimP(g);
+    auto withStart = [&](bool t) {
+      return [&, t](const Assn& q) -> std::optional<CertPiece> {
+        cc.pwStart = t;
+        std::optional<CertPiece> r = certLoopCore(cc, loop, cond, body, inc, q);
+        cc.pwStart.reset();
+        return r;
+      };
+    };
+    return certIfThen(cc, g, 0, withStart(true), withStart(false), pre);
+  }
+  // A test `a || b` (each a conjunction of comparisons, no side effect): first as a
+  // `whileOr` loop, the body once given `a` and once given `b`.
+  if (const auto* bo = cond ? dyn_cast<BinaryOperator>(cond->IgnoreParenImpCasts()) : nullptr;
+      bo && bo->getOpcode() == BO_LOr && !cond->HasSideEffects(ctx_) && !cc.inDead) {
+    cc.orMode = true;
+    std::optional<CertPiece> o = certLoopCore(cc, loop, cond, body, inc, pre);
+    cc.orMode = false;
+    if (o) return o;
+    cc.fail = failBefore;
+  }
   std::optional<CertPiece> l = certLoopCore(cc, loop, cond, body, inc, pre);
   const std::optional<PExp> unsignedDiff = l ? std::nullopt : cc.neUnsigned;
   const std::string failFirst = cc.fail;
@@ -4813,11 +5115,13 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
 std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stmt* loop, const Expr* cond,
                                                          const Stmt* body, const Expr* inc,
                                                          const cert::Assn& pre) {
-  auto pit = cc.potentials->find(loop);
+  const LoopPotential* lpp = cc.potFor(loop);
+  const std::optional<bool> pwStart = cc.pwStart;
+  cc.pwStart.reset();  // not for the loops of the body
   // Code that is not reached has no potential; inside a dead node nothing is checked,
   // so the potential 0 serves (the node only records the program).
   static const LoopPotential zeroPotential{};
-  if (pit == cc.potentials->end() && !cc.inDead)
+  if (!lpp && !cc.inDead)
     return cc.failed("loop without a derived potential (annotated or not bounded)"), std::nullopt;
   Scan sc = scanOf(cond, cc.var);
   // A test that is one comparison with `v++`, `v--`, `++v` or `--v` (v tracked) on one
@@ -4835,7 +5139,23 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   bool nondet = false;
   cc.incAsVar = testInc;
   std::optional<PExp> neDiff;
-  bool inFragment = certTestList(cc, cond, gs, nondet, &neDiff);
+  // With `orMode`, a test `a || b` (Lean `whileOr`): the conjunctions of `a` and of `b`, the
+  // alternatives, apart from the guards `gs` (the exit flags, shared by both).
+  const bool orMode = cc.orMode;
+  cc.orMode = false;  // not for the loops of the body
+  std::optional<std::pair<std::vector<PExp>, std::vector<PExp>>> alts;
+  bool inFragment;
+  if (orMode) {
+    const auto* bo = cast<BinaryOperator>(cond->IgnoreParenImpCasts());
+    std::vector<PExp> ga, gb;
+    bool na = false, nb = false;
+    std::optional<PExp> da, db;
+    inFragment = certTestList(cc, bo->getLHS(), ga, na, &da) && certTestList(cc, bo->getRHS(), gb, nb, &db) &&
+                 !na && !nb && !da && !db && !ga.empty() && !gb.empty();
+    if (inFragment) alts = std::make_pair(ga, gb);
+  } else {
+    inFragment = certTestList(cc, cond, gs, nondet, &neDiff);
+  }
   cc.incAsVar = nullptr;
   if (!inFragment) return cc.failed("loop test not in the fragment"), std::nullopt;
   // A disequality `a != 0` of the test (Lean `whileNe`): with the sign that the loop's
@@ -4848,7 +5168,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::optional<PExp> neD;
   const bool neDMode = cc.neDMode;
   cc.neDMode = false;  // not for the loops of the body
-  if (neDiff) {
+  const Expr* doTest = cc.doTest;
+  cc.doTest = nullptr;
+  std::optional<PExp> doG;
+  if (doTest && !(doG = certTest(cc, doTest)))
+    return cc.failed("do loop test not in the fragment"), std::nullopt;
+  // With a potential per case, the disequality stays apart (Lean `whileCase`: `ne`), with
+  // its sign proved in each case.
+  std::optional<PExp> pwNe;
+  if (neDiff && lpp && lpp->pw && pwStart) {
+    pwNe = neDiff;
+  } else if (neDiff) {
     auto nonneg = [](const PExp& a) { return Lin{cert::vsmul(-1, a.sv), {}, -a.c}; };
     std::optional<PExp> sgn;
     if (cert::farkas(pre, nonneg(*neDiff))) sgn = neDiff;
@@ -4869,7 +5199,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::uint64_t w = cond ? costOf(cond) + w_.branch : 0;
 
   // The potential, scaled to integer coefficients: pot = D * V, decrease d = D.
-  const LoopPotential& lp = pit == cc.potentials->end() ? zeroPotential : pit->second;
+  const LoopPotential& lp = lpp ? *lpp : zeroPotential;
   std::int64_t den = std::max<std::int64_t>(1, lp.rank.offset.den);
   for (const Rational& q : lp.rank.weights) den = std::lcm(den, std::max<std::int64_t>(1, q.den));
   PExp pot;
@@ -4897,7 +5227,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // Named by the nesting depth of the loop (0: in no other loop), which the mini-C
   // exporter computes from the syntax.
   const std::string nest = std::to_string(cc.loopNest);
-  if (js.brk) ex.brk = cc.flagVar(cc.prefix + "?break" + nest);
+  if (js.brk || doTest) ex.brk = cc.flagVar(cc.prefix + "?break" + nest);
   if (js.cnt) ex.cnt = cc.flagVar(cc.prefix + "?continue" + nest);
   if (rets && cc.ret == CertCtx::none) cc.ret = cc.flagVar(cc.prefix + "?return");
   std::size_t choiceVar = nondet ? cc.freshVar(cc.prefix + "?test" + std::to_string(j)) : CertCtx::none;
@@ -4907,7 +5237,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::size_t nC = gs.size();  // conjuncts of the C test
   for (std::size_t f : exitFlags) gs.push_back(PExp{cert::unitVec(f), 0});
   if (nondet) gs.push_back(PExp{cert::unitVec(choiceVar), 0});
-  if (gs.empty() && !neD) return cc.failed("loop without a test or a break"), std::nullopt;
+  if (gs.empty() && !neD && !alts && !pwNe) return cc.failed("loop without a test or a break"), std::nullopt;
   bool single = gs.size() == 1 && exitFlags.empty() && !nondet;
 
   // Prologue: flags cleared, the unknown part of the test chosen.
@@ -4947,6 +5277,22 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (incAfter) add(certExpr(cc, testInc, acc.post));
     if (ok && ex.cnt != CertCtx::none) add(certAssign(cc, 0, ex.cnt, PExp{{}, 0}, acc.post));
     if (ok) add(certList(cc, stmts, 0, acc.post));
+    if (ok && doTest) {
+      // `if (!test) break;` at the end of the body, unless the body left the loop: the
+      // test's cost, and the break flag set when it fails.
+      const PExp& g = *doG;
+      const std::uint64_t tw = costOf(doTest) + w_.branch;
+      std::function<std::optional<CertPiece>(const Assn&)> testF;
+      auto setBrk = [&](const Assn& q) { return certAssign(cc, 0, ex.brk, PExp{{}, 1}, q); };
+      testF = [&](const Assn& q) { return certIfThen(cc, g, tw, skipF, setBrk, q); };
+      for (std::size_t f : exitFlags) {
+        auto inner = testF;
+        testF = [&, f, inner](const Assn& q) {
+          return certIfThen(cc, PExp{cert::unitVec(f), 0}, 0, inner, skipF, q);
+        };
+      }
+      add(testF(acc.post));
+    }
     if (ok && inc) {
       // The increment runs unless the body left the loop (continue does run it).
       std::function<std::optional<CertPiece>(const Assn&)> incF = [&](const Assn& q) {
@@ -4983,13 +5329,22 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   };
   // With `neD`: the body once given `a >= 1` and once given `a <= -1`, joined like the two
   // branches of a test of weight 0 (the children are the bodies of a `whileNeD` node).
-  auto nePosLin = [&]() { return Lin{cert::vsmul(-1, neD->sv), {}, 1 - neD->c}; };
-  auto neNegLin = [&]() { return Lin{neD->sv, {}, neD->c + 1}; };
+  // With `alts` (`whileOr`), the same with the conjunctions of the two alternatives.
+  auto altLins = [&](bool first) {
+    Assn a;
+    if (alts)
+      for (const PExp& g : first ? alts->first : alts->second) a.push_back(cert::toLin(g));
+    else
+      a.push_back(first ? Lin{cert::vsmul(-1, neD->sv), {}, 1 - neD->c} : Lin{neD->sv, {}, neD->c + 1});
+    return a;
+  };
+  const bool twoBodies = neD.has_value() || alts.has_value();
   auto runBody = [&](const Assn& p, const Assn& hint) -> std::optional<CertPiece> {
-    if (!neD) return runBody1(p, hint);
+    if (!twoBodies) return runBody1(p, hint);
     Assn p1 = p, p2 = p;
-    p1.insert(p1.begin(), nePosLin());
-    p2.insert(p2.begin(), neNegLin());
+    const Assn a1 = altLins(true), a2 = altLins(false);
+    p1.insert(p1.begin(), a1.begin(), a1.end());
+    p2.insert(p2.begin(), a2.begin(), a2.end());
     std::optional<CertPiece> b1 = runBody1(p1, hint);
     if (!b1) return std::nullopt;
     std::optional<CertPiece> b2 = runBody1(p2, hint);
@@ -5006,7 +5361,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     Node n;
     n.kind = Node::Ite;
     n.w = 0;
-    n.a = PExp{cert::vsmul(-1, neD->sv), 1 - neD->c};
+    n.a = neD ? PExp{cert::vsmul(-1, neD->sv), 1 - neD->c} : PExp{};  // a container only
     n.b1 = b1->bound;
     n.b2 = b2->bound;
     n.c1 = weaken(p1, identityCerts(p1), b1->bound, b1->post, *q1, b1->node);
@@ -5231,7 +5586,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
     if (!qc) return cc.failed("the growth of the potential could not be certified"), std::nullopt;
     if (!b->bound.constant()) return cc.failed("logarithmic loop with a symbolic body bound"), std::nullopt;
-    if (neGuard || neD) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
+    if (neGuard || twoBodies) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
     Node wn;
     wn.kind = Node::WhileGrow;
     wn.w = w;
@@ -5249,7 +5604,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     Assn qw = inv;
     if (gs.size() == 1) qw.insert(qw.begin(), cert::negLin(gs[0]));
     cert::SB bw(cert::logIters(base, *K) * (w + b->bound.c) + w);
-    std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
     if (!pc) return cc.failed("internal: loop entry (growing potential below 1)"), std::nullopt;
     CertPiece piece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
     return seqPiece(prolog, piece);
@@ -5281,7 +5636,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
     if (!qc) return cc.failed("the division of the potential could not be certified"), std::nullopt;
     if (!b->bound.constant()) return cc.failed("logarithmic loop with a symbolic body bound"), std::nullopt;
-    if (neGuard || neD) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
+    if (neGuard || twoBodies) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
     Node wn;
     wn.kind = Node::WhileLog;
     wn.w = w;
@@ -5299,10 +5654,189 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     Assn qw = inv;
     if (gs.size() == 1) qw.insert(qw.begin(), cert::negLin(gs[0]));
     cert::SB bw(cert::logIters(base, *k) * (w + b->bound.c) + w);
-    std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
     if (!pc) return cc.failed("internal: loop entry"), std::nullopt;
     CertPiece piece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
     return seqPiece(prolog, piece);
+  }
+
+  // A potential per case of `c <= 0` (Lean `whileCase`), started in the case `pwStart`.
+  if (lp.pw && pwStart) {
+    if (!exitFlags.empty() || nondet || twoBodies || alts || neGuard || incBefore || incAfter || doTest ||
+        testCalls)
+      return cc.failed("loop with a potential per case and an early exit, a call or an update in its test "
+                       "(not in the fragment yet)"),
+             std::nullopt;
+    std::int64_t D = 1;
+    for (const RankingResult* r : {&lp.pwT, &lp.pwF}) {
+      D = std::lcm(D, std::max<std::int64_t>(1, r->offset.den));
+      for (const Rational& q : r->weights) D = std::lcm(D, std::max<std::int64_t>(1, q.den));
+    }
+    auto overVars = [&](const std::vector<std::int64_t>& ws, std::int64_t c0) -> std::optional<PExp> {
+      PExp e;
+      for (std::size_t i = 0; i < lp.slots.size() && i < ws.size(); ++i) {
+        if (ws[i] == 0) continue;
+        auto it = cc.var.find(lp.slots[i]);
+        if (it == cc.var.end()) return std::nullopt;
+        if (e.sv.size() <= it->second) e.sv.resize(it->second + 1, 0);
+        e.sv[it->second] += ws[i];
+      }
+      e.c = c0;
+      trimP(e);
+      return e;
+    };
+    auto scaled = [&](const RankingResult& r) {
+      std::vector<std::int64_t> ws;
+      for (const Rational& q : r.weights) ws.push_back(q.num * (D / std::max<std::int64_t>(1, q.den)));
+      return overVars(ws, r.offset.num * (D / std::max<std::int64_t>(1, r.offset.den)));
+    };
+    std::optional<PExp> cP = overVars(lp.pwW, lp.pwC), pT = scaled(lp.pwT), pF = scaled(lp.pwF);
+    if (!cP || !pT || !pF) return cc.failed("potential over a variable outside the fragment"), std::nullopt;
+    const std::uint64_t d = static_cast<std::uint64_t>(D);
+    const Lin cT = cert::toLin(*cP), cF = cert::negLin(*cP);
+    const Assn gsL = testLins();
+    // The sign of the disequality in each case, from the case and the invariant.
+    auto signOf = [&](const Lin& cl, bool& pos, Farkas& fk) {
+      if (!pwNe) return true;
+      Assn C{cl};
+      C.insert(C.end(), inv.begin(), inv.end());
+      if (std::optional<Farkas> f = cert::farkas(C, Lin{cert::vsmul(-1, pwNe->sv), {}, -pwNe->c})) {
+        pos = true;
+        fk = *f;
+        return true;
+      }
+      if (std::optional<Farkas> f = cert::farkas(C, cert::toLin(*pwNe))) {
+        pos = false;
+        fk = *f;
+        return true;
+      }
+      return false;
+    };
+    bool sT = true, sF = true;
+    Farkas nT, nF;
+    if (!signOf(cT, sT, nT) || !signOf(cF, sF, nF))
+      return cc.failed("the sign of the disequality of the test is not shown in a case"), std::nullopt;
+    // The constraints of each case (the checker's order: case, disequality, test, invariant).
+    auto caseLins = [&](const Lin& cl, bool pos) {
+      Assn g{cl};
+      if (pwNe) g.push_back(pos ? cert::negLin(*pwNe) : Lin{pwNe->sv, {}, pwNe->c + 1});
+      g.insert(g.end(), gsL.begin(), gsL.end());
+      g.insert(g.end(), inv.begin(), inv.end());
+      return g;
+    };
+    const Assn GT = caseLins(cT, sT), GF = caseLins(cF, sF);
+    auto posGoal = [&](const PExp& e) { return Lin{cert::vsmul(-1, e.sv), {}, static_cast<std::int64_t>(d) - e.c}; };
+    std::optional<Farkas> certT = cert::farkas(GT, posGoal(*pT)), certF = cert::farkas(GF, posGoal(*pF));
+    if (!certT || !certF) return cc.failed("the potential of a case is not shown positive by the invariant"), std::nullopt;
+    Assn hint = inv;
+    hint.push_back(cert::ghost(*pT, j, static_cast<std::int64_t>(d)));
+    hint.push_back(cert::ghost(*pF, j, static_cast<std::int64_t>(d)));
+    Assn PT = GT, PF = GF;
+    PT.insert(PT.begin(), cert::ghost(*pT, j, 0));
+    PF.insert(PF.begin(), cert::ghost(*pF, j, 0));
+    std::optional<CertPiece> bT = runBody1(PT, hint);
+    if (!bT) return std::nullopt;
+    std::optional<CertPiece> bF = runBody1(PF, hint);
+    if (!bF) return std::nullopt;
+    // A case that the invariant excludes (the invariant was found from the entry of the
+    // other case: `x >= y` stays once it holds): its body is dead code, whose node allows any
+    // postcondition; the one that makes the transitions and the invariant immediate.
+    Assn qT = bT->post, qF = bF->post;
+    NodeP bodyNT = weaken(PT, identityCerts(PT), bT->bound, bT->post, identityCerts(bT->post), bT->node);
+    NodeP bodyNF = weaken(PF, identityCerts(PF), bF->bound, bF->post, identityCerts(bF->post), bF->node);
+    {
+      Assn deadQ{cert::ghost(*pT, j, static_cast<std::int64_t>(d)), cert::ghost(*pF, j, static_cast<std::int64_t>(d))};
+      deadQ.insert(deadQ.end(), inv.begin(), inv.end());
+      if (std::optional<NodeP> dn = deadNode(PT, bT->node)) {
+        qT = deadQ;
+        bodyNT = *dn;
+      }
+      if (std::optional<NodeP> dn = deadNode(PF, bF->node)) {
+        qF = deadQ;
+        bodyNF = *dn;
+      }
+    }
+    std::optional<std::vector<Farkas>> iT = cert::farkasAll(qT, inv), iF = cert::farkasAll(qF, inv);
+    if (!iT || !iF) return cc.failed("the invariant after the body of a case could not be certified"), std::nullopt;
+    // Each transition lowers the potential into that of the case after, or cannot happen.
+    auto trans = [&](const Assn& Q, const Lin& cl, const PExp& e) -> std::optional<Farkas> {
+      Assn A{cl};
+      A.insert(A.end(), Q.begin(), Q.end());
+      if (std::optional<Farkas> f = cert::farkas(A, cert::ghost(e, j, static_cast<std::int64_t>(d)))) return f;
+      return cert::farkas(A, Lin{{}, {}, 1});
+    };
+    std::optional<Farkas> tr[4] = {trans(qT, cT, *pT), trans(qT, cF, *pF), trans(qF, cT, *pT), trans(qF, cF, *pF)};
+    for (const auto& t : tr)
+      if (!t) return cc.failed("a transition between the cases does not lower the potential"), std::nullopt;
+    // Entry: the potential of the case of the entry.
+    const bool st = *pwStart;
+    const PExp& p0 = st ? *pT : *pF;
+    std::optional<std::pair<std::int64_t, std::vector<std::uint64_t>>> sym;
+    if (cc.gammas) {
+      sym = cert::symbolicUpper(entry, p0, cc.temp(), cc.gammas);
+      if (sym && sym->second.empty()) sym.reset();
+    }
+    std::optional<std::int64_t> k = cert::upperBound(entry, p0);
+    if (!k && !sym && cc.inDead) k = 0;
+    const cert::SB wb = cert::smax(bT->bound, bF->bound);
+    bool useSym = sym && wb.constant();
+    if (useSym && k) {
+      std::vector<std::uint64_t> hi;
+      for (const auto& h : cc.gammaHi) hi.push_back(h ? *h : 0);
+      if (!cc.atHi(sym->first, sym->second) ||
+          cert::sbAt(cert::whileBoundSym(sym->first, sym->second, d, w, wb.c), hi) > cert::whileBound(*k, d, w, wb).c)
+        useSym = false;
+    }
+    const bool useProd = !useSym && !k && sym && d == 1 && wb.q.empty();
+    if (!useSym && !k && !useProd)
+      return cc.failed("the potential of the entry case is unbounded on entry"), std::nullopt;
+    const std::int64_t kk = (useSym || useProd) ? sym->first : *k;
+    const std::vector<std::uint64_t> kl = (useSym || useProd) ? sym->second : std::vector<std::uint64_t>{};
+    cert::SB kSB(static_cast<std::uint64_t>(std::max<std::int64_t>(0, kk)));
+    kSB.co = kl;
+    const cert::SB bw = useProd  ? cert::sbMul(cert::SB(w) + wb, kSB, false) + cert::SB(w)
+                        : useSym ? cert::whileBoundSym(kk, kl, d, w, wb.c)
+                                 : cert::whileBound(kk, d, w, wb);
+    Node wn;
+    wn.kind = Node::WhileCase;
+    wn.w = w;
+    wn.hasNe = pwNe.has_value();
+    if (pwNe) wn.ne = *pwNe;
+    wn.gs = gs;
+    wn.a = *cP;
+    wn.inv = inv;
+    wn.pot = *pT;
+    wn.pot2 = *pF;
+    wn.d = d;
+    wn.k = kk;
+    wn.kl = kl;
+    wn.j = j;
+    wn.startT = st;
+    wn.sT = sT;
+    wn.sF = sF;
+    wn.nT = nT;
+    wn.nF = nF;
+    wn.posCert = *certT;
+    wn.negCert = *certF;
+    wn.pre = qT;
+    wn.post = qF;
+    wn.iT = *iT;
+    wn.iF = *iF;
+    for (int i = 0; i < 4; ++i) wn.tr[i] = *tr[i];
+    wn.b1 = wb;
+    wn.c1 = bodyNT;
+    wn.c2 = bodyNF;
+    Assn pw = inv;
+    pw.insert(pw.begin(), st ? cT : cF);
+    {
+      Vec lv;
+      for (std::uint64_t x : kl) lv.push_back(-static_cast<std::int64_t>(x));
+      pw.insert(pw.begin(), Lin{p0.sv, lv, p0.c - kk});
+    }
+    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
+    if (!pc) return cc.failed("internal: loop entry (potential per case)"), std::nullopt;
+    const Assn qw = inv;
+    return seqPiece(prolog, CertPiece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw});
   }
 
   // Potentials to try. In a function with parameters, first the one the loop test
@@ -5358,7 +5892,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // function whose certificate failed (`preferSize`): the others keep their certificates.
   auto trySize = [&](const PExp& potc, std::uint64_t d, std::int64_t k,
                      const Farkas& posCert) -> std::optional<CertPiece> {
-    if (!cc.preferSize || lp.sizes.empty() || cc.inDead || !searchBudgetLeft() || neGuard || neD) return std::nullopt;
+    if (!cc.preferSize || lp.sizes.empty() || cc.inDead || !searchBudgetLeft() || neGuard || twoBodies) return std::nullopt;
     std::vector<cert::Size> szs = sizeFacts();
     const std::int64_t N = k <= 0 ? 0 : k / static_cast<std::int64_t>(d);
     const std::string savedFail = cc.fail;
@@ -5417,7 +5951,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       if (gs.size() == 1) qw.push_back(cert::negLin(gs[0]));
       for (const Lin& e : inv) qw.push_back(e);
       cert::SB bw = cert::whileBound(k, d, w, b->bound);
-      std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+      std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
       if (!pc) break;
       cc.fail = savedFail;
       return seqPiece(prolog, CertPiece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw});
@@ -5425,6 +5959,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     cc.fail = savedFail;
     return std::nullopt;
   };
+  bool sizeFallbackTried = false;
   for (const auto& [pot0, d] : potentials) {
   // The iteration that leaves by a jump need not decrease the potential: it is paid by
   // a term c * (1 - flags), which is c while the loop runs and 0 once a flag is set.
@@ -5444,17 +5979,18 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     guardInv.insert(guardInv.end(), inv.begin(), inv.end());
     const Lin posGoal{cert::vsmul(-1, potc.sv), {}, static_cast<std::int64_t>(d) - potc.c};
     // With `neD`, positivity under each sign (Lean `whileNeD`: `posCert`, `negCert`).
-    auto withFirst = [&](const Lin& e) { Assn a = guardInv; a.insert(a.begin(), e); return a; };
-    std::optional<Farkas> posCert = neD ? cert::farkas(withFirst(nePosLin()), posGoal)
-                                        : cert::farkas(guardInv, posGoal);
+    // With `alts`, positivity under each alternative (Lean `whileOr`: `cert₁`, `cert₂`).
+    auto withFirst = [&](const Assn& e) { Assn a = guardInv; a.insert(a.begin(), e.begin(), e.end()); return a; };
+    std::optional<Farkas> posCert = twoBodies ? cert::farkas(withFirst(altLins(true)), posGoal)
+                                              : cert::farkas(guardInv, posGoal);
     std::optional<Farkas> negCert;
-    if (neD && posCert) {
-      negCert = cert::farkas(withFirst(neNegLin()), posGoal);
+    if (twoBodies && posCert) {
+      negCert = cert::farkas(withFirst(altLins(false)), posGoal);
       if (!negCert) posCert.reset();
     }
     // Not positive, but bounded below by the invariant: the potential plus a constant
     // (`y + 1001` where the first iteration may start from `y = h >= -1000`).
-    if (!posCert && !neD) {
+    if (!posCert && !twoBodies) {
       const PExp negPot{cert::vsmul(-1, potc.sv), -potc.c};
       if (std::optional<std::int64_t> m = cert::upperBound(guardInv, negPot))  // potc >= -m
         if (*m < 1000000) {
@@ -5518,7 +6054,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
         std::optional<std::vector<Farkas>> qt = cert::farkasAll(ub->post, upPost);
         std::optional<std::uint64_t> tb;
         if (onlyJ && qt) tb = cert::upBound(*k, d, w, ub->bound.c, ub->bound.co[j]);
-        if (tb && !neGuard && !neD) {
+        if (tb && !neGuard && !twoBodies) {
           Node wn;
           wn.kind = Node::WhileUp;
           wn.w = w;
@@ -5536,7 +6072,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
           Assn qw = inv;
           if (gs.size() == 1) qw.insert(qw.begin(), cert::negLin(gs[0]));
           cert::SB bw(*tb);
-          if (std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw)) {
+          if (std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw)) {
             CertPiece tp{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
             if (!best || *tb < bestValue) {
               best = seqPiece(prolog, tp);
@@ -5556,7 +6092,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       std::optional<std::vector<Farkas>> qt = cert::farkasAll(b->post, bodyPost);
       std::optional<std::uint64_t> tb;
       if (onlyJ && qt && k) tb = cert::triBound(*k, d, w, b->bound.c, b->bound.co[j]);
-      if (tb && !neGuard && !neD) {
+      if (tb && !neGuard && !twoBodies) {
         Node wn;
         wn.kind = single ? Node::While : Node::WhileAnd;
         wn.w = w;
@@ -5575,7 +6111,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
         Assn qw = inv;
         if (single) qw.insert(qw.begin(), cert::negLin(gs[0]));
         cert::SB bw(*tb);
-        if (std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw)) {
+        if (std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw)) {
           CertPiece tp{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
           if (!best || *tb < bestValue) {
             best = seqPiece(prolog, tp);
@@ -5595,9 +6131,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
     if (!qc) {
       // The invariant may have been found with the size facts at the head (`sizeHead`):
-      // the loop with size facts then proves it.
-      if (k)
+      // the loop with size facts then proves it (tried once per loop: each try lowers the
+      // body again).
+      if (k && !sizeFallbackTried) {
+        sizeFallbackTried = true;
         if (std::optional<CertPiece> sp = trySize(potc, d, *k, *posCert)) return sp;
+      }
       lastWhy = "the decrease of the potential could not be certified"; continue; }
     // A symbolic entry bound needs a constant body bound (the bound stays affine), and is
     // used only if it is no looser than the constant one at the largest parameter values
@@ -5645,7 +6184,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       pw.insert(pw.begin(), Lin{potc.sv, lv, potc.c - kk});
     }
     Assn qw = inv;
-    if (single && !neD) qw.insert(qw.begin(), cert::negLin(gs[0]));
+    if (single && !twoBodies) qw.insert(qw.begin(), cert::negLin(gs[0]));
     cert::SB kSB(static_cast<std::uint64_t>(std::max<std::int64_t>(0, kk)));
     kSB.co = kl;
     cert::SB bw = useProd  ? cert::sbMul(cert::SB(w) + b->bound, kSB, false) + cert::SB(w)
@@ -5660,25 +6199,34 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       wn.gs.assign(gs.begin() + 1, gs.end());
       wn.sgnCert = *sc;
     }
-    if (neD) {
-      // `whileNeD`: the two bodies (the children of `runBody`'s test), each from the
-      // checker's precondition `ghost :: (a >= 1 | a <= -1) :: gs ++ inv`.
+    if (twoBodies) {
+      // `whileNeD`, `whileOr`: the two bodies (the children of `runBody`'s test), each from
+      // the checker's precondition `ghost :: (alternative ++ gs ++ inv)`.
       const Node& it = *b->node;
+      const Assn a1 = altLins(true), a2 = altLins(false);
       Assn P1 = bodyPre, P2 = bodyPre, p1 = bodyPre, p2 = bodyPre;
-      P1.insert(P1.begin() + 1, nePosLin());
-      P2.insert(P2.begin() + 1, neNegLin());
-      p1.insert(p1.begin(), nePosLin());
-      p2.insert(p2.begin(), neNegLin());
+      P1.insert(P1.begin() + 1, a1.begin(), a1.end());
+      P2.insert(P2.begin() + 1, a2.begin(), a2.end());
+      p1.insert(p1.begin(), a1.begin(), a1.end());
+      p2.insert(p2.begin(), a2.begin(), a2.end());
       std::optional<std::vector<Farkas>> e1 = cert::farkasAll(P1, p1), e2 = cert::farkasAll(P2, p2);
-      if (it.kind != Node::Ite || !e1 || !e2) { lastWhy = "internal: disequality bodies"; continue; }
-      wn.kind = Node::WhileNeD;
-      wn.ne = *neD;
+      if (it.kind != Node::Ite || !e1 || !e2) { lastWhy = "internal: bodies of the two cases"; continue; }
       wn.negCert = *negCert;
-      wn.gs = gs;
+      if (neD) {
+        wn.kind = Node::WhileNeD;
+        wn.ne = *neD;
+        wn.gs = gs;
+      } else {
+        wn.kind = Node::WhileOr;
+        wn.gs = alts->first;
+        wn.gs.insert(wn.gs.end(), gs.begin(), gs.end());
+        wn.gs2 = alts->second;
+        wn.gs2.insert(wn.gs2.end(), gs.begin(), gs.end());
+      }
       wn.c1 = weaken(p1, *e1, b->bound, b->post, *qc, it.c1);  // p1 proved from P1
       wn.c2 = weaken(p2, *e2, b->bound, b->post, *qc, it.c2);
     }
-    std::optional<std::vector<Farkas>> pc = cert::farkasAll(entry, pw);
+    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
     if (!pc) { lastWhy = "internal: loop entry"; continue; }
     CertPiece lp{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
     std::uint64_t value = cert::sbAt(bw, hiVec);
@@ -5939,13 +6487,25 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
       acc = seqPiece(acc, *inner);
     }
   }
-  // A callee with its own certificate: a call of its summary instead of its body.
+  // A callee with its own certificate: a call of its summary instead of its body. A summary
+  // holds for every input: when it is a constant above the analyser's bound of the callee in
+  // this call's context, the body is also inlined (only in the body of the certified function,
+  // the one entry of `inlining`), and the lower of the two kept.
+  std::optional<CertPiece> viaSummary;
+  std::string failBefore = cc.fail;
   if (auto ci = certFunOf_.find(def->getCanonicalDecl()); ci != certFunOf_.end()) {
-    std::string savedFail = cc.fail;
-    if (std::optional<CertPiece> c = certCallNode(cc, ci->second, args, acc.post))
-      return seqPiece(acc, *c);
-    cc.fail = savedFail;  // otherwise inline it
+    if (std::optional<CertPiece> c = certCallNode(cc, ci->second, args, acc.post)) {
+      CertPiece whole = seqPiece(acc, *c);
+      if (!(cc.inlining.size() <= 1 && whole.bound.constant() && !sm.wcet.inf && sm.wcet.v < whole.bound.c))
+        return whole;
+      viaSummary = whole;
+    }
+    cc.fail = failBefore;  // otherwise inline it
   }
+  auto fallback = [&]() -> std::optional<CertPiece> {
+    if (viaSummary) cc.fail = failBefore;
+    return viaSummary;
+  };
   std::string savedPrefix = cc.prefix;
   cc.prefix = def->getNameAsString() + "::";
   // Parameters receive the arguments (evaluated in the caller's variables).
@@ -5969,7 +6529,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   // Simultaneous binding: arguments only mention the caller's variables.
   for (const auto& [x, a] : binds) {
     std::optional<CertPiece> b = certStore(cc, 0, x, a, acc.post);
-    if (!b) { cc.prefix = savedPrefix; return std::nullopt; }
+    if (!b) { cc.prefix = savedPrefix; return fallback(); }
     acc = seqPiece(acc, *b);
   }
   const auto* savedPot = cc.potentials;
@@ -5994,8 +6554,10 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   cc.potentials = savedPot;
   cc.callKeys = savedKeys;
   cc.prefix = savedPrefix;
-  if (!b) return std::nullopt;
-  return seqPiece(acc, *b);
+  if (!b) return fallback();
+  CertPiece inlined = seqPiece(acc, *b);
+  if (viaSummary && !(inlined.bound.constant() && inlined.bound.c < viaSummary->bound.c)) return fallback();
+  return inlined;
 }
 
 std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* st, const cert::Assn& pre) {
@@ -6080,7 +6642,22 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
       bool VisitGotoStmt(GotoStmt*) { any = true; return true; }
     } ja;
     ja.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
-    if (ja.any) return cc.failed("do loop with a jump or a switch in its body"), std::nullopt;
+    if (ja.any) {
+      // Left by `break` or `return` only (no `continue`, which would go to the test, no
+      // `switch` or `goto`): `for (;;) { body; if (!test) break; }`, the same executions.
+      struct Other : RecursiveASTVisitor<Other> {
+        bool any = false;
+        bool VisitContinueStmt(ContinueStmt*) { any = true; return true; }
+        bool VisitSwitchStmt(SwitchStmt*) { any = true; return true; }
+        bool VisitGotoStmt(GotoStmt*) { any = true; return true; }
+      } ot;
+      ot.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
+      Scan tsc = scanOf(dw->getCond(), cc.var);
+      if (ot.any || tsc.writes || tsc.calls)
+        return cc.failed("do loop with a jump or a switch in its body"), std::nullopt;
+      cc.doTest = dw->getCond();
+      return certLoop(cc, dw, nullptr, dw->getBody(), nullptr, pre);
+    }
     std::optional<CertPiece> first = certList(cc, flatten(dw->getBody()), 0, pre);
     if (!first) return std::nullopt;
     std::optional<CertPiece> l = certLoop(cc, dw, dw->getCond(), dw->getBody(), nullptr, first->post);
@@ -6387,6 +6964,21 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     return false;
   }
   NodeP top = weaken(pre, identityCerts(pre), p->bound, p->post, {}, p->node);
+  if (opts_.certMaxNodes) {
+    // The size of the tree as written, shared parts at each use; stopped past the limit.
+    std::uint64_t n = 0;
+    std::function<void(const cert::Node*)> count = [&](const cert::Node* x) {
+      if (!x || n > opts_.certMaxNodes) return;
+      ++n;
+      count(x->c1.get());
+      count(x->c2.get());
+    };
+    count(top.get());
+    if (n > opts_.certMaxNodes) {
+      reason = "certificate too large (above " + std::to_string(opts_.certMaxNodes) + " nodes, option cert-max-nodes)";
+      return false;
+    }
+  }
   bound = p->bound;
   std::vector<std::vector<std::size_t>> mods;
   for (const cert::FunJson& f : certFuns_) mods.push_back(f.mods);

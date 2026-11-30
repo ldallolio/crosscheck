@@ -248,7 +248,14 @@ composition rule (1987).
 
 The loop rule pays every iteration the worst body. When the cost of an iteration depends on
 the potential (the inner loop of a triangular nest), the iterations can be summed
-(`valid_whileSum`, `valid_whileMono`). Prior work: Nielson 1987, whose while rule takes the
+(`valid_whileSum`, `valid_whileMono`). Both, and the plain loop rule, are instances of one
+statement, the potential rule of loops (`prop:loop-potential`, Lean `valid_whilePot`): a
+potential `P` (a number per state) that pays, at each iteration, for the test, the body and
+the potential left after it, and that is at least the cost of the test where the loop
+exits. This is Tarjan's potential method (1985) applied to loop iterations, and the
+invariant potential of the loop rule Q:Loop of Carbonneaux, Hoffmann and Shao (2015). The
+loop rule takes `P = ⌊V⌋·(w + W) + w`, part (2) `P = F(V)`, part (1) the least `F(X)` with
+`X ≥ V`. Prior work: Nielson 1987, whose while rule takes the
 loop's time as a solution of a recurrence in the unfoldings and derives bubble sort's
 triangular sum this way; Healy et al. 2000 (WCET), Albert, Genaim and Masud 2011 (cost
 analysis). The paper claims only the rule's checker case and its Lean proof. Part 2, section 2.12 has the picture.

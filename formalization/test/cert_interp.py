@@ -150,6 +150,16 @@ class Run:
                     self.exec(n["pos"] if pexp(n["a"], s) >= 1 else n["neg"], s)
                 else:
                     self.exec(n["body"], s)
+        elif k == "whileOr":  # while (gs1 || gs2) { if (gs1) body1 else body2 }
+            while True:
+                self.ticks += 1
+                if self.deadline and self.ticks % 512 == 0 and time.monotonic() > self.deadline:
+                    raise OutOfTime()
+                self.pay(n["w"])
+                a1 = all(pexp(g, s) <= 0 for g in n["gs1"])
+                if not a1 and not all(pexp(g, s) <= 0 for g in n["gs2"]):
+                    break
+                self.exec(n["body1"] if a1 else n["body2"], s)
         elif k == "weaken" or k == "dead":
             self.exec(n["c"], s)
         elif k == "call":

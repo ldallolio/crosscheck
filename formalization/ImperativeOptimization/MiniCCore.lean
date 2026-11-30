@@ -123,38 +123,6 @@ def MCond.test : MCond → Option PExp
   | .or _ _ => none
   | .other => none
 
-/-- A test as a list of guards `g ≤ 0` that must all hold: a conjunction is the list of
-    its parts, any other test the list of its one guard. -/
-def MCond.tests : MCond → Option (List PExp)
-  | .and a b => do let x ← a.tests; let y ← b.tests; pure (x ++ y)
-  | .cmp op a b => (MCond.cmp op a b).test.map fun g => [g]
-  | .not c => (MCond.not c).test.map fun g => [g]
-  | .or _ _ => none
-  | .other => none
-
-/-- A disjunction as the list of its guards `g ≤ 0`, one of which must hold: a disjunction
-    of comparisons is the list of its parts, a comparison the list of its one guard. -/
-def MCond.anyTests : MCond → Option (List PExp)
-  | .or a b => do let x ← a.anyTests; let y ← b.anyTests; pure (x ++ y)
-  | .cmp op a b => (MCond.cmp op a b).test.map fun g => [g]
-  | .not c => (MCond.not c).test.map fun g => [g]
-  | .and _ _ => none
-  | .other => none
-
-/-- The parts of a conjunction that have guards, from left to right, and whether some part
-    has none (a part the fragment does not model, such as `a != b` or a remainder). -/
-def MCond.knownParts : MCond → List PExp × Bool
-  | .and a b => (a.knownParts.1 ++ b.knownParts.1, a.knownParts.2 || b.knownParts.2)
-  | c => match c.test with
-    | some g => ([g], false)
-    | none => ([], true)
-
-/-- A conjunction with guards for some of its parts only: those guards (at least one). -/
-def MCond.partial (c : MCond) : Option (PExp × List PExp) :=
-  match c.knownParts with
-  | (g :: gs, true) => some (g, gs)
-  | _ => none
-
 /-- Variable `0` is the choice of an unmodelled test, variable `1` the variable that
     statements which only cost write (no assertion mentions it). -/
 def choiceVar : Nat := 0
@@ -172,29 +140,27 @@ def loopOf (w : Nat) (gs : List PExp) (body : ACmd) : ACmd :=
 /-- `a ; b` without annotations. -/
 def seqOf (a b : ACmd) : ACmd := .seq a [] noSB noSB b
 
-/-- `if (g ∧ g₁ ∧ … ∧ gₙ) a else b` as nested tests, the outer one of weight `w`, the inner
-    ones of weight 0, `b` in the else branch of each. -/
-def iteAll (w : Nat) (g : PExp) : List PExp → ACmd → ACmd → ACmd
-  | [], la, lb => .ite w g noSB noSB la lb
-  | h :: t, la, lb => .ite w g noSB noSB (iteAll 0 h t la lb) lb
+/-- A test with one guard (`if (g ≤ 0) a else b`), or a test the fragment does not model:
+    a choice of `choiceVar`, then `if (choiceVar ≤ 0) a else b`. -/
+def condLeaf (w : Nat) (c : MCond) (la lb : ACmd) : ACmd :=
+  match c.test with
+  | some g => .ite w g noSB noSB la lb
+  | none => seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb)
 
-/-- `if (g ∨ g₁ ∨ … ∨ gₙ) a else b` as nested tests, the outer one of weight `w`, the inner
-    ones of weight 0, `a` in the then branch of each. -/
-def iteAny (w : Nat) (g : PExp) : List PExp → ACmd → ACmd → ACmd
-  | [], la, lb => .ite w g noSB noSB la lb
-  | h :: t, la, lb => .ite w g noSB noSB la (iteAny 0 h t la lb)
-
-/-- A conditional without annotations: nested tests for a conjunction or a disjunction of
-    comparisons; for a conjunction of which only some parts have guards, a choice of
-    `choiceVar` for the others, then nested tests on the guards and, last, on `choiceVar`;
-    a choice of `choiceVar` for any other test. -/
-def iteOf (w : Nat) (c : MCond) (la lb : ACmd) : ACmd :=
-  match c.tests, c.anyTests, c.partial with
-  | some (g :: gs), _, _ => iteAll w g gs la lb
-  | _, some (g :: gs), _ => iteAny w g gs la lb
-  | _, _, some (g, gs) =>
-    seqOf (.havoc 0 choiceVar) (iteAll w g (gs ++ [⟨unit choiceVar, 0⟩]) la lb)
-  | _, _, _ => seqOf (.havoc 0 choiceVar) (.ite w ⟨unit choiceVar, 0⟩ noSB noSB la lb)
+/-- **The lowering of a test** (jumping code, as compilers lower `&&` and `||`): `a ∧ b`
+    tests `a`, then `b` if `a` holds; `a ∨ b` tests `a`, then `b` if `a` fails; the
+    negation of a test without a guard of its own exchanges the branches; a comparison is
+    one test, a test the fragment does not model a choice. The outer test has weight `w`,
+    the others weight 0. -/
+def lowerCond (w : Nat) : MCond → ACmd → ACmd → ACmd
+  | .and a b, la, lb => lowerCond w a (lowerCond 0 b la lb) lb
+  | .or a b, la, lb => lowerCond w a la (lowerCond 0 b la lb)
+  | .not c, la, lb =>
+    match (MCond.not c).test with
+    | some g => .ite w g noSB noSB la lb
+    | none => lowerCond w c lb la
+  | .cmp op x y, la, lb => condLeaf w (.cmp op x y) la lb
+  | .other, la, lb => condLeaf w .other la lb
 
 /-- `k·a - b + cst`. -/
 def linComb (a : PExp) (k : Int) (b : PExp) (cst : Int) : PExp :=
@@ -271,7 +237,7 @@ def lower : MStmt → Option ACmd
   | .ite w c a b => do
       let la ← lower a
       let lb ← lower b
-      pure (iteOf w c la lb)
+      pure (lowerCond w c la lb)
   | .while w cs body => do
       let gs ← cs.mapM MCond.test
       let lb ← lower body
@@ -303,7 +269,8 @@ def app : ACmd → ACmd → ACmd
 
 /-- The normal form: annotations replaced by fixed values, `weaken` and `dead` removed
     (they do not change the program), sequences flattened, `skip` removed, affine
-    expressions without trailing zeros. -/
+    expressions without trailing zeros, and a test of weight 0 whose branches have the same
+    normal form removed. -/
 def nf : ACmd → ACmd
   | .skip => .skip
   | .assign w x a => .assign w x (canon a)
@@ -311,7 +278,11 @@ def nf : ACmd → ACmd
   | .havocC w x cs => .havocC w x (cs.map canon)
   | .assume w cs => .assume w (cs.map canon)
   | .seq a _ _ _ b => app (nf a) (nf b)
-  | .ite w g _ _ a b => .ite w (canon g) noSB noSB (nf a) (nf b)
+  | .ite w g _ _ a b =>
+      -- a test of weight 0 between two copies of the same program is no test (a loop
+      -- certified once per case of its entry: `if (g) L₁ else L₂`, `L₁`, `L₂` with
+      -- different annotations)
+      if w = 0 ∧ nf a = nf b then nf a else .ite w (canon g) noSB noSB (nf a) (nf b)
   | .while w g _ _ _ _ _ _ _ _ b => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
   | .whileAnd w gs _ _ _ _ _ _ _ _ b =>
       .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
@@ -335,6 +306,19 @@ def nf : ACmd → ACmd
       .whileNe w (canon a) (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB (nf b)
   | .whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ =>
       .whileNeD w (canon a) (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB (nf b₁) (nf b₂)
+  | .whileOr w gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ =>
+      .whileOr w (gs₁.map canon) (gs₂.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB
+        (nf b₁) (nf b₂)
+  | .whileCase w ne gs c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF =>
+      -- the body of a loop with a potential per case: as the conditional of weight 0 that
+      -- it is (`nf` of `ite`), so that two copies of the same body are one
+      match ne, gs with
+      | none, [g] => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB
+          (if nf bT = nf bF then nf bT else .ite 0 (canon c) noSB noSB (nf bT) (nf bF))
+      | none, _ => .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB
+          (if nf bT = nf bF then nf bT else .ite 0 (canon c) noSB noSB (nf bT) (nf bF))
+      | some a, _ => .whileNe w (canon a) (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB
+          (if nf bT = nf bF then nf bT else .ite 0 (canon c) noSB noSB (nf bT) (nf bF))
   | .weaken _ _ _ _ _ c => nf c
   | .dead _ c => nf c
   | .call w f inst _ _ _ => .call w f (inst.map canon) [] [] []

@@ -585,6 +585,11 @@ theorem while_frame {Φ : ℕ → Cmd ℕ Env} {I : Env → Prop} {w : ℕ} {b :
 
 /-! ### Certificates -/
 
+/-- The disequality of a `whileCase` test: `a ≠ 0`, or no test (`true`). -/
+def neTest : Option PExp → Env → Bool
+  | none, _ => true
+  | some a, s => decide (a.eval s ≠ 0)
+
 /-- The program of a certificate, as a command of `Language` over valuations, the
     procedures being the functions of the program certificate (by index). -/
 def ACmd.toCmd : ACmd → Cmd ℕ Env
@@ -613,6 +618,13 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ =>
       Cmd.while w (fun s => decide (a.eval s ≠ 0) && gs.all (fun e => decide (e.eval s ≤ 0)))
         (Cmd.ite 0 (fun s => decide ((nePos a).eval s ≤ 0)) b₁.toCmd b₂.toCmd)
+  | .whileOr w gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ =>
+      Cmd.while w (fun s => gs₁.all (fun e => decide (e.eval s ≤ 0)) ||
+          gs₂.all (fun e => decide (e.eval s ≤ 0)))
+        (Cmd.ite 0 (fun s => gs₁.all (fun e => decide (e.eval s ≤ 0))) b₁.toCmd b₂.toCmd)
+  | .whileCase w ne gs c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF =>
+      Cmd.while w (fun s => neTest ne s && gs.all (fun e => decide (e.eval s ≤ 0)))
+        (Cmd.ite 0 (fun s => decide (c.eval s ≤ 0)) bT.toCmd bF.toCmd)
   | .weaken _ _ _ _ _ c => c.toCmd
   | .dead _ c => c.toCmd
   | .call w f _ _ _ _ => Cmd.call w f
@@ -648,9 +660,59 @@ theorem entryLin_eval (pot : PExp) (k : ℤ) (kl : List ℕ) (ρ s : Env) :
     (entryLin pot k kl).eval ρ s = pot.eval s - (k + dot (kl.map Int.ofNat) ρ) := by
   simp only [entryLin, Lin.eval, PExp.eval, dot_vsmul]; ring
 
+/-- **The loop case for any integer potential** `V` (`loopT_sound` is its instance `V = pot`,
+    the node `whileCase` its instance with a potential per case): from a precondition `Pre`
+    that gives the invariant and `V ≤ k + Σ kl`, if `V ≥ d` where the test holds and each
+    run of the body from such a state `s` ends in the invariant with `V` lowered by `d`,
+    the loop costs at most the bound of `loopBoundOk`; it modifies only `M` if the body does. -/
+theorem loopV_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {Pre inv Qe : List Lin}
+    {V : Env → ℤ} {d : ℕ} {k : ℤ} {kl : List ℕ} {Wb B : SB}
+    {body : Cmd ℕ Env} {M : List ℕ} (ρ : Env)
+    (hd : 0 < d)
+    (hentry : ∀ s, holds Pre ρ s → holds inv ρ s ∧ V s ≤ k + dot (kl.map Int.ofNat) ρ)
+    (hpos : ∀ s, holds inv ρ s → test s = true → (d : ℤ) ≤ V s)
+    (hbody : ∀ s, holds inv ρ s → test s = true →
+      Valid Φ (fun u => u = s) body (Wb.eval ρ) (fun t => holds inv ρ t ∧ V t + d ≤ V s) ∧
+      ∀ t n, Exec Φ body s t n → ∀ x, x ∉ M → t x = s x)
+    (hB : loopBoundOk w d k kl Wb B = true)
+    (hQ : ∀ t, holds inv ρ t → test t = false → holds Qe ρ t) :
+    Valid Φ (holds Pre ρ) (Cmd.while w test body) (B.eval ρ) (holds Qe ρ) ∧
+      ∀ s t n, holds Pre ρ s → Exec Φ (Cmd.while w test body) s t n →
+        ∀ x, x ∉ M → t x = s x := by
+  have hd' : (0 : ℚ) < (d : ℚ) := by exact_mod_cast hd
+  have key := valid_while (Φ := Φ) (I := holds inv ρ)
+    (C := fun s => V s ≤ k + dot (kl.map Int.ofNat) ρ)
+    (w := w) (b := test) (c := body) (Wb := Wb.eval ρ)
+    (fun s => (V s : ℚ) / d) (((k + dot (kl.map Int.ofNat) ρ : ℤ) : ℚ) / d) ?_ ?_ ?_
+  · refine ⟨?_, ?_⟩
+    · refine valid_conseq (fun s hP => hentry s hP) key ?_ ?_
+      · rw [floor_div]; exact loopBoundOk_sound hB hd ρ
+      · rintro t ⟨hI, hb⟩; exact hQ t hI hb
+    · intro s t n hP he
+      refine while_frame (I := holds inv ρ) (fun s' hI hb t' n' e => ?_) (hentry s hP).1 he
+      have H := hbody s' hI hb
+      exact ⟨((H.1 s' rfl).2 t' n' e).1, H.2 t' n' e⟩
+  · intro v s hs
+    obtain ⟨hI, hb, hv⟩ := hs
+    have H := hbody s hI hb
+    refine ⟨(H.1 s rfl).1, fun t n he => ?_⟩
+    have ht := (H.1 s rfl).2 t n he
+    refine ⟨ht.1, ?_⟩
+    have h2 : ((V t : ℚ) + d) ≤ (V s : ℚ) := by exact_mod_cast ht.2
+    rw [← hv, div_le_iff₀ hd', sub_mul, div_mul_cancel₀ _ (ne_of_gt hd')]
+    linarith
+  · intro s hI hb
+    have h2 : (d : ℚ) ≤ (V s : ℚ) := by exact_mod_cast hpos s hI hb
+    rw [le_div_iff₀ hd']
+    linarith
+  · intro s hs
+    have h2 : (V s : ℚ) ≤ ((k + dot (kl.map Int.ofNat) ρ : ℤ) : ℚ) := by exact_mod_cast hs
+    exact div_le_div_of_nonneg_right h2 (le_of_lt hd')
+
 /-- The loop case, shared by the loop nodes: `test` is the loop test, `G` the constraints it
     yields under the invariant, `Qe` the postcondition; the body may also use the truth of
-    the whole test (a test that is not a conjunction of `G`, such as a disequality). -/
+    the whole test (a test that is not a conjunction of `G`, such as a disequality). The
+    instance of `loopV_sound` with an affine potential. -/
 theorem loopT_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G inv Qe : List Lin}
     {pot : PExp} {d : ℕ} {k : ℤ} {kl : List ℕ} {j : ℕ} {Wb B : SB}
     {body : Cmd ℕ Env} {M : List ℕ} (ρ : Env)
@@ -669,7 +731,6 @@ theorem loopT_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {
         (holds Qe ρ) ∧
       ∀ s t n, holds (entryLin pot k kl :: inv) ρ s → Exec Φ (Cmd.while w test body) s t n →
         ∀ x, x ∉ M → t x = s x := by
-  have hd' : (0 : ℚ) < (d : ℚ) := by exact_mod_cast hd
   have happ : ∀ s, holds G ρ s → holds inv ρ s → holds (G ++ inv) ρ s := by
     intro s hA hB e he
     rcases List.mem_append.mp he with h | h
@@ -677,59 +738,29 @@ theorem loopT_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {
     · exact hB e h
   have hGinv : (G ++ inv).all (fun e => decide (coeff e.lv j = 0)) = true := by
     simp only [List.all_append, Bool.and_eq_true]; exact ⟨hGj, hinv⟩
+  refine loopV_sound (V := pot.eval) ρ hd (fun s hP => ?_) hpos (fun s hI hb => ?_) hB hQ
+  · rw [holds_cons, entryLin_eval] at hP
+    exact ⟨hP.2, by linarith [hP.1]⟩
   -- the body, read at the outer valuation with `γⱼ` set to the potential
-  have body_at : ∀ s, holds inv ρ s → test s = true →
-      Valid Φ (fun u => holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s)) u ∧
-          test u = true) body
-        (Wb.eval ρ) (holds (ghost pot j d :: inv) (Function.update ρ j (pot.eval s))) ∧
-      (holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s)) s ∧
-        test s = true) := by
-    intro s hI hb
-    refine ⟨?_, ?_, hb⟩
-    · have := (hbody (Function.update ρ j (pot.eval s))).1
-      simp only [SB.eval, dotN_update hWj, dotQ_update hWq] at this ⊢; exact this
-    · rw [holds_cons, ghost_eval, holds_update_logical hGinv]
-      exact ⟨by simp, happ s (hG s hI hb) hI⟩
-  have key := valid_while (Φ := Φ) (I := holds inv ρ)
-    (C := fun s => pot.eval s ≤ k + dot (kl.map Int.ofNat) ρ)
-    (w := w) (b := test) (c := body) (Wb := Wb.eval ρ)
-    (fun s => (pot.eval s : ℚ) / d) (((k + dot (kl.map Int.ofNat) ρ : ℤ) : ℚ) / d) ?_ ?_ ?_
-  · refine ⟨?_, ?_⟩
-    · refine valid_conseq ?_ key ?_ ?_
-      · intro s hP
-        rw [holds_cons, entryLin_eval] at hP
-        exact ⟨hP.2, by linarith [hP.1]⟩
-      · rw [floor_div]; exact loopBoundOk_sound hB hd ρ
-      · rintro t ⟨hI, hb⟩; exact hQ t hI hb
-    · intro s t n hP he
-      rw [holds_cons] at hP
-      refine while_frame (I := holds inv ρ) (fun s' hI hb t' n' e => ?_) hP.2 he
-      obtain ⟨hv, hpre⟩ := body_at s' hI hb
-      have ht := (hv s' hpre).2 t' n' e
-      rw [holds_cons, holds_update_logical hinv] at ht
-      exact ⟨ht.2, (hbody _).2 s' t' n' hpre.1 hpre.2 e⟩
-  · intro v s hs
-    obtain ⟨hI, hb, hv⟩ := hs
-    obtain ⟨H, hpre⟩ := body_at s hI hb
-    refine ⟨(H s hpre).1, fun t n he => ?_⟩
-    have ht := (H s hpre).2 t n he
-    rw [holds_cons, ghost_eval, holds_update_logical hinv] at ht
-    refine ⟨ht.2, ?_⟩
-    have h1 : pot.eval t + d ≤ pot.eval s := by
-      have := ht.1
-      simp at this
-      linarith
-    have h2 : ((pot.eval t : ℚ) + d) ≤ (pot.eval s : ℚ) := by exact_mod_cast h1
-    rw [← hv, div_le_iff₀ hd', sub_mul, div_mul_cancel₀ _ (ne_of_gt hd')]
-    linarith
-  · intro s hI hb
-    have h1 : (d : ℤ) ≤ pot.eval s := hpos s hI hb
-    have h2 : (d : ℚ) ≤ (pot.eval s : ℚ) := by exact_mod_cast h1
-    rw [le_div_iff₀ hd']
-    linarith
-  · intro s hs
-    have h2 : (pot.eval s : ℚ) ≤ ((k + dot (kl.map Int.ofNat) ρ : ℤ) : ℚ) := by exact_mod_cast hs
-    exact div_le_div_of_nonneg_right h2 (le_of_lt hd')
+  have hpre : holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s)) s ∧
+      test s = true := by
+    refine ⟨?_, hb⟩
+    rw [holds_cons, ghost_eval, holds_update_logical hGinv]
+    exact ⟨by simp, happ s (hG s hI hb) hI⟩
+  have hv : Valid Φ (fun u => holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s)) u ∧
+      test u = true) body (Wb.eval ρ)
+      (holds (ghost pot j d :: inv) (Function.update ρ j (pot.eval s))) := by
+    have := (hbody (Function.update ρ j (pot.eval s))).1
+    simp only [SB.eval, dotN_update hWj, dotQ_update hWq] at this ⊢; exact this
+  refine ⟨fun u hu => ?_, fun t n e x hx => (hbody _).2 s t n hpre.1 hpre.2 e x hx⟩
+  subst hu
+  refine ⟨(hv _ hpre).1, fun t n he => ?_⟩
+  have ht := (hv _ hpre).2 t n he
+  rw [holds_cons, ghost_eval, holds_update_logical hinv] at ht
+  refine ⟨ht.2, ?_⟩
+  have := ht.1
+  simp at this
+  linarith
 
 /-- The loop case whose body uses only the constraints `G` of the test. -/
 theorem loop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G inv Qe : List Lin}
@@ -2005,6 +2036,241 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
       cases he with
       | iteTrue hb e => exact H₁.2 _ _ _ (pre₁ s hP hb) e x hx.1
       | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP ht hb) e x hx.2
+  | whileOr w gs₁ gs₂ inv pot d k kl j cert₁ cert₂ Wb b₁ b₂ ih₁ ih₂ =>
+    intro P Q B h ρ
+    simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, rfl⟩, hQ⟩, hinv⟩, hc₁⟩, hc₂⟩, hb₁⟩, hb₂⟩, hWj⟩, hWq⟩, hB⟩ := h
+    -- an alternative that holds gives its constraints, with the invariant
+    have alt : ∀ (gs : List PExp) (ρ s : Env), gs.all (fun e => decide (e.eval s ≤ 0)) = true →
+        holds inv ρ s → holds (gs.map PExp.toLin ++ inv) ρ s := by
+      intro gs ρ s hs hI e he
+      rcases List.mem_append.mp he with h | h
+      · simp only [List.all_eq_true, decide_eq_true_eq] at hs
+        obtain ⟨g, hg, rfl⟩ := List.mem_map.mp h
+        rw [PExp.toLin_eval]; exact hs g hg
+      · exact hI e h
+    have hpos : ∀ s, holds inv ρ s → (gs₁.all (fun e => decide (e.eval s ≤ 0)) ||
+        gs₂.all (fun e => decide (e.eval s ≤ 0))) = true → (d : ℤ) ≤ pot.eval s := by
+      intro s hI hs
+      rcases Bool.or_eq_true_iff.mp hs with h1 | h2
+      · have := entails1_sound hc₁ (ρ := ρ) (s := s) (alt gs₁ ρ s h1 hI)
+        simp only [Lin.eval, dot, dot_vsmul] at this
+        simp only [PExp.eval]; linarith
+      · have := entails1_sound hc₂ (ρ := ρ) (s := s) (alt gs₂ ρ s h2 hI)
+        simp only [Lin.eval, dot, dot_vsmul] at this
+        simp only [PExp.eval]; linarith
+    refine loopT_sound (G := []) (M := writes fs b₁ ++ writes fs b₂) ρ hd hinv
+      hWj hWq (fun _ _ _ e he => by simp at he) (by simp) hpos (fun ρ' => ?_) hB
+      (fun t hI _ => hQ ▸ hI)
+    have H₁ := ih₁ _ _ _ hb₁ ρ'
+    have H₂ := ih₂ _ _ _ hb₂ ρ'
+    -- the inner test picks an alternative that holds
+    have pre₁ : ∀ s, holds (ghost pot j 0 :: ([] ++ inv)) ρ' s →
+        gs₁.all (fun e => decide (e.eval s ≤ 0)) = true →
+        holds (ghost pot j 0 :: (gs₁.map PExp.toLin ++ inv)) ρ' s := by
+      intro s hP hb
+      rw [List.nil_append, holds_cons] at hP
+      rw [holds_cons]
+      exact ⟨hP.1, alt gs₁ ρ' s hb hP.2⟩
+    have pre₂ : ∀ s, holds (ghost pot j 0 :: ([] ++ inv)) ρ' s →
+        (gs₁.all (fun e => decide (e.eval s ≤ 0)) ||
+          gs₂.all (fun e => decide (e.eval s ≤ 0))) = true →
+        gs₁.all (fun e => decide (e.eval s ≤ 0)) = false →
+        holds (ghost pot j 0 :: (gs₂.map PExp.toLin ++ inv)) ρ' s := by
+      intro s hP ht hb
+      rw [hb, Bool.false_or] at ht
+      rw [List.nil_append, holds_cons] at hP
+      rw [holds_cons]
+      exact ⟨hP.1, alt gs₂ ρ' s ht hP.2⟩
+    refine ⟨?_, ?_⟩
+    · have hm : 0 + max (Wb.eval ρ') (Wb.eval ρ') ≤ Wb.eval ρ' := by simp
+      refine valid_conseq (fun _ h => h) (valid_ite ?_ ?_) hm (fun _ h => h)
+      · exact valid_conseq (fun s hs => pre₁ s hs.1.1 hs.2) H₁.1 (le_refl _) (fun _ h => h)
+      · exact valid_conseq (fun s hs => pre₂ s hs.1.1 hs.1.2 hs.2) H₂.1 (le_refl _)
+          (fun _ h => h)
+    · intro s t n hP ht he x hx
+      simp only [List.mem_append, not_or] at hx
+      cases he with
+      | iteTrue hb e => exact H₁.2 _ _ _ (pre₁ s hP hb) e x hx.1
+      | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP ht hb) e x hx.2
+  | whileCase w ne gs c inv potT potF d k kl j st sT sF nT nF certT certF QT QF iT iF
+      tTT tTF tFT tFF Wb bT bF ihT ihF =>
+    intro P Q B h ρ
+    simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, rfl⟩, hQ⟩, hinv⟩, hnT⟩, hnF⟩, hcT⟩, hcF⟩, hbT⟩, hbF⟩, hiT⟩, hiF⟩, hTT⟩, hTF⟩, hFT⟩, hFF⟩, hWj⟩, hWq⟩, hB⟩ := h
+    -- the potential of the case the state is in
+    obtain ⟨V, hV⟩ : ∃ V : Env → ℤ, ∀ s, V s = if c.eval s ≤ 0 then potT.eval s else potF.eval s :=
+      ⟨_, fun _ => rfl⟩
+    have hG : ∀ (ρ s : Env), gs.all (fun e => decide (e.eval s ≤ 0)) = true →
+        holds inv ρ s → holds (gs.map PExp.toLin ++ inv) ρ s := by
+      intro ρ s hs hI e he
+      rcases List.mem_append.mp he with h | h
+      · simp only [List.all_eq_true, decide_eq_true_eq] at hs
+        obtain ⟨g, hg, rfl⟩ := List.mem_map.mp h
+        rw [PExp.toLin_eval]; exact hs g hg
+      · exact hI e h
+    -- the sign of the disequality in a case
+    have hN : ∀ (ρ s : Env) (C : List Lin) (pos : Bool) (cert : ℕ × List ℕ), neTest ne s = true →
+        holds C ρ s → neSignOk ne C pos cert = true → holds (neFacts ne pos) ρ s := by
+      intro ρ s C pos cert ht hC hs
+      cases ne with
+      | none => intro e he; simp [neFacts] at he
+      | some a =>
+        simp only [neTest, decide_eq_true_eq] at ht
+        simp only [neSignOk] at hs
+        have h0 := entails1_sound hs hC
+        cases pos with
+        | true =>
+          simp only [↓reduceIte, nonnegLin, Lin.eval, dot, dot_vsmul] at h0
+          simp only [neFacts, ↓reduceIte, holds_cons, neLin, Lin.eval, dot, dot_vsmul]
+          refine ⟨?_, by simp [holds]⟩
+          simp only [PExp.eval] at ht; omega
+        | false =>
+          simp only [Bool.false_eq_true, ↓reduceIte, PExp.toLin_eval] at h0
+          simp only [neFacts, Bool.false_eq_true, ↓reduceIte, holds_cons, neNegLin, Lin.eval, dot]
+          refine ⟨?_, by simp [holds]⟩
+          simp only [PExp.eval] at ht h0; omega
+    have hGj : ∀ pos, (neFacts ne pos ++ (gs.map PExp.toLin ++ inv)).all
+        (fun e => decide (coeff e.lv j = 0)) = true := by
+      intro pos
+      simp only [List.all_append, Bool.and_eq_true]
+      refine ⟨?_, ?_, hinv⟩
+      · cases ne with
+        | none => simp [neFacts]
+        | some a => cases pos <;> simp [neFacts, neLin, neNegLin, coeff]
+      · simp [PExp.toLin, coeff]
+    have hT : ∀ (ρ s : Env), c.eval s ≤ 0 → holds (neFacts ne sT) ρ s →
+        holds (gs.map PExp.toLin ++ inv) ρ s →
+        holds (c.toLin :: (neFacts ne sT ++ (gs.map PExp.toLin ++ inv))) ρ s := by
+      intro ρ s hc hn hA
+      rw [holds_cons, PExp.toLin_eval, holds_append]; exact ⟨hc, hn, hA⟩
+    have hF : ∀ (ρ s : Env), ¬ c.eval s ≤ 0 → holds (neFacts ne sF) ρ s →
+        holds (gs.map PExp.toLin ++ inv) ρ s →
+        holds (c.negLin :: (neFacts ne sF ++ (gs.map PExp.toLin ++ inv))) ρ s := by
+      intro ρ s hc hn hA
+      rw [holds_cons, PExp.negLin_eval, holds_append]; exact ⟨by omega, hn, hA⟩
+    -- in the loop, the constraints of each case
+    have inT : ∀ (ρ s : Env), holds inv ρ s →
+        (neTest ne s && gs.all (fun e => decide (e.eval s ≤ 0))) = true → c.eval s ≤ 0 →
+        holds (c.toLin :: (neFacts ne sT ++ (gs.map PExp.toLin ++ inv))) ρ s := by
+      intro ρ s hI ht hc
+      rw [Bool.and_eq_true] at ht
+      refine hT ρ s hc (hN ρ s _ sT nT ht.1 ?_ hnT) (hG ρ s ht.2 hI)
+      rw [holds_cons, PExp.toLin_eval]; exact ⟨hc, hI⟩
+    have inF : ∀ (ρ s : Env), holds inv ρ s →
+        (neTest ne s && gs.all (fun e => decide (e.eval s ≤ 0))) = true → ¬ c.eval s ≤ 0 →
+        holds (c.negLin :: (neFacts ne sF ++ (gs.map PExp.toLin ++ inv))) ρ s := by
+      intro ρ s hI ht hc
+      rw [Bool.and_eq_true] at ht
+      refine hF ρ s hc (hN ρ s _ sF nF ht.1 ?_ hnF) (hG ρ s ht.2 hI)
+      rw [holds_cons, PExp.negLin_eval]; exact ⟨by omega, hI⟩
+    have hpos : ∀ s, holds inv ρ s →
+        (neTest ne s && gs.all (fun e => decide (e.eval s ≤ 0))) = true → (d : ℤ) ≤ V s := by
+      intro s hI hs
+      by_cases hc : c.eval s ≤ 0
+      · have := entails1_sound hcT (ρ := ρ) (s := s) (inT ρ s hI hs hc)
+        simp only [Lin.eval, dot, dot_vsmul] at this
+        simp only [hV, hc, ↓reduceIte]; simp only [PExp.eval]; linarith
+      · have := entails1_sound hcF (ρ := ρ) (s := s) (inF ρ s hI hs hc)
+        simp only [Lin.eval, dot, dot_vsmul] at this
+        simp only [hV, hc, ↓reduceIte]; simp only [PExp.eval]; linarith
+    -- after a body: the invariant, and the potential of the new case below `γⱼ - d`
+    have after : ∀ (Qc : List Lin) (iC : List (ℕ × List ℕ)) (t₁ t₂ : ℕ × List ℕ) (ρ' t : Env),
+        entailsAll Qc inv iC = true → entailsOrNone (c.toLin :: Qc) (ghost potT j d) t₁ = true →
+        entailsOrNone (c.negLin :: Qc) (ghost potF j d) t₂ = true → holds Qc ρ' t →
+        holds inv ρ' t ∧ V t + d ≤ ρ' j := by
+      intro Qc iC t₁ t₂ ρ' t hi h₁ h₂ hq
+      refine ⟨entailsAll_sound hi hq, ?_⟩
+      -- a transition is proved, or its premises are contradictory
+      have orNone : ∀ {A : List Lin} {g : Lin} {cert : ℕ × List ℕ}, entailsOrNone A g cert = true →
+          holds A ρ' t → g.eval ρ' t ≤ 0 := by
+        intro A g cert h hA
+        rcases Bool.or_eq_true_iff.mp h with h | h
+        · exact entails1_sound h hA
+        · have := entails1_sound h hA
+          simp [Lin.eval, dot] at this
+      by_cases hc : c.eval t ≤ 0
+      · have := orNone h₁ (by rw [holds_cons, PExp.toLin_eval]; exact ⟨hc, hq⟩)
+        rw [ghost_eval] at this
+        simp only [hV, hc, ↓reduceIte]; linarith
+      · have := orNone h₂ (by rw [holds_cons, PExp.negLin_eval]; exact ⟨by omega, hq⟩)
+        rw [ghost_eval] at this
+        simp only [hV, hc, ↓reduceIte]; linarith
+    refine loopV_sound (V := V) (M := writes fs bT ++ writes fs bF) ρ hd (fun s hP => ?_) hpos
+      (fun s hI hs => ?_) hB (fun t hI _ => hQ ▸ hI)
+    · rw [holds_cons, holds_cons, entryLin_eval] at hP
+      refine ⟨hP.2.2, ?_⟩
+      cases st with
+      | true =>
+        have hc : c.eval s ≤ 0 := by have := hP.2.1; simpa [PExp.toLin_eval] using this
+        have := hP.1; simp only [↓reduceIte] at this
+        simp only [hV, hc, ↓reduceIte]; linarith
+      | false =>
+        have hc : ¬ c.eval s ≤ 0 := by
+          have := hP.2.1; simp only [Bool.false_eq_true, ↓reduceIte, PExp.negLin_eval] at this; omega
+        have := hP.1; simp only [Bool.false_eq_true, ↓reduceIte] at this
+        simp only [hV, hc, ↓reduceIte]; linarith
+    · by_cases hc : c.eval s ≤ 0
+      · -- the case `c ≤ 0`: the body `bT`, with `γⱼ` the potential `potT`
+        let ρ' := Function.update ρ j (potT.eval s)
+        have H := ihT _ _ _ hbT ρ'
+        have pre : holds (ghost potT j 0 ::
+            c.toLin :: (neFacts ne sT ++ (gs.map PExp.toLin ++ inv))) ρ' s := by
+          rw [holds_cons, ghost_eval]
+          refine ⟨by simp [ρ'], ?_⟩
+          rw [holds_cons, PExp.toLin_eval, holds_update_logical (hGj sT)]
+          have := inT ρ s hI hs hc
+          rw [holds_cons, PExp.toLin_eval] at this
+          exact this
+        have hWb : Wb.eval ρ' = Wb.eval ρ := by
+          simp only [ρ', SB.eval, dotN_update hWj, dotQ_update hWq]
+        refine ⟨fun u hu => ?_, fun t n he x hx => ?_⟩
+        · subst hu
+          have hm : 0 + max (Wb.eval ρ) (Wb.eval ρ) ≤ Wb.eval ρ := by simp
+          refine valid_conseq (fun _ h => h) (valid_ite ?_ ?_) hm (fun _ h => h) u rfl
+          · refine valid_conseq (fun v hv => ?_) H.1 (le_of_eq hWb) (fun t hq => ?_)
+            · obtain ⟨rfl, -⟩ := hv; exact pre
+            · obtain ⟨hI', hVt⟩ := after QT iT tTT tTF ρ' t hiT hTT hTF hq
+              refine ⟨(holds_update_logical hinv ρ t _).mp hI', ?_⟩
+              have : ρ' j = V u := by simp [ρ', hV, hc]
+              linarith
+          · intro v hv
+            obtain ⟨rfl, hb⟩ := hv
+            simp [hc] at hb
+        · simp only [List.mem_append, not_or] at hx
+          cases he with
+          | iteTrue _ e => exact H.2 s t _ pre e x hx.1
+          | iteFalse hb _ => simp [hc] at hb
+      · -- the case `c ≥ 1`: the body `bF`, with `γⱼ` the potential `potF`
+        let ρ' := Function.update ρ j (potF.eval s)
+        have H := ihF _ _ _ hbF ρ'
+        have pre : holds (ghost potF j 0 ::
+            c.negLin :: (neFacts ne sF ++ (gs.map PExp.toLin ++ inv))) ρ' s := by
+          rw [holds_cons, ghost_eval]
+          refine ⟨by simp [ρ'], ?_⟩
+          rw [holds_cons, PExp.negLin_eval, holds_update_logical (hGj sF)]
+          have := inF ρ s hI hs hc
+          rw [holds_cons, PExp.negLin_eval] at this
+          exact this
+        have hWb : Wb.eval ρ' = Wb.eval ρ := by
+          simp only [ρ', SB.eval, dotN_update hWj, dotQ_update hWq]
+        refine ⟨fun u hu => ?_, fun t n he x hx => ?_⟩
+        · subst hu
+          have hm : 0 + max (Wb.eval ρ) (Wb.eval ρ) ≤ Wb.eval ρ := by simp
+          refine valid_conseq (fun _ h => h) (valid_ite ?_ ?_) hm (fun _ h => h) u rfl
+          · intro v hv
+            obtain ⟨rfl, hb⟩ := hv
+            simp [hc] at hb
+          · refine valid_conseq (fun v hv => ?_) H.1 (le_of_eq hWb) (fun t hq => ?_)
+            · obtain ⟨rfl, -⟩ := hv; exact pre
+            · obtain ⟨hI', hVt⟩ := after QF iF tFT tFF ρ' t hiF hFT hFF hq
+              refine ⟨(holds_update_logical hinv ρ t _).mp hI', ?_⟩
+              have : ρ' j = V u := by simp [ρ', hV, hc]
+              linarith
+        · simp only [List.mem_append, not_or] at hx
+          cases he with
+          | iteTrue hb _ => simp [hc] at hb
+          | iteFalse _ e => exact H.2 s t _ pre e x hx.2
   | weaken P' preCerts B' Q' postCerts c ih =>
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true] at h
@@ -2317,6 +2583,131 @@ theorem gcdCert_sound (s : Env) (h0 : 1 ≤ s 0) (h1 : 1 ≤ s 1) (h : s 0 + s 1
   refine ⟨fun t n he => ?_, fun n hp => by simpa using H.1 n hp⟩
   have := H.2 t n he
   simp [holds, Lin.eval, dot] at this
+  omega
+
+/-! ### A loop test with a disjunction -/
+
+/-- The certificate of `while (x ≥ 0 ∨ y ≥ 0) { if (x ≥ 0) x := x - 1 else y := y - 1 }`
+    (variables `x₀ = x`, `x₁ = y`) with the invariant `x ≥ -1`, `y ≥ -1`: a `whileOr` whose
+    bodies are checked given `x ≥ 0` and given `y ≥ 0`; potential `x + y + 2`, at least `1`
+    under each alternative, entry bound `22` (from `x ≤ 10`, `y ≤ 10`). -/
+def orCertOf (inv : List Lin) (c₂ : ℕ × List ℕ) : ACmd :=
+  let pot : PExp := ⟨[1, 1], 2⟩
+  let post : List Lin := ghost pot 0 1 :: inv
+  .whileOr 1 [⟨[-1], 0⟩] [⟨[0, -1], 0⟩] inv pot 1 22 [] 0 (1, [1, 0, 1]) c₂ (SB.const 1)
+    (.weaken (post.map (fun l => l.subst 0 ⟨[1], -1⟩)) [(1, [1, 0, 0, 0]), (1, [0, 1, 0, 0]),
+        (1, [0, 0, 0, 1])] (SB.const 1) post [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])]
+      (.assign 1 0 ⟨[1], -1⟩))
+    (.weaken (post.map (fun l => l.subst 1 ⟨[0, 1], -1⟩)) [(1, [1, 0, 0, 0]), (1, [0, 0, 1, 0]),
+        (1, [0, 1, 0, 0])] (SB.const 1) post [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])]
+      (.assign 1 1 ⟨[0, 1], -1⟩))
+
+/-- The invariant `x ≥ -1`, `y ≥ -1`. -/
+def orInv : List Lin := [⟨[-1], [], -1⟩, ⟨[0, -1], [], -1⟩]
+
+/-- From `x + y + 2 ≤ 22` and the invariant, the loop costs at most `22 (1 + 1) + 1 = 45`. -/
+theorem orCert_checks :
+    check [] (entryLin ⟨[1, 1], 2⟩ 22 [] :: orInv) (orCertOf orInv (1, [1, 1, 0])) (SB.const 45)
+      orInv = true := by
+  decide
+
+/-- The bound `44` is refused. -/
+theorem orCert_44_rejected :
+    check [] (entryLin ⟨[1, 1], 2⟩ 22 [] :: orInv) (orCertOf orInv (1, [1, 1, 0])) (SB.const 44)
+      orInv = false := by
+  decide
+
+/-- Without `x ≥ -1` in the invariant the potential is not positive under the second
+    alternative (`y ≥ 0` alone allows `x + y + 2 ≤ 0`), and the loop is refused. -/
+theorem orCert_unpositive_rejected :
+    check [] (entryLin ⟨[1, 1], 2⟩ 22 [] :: [⟨[0, -1], [], -1⟩])
+      (orCertOf [⟨[0, -1], [], -1⟩] (1, [1, 0])) (SB.const 45) [⟨[0, -1], [], -1⟩] = false := by
+  decide
+
+/-- Every execution from `-1 ≤ x, y ≤ 10` ends with `x ≥ -1`, `y ≥ -1`, and every execution
+    prefix costs at most `45`. -/
+theorem orCert_sound (s : Env) (hx : -1 ≤ s 0) (hy : -1 ≤ s 1) (h : s 0 + s 1 ≤ 20) :
+    (∀ t n, Exec (fun _ => Cmd.skip) (orCertOf orInv (1, [1, 1, 0])).toCmd s t n →
+      -1 ≤ t 0 ∧ -1 ≤ t 1) ∧
+    (∀ n, Pre (fun _ => Cmd.skip) (orCertOf orInv (1, [1, 1, 0])).toCmd s n → n ≤ 45) := by
+  have H := ((check_sound [] (fun _ => Cmd.skip) (by simp) _ _ _ _ orCert_checks
+    (fun _ => 0)).1 s (by simp [orInv, entryLin, holds, Lin.eval, dot, vsmul]; omega))
+  refine ⟨fun t n he => ?_, fun n hp => by simpa using H.1 n hp⟩
+  have := H.2 t n he
+  simp [orInv, holds, Lin.eval, dot] at this
+  omega
+
+/-! ### A loop with a potential per case -/
+
+/-- The invariant `M ≥ 1` of `caseCertOf` (variables `x₀ = x`, `x₁ = M`). -/
+def caseInv : List Lin := [⟨[0, -1], [], 1⟩]
+
+/-- The potential `M + 1` of the case `x > M`. -/
+def casePotF : PExp := ⟨[0, 1], 1⟩
+
+/-- The certificate of `while (x ≠ M) { if (x ≤ M) x := x + 1 else x := 0 }` (variables
+    `x₀ = x`, `x₁ = M`; Fig. 8b of Cook, See and Zuleger, TACAS 2013) with the invariant
+    `M ≥ 1`: a `whileCase` on `x - M ≤ 0`, with the potential `M - x` where `x ≤ M` and `potF`
+    (`M + 1` for `casePotF`) where `x > M`. The disequality is `x - M ≤ -1` in the first
+    case and `x - M ≥ 1` in the second. From the first case the loop stays in it (the
+    transition to the second is impossible); from the second, `x := 0` leads to the first
+    (the transition to the second again is impossible), with `M - 0 ≤ (M + 1) - 1`. On entry
+    the case `st` and the bound `k` of its potential. -/
+def caseCertOf (st : Bool) (k : ℤ) (potF : PExp) : ACmd :=
+  let a : PExp := ⟨[1, -1], 0⟩
+  let potT : PExp := ⟨[-1, 1], 0⟩
+  let QT : List Lin := [ghost potT 0 1, ⟨[1, -1], [], 0⟩, ⟨[0, -1], [], 1⟩]
+  let QF : List Lin := [ghost potF 0 0, ⟨[1], [], 0⟩, ⟨[-1], [], 0⟩, ⟨[0, -1], [], 1⟩]
+  .whileCase 1 (some a) [] a caseInv potT potF 1 k [] 0 st false true (1, [1, 0]) (1, [1, 0])
+    (1, [0, 1, 0]) (1, [0, 0, 1]) QT QF [(1, [0, 0, 1])] [(1, [0, 0, 0, 1])]
+    (1, [0, 1, 0, 0]) (1, [1, 0, 1, 0]) (1, [0, 1, 0, 1, 0]) (1, [1, 0, 1, 0, 1]) (SB.const 1)
+    (.weaken (QT.map (fun l => l.subst 0 ⟨[1], 1⟩))
+      [(1, [1, 0, 0, 0]), (1, [0, 0, 1, 0]), (1, [0, 0, 0, 1])] (SB.const 1) QT
+      [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])] (.assign 1 0 ⟨[1], 1⟩))
+    (.weaken (QF.map (fun l => l.subst 0 ⟨[], 0⟩))
+      [(1, [1, 0, 0, 0]), (1, []), (1, []), (1, [0, 0, 0, 1])] (SB.const 1) QF
+      [(1, [1, 0, 0, 0]), (1, [0, 1, 0, 0]), (1, [0, 0, 1, 0]), (1, [0, 0, 0, 1])]
+      (.assign 1 0 ⟨[], 0⟩))
+
+/-- The precondition: the potential of the case `st` at most `k`, the case, the invariant. -/
+def casePre (st : Bool) (k : ℤ) (potF : PExp) : List Lin :=
+  entryLin (if st then ⟨[-1, 1], 0⟩ else potF) k [] ::
+    (if st then (⟨[1, -1], 0⟩ : PExp).toLin else (⟨[1, -1], 0⟩ : PExp).negLin) :: caseInv
+
+/-- From `x ≤ M` with `M - x ≤ 20`: at most `20` iterations, `20 (1 + 1) + 1 = 41`. -/
+theorem caseCert_checks :
+    check [] (casePre true 20 casePotF) (caseCertOf true 20 casePotF) (SB.const 41) caseInv = true := by
+  decide
+
+/-- From `x > M` with `M + 1 ≤ 11`: one reset and at most `M` steps, `11 (1 + 1) + 1 = 23`. -/
+theorem caseCert_reset_checks :
+    check [] (casePre false 11 casePotF) (caseCertOf false 11 casePotF) (SB.const 23) caseInv = true := by
+  decide
+
+/-- The bound `40` is refused. -/
+theorem caseCert_40_rejected :
+    check [] (casePre true 20 casePotF) (caseCertOf true 20 casePotF) (SB.const 40) caseInv = false := by
+  decide
+
+/-- With the potential `M` where `x > M`, the reset does not lower the potential
+    (`M - 0 > M - 1`), and the loop is refused. -/
+theorem caseCert_potF_rejected :
+    check [] (casePre false 11 ⟨[0, 1], 0⟩) (caseCertOf false 11 ⟨[0, 1], 0⟩) (SB.const 23)
+      caseInv = false := by
+  decide
+
+/-- Every execution from `1 ≤ M ≤ 10` and `x > M` ends with `M ≥ 1`, and every execution
+    prefix costs at most `23`. -/
+theorem caseCert_sound (s : Env) (hM : 1 ≤ s 1) (hM' : s 1 ≤ 10) (hx : s 1 < s 0) :
+    (∀ t n, Exec (fun _ => Cmd.skip) (caseCertOf false 11 casePotF).toCmd s t n → 1 ≤ t 1) ∧
+    (∀ n, Pre (fun _ => Cmd.skip) (caseCertOf false 11 casePotF).toCmd s n → n ≤ 23) := by
+  have H := ((check_sound [] (fun _ => Cmd.skip) (by simp) _ _ _ _ caseCert_reset_checks
+    (fun _ => 0)).1 s (by
+      simp [casePre, caseInv, casePotF, entryLin, holds, Lin.eval, dot, vsmul, PExp.negLin]
+      omega))
+  refine ⟨fun t n he => ?_, fun n hp => by simpa using H.1 n hp⟩
+  have := H.2 t n he
+  simp [caseInv, holds, Lin.eval, dot] at this
   omega
 
 /-! ### A loop with a size fact -/

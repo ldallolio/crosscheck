@@ -163,8 +163,10 @@ def run_kernel(tool, kdir, work: pathlib.Path, extra, certdir=None, ffxdir=None,
     derived, in_ctx, main, program = {}, {}, None, None
     assumptions = timeouts = 0
     bounded_fns = certified = cert_equal = cert_lower = 0
-    uncertified = []
+    uncertified, functions = [], []
     for f in rep["functions"]:
+        # Per function in the JSON output, for comparing two runs.
+        functions.append({k: f.get(k) for k in ("name", "ok", "wcet", "certificate", "certificate_bound")})
         if f.get("ok"):
             bounded_fns += 1
             if f.get("certificate") == "emitted":
@@ -193,7 +195,7 @@ def run_kernel(tool, kdir, work: pathlib.Path, extra, certdir=None, ffxdir=None,
                program_ok=bool(program and program["ok"]),
                bounded_functions=bounded_fns, certified=certified, certified_equal=cert_equal,
                certified_lower=cert_lower, uncertified=uncertified,
-               main_certified=bool(main and main.get("certificate") == "emitted"),
+               main_certified=bool(main and main.get("certificate") == "emitted"), functions=functions,
                assumptions=assumptions, seconds=round(seconds, 1), details=[], ctx_details=[],
                solver_timeouts=timeouts)  # Z3 queries stopped by the wall-clock backstop
     for line, mx in sorted(pragmas(unit.read_text(errors="replace").splitlines()).items()):
@@ -306,8 +308,25 @@ def main():
               file=sys.stderr)
     if certdir and a.checker:
         files = sorted(str(p) for p in certdir.glob("*.json"))
-        proc = subprocess.run([a.checker, *files], capture_output=True, text=True)
-        lines = proc.stdout.splitlines()
+        # One file at a time, so that a file the checker takes too long on is named
+        # (CROSSCHECK_CHECKER_TIMEOUT seconds per file, default 1800: a backstop, counted as
+        # rejected).
+        lines, status, stuck = [], 0, []
+        limit = int(os.environ.get("CROSSCHECK_CHECKER_TIMEOUT", "1800"))
+        for f in files:
+            t0 = time.time()
+            try:
+                p = subprocess.run([a.checker, f], capture_output=True, text=True, timeout=limit)
+            except subprocess.TimeoutExpired:
+                stuck.append(f)
+                lines.append(f"REJECTED {f}: the checker did not finish in {limit} s")
+                status = status or 1
+                continue
+            lines += p.stdout.splitlines()
+            status = status or p.returncode
+            if time.time() - t0 > 60:
+                print(f"checker: {pathlib.Path(f).name} took {time.time() - t0:.0f} s", file=sys.stderr)
+        proc = subprocess.CompletedProcess([a.checker], status, "\n".join(lines) + "\n", "")
         acc = sum(l.startswith("ACCEPTED") for l in lines)  # functions (PROGRAM lines are verdicts per file)
         rej = sum(l.startswith("REJECTED") or (l.startswith("PROGRAM") and "REJECTED" in l) for l in lines)
         total["checker_accepted"], total["checker_rejected"] = acc, rej
@@ -315,6 +334,8 @@ def main():
             for u in r.get("uncertified", []):
                 print(f"  not certified: {r['kernel']}: {u}", file=sys.stderr)
         print(f"checker: {acc} accepted, {rej} rejected (exit {proc.returncode})", file=sys.stderr)
+        for f in stuck:
+            print(f"  checker stopped after {limit} s: {pathlib.Path(f).name}", file=sys.stderr)
         if a.minic:
             val = sum(l.startswith("VALIDATED") for l in lines)
             notval = sum(l.startswith("NOT VALIDATED") for l in lines)

@@ -1,0 +1,76 @@
+# The plugin's tests on GitHub's machines, with the author's toolchain (conda-forge Clang
+# 18.1.8, Z3 5.1.0), for work in progress: started by a push to the branch `run-tests`
+# (`git push -f origin HEAD:run-tests`), so that the author's machine is not loaded. The
+# CI of `main` (plugin_build.yml) runs the same tests with Ubuntu's toolchain.
+name: Tests
+
+on:
+  push:
+    branches: [ run-tests ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (conda-forge, the author's versions)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: crosscheck
+          create-args: >-
+            clangdev=18.1.8 llvmdev=18.1.8 libz3=5.1.0 cmake ninja gtest
+          cache-environment: true
+
+      - name: Packages of the tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-jsonschema python3-scipy \
+            binutils-arm-none-eabi gdb
+          python3 -m pip install --user --break-system-packages scipy==1.16.3
+          curl -sSfL -o sarif-schema-2.1.0.json https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json
+
+      - name: Lean toolchain
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+
+      - name: Build the checker
+        run: cd formalization && lake build crosscheck-check
+
+      - name: Build
+        shell: bash -el {0}
+        run: |
+          E=$MAMBA_ROOT_PREFIX/envs/crosscheck
+          cmake -S clang-plugin -B clang-plugin/build -G Ninja -DCMAKE_MAKE_PROGRAM=$E/bin/ninja \
+            -DCMAKE_PREFIX_PATH=$E -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
+            -DCMAKE_EXE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \
+            -DCMAKE_MODULE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \
+            -DCROSSCHECK_CLANG_EXTRA_FLAGS="--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13" \
+            -DCROSSCHECK_CHECKER=$PWD/formalization/.lake/build/bin/crosscheck-check \
+            -DCROSSCHECK_SARIF_SCHEMA=$PWD/sarif-schema-2.1.0.json
+          ninja -C clang-plugin/build
+
+      - name: Test
+        shell: bash -el {0}
+        run: |
+          E=$MAMBA_ROOT_PREFIX/envs/crosscheck
+          $E/bin/ctest --test-dir clang-plugin/build --output-on-failure -j4 2>&1 | tee ctest.txt
+          tail -3 ctest.txt >> "$GITHUB_STEP_SUMMARY"
+          grep -q "100% tests passed" ctest.txt
+
+      # Work in progress may carry a script of its own (never on the branches of the
+      # repository): its output is kept.
+      - name: Script of the work in progress
+        if: always()
+        shell: bash -el {0}
+        run: if [ -f .github/dev.sh ]; then mkdir -p dev-out; bash .github/dev.sh > dev-out/log.txt 2>&1 || true; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ctest
+          path: |
+            ctest.txt
+            dev-out

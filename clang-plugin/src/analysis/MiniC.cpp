@@ -9,6 +9,7 @@
 
 #include <clang/AST/ExprCXX.h>
 #include <clang/AST/RecursiveASTVisitor.h>
+#include <llvm/Support/JSON.h>
 
 #include <vector>
 
@@ -328,22 +329,63 @@ class Exporter {
     return "{\"c\":\"other\"}";
   }
 
+  /// Lean `MExp.affine` on an expression as written (its JSON): whether it is affine, and
+  /// whether it mentions a variable (a product is affine if a factor does not).
+  static std::optional<bool> affineVars(const llvm::json::Value& v) {
+    const llvm::json::Object* o = v.getAsObject();
+    std::optional<llvm::StringRef> e = o ? o->getString("e") : std::nullopt;
+    if (!e) return std::nullopt;
+    auto side = [&](llvm::StringRef k) -> std::optional<bool> {
+      const llvm::json::Value* x = o->get(k);
+      return x ? affineVars(*x) : std::nullopt;
+    };
+    if (*e == "var") return true;
+    if (*e == "lit") return false;
+    if (*e == "neg") return side("a");
+    if (*e == "add" || *e == "sub" || *e == "mul") {
+      std::optional<bool> a = side("a"), b = side("b");
+      if (!a || !b) return std::nullopt;
+      if (*e == "mul" && *a && *b) return std::nullopt;
+      return *a || *b;
+    }
+    return std::nullopt;  // other
+  }
+  static bool affine(const std::string& json) {
+    llvm::Expected<llvm::json::Value> v = llvm::json::parse(json);
+    if (!v) {
+      llvm::consumeError(v.takeError());
+      return false;
+    }
+    return affineVars(*v).has_value();
+  }
+
   /// The test of a conditional: `a && b` and `a == b` (as `a <= b && a >= b`) are
-  /// conjunctions (Lean `MCond.and`, lowered to nested tests), `a || b` a disjunction
-  /// (Lean `MCond.or`), anything else as `cond`.
+  /// conjunctions (Lean `MCond.and`), `a != b` and an integer `v` tested as a boolean are
+  /// `!(a == b)` and `!(v == 0)`, `a || b` a disjunction (Lean `MCond.or`), `!e` the
+  /// negation of the test of `e`, all lowered to nested tests (Lean `lowerCond`); anything
+  /// else as `cond`. An equality with a side the fragment does not give exactly is one
+  /// unknown test (`other`, one choice), not two unknown comparisons.
   std::string ifCond(const Expr* e) const {
+    auto eq = [&](const std::string& l, const std::string& r) -> std::string {
+      if (!affine(l) || !affine(r)) return "{\"c\":\"other\"}";
+      return "{\"c\":\"and\",\"a\":{\"c\":\"cmp\",\"op\":\"<=\",\"a\":" + l + ",\"b\":" + r +
+             "},\"b\":{\"c\":\"cmp\",\"op\":\">=\",\"a\":" + l + ",\"b\":" + r + "}}";
+    };
     const Expr* x = e->IgnoreParenImpCasts();
+    // An integer as a test (`if (v)`): `!(v == 0)`.
+    if (integerTest(x)) return "{\"c\":\"not\",\"a\":" + eq(exp(x), "{\"e\":\"lit\",\"k\":0}") + "}";
     if (const auto* b = dyn_cast<BinaryOperator>(x)) {
+      // `a != b`: `!(a == b)`.
+      if (b->getOpcode() == BO_NE)
+        return "{\"c\":\"not\",\"a\":" + eq(exp(b->getLHS()), exp(b->getRHS())) + "}";
       if (b->getOpcode() == BO_LAnd)
         return "{\"c\":\"and\",\"a\":" + ifCond(b->getLHS()) + ",\"b\":" + ifCond(b->getRHS()) + "}";
       if (b->getOpcode() == BO_LOr)
         return "{\"c\":\"or\",\"a\":" + ifCond(b->getLHS()) + ",\"b\":" + ifCond(b->getRHS()) + "}";
-      if (b->getOpcode() == BO_EQ) {
-        std::string l = exp(b->getLHS()), r = exp(b->getRHS());
-        return "{\"c\":\"and\",\"a\":{\"c\":\"cmp\",\"op\":\"<=\",\"a\":" + l + ",\"b\":" + r +
-               "},\"b\":{\"c\":\"cmp\",\"op\":\">=\",\"a\":" + l + ",\"b\":" + r + "}}";
-      }
+      if (b->getOpcode() == BO_EQ) return eq(exp(b->getLHS()), exp(b->getRHS()));
     }
+    if (const auto* u = dyn_cast<UnaryOperator>(x); u && u->getOpcode() == UO_LNot)
+      return "{\"c\":\"not\",\"a\":" + ifCond(u->getSubExpr()) + "}";
     return cond(e);
   }
 
@@ -581,7 +623,26 @@ class Exporter {
       throw;
     }
     --loopDepth_;
-    std::string l = "{\"j\":\"loop\"," + loopTest(test) + ",\"body\":" + bd;
+    std::string lt = loopTest(test);
+    // The checker eliminates the flags of a loop without a test only if nothing leaves it
+    // (Lean `tr`: no exit flag when the test has no conjunct): refuse a loop without a test
+    // that a `break` of its own or a `return` leaves.
+    if (lt.size() >= 7 && lt.compare(lt.size() - 7, 7, "\"cs\":[]") == 0) {
+      struct Exit : RecursiveASTVisitor<Exit> {
+        bool any = false;
+        int nest = 0;  // inside a nested loop or switch, a `break` is not the loop's own
+        bool TraverseLambdaExpr(LambdaExpr*) { return true; }
+        bool TraverseWhileStmt(WhileStmt* x) { ++nest; RecursiveASTVisitor::TraverseWhileStmt(x); --nest; return true; }
+        bool TraverseDoStmt(DoStmt* x) { ++nest; RecursiveASTVisitor::TraverseDoStmt(x); --nest; return true; }
+        bool TraverseForStmt(ForStmt* x) { ++nest; RecursiveASTVisitor::TraverseForStmt(x); --nest; return true; }
+        bool TraverseSwitchStmt(SwitchStmt* x) { ++nest; RecursiveASTVisitor::TraverseSwitchStmt(x); --nest; return true; }
+        bool VisitBreakStmt(BreakStmt*) { if (nest == 0) any = true; return true; }
+        bool VisitReturnStmt(ReturnStmt*) { any = true; return true; }
+      } ex;
+      ex.TraverseStmt(const_cast<Stmt*>(body));
+      if (ex.any) throw Refused{"a loop without a test, left by a break or a return"};
+    }
+    std::string l = "{\"j\":\"loop\"," + lt + ",\"body\":" + bd;
     if (inc) l += ",\"inc\":" + u;
     if (fb) l += ",\"fb\":" + unum(*fb);
     if (fc) l += ",\"fc\":" + unum(*fc);
@@ -617,7 +678,18 @@ class Exporter {
     }
     if (const auto* dw = dyn_cast<DoStmt>(st)) {
       // `do { body } while (test)` (Lean `JStmt.doLoop`); the checker accepts it when the
-      // body has no `break` or `continue` of its own.
+      // body has no `break` or `continue` of its own, so the exporter refuses the others.
+      struct OwnJump : RecursiveASTVisitor<OwnJump> {
+        bool any = false;
+        bool TraverseWhileStmt(WhileStmt*) { return true; }
+        bool TraverseDoStmt(DoStmt*) { return true; }
+        bool TraverseForStmt(ForStmt*) { return true; }
+        bool TraverseSwitchStmt(SwitchStmt*) { return true; }
+        bool VisitBreakStmt(BreakStmt*) { any = true; return true; }
+        bool VisitContinueStmt(ContinueStmt*) { any = true; return true; }
+      } oj;
+      oj.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
+      if (oj.any) throw Refused{"a do loop with a break or continue of its own"};
       pure(dw->getCond(), "a loop test");
       std::string d = std::to_string(loopDepth_);
       std::optional<std::size_t> fb = optFlag("?break" + d), fc = optFlag("?continue" + d);
@@ -896,6 +968,14 @@ Result exportFunction(const FunctionDecl* def, ASTContext& ctx, const Inputs& in
     r.reason = e.why;
   }
   return r;
+}
+
+bool integerTest(const clang::Expr* x) {
+  using namespace clang;
+  x = x->IgnoreParenImpCasts();
+  if (const auto* b = dyn_cast<BinaryOperator>(x); b && (b->isComparisonOp() || b->isLogicalOp())) return false;
+  if (const auto* u = dyn_cast<UnaryOperator>(x); u && u->getOpcode() == UO_LNot) return false;
+  return x->getType()->isIntegerType() && !x->getType()->isBooleanType();
 }
 
 }  // namespace crosscheck::minic

@@ -1,0 +1,186 @@
+# Benchmark runs on GitHub's machines instead of the author's (started by hand).
+#
+# TPDB (benchmarks/tpdb/run_tpdb.py) split over `shards` jobs, then merged: the same
+# figures as a run on one machine, since results are limited by work, not time (the
+# analyser's `budget`, Z3's `rlimit`, the generator's `cert-budget`). The toolchain is the
+# author's: Clang/LLVM 18.1.8 and Z3 5.1.0 from conda-forge (Z3's work counts and some of
+# its answers differ between versions, so Ubuntu's Z3 4.8 would not give the same figures).
+#
+# Started by hand (`workflow_dispatch`, once this file is on the default branch), or by a push
+# to the branch `run-benchmarks` (`git push -f origin HEAD:run-benchmarks`), with the
+# default inputs: a run of any commit without touching `main`.
+name: Benchmarks
+
+on:
+  push:
+    branches: [ run-benchmarks ]
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "number of TPDB jobs"
+        default: "16"
+      subset:
+        description: "a subset file (e.g. benchmarks/tpdb/subset.txt); empty: all 553 programs"
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      shards: ${{ steps.matrix.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (conda-forge, the author's versions)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: crosscheck
+          create-args: >-
+            clangdev=18.1.8 llvmdev=18.1.8 libz3=5.1.0 cmake ninja gtest
+          cache-environment: true
+
+      - name: Build the tool
+        shell: bash -el {0}
+        run: |
+          E=$MAMBA_ROOT_PREFIX/envs/crosscheck
+          cmake -S clang-plugin -B clang-plugin/build -G Ninja -DCMAKE_MAKE_PROGRAM=$E/bin/ninja \
+            -DCMAKE_PREFIX_PATH=$E -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
+            -DCMAKE_EXE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \
+            -DCMAKE_MODULE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \
+            -DCROSSCHECK_CLANG_EXTRA_FLAGS="--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13"
+          ninja -C clang-plugin/build crosscheck-tool
+
+      - name: Lean toolchain
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+
+      - name: Build the checker
+        run: cd formalization && lake build crosscheck-check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tools
+          path: |
+            clang-plugin/build/crosscheck-tool
+            formalization/.lake/build/bin/crosscheck-check
+
+      - id: matrix
+        run: python3 -c "print('shards=' + str(list(range(int('${{ inputs.shards || '16' }}')))))" >> $GITHUB_OUTPUT
+
+  tpdb:
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.build.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: crosscheck
+          create-args: >-
+            clangdev=18.1.8 llvmdev=18.1.8 libz3=5.1.0 cmake ninja gtest
+          cache-environment: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tools
+          path: tools
+
+      - name: TPDB, shard ${{ matrix.shard }} of ${{ inputs.shards || '16' }}
+        run: |
+          chmod +x tools/clang-plugin/build/crosscheck-tool
+          mkdir -p out
+          subset=""
+          if [ -n "${{ inputs.subset }}" ]; then subset="--subset ${{ inputs.subset }}"; fi
+          python3 benchmarks/tpdb/run_tpdb.py --tool tools/clang-plugin/build/crosscheck-tool --jobs 4 \
+            --symbolic --minic --certificates out/certs --json out/rows-${{ matrix.shard }}.json \
+            --shard ${{ matrix.shard }}/${{ inputs.shards || '16' }} $subset > out/summary-${{ matrix.shard }}.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tpdb-${{ matrix.shard }}
+          path: out
+
+  # TACLeBench (benchmarks/tacle/run_tacle.py), one job per category; the tables of Paper II
+  # (`tab:tacle`) are its --latex output.
+  tacle:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        category: [kernel, sequential, app, parallel]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: crosscheck
+          create-args: >-
+            clangdev=18.1.8 llvmdev=18.1.8 libz3=5.1.0 cmake ninja gtest
+          cache-environment: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tools
+          path: tools
+
+      - name: TACLeBench, ${{ matrix.category }}
+        env:
+          CROSSCHECK_CHECKER_TIMEOUT: "900"
+        run: |
+          chmod +x tools/clang-plugin/build/crosscheck-tool tools/formalization/.lake/build/bin/crosscheck-check
+          mkdir -p out
+          cat=""
+          if [ "${{ matrix.category }}" != kernel ]; then cat="--category ${{ matrix.category }}"; fi
+          python3 benchmarks/tacle/run_tacle.py --tool tools/clang-plugin/build/crosscheck-tool $cat \
+            --markdown out/tacle-${{ matrix.category }}.md --latex out/tacle-${{ matrix.category }}.tex \
+            --json out/tacle-${{ matrix.category }}.json --certificates out/certs-${{ matrix.category }} \
+            --checker tools/formalization/.lake/build/bin/crosscheck-check --minic \
+            2>&1 | tee out/tacle-${{ matrix.category }}.txt || true
+          cat out/tacle-${{ matrix.category }}.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tacle-${{ matrix.category }}
+          path: out
+
+  merge:
+    needs: tpdb
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tools
+          path: tools
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tpdb-*
+          path: out
+          merge-multiple: true
+
+      - name: Merge and check the certificates
+        shell: bash
+        run: |
+          set -o pipefail
+          chmod +x tools/formalization/.lake/build/bin/crosscheck-check
+          python3 benchmarks/tpdb/run_tpdb.py --merge out/rows-*.json --symbolic --minic \
+            --certificates out/certs --checker tools/formalization/.lake/build/bin/crosscheck-check \
+            --json out/rows.json | tee out/summary.md
+          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tpdb
+          path: |
+            out/rows.json
+            out/summary.md
+            out/certs

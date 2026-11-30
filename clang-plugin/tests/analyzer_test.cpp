@@ -651,6 +651,36 @@ TEST(Budget, ExhaustedSearchStaysSound) {
   EXPECT_TRUE(fn(full, "g").bounded);
 }
 
+// Option `cert-budget`: once the generator's work budget is spent, it stops with no
+// certificate and says why; with a large budget the same function gets one. The work is
+// counted, so the point where it stops does not depend on the machine.
+TEST(Budget, CertificateBudgetSpent) {
+  const char* src = R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 20) int n) {
+      int s = 0;
+      for (int i = 0; i < n; i++) for (int j = 0; j < i; j++) s++;
+      return s;
+    })";
+  Options tiny;
+  ASSERT_TRUE(tiny.parse("certificates=unused.json"));
+  tiny.certificatesPath.clear();
+  ASSERT_TRUE(tiny.parse("cert-budget=1"));
+  const Report rt = check(src, tiny);
+  const FunctionReport& t = fn(rt, "f");
+  EXPECT_TRUE(t.bounded);
+  EXPECT_NE(t.certificate, "emitted");
+  EXPECT_TRUE(t.certBudgetSpent);
+  EXPECT_NE(t.certificate.find("budget spent"), std::string::npos) << t.certificate;
+  Options big;
+  ASSERT_TRUE(big.parse("certificates=unused.json"));
+  big.certificatesPath.clear();
+  const Report rb = check(src, big);
+  const FunctionReport& b = fn(rb, "f");
+  EXPECT_EQ(b.certificate, "emitted");
+  EXPECT_FALSE(b.certBudgetSpent);
+  EXPECT_GT(b.certWork, 0u);
+}
+
 // A static local is initialised once, before the first call: at each call its value is
 // whatever the previous calls left, so a loop bounded by a static counter that grows from
 // call to call has no bound (the analysis once re-ran the initialiser at every call).
@@ -788,6 +818,166 @@ TEST(Unsound, DisequalityGuardOneSideStuck) {
       return p;
     })");
   EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// A disjunctive loop test: the body starts once per alternative, and every case must
+// decrease the potential. Here the second case never ends (`y` grows while `x < 0`), so
+// the loop must stay unbounded, and the second alternative must not be dropped.
+TEST(Unsound, DisjunctiveGuardOneCaseDiverges) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int x, CROSSCHECK_RANGE(-10, 10) int y) {
+      while (x >= 0 || y >= 0) {
+        if (x >= 0) x = x - 1;
+        else y = y + 1;
+      }
+      return x + y;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// The cases of a disjunctive test are cases of the test only: facts of the first
+// alternative must not reach the second. With `x >= 5` taken as known in the second case,
+// `y` would look bounded by `x`; it is not (`y` grows without bound when `x < 5`).
+TEST(Unsound, DisjunctiveGuardCasesStayApart) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 10) int x, CROSSCHECK_RANGE(0, 10) int y) {
+      while (x >= 5 || y <= x + 100) {
+        if (x >= 5) x = x - 1;
+        else y = y - 1;
+      }
+      return y;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// A loop split on a case of its entry: each case must be bounded. For `x < 0` the body
+// moves away from 0 (`x - 1` in both arms), so the loop does not terminate.
+TEST(Unsound, EntryCaseOneDiverges) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int x) {
+      while (x != 0) {
+        if (x > 0) x = x - 1;
+        else x = x - 1;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// A case that the loop does not keep: `fwd` changes sign in every iteration, so `i` goes
+// up and down forever when 0 < i < n - 1; the split on `fwd > 0` must not help.
+TEST(Unsound, EntryCaseNotKept) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int i, CROSSCHECK_RANGE(-10, 10) int n,
+                              CROSSCHECK_RANGE(-10, 10) int fwd) {
+      while (0 < i && i < n) {
+        if (fwd > 0) { ++i; fwd = -1; }
+        else { --i; fwd = 1; }
+      }
+      return i;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// Loops bounded once per case of their entry (a direction fixed on entry): bounded, and
+// certified.
+TEST(EntryCases, DirectionCertified) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-100, 100) int i, CROSSCHECK_RANGE(-100, 100) int n,
+                              CROSSCHECK_RANGE(-100, 100) int fwd) {
+      while (0 < i && i < n) {
+        if (fwd > 0) ++i;
+        else --i;
+      }
+      return i;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded);
+  EXPECT_EQ(f.certificate, "emitted");
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_EQ(f.loops[0].bound, 200u);  // n - i or i on entry, at most 200 in the ranges
+}
+
+// A potential per case, the case changing inside the loop (Lean `whileCase`): Fig. 8b of
+// Cook, See and Zuleger. `M - x` where `x <= M`, `M + 1` where `x > M` (one reset to 0).
+TEST(PiecewisePotential, ResetLoopBounded) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(1, 100) int M) {
+      while (x != M) {
+        if (x > M) x = 0;
+        else x = x + 1;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");  // a `whileCase` loop, once per case of the entry
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_GE(f.loops[0].bound, 200u);  // x = -100, M = 100: 200 iterations
+  EXPECT_LE(f.loops[0].bound, 201u);
+}
+
+// The flag of svcomp_flag (TPDB): `x - y` decreases until `x >= y`, after which the loop
+// ends at the next test; a potential per case of `x >= y`.
+TEST(PiecewisePotential, FlagLoopBounded) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(-100, 100) int y) {
+      int flag = 1, c = 0;
+      while (flag != 0) {
+        if (x >= y) flag = 0;
+        x = x + 1;
+        c = c + 1;
+      }
+      return c;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");  // the case `x < y` dead in the copy that starts with `x >= y`
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_GE(f.loops[0].bound, 201u);  // x = -100, y = 100: 201 iterations
+}
+
+// Must not be bounded: the reset leaves `x > M`, and from there the loop never ends.
+TEST(Unsound, PiecewiseResetThatStays) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(1, 100) int M) {
+      while (x != M) {
+        if (x > M) x = M + 1;
+        else x = x + 1;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// Disjunctive loop tests (Lean `whileOr`): bounded, and certified.
+TEST(Disjunction, LoopTestCertified) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1, 50) int x, CROSSCHECK_RANGE(-1, 50) int y) {
+      while (x >= 0 || y >= 0) {
+        if (x >= 0) x--;
+        else y--;
+      }
+      return x + y;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded);
+  EXPECT_EQ(f.certificate, "emitted");
 }
 
 // A conditional expression whose arm may be 0: the selected value has no positive lower
@@ -1136,9 +1326,10 @@ TEST(Certificates, OutsideTheFragmentSaysWhy) {
   Report r = check(R"(
     CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 10) int n) {
       int i = 0;
-      do { i++; if (i > 5) break; } while (i < n);
+      do { i++; if (i > 5) continue; i++; } while (i < n);
       return i;
     })", o);
+  // (a `do` loop left by `break` is in the fragment since 2026-11-29; `continue` is not)
   EXPECT_TRUE(fn(r, "f").ok);
   EXPECT_NE(fn(r, "f").certificate.find("do loop with a jump"), std::string::npos);
 }
@@ -1248,6 +1439,80 @@ TEST(Certificates, SummariesAndCallNodes) {
   EXPECT_EQ(*fn(r, "twice").certificateBound, fn(r, "twice").wcet);  // = its in-context bound
   ASSERT_EQ(r.certificates.size(), 1u);  // one program certificate for the translation unit
   EXPECT_NE(r.certificates[0].find("\"node\":\"call\""), std::string::npos);
+}
+
+// A summary holds for every input: a callee whose summary is a constant (here a cubic nest,
+// above the quadratic bounds of summaries: the constant for n = 64) is inlined when the
+// analyser's bound in the call's context is lower (TACLeBench `ludcmp_main`).
+TEST(Certificates, ConstantSummaryInlinedInContext) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int cube(CROSSCHECK_RANGE(0, 64) int n) {
+      int s = 0;
+      for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+          for (int k = 0; k < n; ++k) s++;
+      return s;
+    }
+    CROSSCHECK_REALTIME int small() { return cube(4); })", o);
+  const FunctionReport& c = fn(r, "cube");
+  const FunctionReport& f = fn(r, "small");
+  EXPECT_EQ(c.certificate, "emitted");
+  ASSERT_TRUE(f.certificateBound.has_value()) << f.certificate;
+  ASSERT_TRUE(c.certificateBound.has_value());
+  EXPECT_LE(*f.certificateBound, f.wcet);  // not the summary's constant
+  EXPECT_LT(*f.certificateBound * 100, *c.certificateBound);
+}
+
+// An equality with a side the fragment does not model is one choice: a chain of `else if
+// (a[k])` (TACLeBench statemate) does not copy the rest of the chain at each test, which
+// made a certificate of 200 MB.
+TEST(Certificates, UnknownEqualityIsOneChoice) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(const int* a) {
+      int s = 0;
+      if (a[0]) s = 0;
+      else if (a[1]) s = 1;
+      else if (a[2]) s = 2;
+      else if (a[3]) s = 3;
+      else if (a[4]) s = 4;
+      else if (a[5]) s = 5;
+      else if (a[6]) s = 6;
+      else if (a[7]) s = 7;
+      else if (a[8]) s = 8;
+      else if (a[9]) s = 9;
+      else if (a[10]) s = 10;
+      else if (a[11]) s = 11;
+      else if (a[12]) s = 12;
+      else if (a[13]) s = 13;
+      else if (a[14]) s = 14;
+      else if (a[15]) s = 15;
+      return s;
+    })", o);
+  EXPECT_EQ(fn(r, "f").certificate, "emitted");
+  ASSERT_EQ(r.certificates.size(), 1u);
+  EXPECT_LT(r.certificates[0].size(), 200000u);
+}
+
+// Option cert-max-nodes: a certificate larger than the limit is not emitted.
+TEST(Certificates, TooLargeIsNotEmitted) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  ASSERT_TRUE(o.parse("cert-max-nodes=5"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 10) int n) {
+      int s = 0;
+      for (int i = 0; i < n; ++i) s += i;
+      if (s > 3) s = 3;
+      return s;
+    })", o);
+  EXPECT_NE(fn(r, "f").certificate.find("certificate too large"), std::string::npos) << fn(r, "f").certificate;
 }
 
 // --- library contracts (docs/contracts.md) ----------------------------------------

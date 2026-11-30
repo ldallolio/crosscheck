@@ -16,9 +16,66 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 249 with inputs in [-1000, 1000] (215 before the size bounds, 2026-11-28), 238 of them certified (166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 168 certified for all inputs (`symbolic`, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 276 with inputs in [-1000, 1000] (249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 260 of them certified (238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 185 certified for all inputs (`symbolic`; 168 before the cases, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
+
+## Measurement independent of the machine (2026-11-30)
+
+The TPDB script stopped every run after 120 s, so a loaded machine lost programs near that
+limit (7 on 2026-11-29, at a load of about 11 on 4 cores). Profiling showed the time in the
+certificate generator's Z3 queries (`cert::farkas`), which no budget counted. Now: the
+generator's queries share one Z3 context and a cache of answers, its work is Z3's resource
+count (`cert-budget`, default 500 million per function; the most a certified program of
+TPDB used is 410 million), and the script's 120 s became a 30-minute backstop. On the
+73-program subset (`benchmarks/tpdb/subset.txt`) the results with and without the budget,
+and of two runs under different loads, are the same, certificates byte for byte. The script
+caches results (a rerun redoes only what changed). Remaining:
+
+- done 2026-11-30: full TPDB and TACLeBench runs on GitHub Actions, Paper II and the READMEs
+  updated (TPDB 276 / 260 / 185; TACLeBench kernels 164 certified, sequential and app 228);
+  `run_tacle.py` checks one certificate file at a time (a backstop per file) and records
+  each function's bound and certificate in its JSON;
+- GitHub Actions (author's go-ahead, 2026-11-30): `.github/workflows/benchmarks.yml` builds the
+  tool with the author's toolchain (conda-forge Clang 18.1.8, Z3 5.1.0) and runs TPDB in 16
+  shards (`run_tpdb.py --shard K/N`, merged by `--merge`), on a push to the branch
+  `run-benchmarks`; a cloud VM stays open (OTAWA, faster builds).
+- found on the way: speed_pldi09_fig1 (a gain of the entry-case split) was exported to mini-C
+  though the checker cannot eliminate the `break` of a loop without a test; the exporter now
+  refuses those loops (`no_forever_break`), so its certificate is accepted and not exported.
+
+## Loops whose case changes inside the loop (2026-11-30)
+
+Checker node `whileCase` (Lean `loopV_sound`, example `caseCert_sound` on Fig. 8b of Cook,
+See and Zuleger): a potential per case of a constraint `c ≤ 0`, four transitions each proved
+or shown impossible; the two-piece piecewise ranking template of Leike and Heizmann (TACAS
+2014, read). Analyser (`synthesizePiecewise`) and generator done the same day. TPDB (in Paper II
+since 2026-11-30): bounded with ranges 264 -> 276, certified 253 -> 260, certified for all
+inputs 179 -> 185, all accepted; among the gains with ranges `Piecewise`,
+`UrbanMine-ESOP2014-Fig3`, `Pure2Phase`, `LeikeHeizmann-TACAS2014-Ex8`, which neither KoAT2
+nor CoFloCo bounds (`Piecewise` also certified for all inputs, `7 + 15*max(0,p)`), and
+`CookSeeZuleger-TACAS2013-Fig8b` for all inputs. TACLeBench: no change. Not certified: bodies whose paths lower different pieces
+(`TelAviv-Amir-Minimum`, `min_rf`: per-path transitions would need a node of their own),
+loops with early exits or updates in the test (3), symbolic entry bounds (2). Urban's piecewise-defined ranking
+functions (SAS 2013) not read yet (no copy).
+
+## Certificates exponential in the source (2026-11-30)
+
+The lowering of tests copies a branch, as mini-C's `lowerCond` does (jumping code without
+labels: `a == b` is `a <= b`, then `a >= b`, the else branch in both failures; `a && b` copies
+the else branch, `a || b` the then branch). Since `if (v)` and `a != b` are negated equalities
+(2026-11-29), chains of such tests grow exponentially: TACLeBench statemate's certificate went
+from 1.6 MB to 166 MB (`KINDERSICHERUNG_CTRL`: 600,000 nodes, 4,500 outside dead branches,
+which keep their command for `nf` and `writes`), and the checker did not finish it in hours.
+Now: a size limit (`cert-max-nodes`, 50,000 nodes; beyond it no certificate), and an equality
+with a side the fragment does not model is one choice (halves statemate). Lost: statemate's
+`KINDERSICHERUNG_CTRL` (too large) and `FH_TUERMODUL_CTRL` (generator budget), both certified
+before the lowering. The fix of the cause is a test that copies nothing: a node `iteEq`
+(`if (g = 0) T else E`, `E` checked once, given the precondition without the disequality,
+or given each side `g >= 1`, `g <= -1` with one set of annotations), with `lowerCond`
+lowering an equality to it and `lowerCond_exec`, `nf_equiv` extended; `&&`/`||` would need
+the same (a node with a shared continuation). Not started: it is a change to the checker's
+language, to be decided with the author.
 
 ## Next: the TPDB gap (chosen 2026-11-28)
 
@@ -63,8 +120,8 @@ Open, by expected effect:
   `x != y` whose sign only the entry fixes lowered once per sign. TPDB 208 -> 218,
   `symbolic` 152 -> 157, TACLeBench unchanged.
 - **Conjunctions in `if` tests, invariants in nests**: done on 2026-11-28. `if (a && b)` and
-  `if (a == b)` lowered as nested tests (generator; mini-C `MCond.and`, `iteAll`, the direct
-  semantics `CondStep` and `iteAll_exec` in Lean, Paper I `def:minic`, `def:minic-jumps`);
+  `if (a == b)` lowered as nested tests (generator; mini-C `MCond.and`, the direct
+  semantics `CondStep` in Lean, since unified in `lowerCond`, Paper I `def:minic`, `def:minic-jumps`);
   candidate invariants from the entry's facts on the values a loop does not write, on an
   enclosing loop's logical variable. TPDB 218 -> 226, `symbolic` 157 -> 164, TACLeBench
   unchanged. (Without the restriction to enclosing loops' logical variables, `symbolic` fell
@@ -75,8 +132,8 @@ Open, by expected effect:
   I `def:certificate` and the checker's proof). Tried only after the other forms. TPDB 226
   -> 228, `symbolic` 164 -> 166 (`gcd`, `BradleyMannaSipma`), TACLeBench unchanged.
 - **Disjunctions in `if` tests, a richer second attempt**: done on 2026-11-29. `if (a || b)`
-  lowered as `if (a) T else if (b) T else E` (generator; mini-C `MCond.or`, `iteAny`,
-  `iteOf`, `CondStep` a disjunction, `iteAny_exec` in Lean, Paper I `def:minic`,
+  lowered as `if (a) T else if (b) T else E` (generator; mini-C `MCond.or`, `CondStep` a
+  disjunction in Lean, since unified in `lowerCond`, Paper I `def:minic`,
   `def:minic-jumps`); in the second attempt (`preferSize`), the entry's facts and its
   whole projection as candidate invariants, and joins with interval hulls and sums of two
   facts. TPDB 228 -> 234 (`amir2`, `amir3`, `size11`, `Loopus2015_ex2`,
@@ -86,7 +143,7 @@ Open, by expected effect:
 - **Conjunctions with parts the fragment cannot express**: done on 2026-11-29.
   `if (ge > gs && n != 1)` lowered as a choice for the unknown parts, then nested tests on
   the comparisons and the choice (generator, only parts whose syntax the exporter models;
-  mini-C `MCond.knownParts`, `MCond.partial`, a fourth case of `CondStep`, Paper I
+  mini-C, since unified in `lowerCond`, Paper I
   `def:minic`, `def:minic-jumps`). TPDB 234 -> 235, `symbolic` 167 -> 168
   (`cBench_sendMTFValues`), TACLeBench unchanged (a first version gave guards to a field
   comparison that mini-C reads as unknown: one `powerwindow` function no longer validated).
@@ -109,7 +166,14 @@ Open, by expected effect:
   `x - y > 2 || y - x > 2`), loops in phases or that change direction (`GopanReps`),
   counters that are reset (`speedpldi2`). Multiphase / disjunctive potentials: read
   the prior work first (Ben-Amram and Genaim on multiphase ranking functions; Gulwani et al.,
-  SPEED) before any Paper I result.
+  SPEED) before any Paper I result. On branch `unify-tests` (2026-11-29, measured locally
+  on the programs only, not the full run): disjunctive loop tests (`whileOr`: wise x2,
+  Parallel, svcomp_b.12/13, Gothenburg_v2) and loops bounded once per case of their entry
+  (`if (c) L1 else L2`, test of weight 0, dropped by mini-C's `nf`, `ite_same`: Fig8a,
+  Fig8a-modified, exclusive_phases, speed_pldi09_fig4_5, Loopus2011_ex3), all certified.
+  Left: case changes inside the loop (Fig8b, svcomp_flag, Lobnya: a potential per case
+  with transitions), DivMinus2 (the inner loop's effect on the outer potential), aaron1
+  (3 alternatives), multiphase (GopanReps, MenloPark).
 - **The 29 still without a range**: exponential growth in an earlier loop (8: `size14`
   `b = b*b`, sums of variables; KoAT's "scaled sums"), relations between two variables
   (`end <= i`: `Loopus2015_big`, `CPU2006_XNU`), an inner loop's effect on a value that the
@@ -117,7 +181,7 @@ Open, by expected effect:
   parameter without a range in the harness (`CPU2006_SingleLinkCluster`).
 - **How to report bounds in the parameters** (unchanged): the comparison "as is" (11
   programs) is unfair; complexity tools give bounds in the parameters, CrossCheck numeric
-  bounds with ranges and symbolic ones only as certificates (`symbolic`, 168). Decide how to
+  bounds with ranges and symbolic ones only as certificates (`symbolic`, 185). Decide how to
   report them before comparing again.
 - The trial run costs time on deep nests: `cjpeg_transupp` 197 s -> 278 s (TACLeBench
   sequential category).

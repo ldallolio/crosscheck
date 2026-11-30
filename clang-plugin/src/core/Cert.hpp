@@ -116,10 +116,25 @@ std::uint64_t logIters(std::uint64_t b, std::int64_t k);
 // --- reasoning (rational; results are checked by the Lean checker) -----------
 /// Is the conjunction satisfiable over the rationals? "Unknown" counts as yes.
 bool feasible(const Assn& p);
-/// Integer Farkas multipliers for `p |- g`, if `g` follows rationally from `p`.
 /// Number of Z3 problems solved by this module so far (feasibility, Farkas, bounds): a
 /// measure of the generator's work that does not depend on the machine.
 std::uint64_t& z3Calls();
+
+/// The generator's queries (`feasible`, `farkas`, `upperBound`) in this thread: how many
+/// were asked, and the work of those that went to Z3 (premises + 1 each; an answer from
+/// the cache costs none). Work, not time, so that a limit on it gives the same result
+/// on every machine and under any load.
+/// With `limit` set (not 0), once `work` reaches it every query not in the cache is
+/// answered "not proved" (no certificate, infeasible not shown, no bound) without Z3, and
+/// `spent` is set: the generator then fails, on every machine at the same point.
+struct CertStats {
+  std::uint64_t queries = 0;
+  std::uint64_t work = 0;
+  std::uint64_t limit = 0;
+  bool spent = false;
+};
+CertStats& certStats();
+/// Integer Farkas multipliers for `p |- g`, if `g` follows rationally from `p`.
 std::optional<Farkas> farkas(const Assn& p, const Lin& g);
 /// One certificate per goal, or nothing if one goal does not follow.
 std::optional<std::vector<Farkas>> farkasAll(const Assn& p, const Assn& goals);
@@ -140,7 +155,7 @@ using NodeP = std::shared_ptr<const Node>;
 
 /// A node of the Lean type `ACmd`.
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, Assume, Weaken, Dead, Call } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call } kind = Skip;
   std::uint64_t w = 0;          // Assign, Havoc, Ite, While
   std::size_t x = 0;            // Assign, Havoc
   PExp a;                       // Assign: expression; Ite, While: test `g <= 0`
@@ -164,7 +179,20 @@ struct Node {
   std::vector<Size> szs;        // WhileSz: the size facts
   PExp ne;                      // WhileNe, WhileNeD: the disequality `ne != 0` of the test (`gs`: the rest)
   Farkas sgnCert;               // WhileNe: `inv |- ne >= 0`
-  Farkas negCert;               // WhileNeD: the potential positive given `ne <= -1` (posCert: `ne >= 1`)
+  Farkas negCert;               // WhileNeD: the potential positive given `ne <= -1` (posCert: `ne >= 1`);
+                                // WhileOr: given `gs2` (posCert: given `gs`)
+  std::vector<PExp> gs2;        // WhileOr: the second alternative of the test `gs || gs2`
+  // WhileCase (a potential per case of `a <= 0`, Lean `whileCase`): `a` the case, `gs` the
+  // rest of the test, `pot`/`pot2` the potentials of the cases `a <= 0` / `a >= 1`, `hasNe`
+  // and `ne` the disequality of the test, `sT`/`sF` its sign in each case (true: `ne >= 0`)
+  // with `nT`/`nF`, `posCert`/`negCert` the positivity of each potential, `QT`/`QF` the
+  // bodies' postconditions (in `pre`/`post`), `iT`/`iF` the invariant from them, `tr` the
+  // four transitions (TT, TF, FT, FF), `startT` the case of the entry; bodies `c1`, `c2`.
+  PExp pot2;
+  bool hasNe = false, sT = true, sF = true, startT = true;
+  Farkas nT, nF;
+  std::vector<Farkas> iT, iF;
+  Farkas tr[4];
   NodeP c1, c2;                 // children (Seq, Ite: both; While, Weaken, Dead: c1; WhileNeD:
                                 // the bodies given `ne >= 1` (c1) and `ne <= -1` (c2))
 };

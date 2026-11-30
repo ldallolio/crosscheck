@@ -203,20 +203,24 @@ theorem valid_conseq {P P' Q Q' : S → Prop} {c : Cmd ι S} {B B' : ℕ}
   exact ⟨fun n hn => le_trans ((h s (hP s hs)).1 n hn) hB,
     fun t n he => hQ t ((h s (hP s hs)).2 t n he)⟩
 
-section While
+/-! ### The potential method for loops
 
-variable {α : Type} [Field α] [LinearOrder α] [IsStrictOrderedRing α]
+One induction on executions serves every loop rule: a potential `P : S → ℕ` that pays,
+from each state where the test holds, for the test, the body and the potential of the
+state the body ends in (Tarjan's physicist view of amortisation; the invariant potential
+of the rule Q:Loop of Carbonneaux, Hoffmann and Shao). The ranking rule `valid_while` and
+the amortised rules `valid_whileSum`, `valid_whileMono` are instances of it, each with
+its own potential. -/
 
-/-- Terminating executions of a loop under a ranking certificate: with invariant `I`
-    and potential `V < m + 1`, at most `m` iterations are performed. -/
-theorem while_exec_bound {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} {Wb : ℕ}
-    (V : S → α)
-    (h_body : ∀ v, Valid Φ (fun s => I s ∧ b s = true ∧ V s = v) c Wb
-      (fun t => I t ∧ V t ≤ v - 1))
-    (h_pos : ∀ s, I s → b s = true → 1 ≤ V s)
+section Potential
+
+/-- Terminating executions of a loop under a potential that pays for its iterations. -/
+theorem whilePot_exec {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} (P : S → ℕ)
+    (h_body : ∀ s, I s → b s = true → ∀ t n, Exec Φ c s t n → I t ∧ w + n + P t ≤ P s)
+    (h_exit : ∀ s, I s → b s = false → w ≤ P s)
     {s t : S} {n : ℕ} (he : Exec Φ (Cmd.while w b c) s t n) :
-    ∀ m : ℕ, I s → V s < m + 1 → n ≤ m * (w + Wb) + w ∧ I t ∧ b t = false := by
-  generalize hW : Cmd.while w b c = W at he
+    I s → n ≤ P s ∧ I t ∧ b t = false := by
+  generalize hW : Cmd.while w b c = Wc at he
   induction he with
   | skip => cases hW
   | atom => cases hW
@@ -226,40 +230,29 @@ theorem while_exec_bound {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι
   | call => cases hW
   | whileFalse hb =>
     cases hW
-    intro m hI _
-    exact ⟨Nat.le_add_left _ _, hI, hb⟩
+    intro hI
+    exact ⟨h_exit _ hI hb, hI, hb⟩
   | @whileTrue _ _ _ s' u' _ _ _ hb e₁ _ _ ih =>
     cases hW
-    intro m hI hV
-    have hbody := h_body (V s') s' ⟨hI, hb, rfl⟩
-    have hpost := hbody.2 _ _ e₁
-    have hcost := hbody.1 _ (Pre.done e₁)
-    have h1 := h_pos _ hI hb
-    obtain ⟨k, rfl⟩ : ∃ k, m = k + 1 := by
-      cases m with
-      | zero => simp at hV; linarith
-      | succ k => exact ⟨k, rfl⟩
-    have hVu : V u' < (k : α) + 1 := by push_cast at hV; linarith [hpost.2]
-    obtain ⟨hn, hIt, hbt⟩ := ih rfl k hpost.1 hVu
-    refine ⟨?_, hIt, hbt⟩
-    have : (k + 1) * (w + Wb) = k * (w + Wb) + (w + Wb) := by ring
-    omega
+    intro hI
+    have h1 := h_body s' hI hb _ _ e₁
+    obtain ⟨hn, hIt, hbt⟩ := ih rfl h1.1
+    exact ⟨by omega, hIt, hbt⟩
 
-/-- The same for execution prefixes. -/
-theorem while_pre_bound {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} {Wb : ℕ}
-    (V : S → α)
-    (h_body : ∀ v, Valid Φ (fun s => I s ∧ b s = true ∧ V s = v) c Wb
-      (fun t => I t ∧ V t ≤ v - 1))
-    (h_pos : ∀ s, I s → b s = true → 1 ≤ V s)
-    {s : S} {n : ℕ} (hp : Pre Φ (Cmd.while w b c) s n) :
-    ∀ m : ℕ, I s → V s < m + 1 → n ≤ m * (w + Wb) + w := by
-  generalize hW : Cmd.while w b c = W at hp
+/-- The same for execution prefixes, given that a prefix of an iteration costs, with the
+    test, at most the potential. -/
+theorem whilePot_pre {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} (P : S → ℕ)
+    (h_body : ∀ s, I s → b s = true → ∀ t n, Exec Φ c s t n → I t ∧ w + n + P t ≤ P s)
+    (h_pay : ∀ s, I s → b s = true → ∀ n, Pre Φ c s n → w + n ≤ P s)
+    (h_exit : ∀ s, I s → b s = false → w ≤ P s)
+    {s : S} {n : ℕ} (hp : Pre Φ (Cmd.while w b c) s n) : I s → n ≤ P s := by
+  generalize hW : Cmd.while w b c = Wc at hp
   induction hp with
-  | stop => intro m _ _; exact Nat.zero_le _
+  | stop => intro _; exact Nat.zero_le _
   | done he =>
     cases hW
-    intro m hI hV
-    exact (while_exec_bound V h_body h_pos he m hI hV).1
+    intro hI
+    exact (whilePot_exec P h_body h_exit he hI).1
   | seqLeft => cases hW
   | seqRight => cases hW
   | iteTrue => cases hW
@@ -267,38 +260,42 @@ theorem while_pre_bound {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι 
   | call => cases hW
   | @whileBody _ _ _ s' _ hb p =>
     cases hW
-    intro m hI hV
-    have hcost := (h_body (V s') s' ⟨hI, hb, rfl⟩).1 _ p
-    have h1 := h_pos _ hI hb
-    obtain ⟨k, rfl⟩ : ∃ k, m = k + 1 := by
-      cases m with
-      | zero => simp at hV; linarith
-      | succ k => exact ⟨k, rfl⟩
-    have : (k + 1) * (w + Wb) = k * (w + Wb) + (w + Wb) := by ring
-    omega
+    intro hI
+    exact h_pay s' hI hb _ p
   | @whileNext _ _ _ s' u' _ _ hb e₁ _ ih =>
     cases hW
-    intro m hI hV
-    have hbody := h_body (V s') s' ⟨hI, hb, rfl⟩
-    have hpost := hbody.2 _ _ e₁
-    have hcost := hbody.1 _ (Pre.done e₁)
-    have h1 := h_pos _ hI hb
-    obtain ⟨k, rfl⟩ : ∃ k, m = k + 1 := by
-      cases m with
-      | zero => simp at hV; linarith
-      | succ k => exact ⟨k, rfl⟩
-    have hVu : V u' < (k : α) + 1 := by push_cast at hV; linarith [hpost.2]
-    have hn := ih rfl k hpost.1 hVu
-    have : (k + 1) * (w + Wb) = k * (w + Wb) + (w + Wb) := by ring
+    intro hI
+    have h1 := h_body s' hI hb _ _ e₁
+    have hn := ih rfl h1.1
     omega
 
-variable [FloorSemiring α]
+/-- **Potential rule of loops.** Let `I` be an invariant and `P : S → ℕ` a potential such
+    that, from every state `s` of `I` where the test holds, an iteration (the test of
+    weight `w` and the body) costs, with the potential of the state it ends in, at most
+    `P s`, and a prefix of an iteration at most `P s`; and that `P s ≥ w` where the test
+    fails. Then from `I ∧ P ≤ B` the loop costs at most `B` (also if it is interrupted),
+    and it ends in `I` with the test false. -/
+theorem valid_whilePot {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} (P : S → ℕ)
+    (B : ℕ)
+    (h_body : ∀ s, I s → b s = true → ∀ t n, Exec Φ c s t n → I t ∧ w + n + P t ≤ P s)
+    (h_pay : ∀ s, I s → b s = true → ∀ n, Pre Φ c s n → w + n ≤ P s)
+    (h_exit : ∀ s, I s → b s = false → w ≤ P s) :
+    Valid Φ (fun s => I s ∧ P s ≤ B) (Cmd.while w b c) B (fun t => I t ∧ b t = false) := by
+  intro s hs
+  exact ⟨fun n hp => le_trans (whilePot_pre P h_body h_pay h_exit hp hs.1) hs.2,
+    fun t n he => (whilePot_exec P h_body h_exit he hs.1).2⟩
+
+end Potential
+
+section While
+
+variable {α : Type} [Field α] [LinearOrder α] [IsStrictOrderedRing α] [FloorSemiring α]
 
 /-- **Loop rule.** Let `I` be an invariant of the body, `V` a potential that the body
     decreases by at least `1` and that is at least `1` when the guard holds, and `K` a
     bound of `V` under the context `C`. Then, from `I ∧ C`, the loop costs at most
     `⌊K⌋ · (w + Wb) + w` (also if it is interrupted), and it ends in `I` with the guard
-    false. -/
+    false. The instance of `valid_whilePot` with the potential `⌊V⌋ · (w + Wb) + w`. -/
 theorem valid_while {I C : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} {Wb : ℕ}
     (V : S → α) (K : α)
     (h_body : ∀ v, Valid Φ (fun s => I s ∧ b s = true ∧ V s = v) c Wb
@@ -307,10 +304,35 @@ theorem valid_while {I C : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
     (hK : ∀ s, C s → V s ≤ K) :
     Valid Φ (fun s => I s ∧ C s) (Cmd.while w b c) (⌊K⌋₊ * (w + Wb) + w)
       (fun t => I t ∧ b t = false) := by
-  intro s hs
-  have hV : V s < (⌊K⌋₊ : α) + 1 := lt_of_le_of_lt (hK s hs.2) (Nat.lt_floor_add_one K)
-  exact ⟨fun n hp => while_pre_bound V h_body h_pos hp _ hs.1 hV,
-    fun t n he => (while_exec_bound V h_body h_pos he _ hs.1 hV).2⟩
+  -- the floor of the potential is at least `1` where the guard holds
+  have hfl : ∀ s, I s → b s = true → ∃ m, ⌊V s⌋₊ = m + 1 := fun s hI hb =>
+    ⟨⌊V s⌋₊ - 1, by have := Nat.one_le_floor_iff (V s) |>.mpr (h_pos s hI hb); omega⟩
+  refine valid_conseq (fun s hs => ⟨hs.1, ?_⟩)
+    (valid_whilePot (fun s => ⌊V s⌋₊ * (w + Wb) + w) _ ?_ ?_ ?_) le_rfl (fun _ h => h)
+  · intro s hI hb t n he
+    have H := h_body (V s) s ⟨hI, hb, rfl⟩
+    have hpost := H.2 t n he
+    have hcost := H.1 n (Pre.done he)
+    obtain ⟨m, hm⟩ := hfl s hI hb
+    have h1 : ⌊V t⌋₊ ≤ m := by
+      have := Nat.floor_le_floor hpost.2
+      rw [Nat.floor_sub_one, hm] at this
+      omega
+    have := Nat.mul_le_mul_right (w + Wb) h1
+    refine ⟨hpost.1, ?_⟩
+    simp only [hm]
+    have : (m + 1) * (w + Wb) = m * (w + Wb) + (w + Wb) := by ring
+    omega
+  · intro s hI hb n hp
+    have hcost := (h_body (V s) s ⟨hI, hb, rfl⟩).1 n hp
+    obtain ⟨m, hm⟩ := hfl s hI hb
+    simp only [hm]
+    have : (m + 1) * (w + Wb) = m * (w + Wb) + (w + Wb) := by ring
+    omega
+  · intro s _ _
+    exact Nat.le_add_left _ _
+  · have := Nat.mul_le_mul_right (w + Wb) (Nat.floor_le_floor (hK s hs.2))
+    omega
 
 end While
 
@@ -413,86 +435,22 @@ end WhileSize
 
 section WhileSum
 
-/-- Terminating executions of a loop whose body costs at most `W (V s)` from `s`: with
-    `F X ≥ w` and `w + W v + F (X - d) ≤ F X` for `d ≤ v ≤ X`, an execution from a state
-    with `V s ≤ X` costs at most `F X`. -/
-theorem whileSum_exec {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
-    (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ)
-    (h_body : ∀ s, I s → b s = true →
-      (∀ n, Pre Φ c s n → n ≤ W (V s)) ∧ ∀ t n, Exec Φ c s t n → I t ∧ V t + d ≤ V s)
-    (h_pos : ∀ s, I s → b s = true → (d : ℤ) ≤ V s)
-    (hF0 : ∀ X, w ≤ F X)
-    (hF : ∀ X v, (d : ℤ) ≤ v → v ≤ X → w + W v + F (X - d) ≤ F X)
-    {s t : S} {n : ℕ} (he : Exec Φ (Cmd.while w b c) s t n) :
-    ∀ X : ℤ, I s → V s ≤ X → n ≤ F X ∧ I t ∧ b t = false := by
-  generalize hW : Cmd.while w b c = Wc at he
-  induction he with
-  | skip => cases hW
-  | atom => cases hW
-  | seq => cases hW
-  | iteTrue => cases hW
-  | iteFalse => cases hW
-  | call => cases hW
-  | whileFalse hb =>
-    cases hW
-    intro X hI _
-    exact ⟨hF0 X, hI, hb⟩
-  | @whileTrue _ _ _ s' u' _ _ _ hb e₁ _ _ ih =>
-    cases hW
-    intro X hI hV
-    have hbody := h_body s' hI hb
-    have hpost := hbody.2 _ _ e₁
-    have hcost := hbody.1 _ (Pre.done e₁)
-    have h1 := h_pos _ hI hb
-    obtain ⟨hn, hIt, hbt⟩ := ih rfl (X - d) hpost.1 (by linarith [hpost.2])
-    refine ⟨?_, hIt, hbt⟩
-    have := hF X (V s') h1 hV
-    omega
+/-- The least value of `F` above `v`: the potential of `valid_whileSum`. -/
+noncomputable def infAbove (F : ℤ → ℕ) (v : ℤ) : ℕ := sInf (F '' Set.Ici v)
 
-/-- The same for execution prefixes. -/
-theorem whileSum_pre {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
-    (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ)
-    (h_body : ∀ s, I s → b s = true →
-      (∀ n, Pre Φ c s n → n ≤ W (V s)) ∧ ∀ t n, Exec Φ c s t n → I t ∧ V t + d ≤ V s)
-    (h_pos : ∀ s, I s → b s = true → (d : ℤ) ≤ V s)
-    (hF0 : ∀ X, w ≤ F X)
-    (hF : ∀ X v, (d : ℤ) ≤ v → v ≤ X → w + W v + F (X - d) ≤ F X)
-    {s : S} {n : ℕ} (hp : Pre Φ (Cmd.while w b c) s n) :
-    ∀ X : ℤ, I s → V s ≤ X → n ≤ F X := by
-  generalize hW : Cmd.while w b c = Wc at hp
-  induction hp with
-  | stop => intro _ _ _; exact Nat.zero_le _
-  | done he =>
-    cases hW
-    intro X hI hV
-    exact (whileSum_exec V d W F h_body h_pos hF0 hF he X hI hV).1
-  | seqLeft => cases hW
-  | seqRight => cases hW
-  | iteTrue => cases hW
-  | iteFalse => cases hW
-  | call => cases hW
-  | @whileBody _ _ _ s' _ hb p =>
-    cases hW
-    intro X hI hV
-    have hcost := (h_body s' hI hb).1 _ p
-    have := hF X (V s') (h_pos _ hI hb) hV
-    omega
-  | @whileNext _ _ _ s' u' _ _ hb e₁ _ ih =>
-    cases hW
-    intro X hI hV
-    have hbody := h_body s' hI hb
-    have hpost := hbody.2 _ _ e₁
-    have hcost := hbody.1 _ (Pre.done e₁)
-    have hn := ih rfl (X - d) hpost.1 (by linarith [hpost.2])
-    have := hF X (V s') (h_pos _ hI hb) hV
-    omega
+theorem infAbove_le (F : ℤ → ℕ) {v X : ℤ} (h : v ≤ X) : infAbove F v ≤ F X :=
+  Nat.sInf_le ⟨X, h, rfl⟩
+
+theorem infAbove_spec (F : ℤ → ℕ) (v : ℤ) : ∃ X, v ≤ X ∧ F X = infAbove F v :=
+  Nat.sInf_mem (s := F '' Set.Ici v) ⟨F v, v, le_refl v, rfl⟩
 
 /-- **Amortised loop rule.** As `valid_while`, but the body may cost more when the
     potential is larger: from a state where the guard holds, it costs at most `W (V s)`,
     and it decreases the integer potential `V` by at least `d`. Any `F` with `F X ≥ w` and
     `w + W v + F (X - d) ≤ F X` (for `d ≤ v ≤ X`) bounds the loop from `V ≤ K` by `F K`:
     for `W v = a + c v` the bound is the sum `Σᵢ (w + a + c (K - i d)) + w` over the
-    iterations instead of their number times the largest body cost. -/
+    iterations instead of their number times the largest body cost. The instance of
+    `valid_whilePot` with the potential `s ↦ min {F X | X ≥ V s}`. -/
 theorem valid_whileSum {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
     (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ) (K : ℤ)
     (h_body : ∀ s, I s → b s = true →
@@ -502,91 +460,31 @@ theorem valid_whileSum {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S
     (hF : ∀ X v, (d : ℤ) ≤ v → v ≤ X → w + W v + F (X - d) ≤ F X) :
     Valid Φ (fun s => I s ∧ V s ≤ K) (Cmd.while w b c) (F K)
       (fun t => I t ∧ b t = false) := by
-  intro s hs
-  exact ⟨fun n hp => whileSum_pre V d W F h_body h_pos hF0 hF hp K hs.1 hs.2,
-    fun t n he => (whileSum_exec V d W F h_body h_pos hF0 hF he K hs.1 hs.2).2⟩
-
-/-- Terminating executions, with a bound `F` of the potential itself: if `F` is monotone,
-    `F X ≥ w` and `w + W v + F (v - d) ≤ F v` for `v ≥ d`, an execution from `s` costs at
-    most `F (V s)`. -/
-theorem whileMono_exec {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
-    (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ)
-    (h_body : ∀ s, I s → b s = true →
-      (∀ n, Pre Φ c s n → n ≤ W (V s)) ∧ ∀ t n, Exec Φ c s t n → I t ∧ V t + d ≤ V s)
-    (h_pos : ∀ s, I s → b s = true → (d : ℤ) ≤ V s)
-    (hF0 : ∀ X, w ≤ F X) (hmono : Monotone F)
-    (hF : ∀ v, (d : ℤ) ≤ v → w + W v + F (v - d) ≤ F v)
-    {s t : S} {n : ℕ} (he : Exec Φ (Cmd.while w b c) s t n) :
-    I s → n ≤ F (V s) ∧ I t ∧ b t = false := by
-  generalize hW : Cmd.while w b c = Wc at he
-  induction he with
-  | skip => cases hW
-  | atom => cases hW
-  | seq => cases hW
-  | iteTrue => cases hW
-  | iteFalse => cases hW
-  | call => cases hW
-  | whileFalse hb =>
-    cases hW
-    intro hI
-    exact ⟨hF0 _, hI, hb⟩
-  | @whileTrue _ _ _ s' u' _ _ _ hb e₁ _ _ ih =>
-    cases hW
-    intro hI
-    have hbody := h_body s' hI hb
-    have hpost := hbody.2 _ _ e₁
-    have hcost := hbody.1 _ (Pre.done e₁)
-    have h1 := h_pos _ hI hb
-    obtain ⟨hn, hIt, hbt⟩ := ih rfl hpost.1
-    refine ⟨?_, hIt, hbt⟩
-    have hm := hmono (show V u' ≤ V s' - d by linarith [hpost.2])
-    have := hF (V s') h1
+  refine valid_conseq (fun s hs => ⟨hs.1, infAbove_le F hs.2⟩)
+    (valid_whilePot (fun s => infAbove F (V s)) _ ?_ ?_ ?_) le_rfl (fun _ h => h)
+  · intro s hI hb t n he
+    obtain ⟨X, hX, hFX⟩ := infAbove_spec F (V s)
+    have hpost := (h_body s hI hb).2 t n he
+    have hcost := (h_body s hI hb).1 n (Pre.done he)
+    have hstep := hF X (V s) (h_pos s hI hb) hX
+    have hrest := infAbove_le F (show V t ≤ X - d by linarith [hpost.2])
+    exact ⟨hpost.1, by omega⟩
+  · intro s hI hb n hp
+    obtain ⟨X, hX, hFX⟩ := infAbove_spec F (V s)
+    have hcost := (h_body s hI hb).1 n hp
+    have hstep := hF X (V s) (h_pos s hI hb) hX
     omega
-
-/-- The same for execution prefixes. -/
-theorem whileMono_pre {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
-    (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ)
-    (h_body : ∀ s, I s → b s = true →
-      (∀ n, Pre Φ c s n → n ≤ W (V s)) ∧ ∀ t n, Exec Φ c s t n → I t ∧ V t + d ≤ V s)
-    (h_pos : ∀ s, I s → b s = true → (d : ℤ) ≤ V s)
-    (hF0 : ∀ X, w ≤ F X) (hmono : Monotone F)
-    (hF : ∀ v, (d : ℤ) ≤ v → w + W v + F (v - d) ≤ F v)
-    {s : S} {n : ℕ} (hp : Pre Φ (Cmd.while w b c) s n) :
-    I s → n ≤ F (V s) := by
-  generalize hW : Cmd.while w b c = Wc at hp
-  induction hp with
-  | stop => intro _; exact Nat.zero_le _
-  | done he =>
-    cases hW
-    intro hI
-    exact (whileMono_exec V d W F h_body h_pos hF0 hmono hF he hI).1
-  | seqLeft => cases hW
-  | seqRight => cases hW
-  | iteTrue => cases hW
-  | iteFalse => cases hW
-  | call => cases hW
-  | @whileBody _ _ _ s' _ hb p =>
-    cases hW
-    intro hI
-    have hcost := (h_body s' hI hb).1 _ p
-    have := hF (V s') (h_pos _ hI hb)
-    omega
-  | @whileNext _ _ _ s' u' _ _ hb e₁ _ ih =>
-    cases hW
-    intro hI
-    have hbody := h_body s' hI hb
-    have hpost := hbody.2 _ _ e₁
-    have hcost := hbody.1 _ (Pre.done e₁)
-    have hn := ih rfl hpost.1
-    have hm := hmono (show V u' ≤ V s' - d by linarith [hpost.2])
-    have := hF (V s') (h_pos _ hI hb)
+  · intro s _ _
+    obtain ⟨X, _, hFX⟩ := infAbove_spec F (V s)
+    have := hF0 X
     omega
 
 /-- **Amortised loop rule, general form.** The bound is a monotone function `F` of the
     potential itself: `F X ≥ w` and `w + W v + F (v - d) ≤ F v` for `v ≥ d`. Unlike
     `valid_whileSum`, the body cost `W` need not grow with the potential: for
     `W v = a + c (K - v)` (an iteration costs more when more has been spent before it)
-    the bound is `Σ_{m=1}^{N} (w + a + c (K - m d)) + w` with `N = ⌊K/d⌋`. -/
+    the bound is `Σ_{m=1}^{N} (w + a + c (K - m d)) + w` with `N = ⌊K/d⌋`. The instance
+    of `valid_whilePot` with the potential `F ∘ V`. -/
 theorem valid_whileMono {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
     (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ) (K : ℤ)
     (h_body : ∀ s, I s → b s = true →
@@ -596,10 +494,20 @@ theorem valid_whileMono {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι 
     (hF : ∀ v, (d : ℤ) ≤ v → w + W v + F (v - d) ≤ F v) :
     Valid Φ (fun s => I s ∧ V s ≤ K) (Cmd.while w b c) (F K)
       (fun t => I t ∧ b t = false) := by
-  intro s hs
-  exact ⟨fun n hp => le_trans (whileMono_pre V d W F h_body h_pos hF0 hmono hF hp hs.1)
-      (hmono hs.2),
-    fun t n he => (whileMono_exec V d W F h_body h_pos hF0 hmono hF he hs.1).2⟩
+  refine valid_conseq (fun s hs => ⟨hs.1, hmono hs.2⟩)
+    (valid_whilePot (fun s => F (V s)) _ ?_ ?_ ?_) le_rfl (fun _ h => h)
+  · intro s hI hb t n he
+    have hpost := (h_body s hI hb).2 t n he
+    have hcost := (h_body s hI hb).1 n (Pre.done he)
+    have hstep := hF (V s) (h_pos s hI hb)
+    have hm := hmono (show V t ≤ V s - d by linarith [hpost.2])
+    exact ⟨hpost.1, by omega⟩
+  · intro s hI hb n hp
+    have hcost := (h_body s hI hb).1 n hp
+    have hstep := hF (V s) (h_pos s hI hb)
+    omega
+  · intro s _ _
+    exact hF0 _
 
 end WhileSum
 

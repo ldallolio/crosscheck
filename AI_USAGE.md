@@ -83,7 +83,8 @@ GCC builds, the time budgets of `crosscheck_link.py`) and the board harness of
 ### Bibliography and literature
 
 The assistant compiled the related-work bibliography and searched for prior work at several
-stages, the last on 2026-11-27. Bibliographic data of every
+stages, the last on 2026-11-30 (the piecewise ranking template, for the loop case with a
+potential per case). Bibliographic data of every
 entry were checked against Crossref, DataCite or Open Library (2026-11-13, 2026-11-21,
 2026-11-22). The sentences that cite a work were compared with the cited passages of the copies
 that could be obtained (open access, or supplied by the author), and changed where the reading

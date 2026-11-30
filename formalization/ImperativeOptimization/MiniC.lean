@@ -111,6 +111,28 @@ theorem CEquiv.ite {w : ℕ} {b : S → Bool} {c₁ c₁' c₂ c₂' : Cmd ι S}
 theorem CEquiv.while {w : ℕ} {b : S → Bool} {c c' : Cmd ι S} (hc : CEquiv Φ c c') :
     CEquiv Φ (Cmd.while w b c) (Cmd.while w b c') := ⟨hc.1.while, hc.2.while⟩
 
+/-- A test of weight 0 between two programs equivalent to `a` is no test. -/
+theorem ite_same {b : S → Bool} {a c₁ c₂ : Cmd ι S} (h₁ : CEquiv Φ a c₁) (h₂ : CEquiv Φ a c₂) :
+    CEquiv Φ a (Cmd.ite 0 b c₁ c₂) := by
+  refine ⟨⟨fun s t n h => ?_, fun s n h => ?_⟩, ⟨fun s t n h => ?_, fun s n h => ?_⟩⟩
+  · cases hb : b s
+    · simpa using Exec.iteFalse (w := 0) (c₁ := c₁) hb (h₂.1.1 _ _ _ h)
+    · simpa using Exec.iteTrue (w := 0) (c₂ := c₂) hb (h₁.1.1 _ _ _ h)
+  · cases hb : b s
+    · simpa using Pre.iteFalse (w := 0) (c₁ := c₁) hb (h₂.1.2 _ _ h)
+    · simpa using Pre.iteTrue (w := 0) (c₂ := c₂) hb (h₁.1.2 _ _ h)
+  · cases h with
+    | iteTrue _ h => simpa using h₁.2.1 _ _ _ h
+    | iteFalse _ h => simpa using h₂.2.1 _ _ _ h
+  · cases h with
+    | stop => exact Pre.stop _ _
+    | done h =>
+      cases h with
+      | iteTrue _ h => simpa using Pre.done (h₁.2.1 _ _ _ h)
+      | iteFalse _ h => simpa using Pre.done (h₂.2.1 _ _ _ h)
+    | iteTrue _ h => simpa using h₁.2.2 _ _ h
+    | iteFalse _ h => simpa using h₂.2.2 _ _ h
+
 theorem seq_skip_left (b : Cmd ι S) : CEquiv Φ (Cmd.seq Cmd.skip b) b := by
   refine ⟨⟨fun s t n h => ?_, fun s n h => ?_⟩, ⟨fun s t n h => ?_, fun s n h => ?_⟩⟩
   · cases h with
@@ -228,7 +250,12 @@ theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
     simp only [nf, ACmd.toCmd, all_canon]; exact CEquiv.refl _
   | seq a _ _ _ b iha ihb => exact (app_equiv _ _).trans (iha.seq ihb)
   | ite w g _ _ a b iha ihb =>
-    simp only [nf, ACmd.toCmd, canon_eval]; exact iha.ite ihb
+    simp only [nf, ACmd.toCmd]
+    split
+    · next h =>
+      obtain ⟨rfl, hab⟩ := h
+      exact ite_same iha (hab ▸ ihb)
+    · simp only [ACmd.toCmd, canon_eval]; exact iha.ite ihb
   | «while» w g _ _ _ _ _ _ _ _ b ih =>
     simp only [nf, ACmd.toCmd, canon_eval]; exact ih.while
   | whileAnd w gs _ _ _ _ _ _ _ _ b ih =>
@@ -273,6 +300,27 @@ theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
     simp only [nf, ACmd.toCmd, canon_eval, all_canon]; exact ih.while
   | whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
     simp only [nf, ACmd.toCmd, canon_eval, all_canon, nePos_eval]; exact (ih₁.ite ih₂).while
+  | whileOr w gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
+    simp only [nf, ACmd.toCmd, all_canon]; exact (ih₁.ite ih₂).while
+  | whileCase w ne gs c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF ihT ihF =>
+    have hb : CEquiv Φ (if nf bT = nf bF then nf bT
+        else ACmd.ite 0 (canon c) noSB noSB (nf bT) (nf bF)).toCmd
+        (Cmd.ite 0 (fun s => decide (c.eval s ≤ 0)) bT.toCmd bF.toCmd) := by
+      split
+      · next h => exact ite_same ihT (h ▸ ihF)
+      · simp only [ACmd.toCmd, canon_eval]; exact ihT.ite ihF
+    cases ne with
+    | some a => simp only [nf, ACmd.toCmd, neTest, canon_eval, all_canon]; exact hb.while
+    | none =>
+      cases gs with
+      | nil => simp only [nf, ACmd.toCmd, neTest, List.map_nil, Bool.true_and]; exact hb.while
+      | cons g gs =>
+        cases gs with
+        | nil =>
+          simp only [nf, ACmd.toCmd, neTest, canon_eval, List.all_cons, List.all_nil, Bool.and_true,
+            Bool.true_and]
+          exact hb.while
+        | cons g' gs => simp only [nf, ACmd.toCmd, neTest, all_canon, Bool.true_and]; exact hb.while
   | weaken _ _ _ _ _ c ih => exact ih
   | dead _ c ih => exact ih
   | call w f inst _ _ _ => exact CEquiv.refl _
@@ -365,24 +413,59 @@ def orCmdWrong : ACmd :=
 theorem orCmd_not_validated : validate orCmdWrong orSrc = false := by decide
 
 /-- `if (x₂ > 0 && ⊤) x₂ = 0;`: a conjunction of which one part has no guard (a test the
-    fragment does not model, such as `a != b`): a choice of `choiceVar`, then the guard of
-    the other part, then `choiceVar ≤ 0`. -/
+    fragment does not model, such as `a != b`): the guard of the first part, then, if it
+    holds, a choice of `choiceVar` and the test `choiceVar ≤ 0` (`lowerCond`). -/
 def partSrc : MStmt :=
   .ite 1 (.and (.cmp .gt (.var 2) (.lit 0)) .other) (.assign 1 2 (.lit 0)) .skip
 
 /-- The program of a certificate for `partSrc`. -/
 def partCmd : ACmd :=
+  .ite 1 ⟨[0, 0, -1], 1⟩ noSB noSB
+    (.seq (.havoc 0 choiceVar) [] noSB noSB (.ite 0 ⟨[1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip))
+    .skip
+
+theorem partCmd_validated : validate partCmd partSrc = true := by decide
+
+/-- The choice made before the first test: not validated (another program, although it has
+    the same executions). -/
+def partCmdWrong : ACmd :=
   .seq (.havoc 0 choiceVar) [] noSB noSB
     (.ite 1 ⟨[0, 0, -1], 1⟩ noSB noSB
       (.ite 0 ⟨[1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip) .skip)
 
-theorem partCmd_validated : validate partCmd partSrc = true := by decide
-
-/-- The whole test as an unknown choice: not validated (the part with a guard is lost). -/
-def partCmdWrong : ACmd :=
-  .seq (.havoc 0 choiceVar) [] noSB noSB
-    (.ite 1 ⟨[1], 0⟩ noSB noSB (.assign 1 2 ⟨[], 0⟩) .skip)
-
 theorem partCmd_not_validated : validate partCmdWrong partSrc = false := by decide
+
+/-! ### Example: a loop certified once per case of its entry -/
+
+/-- `countCert` once per case of the entry, `x₂ ≤ 0` or not: a test of weight 0 between two
+    copies of the loop with different annotations (here a consequence node around the
+    second copy). Its normal form is that of the loop, so it is validated against
+    `countSrc`. -/
+def caseCmd : ACmd :=
+  .ite 0 ⟨[0, 0, 1], 0⟩ noSB noSB countCert (.weaken [] [] noSB [] [] countCert)
+
+theorem caseCmd_validated : validate caseCmd countSrc = true := by decide
+
+/-- The same test with weight 1 is part of the program: not validated. -/
+def caseCmdCostly : ACmd :=
+  .ite 1 ⟨[0, 0, 1], 0⟩ noSB noSB countCert countCert
+
+theorem caseCmd_costly_not_validated : validate caseCmdCostly countSrc = false := by decide
+
+/-- The loop of `countSrc` certified with a potential per case of `x₂ ≤ 0` (`whileCase`):
+    its body is two copies of the body of `countSrc`, so it validates against it. Only the
+    program matters here (annotations are not checked by `validate`). -/
+def caseLoopOf (bF : ACmd) : ACmd :=
+  .whileCase 1 none [⟨[1, -1], 1⟩] ⟨[0, 0, 1], 0⟩ [] ⟨[], 0⟩ ⟨[], 0⟩ 1 0 [] 0 true true true
+    (1, []) (1, []) (1, []) (1, []) [] [] [] [] (1, []) (1, []) (1, []) (1, []) noSB
+    (.assign 1 0 ⟨[1], 1⟩) bF
+
+theorem caseLoop_validated :
+    validate (caseLoopOf (.weaken [] [] noSB [] [] (.assign 1 0 ⟨[1], 1⟩))) countSrc = true := by
+  decide
+
+/-- A second body that is not the body of the source: not validated. -/
+theorem caseLoop_not_validated : validate (caseLoopOf (.assign 1 0 ⟨[1], 2⟩)) countSrc = false := by
+  decide
 
 end ImperativeOptimization.MiniC

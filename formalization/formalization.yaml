@@ -78,9 +78,13 @@ statements:
     note: "small imperative language, cost semantics (terminating executions and prefixes), cost triples"
     module: ImperativeOptimization.Language
     lean: [Cmd, Exec, Pre, Valid, Specs, Derivable]
+  - paper_labels: [prop:loop-potential]
+    note: "the potential rule of loops (potential method, Tarjan; invariant potential of Carbonneaux et al.'s Q:Loop): one induction on executions and prefixes, of which valid_while, valid_whileSum and valid_whileMono are instances"
+    module: ImperativeOptimization.Language
+    lean: [valid_whilePot, whilePot_exec, whilePot_pre]
   - paper_labels: [thm:cost-logic-soundness]
     module: ImperativeOptimization.Language
-    lean: [soundness, valid_skip, valid_atom, valid_unreachable, valid_seq, valid_ite, valid_while, valid_call, valid_conseq, while_exec_bound, while_pre_bound, derivable_cost_le, countLoop_derivable, countLoop_cost, down_derivable, down_cost]
+    lean: [soundness, valid_skip, valid_atom, valid_unreachable, valid_seq, valid_ite, valid_while, valid_call, valid_conseq, derivable_cost_le, countLoop_derivable, countLoop_cost, down_derivable, down_cost]
   - paper_labels: [prop:no-divergence]
     module: ImperativeOptimization.Divergence
     lean: [DivStep, Div, Div.unfold, PosWeights, div_prefixes_unbounded, valid_no_div, derivable_no_div, spin_div, spin_prefixes, spin_no_bound]
@@ -90,7 +94,7 @@ statements:
     lean: [PExp, Lin, SB, ACmd, ACmd.toCmd, check, entails1, entailsAll, loopBoundOk]
   - paper_labels: [thm:checker-soundness]
     module: ImperativeOptimization.Checker
-    lean: [check_sound, shiftCert_checks, shiftCert_rejected, loop_sound, loopBoundOk_sound, certified_cost_le, entails1_sound, entailsAll_sound, Lin.subst_eval, Lin.inst_eval, Lin.eval_update, holds_update_logical, while_frame, countCert_checks, countCert_cost, countSym_checks, countSym_cost, logloop_sound, ilog_eq, ilogF_eq, logPot_step, logPot_le, ghostMul_eval, logCert_checks, logCert_rejected, logCert_base1_rejected, logCert_cost, growloop_sound, log_grow, growEntry_eval, ghostLow_eval, ghostGrow_eval, growCert_checks, growCert_rejected, growCert_needs_entry, growCert_cost, triloop_sound, dotN_set, SB.eval_only, triCert_checks, triCert_69_rejected, triCert_cost, uploop_sound, upLo_eval, upHi_eval, upCert_checks, upCert_53_rejected, upCert_cost, sizeloop_sound, setSz_low, szGhosts_holds, szSteps_sound, holds_congr_below, szCert_checks, szCert_19_rejected, szCert_step_rejected, szCert_double_rejected, szCert_exit, assumeCert_checks, assumeCert_needed, assumeCert_exec, neCert_checks, neCert_unsigned_rejected, neCert_exit_rejected, neCert_exec, neCert_cost, loopT_sound, nePos_eval, gcdCertOf, gcdCert_checks, gcdCert_40_rejected, gcdCert_swapped_rejected, gcdCert_sound, dotQ_append, dotQ_smul, qsub_le, dotQ_update, dotQ_crossQ, SB.eval_mul, SB.eval_of_const, SB.getD_q_nil, SB.qcomb_ge, prodCert_checks, prodCert_5_rejected, prodCert_cost]
+    lean: [check_sound, shiftCert_checks, shiftCert_rejected, loop_sound, loopBoundOk_sound, certified_cost_le, entails1_sound, entailsAll_sound, Lin.subst_eval, Lin.inst_eval, Lin.eval_update, holds_update_logical, while_frame, countCert_checks, countCert_cost, countSym_checks, countSym_cost, logloop_sound, ilog_eq, ilogF_eq, logPot_step, logPot_le, ghostMul_eval, logCert_checks, logCert_rejected, logCert_base1_rejected, logCert_cost, growloop_sound, log_grow, growEntry_eval, ghostLow_eval, ghostGrow_eval, growCert_checks, growCert_rejected, growCert_needs_entry, growCert_cost, triloop_sound, dotN_set, SB.eval_only, triCert_checks, triCert_69_rejected, triCert_cost, uploop_sound, upLo_eval, upHi_eval, upCert_checks, upCert_53_rejected, upCert_cost, sizeloop_sound, setSz_low, szGhosts_holds, szSteps_sound, holds_congr_below, szCert_checks, szCert_19_rejected, szCert_step_rejected, szCert_double_rejected, szCert_exit, assumeCert_checks, assumeCert_needed, assumeCert_exec, neCert_checks, neCert_unsigned_rejected, neCert_exit_rejected, neCert_exec, neCert_cost, loopT_sound, nePos_eval, gcdCertOf, gcdCert_checks, gcdCert_40_rejected, gcdCert_swapped_rejected, gcdCert_sound, orCertOf, orInv, orCert_checks, orCert_44_rejected, orCert_unpositive_rejected, orCert_sound, loopV_sound, caseInv, casePotF, caseCertOf, casePre, caseCert_checks, caseCert_reset_checks, caseCert_40_rejected, caseCert_potF_rejected, caseCert_sound, dotQ_append, dotQ_smul, qsub_le, dotQ_update, dotQ_crossQ, SB.eval_mul, SB.eval_of_const, SB.getD_q_nil, SB.qcomb_ge, prodCert_checks, prodCert_5_rejected, prodCert_cost]
   - paper_labels: [def:program-certificate, thm:program-soundness]
     note: "program certificates: calls checked against summaries, assumed contracts"
     module: ImperativeOptimization.Checker
@@ -98,11 +102,11 @@ statements:
   - paper_labels: [def:minic, lem:nf-equiv, thm:validated]
     note: "validation of a certificate against its mini-C source (translation validation); MiniCCore has the definitions (no mathlib), MiniC the proofs"
     module: ImperativeOptimization.MiniC
-    lean: [MStmt, MExp, MCond, lower, nf, app, validate, CEquiv, nf_equiv, app_equiv, seq_assoc, seq_skip_left, seq_skip_right, CImp.while, dot_trim, equiv_of_nf_eq, validate_lower, validated_sound, countCert_validated, countCert_not_validated, MCond.tests, iteAll, andCmd_validated, andCmd_not_validated, MCond.anyTests, iteAny, iteOf, orCmd_validated, orCmd_not_validated, MCond.knownParts, MCond.partial, partCmd_validated, partCmd_not_validated]
+    lean: [MStmt, MExp, MCond, lower, nf, app, validate, CEquiv, nf_equiv, ite_same, app_equiv, seq_assoc, seq_skip_left, seq_skip_right, CImp.while, dot_trim, equiv_of_nf_eq, validate_lower, validated_sound, countCert_validated, countCert_not_validated, lowerCond, condLeaf, andCmd_validated, andCmd_not_validated, orCmd_validated, orCmd_not_validated, partCmd_validated, partCmd_not_validated, caseCmd_validated, caseCmd_costly_not_validated, caseLoopOf, caseLoop_validated, caseLoop_not_validated]
   - paper_labels: [def:minic-jumps, thm:validated-jumps]
     note: "mini-C with break, continue, return, switch and do loops: direct semantics with outcomes (JExec), elimination of the jumps with flag variables computed by the checker (tr, elim, validateJ; MiniCJumpCore, no mathlib), simulation proved (sim), quietness of called functions checked syntactically (quietCmd)"
     module: ImperativeOptimization.MiniCJump
-    lean: [JStmt, Outcome, JExec, MExec, MPre, CondStep, LoopTest, tr, trL, elim, validateJ, quietCmd, Quiet, Agree, exec_transfer, pre_transfer, lower_quiet, quiet_of_quietB, outcome_esc, foldl_unless, chain_skip, chain_drop, tr_loop_inv, tr_switch_inv, loop_main, sim, JExecD, desugar, desugar_exec, loop_step, tr_desugar, tr_okDo, desugar_ghosts, validatedJ_sound, iteAll_exec, iteAll_pre, iteAny_exec, iteAny_pre, MCond.knownParts_indep, lower_ite_partial, breakSrc_elim, breakSrc_flag_clash]
+    lean: [JStmt, Outcome, JExec, MExec, MPre, CondStep, LoopTest, tr, trL, elim, validateJ, quietCmd, Quiet, Agree, exec_transfer, pre_transfer, lower_quiet, quiet_of_quietB, outcome_esc, foldl_unless, chain_skip, chain_drop, tr_loop_inv, tr_switch_inv, loop_main, sim, JExecD, desugar, desugar_exec, loop_step, tr_desugar, tr_okDo, desugar_ghosts, validatedJ_sound, lowerCond_exec, lowerCond_pre, CondStep.transfer, quiet_lowerCond, lower_ite, breakSrc_elim, breakSrc_flag_clash]
   - paper_labels: [def:interrupt-model, lem:sporadic, thm:response-time]
     note: "response time of a computation under sporadic interrupt handlers (the set of activations of a handler may be infinite); the executable check is in ResponseCore (no mathlib)"
     module: ImperativeOptimization.Interrupts
@@ -114,7 +118,7 @@ statements:
   - paper_labels: [prop:amortised-loop]
     note: "amortised loop rule (body cost a function of the potential): (1) cost growing with the potential, closed form for a + c*V (the checker's triOk); (2) a monotone bound of the potential itself, closed form for a + c*(K - V) (the checker's upOk, node whileUp); the closed forms are in Checker"
     module: ImperativeOptimization.Language
-    lean: [valid_whileSum, whileSum_exec, whileSum_pre, triBound2_step, triBound2_ge, valid_whileMono, whileMono_exec, whileMono_pre, upSum_closed, upSum_mono, upSum_ge]
+    lean: [valid_whileSum, infAbove, infAbove_le, infAbove_spec, triBound2_step, triBound2_ge, valid_whileMono, upSum_closed, upSum_mono, upSum_ge]
   - paper_labels: [prop:size-facts]
     note: "size facts of a loop (Brockschmidt et al. 2016, Section 4.2, for one loop): growth at most h per iteration, at most N = floor(K/d) iterations, f <= U + max(h,0)*N after the loop and f <= U + max(h,0)*(N-1) at each iteration's start; checker node whileSz (sizeloop_sound in Checker); per-step statements on runs in Certificate"
     module: ImperativeOptimization.Language

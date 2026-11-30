@@ -18,9 +18,22 @@ CrossCheck is weak.
 python3 benchmarks/tpdb/run_tpdb.py --json=out.json [--jobs N]
 #   on the author's machine add --extra-arg=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13
 #   --jobs N: N programs in parallel (the same results; under a minute with 30 jobs)
+#   --subset benchmarks/tpdb/subset.txt: 73 programs for day-to-day checks (the slow ones,
+#     the recent gains, every 12th program); the figures below are of the full run
+#   results are cached in .cache/results/ by a hash of the tool binary, the annotation
+#     header, the command line and the source: a rerun redoes only what changed
+#     (--no-cache: every program again)
+#   --opt=NAME=VALUE: an option of the tool (e.g. --opt=cert-budget=N)
 # KoAT2 and CoFloCo answers (stored in results/; to regenerate, several hours with 4 jobs):
 benchmarks/tpdb/tools_in_containers.sh 4
 ```
+
+Results are limited by work, not time, so they do not depend on the machine or its
+load: the analyser's search by `budget` and Z3's resource counter, the certificate
+generator by `cert-budget` (see `clang-plugin/README.md`). The script stops a run only
+after 30 minutes, as a backstop (`timeout` in the tables); until 2026-11-30 it stopped every run after 120 s, so that a program near that
+limit could be bounded on one machine and not on a loaded one. The rows of `--json` give
+each run's work (`work_<mode>`: solver, certificate, seconds).
 
 ## How each tool is run
 
@@ -40,19 +53,19 @@ benchmarks/tpdb/tools_in_containers.sh 4
 The *entry function* of a file is the defined function that no other function of the
 file calls (the last one if there are several).
 
-## Results (2026-11-28)
+## Results (2026-11-30)
 
 Programs whose entry function gets a bound:
 
 | Family | Programs | CrossCheck as is | CrossCheck, inputs in [-1000, 1000] | KoAT2 | CoFloCo |
 |---|---:|---:|---:|---:|---:|
 | Benamram_2025 | 14 | 0 | 3 | 8 | 0 |
-| Flores-Montoya_2017 | 458 | 11 | 230 | 254 | 246 |
+| Flores-Montoya_2017 | 458 | 11 | 257 | 254 | 246 |
 | Lommen_22 | 20 | 0 | 1 | 1 | 1 |
 | Lommen_23 | 15 | 0 | 2 | 6 | 1 |
 | Lommen_24 | 20 | 0 | 0 | 1 | 0 |
 | Sinn_2016 | 26 | 0 | 13 | 18 | 16 |
-| **Total** | **553** | **11** | **249** | **288** | **264** |
+| **Total** | **553** | **11** | **276** | **288** | **264** |
 
 (2026-11-13: 165 with ranges; then one more in `Sinn_2016`; five more in
 `Flores-Montoya_2017` since logarithmic potentials and exact unsigned division, 2026-11-15;
@@ -70,20 +83,25 @@ loop with a loop in its body, at its head, over a ghost count n ≤ k of the ite
 completed, with k from a first run of the body without these facts (18 more: C4B's `t13`, an
 inner loop that empties a counter that the outer loop increments); 32 of the 34 are also
 bounded by KoAT2 or CoFloCo, and none was lost; on TACLeBench, 3 more loops of the larger
-programs are bounded in context, the rest is unchanged.)
+programs are bounded in context, the rest is unchanged. 2026-11-29/30: 27 more (264 before
+the potential per case), from loops analysed once per case of their entry, loops with a
+potential per case (Leike and Heizmann's two-piece ranking functions, checker node
+`whileCase`), and results limited by work rather than time (on a loaded machine the
+120 s limit had lost programs); 19 of the 27 are also bounded by KoAT2 or CoFloCo. Runs
+on GitHub Actions, `.github/workflows/benchmarks.yml`.)
 
 KoAT2 or CoFloCo bound 305 programs. CrossCheck with ranges against them:
 
 | | KoAT2 or CoFloCo: bound | no bound |
 |---|---:|---:|
-| CrossCheck (ranges): bound | 230 | 19 |
-| no bound | 75 | 229 |
+| CrossCheck (ranges): bound | 249 | 27 |
+| no bound | 56 | 221 |
 
 Reading the results:
 
 - **As is**, the analysis bounds only the 11 programs whose loops have constant bounds
   (for bounds in the parameters without ranges, see the last section).
-- **The 19 programs bounded only by CrossCheck.** Eleven (`CookSeeZuleger-TACAS2013-Fig1`,
+- **The 27 programs bounded only by CrossCheck** (19 on 2026-11-28, described first). Eleven (`CookSeeZuleger-TACAS2013-Fig1`,
   `Fig7a`, `Fig7b`, `Nyala-2lex`, `PastaC9`, `PodelskiRybalchenko-TACAS2011-Fig4`, and since
   2026-11-16 `ChenFlurMukhopadhyay-SAS2012-Ex2.22`, `Ex3.09`, `NonTermination2`, `aaron3`,
   `realheapsort`)
@@ -102,12 +120,20 @@ Reading the results:
   ranges of the variables as invariants. Two more since the size bounds (2026-11-28),
   `Sinn_2016/CPU2006_xdr3dfcoord` and `CPU2006_analyse_other`, on which KoAT2 and CoFloCo
   timed out or failed; neither reads a nondeterministic value into a variable (their calls
-  of `random()` are tests only).
+  of `random()` are tests only). Eight more since 2026-11-29: four assign a
+  nondeterministic value inside the loop, like the eleven (`Ben-Amram-LMCS2010-Ex2.3`,
+  `LeikeHeizmann-TACAS2014-Ex8`, `Pure2Phase`, `UrbanMine-ESOP2014-Fig3`), and four have a
+  bound in their inputs that neither tool finds: `Piecewise` (certified for all inputs,
+  `7 + 15*max(0,p)`, potential `p` while `p <= q` and `q` otherwise),
+  `TelAviv-Amir-Minimum` and `min_rf` (also the smaller of two variables; not certified:
+  the paths of the body lower different pieces), and `counterex1c` (two phases that
+  alternate, `x` lowered at each return to the first).
 - **History.** The first run of this comparison gave 141 programs in the ranged mode.
   Keeping the facts of each `break` path at a loop exit, joining intervals where paths
   merge, and recognising `x = x + 1` as an increment (for invariant candidates) added
   24 programs and lost none; all 24 are also bounded by KoAT2 or CoFloCo.
-- **The 75 programs bounded by KoAT2 or CoFloCo and not by CrossCheck** (2026-11-28; 107
+- **The programs bounded by KoAT2 or CoFloCo and not by CrossCheck**: 56 on 2026-11-30;
+  the rest of this item is about the 75 of 2026-11-28 (107
   before the size bounds, 147 when the first sample below was drawn, 115 for the second),
   classified by the analyser's own diagnostics: in 38 a loop has bounded variables but no
   affine or logarithmic potential (disequalities and disjunctions in guards, phases, resets);
@@ -167,10 +193,12 @@ python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
     --checker=formalization/.lake/build/bin/crosscheck-check
 ```
 
-In the second mode (inputs in [-K, K]), **238 of the 249 bounded entry functions are
-certified, all accepted by the checker** (2026-11-29): 130 with a *summary* affine in their
-parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 108 with a
-constant bound, 11 not certified. For 94 of the 130, KoAT2 also reports a linear bound.
+In the second mode (inputs in [-K, K]), **260 of the 276 bounded entry functions are
+certified, all accepted by the checker** (2026-11-30): 149 with a *summary* in their
+parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 111 with a
+constant bound, 16 not certified. For 99 of the 149, KoAT2 also reports a linear bound.
+2026-11-29: 238 of 249 (130 + 108), before loops analysed once per case of their entry
+and loops with a potential per case (`whileCase`).
 Earlier figures: 159 of 215 (97 + 62) on 2026-11-17; on 2026-11-28, 166 (99 + 67) before
 the size facts in certificates, 172 (99 + 73) before the `assume` node and 195 (112 + 83)
 before the generator lowered loop tests with calls (`while (y <= m && nondet())`: the
@@ -184,7 +212,7 @@ the loop lowered once per sign of `x - y` when only the entry fixes it, `PastaA1
 b` as a branch), and 218 before the test of an `if` that is a conjunction or an equality
 (`if (m > 0 && n > m)`, `if (a == b)`) was lowered as nested tests instead of an unknown
 choice (mini-C describes it as `MCond.and`; `CondStep`, a conjunction, is proved to agree
-with the nested tests, `iteAll_exec`) and before a loop's candidate invariants included
+with the nested tests; now `lowerCond_exec`) and before a loop's candidate invariants included
 what its entry says of the values its body does not write, on the logical variable of an
 enclosing loop (`gamma >= 1` in a nest whose inner loop runs the outer potential down);
 the 8 programs: `Stockholm`, `speedpldi2`, `speedpldi3`, `speedpldi4`,
@@ -194,7 +222,7 @@ node `whileNeD` (2026-11-29, Lean `check_sound` through `loopT_sound`, example
 given `a >= 1` and once given `a <= -1` (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`, the
 subtractive gcd; KoAT2 bounds neither, CoFloCo both); and 228 before the `||` test of an
 `if` was lowered as nested tests (`if (g1) T else if (g2) T else E`; mini-C `MCond.or`,
-`CondStep` a disjunction, proved to agree, `iteAny_exec`) and before the second attempt
+`CondStep` a disjunction, proved to agree; now `lowerCond`) and before the second attempt
 also took the entry's facts and its whole projection on the unwritten values as
 candidate invariants and joined two arms with the hull of their intervals and the sums
 of two facts (arms that swap two values): `amir2`, `amir3`, `size11` (a value grown by
@@ -203,7 +231,7 @@ an unwritten one, `x1 = x3 + x4` with `x3`, `x4` the swapped `x1`, `x2`),
 return`), `CPU2006_analyse_other`; and 234 before a conjunction of which only some parts
 are comparisons of affine values (`if (ge > gs && nPart != nGroups && ... % 2 == 1)`) was
 lowered as a choice for the other parts followed by nested tests on the comparisons and the
-choice, instead of a choice for the whole test (mini-C `MCond.partial`, `CondStep` proved to
+choice, instead of a choice for the whole test (mini-C, since unified in `lowerCond`: the choice where the part is tested; `CondStep` proved to
 agree): `cBench_sendMTFValues`; and 235 before three generator changes in its second
 attempt (now run for every function whose first certificate failed): the analysis'
 potential shifted by an update in the test (`i + 1` for `for (i = nx; --i >= 0; )`), a
@@ -213,19 +241,27 @@ variables and facts weakened by an exit flag as candidate invariants (`y >= -100
 `l - h + 1 - 2f <= 0`: they hold while the loop runs), only if its first lowering cost at
 most 4000 Z3 problems, and the loop with size facts tried when the body does not prove an
 invariant found with them: `t62`, `cBench_set_color_ht`, `CPU2006_xdr3dfcoord`.
-19 certificates use the loop node with size facts (`whileSz`, Lean `sizeloop_sound`), all
-made in the generator's second attempt at a function whose first certificate failed; 27
+18 certificates use the loop node with size facts (`whileSz`, Lean `sizeloop_sound`), all
+made in the generator's second attempt at a function whose first certificate failed; 33
 use the node `assume` for the harness's `CROSSCHECK_ASSUME` on a value read from the
 nondeterministic input function (the bound holds for the executions in which the value is
-in the range, as the report's assumptions say). With `--minic`, 155 of the 238 are
-validated against their source, none fails, 83 are not exported (a call in a test 36 or
-in a loop test 10, a trusted annotation 19, a loop test with an equality or a disequality
-13, an assignment in a loop test 5), which mini-C does not model: for these the
-translation from C is trusted. The 11 not certified, by the generator's reason: the
-potential not shown positive by the invariant 1 (`heapsort`: positive after the first
-iteration only), the decrease of the potential 4 (`rank1`, `complex`), a `do` loop
-with a jump 2, a logarithmic loop with an early exit 2, a label 1, a test with an
-assignment 1.
+in the range, as the report's assumptions say); 7 use `whileNe`, 2 `whileNeD`, 6 `whileOr`,
+7 `whileCase` (functions, 2026-11-30). With `--minic`, 161 of the 260 are
+validated against their source, none fails, 99 are not exported (a call in a test 37 or
+in a loop test 10, a trusted annotation 23, a loop test that is not a conjunction of
+comparisons of tracked values 23, an assignment in a loop test 4, a loop without a test
+left by a `break` 1, a `do` loop with a `break` of its own 1), which mini-C does not model:
+for these the translation from C is trusted. The 16 not certified, by the generator's
+reason: the potential not shown positive by the invariant 3 (`heapsort`: positive after
+the first iteration only; `nd_loop`, `cBench_set_color_ht`), the decrease of the potential 4
+(`rank1`, `complex`, two of `AliasDarteFeautrierGonnord-SAS2010`), a potential per case in a
+loop with an early exit or an update in its test 3 (`counterex1c`, `speedSingleSingle2`,
+`speed_popl10_simple_single_2`), a potential per case lowered by different paths in
+different pieces 2 (`TelAviv-Amir-Minimum`, `min_rf`), a logarithmic loop with an early exit
+2 (`realheapsort`, `realheapsort_step1`), a label 1 (`speedpldi2`), a test with an
+assignment 1 (`cBench_send_tree`). On 2026-11-29 (238 of 249) the 11 were: the potential not
+shown positive 1, the decrease 4, a `do` loop with a jump 2, a logarithmic loop with an
+early exit 2, a label 1, a test with an assignment 1.
 Measured on the 40-core machine (`--jobs 30`, both modes in about 90 s; the same figures
 as the 4-core machine with `--jobs 2`). Run with `--jobs 2` on a 4-core machine: with 4 jobs,
 the 4-deep nest `textbook_ex3` (about 45 s alone) exceeded the 120 s limit.
@@ -260,10 +296,10 @@ after a loop stay unknown.
 
 | Entry functions (553 programs) | |
 |---|---:|
-| certificate accepted, bound in the parameters | **154** |
-| certificate accepted, constant bound | 14 |
-| potentials for every loop, no certificate | 74 |
-| a loop without a potential, or another error | 311 |
+| certificate accepted, bound in the parameters | **170** |
+| certificate accepted, constant bound | 15 |
+| potentials for every loop, no certificate | 89 |
+| a loop without a potential, or another error | 279 |
 | timeout | 0 |
 
 By the class of the bound (`run_tpdb.py --symbolic` prints this table; Paper II `tab:tpdb`), the
@@ -271,25 +307,30 @@ programs bounded for all inputs, for CrossCheck with a certificate accepted by t
 
 | Bounds for all inputs | CrossCheck (certified) | KoAT2 | CoFloCo |
 |---|---:|---:|---:|
-| O(1) | 14 | 23 | 22 |
-| O(n) | 102 | 178 | 183 |
+| O(1) | 15 | 23 | 22 |
+| O(n) | 118 | 178 | 183 |
 | O(n^2) | 52 | 70 | 57 |
 | higher (KoAT2: 9 exponential) | 0 | 17 | 2 |
-| total | 168 | 288 | 264 |
+| total | 185 | 288 | 264 |
 
-On the 168, the degree of the certified bound equals the lower of KoAT2's and CoFloCo's
-degrees for 147 and is higher for 21, never lower: quadratic against linear for 17 (nests
+(2026-11-30, GitHub Actions run.) On the 184 of the 185 that KoAT2 or CoFloCo also bound,
+the degree of the certified bound equals the lower of KoAT2's and CoFloCo's
+degrees for 163 and is higher for 21, never lower: quadratic against linear for 17 (nests
 whose inner loop continues a counter: `PastaB14`, `svcomp_b.16`, `speed_popl10_nested_*`,
 `t15`, `Log`, ...), linear against constant for 4 (`MinusBuiltIn`, `PastaB4`,
 `svcomp_b.04`, `ChenFlurMukhopadhyay-SAS2012-Ex1.03`). The degree of a certified bound is the
 largest number of `max(0, ·)` factors in a term of its summary.
 
-- All 168 certificates are accepted by the checker: these bounds hold **for all inputs**,
+- All 185 certificates are accepted by the checker: these bounds hold **for all inputs**,
   with no annotation and no assumption on ranges (signed overflow is assumed absent, as
-  everywhere). All 168 programs are also bounded by KoAT2 or CoFloCo; on the 154 with a
-  bound in the parameters KoAT2 answers `O(n)` for 111, `O(n^2)` for 36, `O(1)` for 4
-  (there our bound is looser than necessary) and none for 3 (CoFloCo bounds them: `gcd`,
-  `BradleyMannaSipma-CAV2005-Fig1` and one more). Before
+  everywhere). 184 of the 185 programs are also bounded by KoAT2 or CoFloCo; the other,
+  `Piecewise`, by neither (above). On the 170 with a bound in the parameters KoAT2 answers
+  `O(n)` for 119, `O(n^2)` for 41, `O(1)` for 4 (there our bound is looser than necessary)
+  and none for 6: CoFloCo bounds five of them (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`,
+  the subtractive gcd; `CookSeeZuleger-TACAS2013-Fig8b`, a potential per case;
+  `exclusive_phases`; `CPU2006_asctoeg`), and `Piecewise`. Before the loops analysed once
+  per case of their entry and with a potential per case (2026-11-29/30) the count was 168
+  (154 + 14). Before
   quadratic terms were added to the checker (2026-11-17) the count was 103; before loop
   tests with calls or with an increment or decrement were lowered (2026-11-28), 147
   (133 + 14); before conditional expressions, equalities and disequalities in loop tests
@@ -301,11 +342,12 @@ largest number of `max(0, ·)` factors in a term of its summary.
 - Before the two changes that followed the first run of this mode the count was 59 (45 +
   14): logical variables for `-x` and `x - y` (a loop `while (a < 30)` costs
   `max(0, -a)`), and nondeterministic inputs as parameters.
-- 76 programs have a potential for every loop but no certificate (2026-11-29; 95 before
+- 89 programs have a potential for every loop but no certificate (2026-11-30; 76 on
+  2026-11-29, before the analysis split loops by the case of their entry; 95 before
   loop tests with calls were lowered, 85 before conjunctions in the tests of `if`, 78
   before `whileNeD`). Their causes
   were last classified before quadratic terms, on 139 programs: a product of two symbolic
   quantities (47, since partly covered by the quadratic terms), a potential with no bound
   of the required form on entry (36), a loop test with a call or an assignment (28), the
   generator's invariants too weak (16), `do` loops and labels (6), other (2).
-- KoAT2 or CoFloCo bound 305 programs: 139 of them have no certificate here.
+- KoAT2 or CoFloCo bound 305 programs: 121 of them have no certificate here.

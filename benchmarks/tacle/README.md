@@ -82,20 +82,25 @@ the certificate fragment (see `docs/certificate-format.md`), and with
 `--checker=formalization/.lake/build/bin/crosscheck-check` it runs the verified Lean
 checker on them and fails if one is rejected.
 
-**163 of the 165 bounded functions** get a certificate, **all accepted by the checker**
-(2026-11-29), including the entry functions `<kernel>_main` of 12 kernels. 148 certified
-bounds equal the plugin's bound and 14 are lower: forward assertions show that an expensive
+**164 of the 165 bounded functions** get a certificate, **all accepted by the checker**
+(2026-11-30, GitHub Actions run), including the entry functions `<kernel>_main` of 12 kernels. 148 certified
+bounds equal the plugin's bound and 15 are lower: forward assertions show that an expensive
 branch cannot follow an earlier test (`__kernel_cosf` and its callers, in four kernels),
 the iteration that leaves `bsort`'s loop by `break` is counted without the increment, and
 the triangular nests of `ludcmp_main` are amortised (Paper I `prop:amortised-loop`: 3,474
-instead of 4,907, and `main` 4,643 instead of 6,076); 1 is larger (earlier runs found
-loop entry bounds rounded up and both arms of a `?:` inlined as causes). Not certified: an assignment inside an expression (`bitcount_bit_shifter`) and a loop
-whose potential the generator's invariant does not show positive (`ludcmp_test`).
+instead of 4,903, and `main` 4,643 instead of 6,072), and `ludcmp_test` (a nest three deep
+over a parameter: a constant bound for all its inputs, 11,713,849, as a bound in the
+parameters would be cubic); 1 is larger (`pm_init_data`: a `?:` that calls a function in
+each arm). Not certified: an assignment inside an expression (`bitcount_bit_shifter`).
+`ludcmp_main` calls `ludcmp_test` with 5: the generator inlines a callee whose certified
+bound is a constant above the analyser's bound of the call in its context, and keeps the
+lower (before 2026-11-30 it used the constant summary, 11,713,853).
 `fft_bit_reduct` and `fft_main` (161 before, 2026-11-29) are certified since the generator's
 second attempt at a function takes the facts of a loop's entry as candidate invariants;
 the attempt makes the run of `fft` 14 s longer and that of `ludcmp` 30 s longer.
-The script prints the reason for each function that is not certified. 120 calls are checked
-against the callee's own certificate (a summary) instead of being inlined; no kernel
+The script prints the reason for each function that is not certified. 186 calls are checked
+against the callee's own certificate (a summary) instead of being inlined (counted once per
+copy that the lowering of tests makes, outside dead branches); no kernel
 function has a summary that depends on its parameters, since the kernels' loops have
 constant bounds. The analyser's own bounds (the tables) do not amortise.
 
@@ -113,27 +118,40 @@ python3 benchmarks/tacle/run_tacle.py --extra-arg=--gcc-install-dir=/usr/lib/gcc
 
 The run with certificates and validation takes about two and a half minutes.
 
-Kernels (163 certified): **154 certificates validated** (jumps, `switch` and `do` are
+Kernels (164 certified, 2026-11-30): **154 certificates validated** (jumps, `switch` and `do` are
 exported as they are and eliminated by the checker, `MiniC.elim`);
 148 are validated together with every function they call; 38 contain loops (67 of the
-89 loops of the certified programs), 9 are entry functions `<kernel>_main`
+98 loops of the certified programs), 9 are entry functions `<kernel>_main`
 (`binarysearch`, `bsort`, `complex_updates`, `countnegative`, `fft`, `iir`, `jfdctint`,
 `matrix1`, `st`; all but `st` with all their callees); many of the others are small
 (initialisations, `*_return`). Refused by the exporter: calls of functions without an
-entry in the certificate file (6), calls in tests (2). **One not validated**:
-`isqrt_main`, whose second call `isqrt_usqrt(isqrt_l, ...)` has an argument (a global)
-without a bound, so the generator inlined the callee while the source has a call (the
-checker refuses it, as it should).
+entry in the certificate file (5), calls in tests (3). **Two not validated**, where the
+generator inlined a callee while the source has a call (the checker refuses them, as it
+should): `isqrt_main`, whose second call `isqrt_usqrt(isqrt_l, ...)` has an argument (a
+global) without a bound, so that the callee's summary could not be used, and `ludcmp_main`,
+whose callee's summary is the constant bound above.
 
-Sequential and application programs (`--category sequential --category app`): tables
-unchanged (231 of 263 certified, all accepted; 207 certified bounds equal to the
-analyser's, 14 lower, among them `susan_median`, a sort of 8 values in a triangular nest,
-1,047 → 648 with the amortised loop rule, validated against its source); **194 validated, none failing**
-(last measured 2026-11-17), including `adpcm_dec_main`,
-`adpcm_enc_main`, `petrinet_main` and `powerwindow_controlexclusion_main`; 188 with all
-their callees. Refused (37): divisions or shifts outside the modelled forms (12), calls of
-functions without an entry in the certificate file (12), variables of narrow types (9),
-calls in tests (3), a table read (1). The run takes 23 to 32 minutes (2026-11-17 and
+Sequential and application programs (`--category sequential --category app`, 2026-11-30):
+tables unchanged; 228 of 263 certified, all accepted (231 before the size limit below and
+the generator's work budget); 206 certified bounds equal to the analyser's, 12 lower,
+among them `susan_median`, a sort of 8 values in a triangular nest, 1,047 → 648 with the
+amortised loop rule, validated against its source; **192 validated, none failing**,
+including `adpcm_dec_main`, `adpcm_enc_main`, `petrinet_main` and
+`powerwindow_controlexclusion_main`; 187 with all their callees. Refused (36): divisions or
+shifts outside the modelled forms (12), calls of functions without an entry in the
+certificate file (11), variables of narrow types (9), calls in tests (3), a table read (1).
+`ndes_ks` was not validated from 2026-11-29 to 2026-11-30: a loop copied by the lowering of
+`n == 1 || n == 2 || ...` into a path that cannot be taken was lowered as `skip` in its dead
+node; such loops now keep their code (`minic.c` `ok_or_equalities`).
+Three functions are not certified for a limit of the generator: the size of its
+certificate (`statemate_generic_KINDERSICHERUNG_CTRL`; the lowering of tests copies a branch,
+`a == b` as `a <= b` then `a >= b`, so `statemate`'s chains of tests gave a certificate of
+600,000 nodes, 200 MB, that the checker did not read in hours; option `cert-max-nodes`,
+50,000 nodes) and its work budget (`statemate_generic_FH_TUERMODUL_CTRL`,
+`mpeg2_dpframe_estimate`; option `cert-budget`). On GitHub's machines the checker reads
+each certificate file in under a minute (`run_tacle.py` checks one file at a time and names
+a file it does not finish in `CROSSCHECK_CHECKER_TIMEOUT` seconds).
+The run takes 23 to 32 minutes (2026-11-17 and
 2026-11-21) with the solver cache and the search budget, which is exhausted in 4 functions
 (`mpeg2_dpframe_estimate`, `cjpeg_transupp_do_transverse`, `epic_build_pyr`,
 `h264_dec_decode_one_macroblock`; the loop table is the same as without the budget). Set
@@ -178,13 +196,13 @@ instead of 197 s.)
   does not track.
 - **Entry functions** bounded without annotation: `adpcm_dec`, `adpcm_enc`, `petrinet`,
   `statemate`.
-- **Certificates: 231 of 263 bounded functions, all 231 accepted by the checker**; 208
-  equal to the plugin's bound, 13 smaller; 165 calls are checked against the callee's
-  certificate. Not certified: assignments inside expressions (17), loop tests or conditions
-  with a call or an assignment (10), calls with a trusted cost (5). (2026-11-14: 232 of 252.) Not certified: assignments inside expressions
-  (15, `gsm_dec` and `gsm_enc`: the macros of the GSM code, e.g. `STEP`, use `*LARc++`
-  inside an expression), calls to library functions
-  with a trusted cost (5, `susan`: `sqrtf`, `atanf`, `cosf`, …).
+- **Certificates: 228 of 263 bounded functions, all 228 accepted by the checker**
+  (2026-11-30); 206 equal to the plugin's bound, 12 smaller; 182 calls are checked against
+  the callee's certificate. Not certified: assignments inside expressions (17), loop tests
+  or conditions with a call or an assignment (10), calls with a trusted cost (5), and the
+  generator's limits (3, above). Assignments inside expressions are mostly in `gsm_dec` and
+  `gsm_enc` (the macros of the GSM code, e.g. `STEP`, use `*LARc++` inside an expression);
+  the calls with a trusted cost are library functions (`susan`: `sqrtf`, `atanf`, `cosf`, …).
 
 ## Industrial programs: the `parallel` category (2026-11-17)
 

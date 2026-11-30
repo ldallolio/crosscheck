@@ -56,6 +56,17 @@ void dump(S& s) {
       << text(s);
 }
 
+/// Z3's resource count of the context of `s` so far (statistic `rlimit count`; cumulative
+/// over the queries of a context).
+template <class S>
+std::uint64_t used(S& s) {
+  z3::stats st = s.statistics();
+  for (unsigned i = 0; i < st.size(); ++i)
+    if (st.key(i) == "rlimit count")
+      return st.is_uint(i) ? st.uint_value(i) : static_cast<std::uint64_t>(st.double_value(i));
+  return 0;
+}
+
 /// `s.check()`, counting a query that the backstop stopped.
 template <class S>
 z3::check_result check(S& s) {

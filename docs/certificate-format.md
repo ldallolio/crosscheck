@@ -86,6 +86,8 @@ postcondition. Everything is integer data:
 | `whileSz w gs inv pot d k j posCert szs Wb body` | as `whileUp`, plus **size facts** `szs`, each `{f, h, ul, uc}`: an expression `f` of the program variables, at most `U = Σ ul[i]·γᵢ + uc` on entry (logical variables only), growing by at most `h` per iteration | `d ≥ 1`; `N = ⌊k/d⌋`; `P = (pot − k ≤ 0) :: (f − U ≤ 0 for each fact) ++ inv`; `Q = (f − U − max(h,0)·N ≤ 0 for each fact) ++` `Q` of `whileLog`; no logical variable from `j` on in `inv`, in the `ul` or in `Wb`; `posCert` proves `d − pot ≤ 0` from `gs ++ inv`; body accepted from `(pot − γⱼ ≤ 0) :: (fᵢ − γ_{j+1+i} ≤ 0)ᵢ ++ (f − U − max(h,0)·(N−1) ≤ 0)ᵢ ++ gs ++ inv` (`szGhosts`, `szAfter`) to `(pot − γⱼ + d ≤ 0) :: (fᵢ − γ_{j+1+i} − hᵢ ≤ 0)ᵢ ++ inv` (`szSteps`); `loopBoundOk w d k [] Wb B` (soundness `sizeloop_sound`, paper `prop:size-facts`) |
 | `whileNe w a gs inv pot d k kl j sgnCert posCert Wb body` | `while (a ≠ 0 ∧ gs) body`: a test with a **disequality** `a ≠ 0` (an expression of the program variables), the other annotations as `whileAnd` | `sgnCert` proves `a ≥ 0` (`-a ≤ 0`) from `inv`; then as `whileAnd` with the guards `(1 − a ≤ 0) :: gs` (`neLin`), except `Q = (a ≤ 0) :: inv` if `gs` is empty, else `Q = inv`; only the bound forms of `loopBoundOk` (not the amortised one) |
 | `whileNeD w a gs inv pot d k kl j posCert negCert Wb pos neg` | `while (a ≠ 0 ∧ gs) { if (1 − a ≤ 0) pos else neg }`, the inner test of weight 0: a **disequality whose sign may change** between iterations | `P = entryLin :: inv`, `Q = inv`; `posCert`/`negCert` prove `pot ≥ d` from `(1 − a ≤ 0) :: gs ++ inv` and `(a + 1 ≤ 0) :: gs ++ inv` (`neLin`, `neNegLin`); `pos` and `neg` checked with those guards after the ghost, bound `Wb`, postcondition `ghost(d) :: inv`; the bound forms of `loopBoundOk` (not the amortised one). Lean `loopT_sound` (the body may use the whole test), example `gcdCert_sound` |
+| `whileOr w gs1 gs2 inv pot d k kl j cert1 cert2 Wb body1 body2` | `while (gs1 ∨ gs2) { if (gs1) body1 else body2 }`, the inner test of weight 0, `gs1` and `gs2` conjunctions: a loop test that is a **disjunction** (2026-11-29) | `P = entryLin :: inv`, `Q = inv`; `cert1`/`cert2` prove `pot ≥ d` from `gs1 ++ inv` and from `gs2 ++ inv`; `body1` checked from `ghost(0) :: (gs1 ++ inv)`, `body2` from `ghost(0) :: (gs2 ++ inv)`, bound `Wb`, postcondition `ghost(d) :: inv`; the bound forms of `loopBoundOk` (not the amortised one). Lean `loopT_sound`, example `orCert_sound`; `whileNeD` is the case `gs1 = (1 − a ≤ 0) :: gs`, `gs2 = (a + 1 ≤ 0) :: gs` |
+| `whileCase w ne gs c inv potT potF d k kl j startT sT sF nT nF certT certF QT QF iT iF tTT tTF tFT tFF Wb bodyT bodyF` | `while (a ≠ 0 ∧ gs) { if (c ≤ 0) bodyT else bodyF }` (`ne = a`, optional: no disequality without it), the inner test of weight 0: **a potential per case** of `c ≤ 0`, `potT` where it holds and `potF` where it fails (`c ≥ 1`), the case may change between iterations (2026-11-30) | with `cT = c ≤ 0` (`c.toLin`), `cF = 1 − c ≤ 0` (`c.negLin`), the sign of `a` in each case (`sT`, `sF`: `a ≥ 0` or `a ≤ 0`, proved from `cT :: inv` / `cF :: inv` by `nT` / `nF`), giving `1 − a ≤ 0` or `a + 1 ≤ 0` (`neFacts`), and `GT = cT :: (neFacts ++ gs ++ inv)`, `GF` likewise: `P = entryLin(pot of startT) :: (cT or cF) :: inv`, `Q = inv`; `certT`/`certF` prove `potT ≥ d` from `GT`, `potF ≥ d` from `GF`; `bodyT` checked from `ghost(potT, 0) :: GT` to its own `QT`, `bodyF` from `ghost(potF, 0) :: GF` to `QF`, bound `Wb`; `iT`/`iF` prove `inv` from `QT`/`QF`; each transition (`tTT`: from `cT :: QT` to `ghost(potT, d)`; `tTF`: from `cF :: QT` to `ghost(potF, d)`; `tFT`, `tFF` from `QF`) proves its goal or `1 ≤ 0` (`entailsOrNone`: a transition that cannot happen); the bound forms of `loopBoundOk`. Lean `loopV_sound` (any integer potential), example `caseCert_sound` (Fig. 8b of Cook, See, Zuleger); the two-piece piecewise ranking template of Leike and Heizmann (TACAS 2014) used for a bound |
 | `call w f inst preCerts ubs ubCerts` | callee index `f` (an earlier function), expressions `inst[j]` for the callee's `γⱼ`, certificates of its precondition, symbolic bounds `ubs[j]` of `inst[j]` in the caller's `γ` with their certificates | `preCerts` prove the callee's `pre` with `γⱼ := inst[j]` from `P`; `ubCerts` prove `inst[j] ≤ ubs[j]`; `len(callee.co) ≤ len(ubs) ≤ len(inst)`, every `ubs[j]` linear and every index of `callee.q` below `len(ubs)`; `B ≥ w + callee.c + Σ callee.co[j]·ubs[j] + Σ a·ubs[i]·ubs[j]` over `callee.q` (`callBound`, `SB.qcomb`); `Q` = the constraints of `P` that do not mention the callee's `mods` |
 | `weaken P' preCerts B' Q' postCerts c` | inner triple and certificates | `P ⊢ P'` and `Q' ⊢ Q` constraint by constraint, `B' ≤ B`, `c` accepted for the inner triple |
 | `dead cert c` | certificate | `P ⊢ 1 ≤ 0` |
@@ -104,6 +106,10 @@ JSON field names: `skip`; `assign {w, x, a}`; `havoc {w, x}`; `seq {c1, mid, B1,
 `whileSz {w, gs, inv, pot, d, k, j, posCert, szs, Wb, body}` (each size fact `{f, h, ul, uc}`, `ul` optional);
 `whileNe {w, a, gs, inv, pot, d, k, kl, j, sgnCert, posCert, Wb, body}` (`kl` optional);
 `whileNeD {w, a, gs, inv, pot, d, k, kl, j, posCert, negCert, Wb, pos, neg}` (`kl` optional);
+`whileOr {w, gs1, gs2, inv, pot, d, k, kl, j, cert1, cert2, Wb, body1, body2}` (`kl` optional);
+`whileCase {w, ne, gs, c, inv, potT, potF, d, k, kl, j, startT, sT, sF, nT, nF, certT, certF, QT, QF, iT, iF, tTT, tTF, tFT, tFF, Wb, bodyT, bodyF}`
+(`ne`, `kl`, `sT`, `sF`, `nT`, `nF` optional; `startT`, `sT`, `sF` Booleans, `true` = the case
+`c ≤ 0` / the sign `a ≥ 0`);
 `call {w, f, inst, preCerts, ubs, ubCerts}`; bounds `B1`, `B2`, `Wb`, `B`, `bound`, `ubs[j]` are
 symbolic bounds;
 `weaken {P, preCerts, B, Q, postCerts, c}`; `dead {cert, c}`; a Farkas certificate is
@@ -146,21 +152,18 @@ cond  ::= {"c":"cmp","op":"<"|"<="|">"|">=","a":exp,"b":exp} | {"c":"not","a":co
         | {"c":"and","a":cond,"b":cond} | {"c":"or","a":cond,"b":cond} | {"c":"other"}
 ```
 
-`and` (Lean `MCond.and`) is a conjunction, in the test of a conditional: the exporter
-writes `a && b` as `and`, and `a == b` as the `and` of `a <= b` and `a >= b`. Its guards
-are those of its parts, from left to right (`MCond.tests`), and the conditional is lowered
-to nested tests (`iteAll`): `if (g1) { if (g2) A else B } else B`, the inner tests of
-weight 0. If some parts have no guard and at least one has, a choice of the unknown variable
-comes first and its test `x_c <= 0` is the last of the nested tests (`MCond.partial`); if no
-part has a guard, the whole test is unknown. In a loop test, `and` is
-outside the fragment (loop tests are lists of conjuncts already).
-
-`or` (Lean `MCond.or`) is a disjunction, in the test of a conditional: the exporter writes
-`a || b` as `or`. If every part is a comparison or a negation of one with an affine form,
-its guards are those of its parts, from left to right (`MCond.anyTests`), and the
-conditional is lowered to `if (g1) A else { if (g2) A else B }` (`iteAny`, the inner tests
-of weight 0); otherwise (a part that is a conjunction, an equality, or has no affine form)
-the whole test is unknown. A conjunction is tried first (`iteOf`).
+The test of a conditional is a Boolean formula: the exporter writes `a && b` as `and`,
+`a || b` as `or`, `!e` as `not` of the formula of `e`, and `a == b` as the `and` of `a <= b`
+and `a >= b`. One function lowers it (Lean `lowerCond`, the jumping code of compilers):
+`and a b` tests `a`, then `b` if `a` holds (`if (g1) { if (g2) A else B } else B`), `or a b`
+tests `a`, then `b` if `a` fails (`if (g1) A else { if (g2) A else B }`), `not c` exchanges the
+branches unless it is a negated comparison (one guard), a comparison of affine values is one
+test, and any other test is a choice of the unknown variable followed by `if (x_c <= 0)`, at the
+place where it is tested (`condLeaf`). The first test has the weight of the whole test, the
+others weight 0. Its meaning in mini-C with jumps (`CondStep`) is C's evaluation, from left to
+right with short circuit; `lowerCond_exec` proves that the nested tests run the branch it
+selects. In a loop test, `and` is outside the fragment (loop tests are lists of conjuncts
+already).
 
 `div` is `x = y op c` for a constant `c` (a right shift by `k` is written as `div` by
 `2^k`): `x` receives an unknown value constrained by the facts of Lean `divFacts` (for
@@ -530,20 +533,53 @@ trusted row), excerpt:
   for a sign that changes between iterations, as in the subtractive `gcd`), and, if that
   fails, the disequality is an unknown boolean as before. Not with the amortised,
   logarithmic or size-fact nodes.
-- **Conjunctions and equalities in the test of an `if`** (2026-11-28): `if (a && b)` and
-  `if (a == b)` (as `a − b ≤ 0` and `b − a ≤ 0`), when every conjunct is a comparison of
-  affine values, become nested tests, `if (g1) { if (g2) T else E } else E` (the inner tests
-  of weight 0, `E` lowered once per level), like mini-C's `iteAll`; with a constant
-  conjunct, or one the fragment cannot express, the test is an unknown boolean as before.
-- **Disjunctions in the test of an `if`** (2026-11-29): `if (a || b)`, when every part is a
-  comparison `<`, `<=`, `>`, `>=` (or a negation of one) of affine values and none is
-  constant, becomes `if (g1) T else { if (g2) T else E }` (`T` lowered once per level), like
-  mini-C's `iteAny`; otherwise the test is an unknown boolean as before.
-- **Conjunctions with parts the fragment cannot express** (2026-11-29): `if (ge > gs && n
-  != 1)` becomes a choice of an unknown boolean, then nested tests on the parts that are
-  comparisons of affine values (with no field, dereference, array element or call, which
-  the mini-C exporter writes as unknown values) and, last, on the boolean, like mini-C's
-  `MCond.partial`: the branch keeps `ge > gs`.
+- **Disjunctions in loop tests** (2026-11-29): a test `a || b` (no side effect, each side a
+  conjunction of comparisons of tracked values) is first lowered as a `whileOr` node: the
+  body once given the conjunction of `a` and once given that of `b`, the two posts joined as
+  for `whileNeD`, positivity under each alternative; the exit flags of the body are guards
+  of both alternatives. If that fails, the test is lowered as before (an unknown boolean).
+  The analyser starts the body on one path per case of such a test (`condAlts`: the cases
+  of `a || b`, `!(a && b)` and of a disequality, at most 8). Mini-C does not export these
+  loops (a loop test that is not a conjunction), so their translation stays trusted.
+- **Loops bounded once per case of their entry** (2026-11-29): when no potential holds for
+  every entry, the analyser (`execLoop`) analyses the loop again from the entry with a case
+  `c` as a fact and with its negation (`c`: an orientation `a <= b` of a disequality of the
+  test or of an `if` of the body, or a comparison of such an `if`, evaluated at the head;
+  not one that the entry decides; at most 4 cases, and 2 at the second of at most two
+  nested splits; loops without inner loops and not `do` loops); each case is a loop
+  analysis of its own, so what it derives is proved there. The bound is the larger of
+  the two; `LoopPotential::caseT`/`caseF` hold the cases' potentials. The generator
+  (`certLoop`) emits an `ite` node of weight 0 on `c` whose branches are the loop lowered
+  with each case's potential (checked by the ordinary `ite` case); mini-C's normal form
+  drops a test of weight 0 whose branches have the same normal form (Lean `MiniC.nf`,
+  `ite_same`), so such a certificate is validated against the loop.
+- **Loops with a potential per case** (2026-11-30): when no case of the entry keeps a
+  potential, the analyser (`execLoop`) searches, for each of the same cases `c`, two affine
+  potentials `VT`, `VF` such that on every path of the body and for every pair (case at the
+  head, case after the body) whose premises are satisfiable the potential of the case before
+  exceeds that of the case after by at least 1, and each is at least 1 in its case
+  (`synthesizePiecewise` in `core/Solver.cpp`, one linear program; the potential of the entry
+  bounded by `K`, minimal over both cases; with `symbolic`, no constant `K`). Not inside a
+  loop bounded per case of its entry. `LoopPotential::pw` holds the case and the pieces. The
+  generator (`certLoop`) emits `if (c <= 0) L else L` with a test of weight 0, both copies
+  the same `whileCase` loop started in a different case (`CertCtx::pwStart`); the
+  disequality of the test is kept apart (`ne`) with its sign proved in each case; each body
+  is lowered from its case to its own postcondition, the transitions proved from it (or
+  shown impossible); a case that the invariant excludes (found from the entry of the other
+  case) is a `dead` body with the postcondition that makes the transitions immediate. Not
+  with early exits, calls or updates in the test. Not certified: bodies whose paths lower
+  different pieces (`TelAviv-Amir-Minimum`, `min_rf` of TPDB: the post of the body is one
+  conjunction, so `min(x, y)` falling is not expressed).
+- **`do` loops left by `break` or `return`** (2026-11-29; no `continue`, `switch` or
+  `goto` in the body, a test with no call or write): `for (;;) { body; if (!test) break; }`,
+  the test, with its cost, unless the body left the loop; the mini-C exporter refuses them
+  (Lean `elim` accepts `do` loops without jumps of their own only), so their translation
+  from C is trusted.
+- **Tests of an `if`** (2026-11-28, one lowering since 2026-11-29): `certCond` lowers the
+  test as mini-C's `lowerCond` lowers what the exporter writes: `&&`, `||`, `!` and `==` as
+  nested tests, a comparison of affine values as one test, and any other part (`!=`, a
+  remainder, a field, a dereference, an array element or a call, which the exporter writes
+  as unknown values) as a choice where it is tested (`certLeaf`), so that the source validates.
 - **Second attempt** (`preferSize`, for a function whose certificate failed): besides the size facts, the candidate invariants of a loop
   include its entry's own facts and every fact of the projection of the entry on the
   values the body does not write; the join of two arms also tries, for each variable they

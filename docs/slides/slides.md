@@ -406,9 +406,9 @@ CrossCheck: its loops have constant bounds.
 | | programs bounded |
 |---|---:|
 | CrossCheck as is (numeric bounds only) | 11 |
-| CrossCheck, inputs in [−1000, 1000] | 249 |
+| CrossCheck, inputs in [−1000, 1000] | 276 |
 | KoAT2 / CoFloCo (all inputs) | 288 / 264 |
-| CrossCheck **certified in the parameters**, no range | **168** (154 symbolic, 14 constant), all accepted |
+| CrossCheck **certified in the parameters**, no range | **185** (170 symbolic, 15 constant), all accepted |
 
 **CMSIS-DSP** (Arm, 786 functions, 1,235 loops, Cortex-M4 target):
 161 functions bounded as is; **616 (78%)** with input ranges, the file's group as context
