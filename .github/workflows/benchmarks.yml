@@ -110,6 +110,7 @@ jobs:
   tacle:
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -130,6 +131,8 @@ jobs:
           path: tools
 
       - name: TACLeBench, ${{ matrix.category }}
+        env:
+          CROSSCHECK_CHECKER_TIMEOUT: "900"
         run: |
           chmod +x tools/clang-plugin/build/crosscheck-tool tools/formalization/.lake/build/bin/crosscheck-check
           mkdir -p out
@@ -139,7 +142,7 @@ jobs:
             --markdown out/tacle-${{ matrix.category }}.md --latex out/tacle-${{ matrix.category }}.tex \
             --json out/tacle-${{ matrix.category }}.json --certificates out/certs-${{ matrix.category }} \
             --checker tools/formalization/.lake/build/bin/crosscheck-check --minic \
-            > out/tacle-${{ matrix.category }}.txt 2>&1 || true
+            2>&1 | tee out/tacle-${{ matrix.category }}.txt || true
           cat out/tacle-${{ matrix.category }}.md >> "$GITHUB_STEP_SUMMARY" || true
 
       - uses: actions/upload-artifact@v4

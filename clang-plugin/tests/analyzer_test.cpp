@@ -1441,6 +1441,31 @@ TEST(Certificates, SummariesAndCallNodes) {
   EXPECT_NE(r.certificates[0].find("\"node\":\"call\""), std::string::npos);
 }
 
+// A summary holds for every input: a callee whose summary is a constant (here a cubic nest,
+// above the quadratic bounds of summaries: the constant for n = 64) is inlined when the
+// analyser's bound in the call's context is lower (TACLeBench `ludcmp_main`).
+TEST(Certificates, ConstantSummaryInlinedInContext) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int cube(CROSSCHECK_RANGE(0, 64) int n) {
+      int s = 0;
+      for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j)
+          for (int k = 0; k < n; ++k) s++;
+      return s;
+    }
+    CROSSCHECK_REALTIME int small() { return cube(4); })", o);
+  const FunctionReport& c = fn(r, "cube");
+  const FunctionReport& f = fn(r, "small");
+  EXPECT_EQ(c.certificate, "emitted");
+  ASSERT_TRUE(f.certificateBound.has_value()) << f.certificate;
+  ASSERT_TRUE(c.certificateBound.has_value());
+  EXPECT_LE(*f.certificateBound, f.wcet);  // not the summary's constant
+  EXPECT_LT(*f.certificateBound * 100, *c.certificateBound);
+}
+
 // --- library contracts (docs/contracts.md) ----------------------------------------
 
 namespace {

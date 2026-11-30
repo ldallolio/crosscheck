@@ -6474,13 +6474,25 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
       acc = seqPiece(acc, *inner);
     }
   }
-  // A callee with its own certificate: a call of its summary instead of its body.
+  // A callee with its own certificate: a call of its summary instead of its body. A summary
+  // holds for every input: when it is a constant above the analyser's bound of the callee in
+  // this call's context, the body is also inlined (only in the body of the certified function,
+  // the one entry of `inlining`), and the lower of the two kept.
+  std::optional<CertPiece> viaSummary;
+  std::string failBefore = cc.fail;
   if (auto ci = certFunOf_.find(def->getCanonicalDecl()); ci != certFunOf_.end()) {
-    std::string savedFail = cc.fail;
-    if (std::optional<CertPiece> c = certCallNode(cc, ci->second, args, acc.post))
-      return seqPiece(acc, *c);
-    cc.fail = savedFail;  // otherwise inline it
+    if (std::optional<CertPiece> c = certCallNode(cc, ci->second, args, acc.post)) {
+      CertPiece whole = seqPiece(acc, *c);
+      if (!(cc.inlining.size() <= 1 && whole.bound.constant() && !sm.wcet.inf && sm.wcet.v < whole.bound.c))
+        return whole;
+      viaSummary = whole;
+    }
+    cc.fail = failBefore;  // otherwise inline it
   }
+  auto fallback = [&]() -> std::optional<CertPiece> {
+    if (viaSummary) cc.fail = failBefore;
+    return viaSummary;
+  };
   std::string savedPrefix = cc.prefix;
   cc.prefix = def->getNameAsString() + "::";
   // Parameters receive the arguments (evaluated in the caller's variables).
@@ -6504,7 +6516,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   // Simultaneous binding: arguments only mention the caller's variables.
   for (const auto& [x, a] : binds) {
     std::optional<CertPiece> b = certStore(cc, 0, x, a, acc.post);
-    if (!b) { cc.prefix = savedPrefix; return std::nullopt; }
+    if (!b) { cc.prefix = savedPrefix; return fallback(); }
     acc = seqPiece(acc, *b);
   }
   const auto* savedPot = cc.potentials;
@@ -6529,8 +6541,10 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   cc.potentials = savedPot;
   cc.callKeys = savedKeys;
   cc.prefix = savedPrefix;
-  if (!b) return std::nullopt;
-  return seqPiece(acc, *b);
+  if (!b) return fallback();
+  CertPiece inlined = seqPiece(acc, *b);
+  if (viaSummary && !(inlined.bound.constant() && inlined.bound.c < viaSummary->bound.c)) return fallback();
+  return inlined;
 }
 
 std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* st, const cert::Assn& pre) {
