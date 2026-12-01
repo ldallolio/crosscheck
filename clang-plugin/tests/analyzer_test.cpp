@@ -1499,6 +1499,42 @@ TEST(Certificates, UnknownEqualityIsOneChoice) {
   EXPECT_LT(r.certificates[0].size(), 200000u);
 }
 
+// A chain of equalities (TACLeBench statemate): each `==` is one node `iteEq` whose else
+// branch, the rest of the chain, is written once; the certificate grows linearly (with the
+// two nested tests of the jumping code it doubled at each level).
+TEST(Certificates, EqualityElseWrittenOnce) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  std::string src = "CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 100) int x) {\n  int s = 0;\n";
+  for (int k = 0; k < 24; ++k)
+    src += std::string(k ? "  else " : "  ") + "if (x == " + std::to_string(k) + ") s = " + std::to_string(k) + ";\n";
+  src += "  return s;\n}\n";
+  Report r = check(src, o);
+  EXPECT_EQ(fn(r, "f").certificate, "emitted");
+  ASSERT_EQ(r.certificates.size(), 1u);
+  EXPECT_NE(r.certificates[0].find("\"iteEq\""), std::string::npos);
+  EXPECT_LT(r.certificates[0].size(), 400000u);
+}
+
+// The else branch of `n == 0` with `n >= 0` is given `n >= 1` (the sign of `iteEq`, proved
+// from the precondition), not only the precondition.
+TEST(Certificates, EqualityElseKeepsTheSign) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 100) int n) {
+      int s = 0;
+      if (n == 0) s = 1;
+      else s = n - 1;
+      return s;
+    })", o);
+  EXPECT_EQ(fn(r, "f").certificate, "emitted");
+  ASSERT_EQ(r.certificates.size(), 1u);
+  EXPECT_NE(r.certificates[0].find("\"sgn\":true"), std::string::npos);
+}
+
 // Option cert-max-nodes: a certificate larger than the limit is not emitted.
 TEST(Certificates, TooLargeIsNotEmitted) {
   Options o;

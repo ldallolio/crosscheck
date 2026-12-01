@@ -94,6 +94,15 @@ theorem dot_update (l : List ℤ) (f : Env) (i : ℕ) (v : ℤ) :
 theorem nePos_eval (a : PExp) (s : Env) : (nePos a).eval s = 1 - a.eval s := by
   simp only [nePos, PExp.eval, dot_vsmul]; ring
 
+theorem nonnegLin_eval (a : PExp) (ρ s : Env) : (nonnegLin a).eval ρ s = -a.eval s := by
+  simp [nonnegLin, Lin.eval, PExp.eval, dot, dot_vsmul]; ring
+
+theorem neLin_eval (a : PExp) (ρ s : Env) : (neLin a).eval ρ s = 1 - a.eval s := by
+  simp [neLin, Lin.eval, PExp.eval, dot, dot_vsmul]; ring
+
+theorem neNegLin_eval (a : PExp) (ρ s : Env) : (neNegLin a).eval ρ s = a.eval s + 1 := by
+  simp [neNegLin, Lin.eval, PExp.eval, dot]; ring
+
 theorem PExp.toLin_eval (a : PExp) (ρ s : Env) : a.toLin.eval ρ s = a.eval s := by
   simp [PExp.toLin, Lin.eval, PExp.eval, dot]
 
@@ -601,6 +610,8 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .assume w cs => Cmd.atom w (fun s t => t = s ∧ cs.all (fun g => decide (g.eval s ≤ 0)))
   | .seq c₁ _ _ _ c₂ => Cmd.seq c₁.toCmd c₂.toCmd
   | .ite w g _ _ c₁ c₂ => Cmd.ite w (fun s => decide (g.eval s ≤ 0)) c₁.toCmd c₂.toCmd
+  | .iteEq w g _ _ _ _ c₁ c₂ => Cmd.ite w (fun s => decide (g.eval s ≤ 0))
+      (Cmd.ite 0 (fun s => decide (0 ≤ g.eval s)) c₁.toCmd c₂.toCmd) c₂.toCmd
   | .while w g _ _ _ _ _ _ _ _ body => Cmd.while w (fun s => decide (g.eval s ≤ 0)) body.toCmd
   | .whileAnd w gs _ _ _ _ _ _ _ _ body =>
       Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd
@@ -1791,6 +1802,56 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
       cases he with
       | iteTrue hb e => exact H₁.2 _ _ _ (pre₁ s hP hb) e x hx.1
       | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP hb) e x hx.2
+  | iteEq w g sgn sgnCert B₁ B₂ c₁ c₂ ih₁ ih₂ =>
+    intro P Q B h ρ
+    simp only [check, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨hs, h₁⟩, h₂⟩, hB₁⟩, hB₂⟩ := h
+    have H₁ := ih₁ _ _ _ h₁ ρ
+    have H₂ := ih₂ _ _ _ h₂ ρ
+    have pre₁ : ∀ s, holds P ρ s → decide (g.eval s ≤ 0) = true → decide (0 ≤ g.eval s) = true →
+        holds (nonnegLin g :: g.toLin :: P) ρ s := by
+      intro s hP hb hb'
+      simp only [decide_eq_true_eq] at hb hb'
+      rw [holds_cons, holds_cons, nonnegLin_eval, PExp.toLin_eval]
+      exact ⟨by linarith, hb, hP⟩
+    -- the else branch, reached when `g ≠ 0`: the precondition and the sign of `g` it gives
+    have pre₂ : ∀ s, holds P ρ s → g.eval s ≠ 0 → holds (eqElse g sgn ++ P) ρ s := by
+      intro s hP hne
+      cases sgn with
+      | none => simpa [eqElse] using hP
+      | some pos =>
+        simp only [eqSignOk] at hs
+        have h0 := entails1_sound hs hP
+        cases pos
+        · simp only [Bool.false_eq_true, ↓reduceIte, PExp.toLin_eval] at h0
+          simp only [eqElse, Bool.false_eq_true, ↓reduceIte, List.cons_append, holds_cons,
+            neNegLin_eval, List.nil_append]
+          exact ⟨by omega, hP⟩
+        · simp only [↓reduceIte, nonnegLin_eval] at h0
+          simp only [eqElse, ↓reduceIte, List.cons_append, holds_cons, neLin_eval,
+            List.nil_append]
+          exact ⟨by omega, hP⟩
+    have ne₁ : ∀ s, decide (g.eval s ≤ 0) = false → g.eval s ≠ 0 := by
+      intro s hb; simp only [decide_eq_false_iff_not] at hb; omega
+    have ne₂ : ∀ s, decide (0 ≤ g.eval s) = false → g.eval s ≠ 0 := by
+      intro s hb; simp only [decide_eq_false_iff_not] at hb; omega
+    refine ⟨?_, ?_⟩
+    · have e₁ := SB.le_eval hB₁ ρ
+      have e₂ := SB.le_eval hB₂ ρ
+      simp only [SB.eval_add, SB.eval_const] at e₁ e₂
+      have hm : w + max (0 + max (B₁.eval ρ) (B₂.eval ρ)) (B₂.eval ρ) ≤ B.eval ρ := by omega
+      refine valid_conseq (fun _ h => h) (valid_ite (valid_ite ?_ ?_) ?_) hm (fun _ h => h)
+      · exact valid_conseq (fun s hs => pre₁ s hs.1.1 hs.1.2 hs.2) H₁.1 (le_refl _) (fun _ h => h)
+      · exact valid_conseq (fun s hs => pre₂ s hs.1.1 (ne₂ s hs.2)) H₂.1 (le_refl _) (fun _ h => h)
+      · exact valid_conseq (fun s hs => pre₂ s hs.1 (ne₁ s hs.2)) H₂.1 (le_refl _) (fun _ h => h)
+    · intro s t n hP he x hx
+      simp only [writes, List.mem_append, not_or] at hx
+      cases he with
+      | iteTrue hb e =>
+        cases e with
+        | iteTrue hb' e => exact H₁.2 _ _ _ (pre₁ s hP hb hb') e x hx.1
+        | iteFalse hb' e => exact H₂.2 _ _ _ (pre₂ s hP (ne₂ s hb')) e x hx.2
+      | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP (ne₁ s hb)) e x hx.2
   | «while» w g inv pot d k kl j posCert Wb body ih =>
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -3415,5 +3476,34 @@ theorem exMain_cost (s : Env) (n : ℕ) (hp : Pre exΦ (exΦ 1) s n) : n ≤ 18 
     match i, hF with
     | 0, hF => simp at hF; subst hF; simp [countF] at hb
     | 1, hF => simp at hF; subst hF; simp [mainF] at hb
+
+/-! ### Example: an equality test whose else branch is written once (`iteEq`) -/
+
+/-- `if (x₀ == 0) skip else x₀ = x₀ - 1`, from `x₀ ≥ 0`: the else branch needs `x₀ ≥ 1`,
+    which the disequality gives with the sign `x₀ ≥ 0` of the precondition (`sgn`). -/
+def eqCert (sgn : Option Bool) : ACmd :=
+  .iteEq 1 ⟨[1], 0⟩ sgn (1, [1]) (SB.const 0) (SB.const 1)
+    (.weaken [⟨[-1], [], 0⟩] [(1, [1, 0, 0])] (SB.const 0) [⟨[-1], [], 0⟩] [(1, [1])] .skip)
+    (.weaken [⟨[-1], [], 1⟩] [(1, [1, 0])] (SB.const 1) [⟨[-1], [], 0⟩] [(1, [1])]
+      (.assign 1 0 ⟨[1], -1⟩))
+
+theorem eqCert_checks :
+    check [] [⟨[-1], [], 0⟩] (eqCert (some true)) (SB.const 2) [⟨[-1], [], 0⟩] = true := by
+  decide
+
+/-- Without the sign the else branch is given only `x₀ ≥ 0`: rejected. -/
+theorem eqCert_unsigned_rejected :
+    check [] [⟨[-1], [], 0⟩] (eqCert none) (SB.const 2) [⟨[-1], [], 0⟩] = false := by
+  decide
+
+/-- The sign `x₀ ≤ 0` does not follow from the precondition: rejected. -/
+theorem eqCert_wrong_sign_rejected :
+    check [] [⟨[-1], [], 0⟩] (eqCert (some false)) (SB.const 2) [⟨[-1], [], 0⟩] = false := by
+  decide
+
+/-- The else branch costs `1 + 1`: the bound `1` is rejected. -/
+theorem eqCert_1_rejected :
+    check [] [⟨[-1], [], 0⟩] (eqCert (some true)) (SB.const 1) [⟨[-1], [], 0⟩] = false := by
+  decide
 
 end ImperativeOptimization.Checker

@@ -153,6 +153,12 @@ Lin toLin(const PExp& g) { return Lin{g.sv, {}, g.c}; }
 
 Lin negLin(const PExp& g) { return Lin{vsmul(-1, g.sv), {}, 1 - g.c}; }
 
+Lin nonnegLin(const PExp& g) { return Lin{vsmul(-1, g.sv), {}, -g.c}; }
+
+Lin neLin(const PExp& g) { return Lin{vsmul(-1, g.sv), {}, 1 - g.c}; }
+
+Lin neNegLin(const PExp& g) { return Lin{g.sv, {}, g.c + 1}; }
+
 Lin subst(const Lin& e, std::size_t x, const PExp& a) {
   std::int64_t k = coeff(e.sv, x);
   return Lin{vadd(e.sv, vsmul(k, vadd(a.sv, vsmul(-1, unitVec(x))))), e.lv, e.c + k * a.c};
@@ -420,6 +426,7 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
       case Node::HavocC: out.push_back(m.x); break;
       case Node::Seq:
       case Node::Ite:
+      case Node::IteEq:
       case Node::WhileNeD:
       case Node::WhileOr:
       case Node::WhileCase: go(*m.c1); go(*m.c2); break;
@@ -789,6 +796,11 @@ std::string node(const Node& n) {
     case Node::Ite:
       return "{\"node\":\"ite\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.a) + ",\"B1\":" + sb(n.b1) +
              ",\"B2\":" + sb(n.b2) + ",\"c1\":" + node(*n.c1) + ",\"c2\":" + node(*n.c2) + "}";
+    case Node::IteEq:
+      return "{\"node\":\"iteEq\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.a) +
+             (n.hasNe ? std::string(",\"sgn\":") + (n.sT ? "true" : "false") + ",\"sgnCert\":" + fk(n.sgnCert) : "") +
+             ",\"B1\":" + sb(n.b1) + ",\"B2\":" + sb(n.b2) + ",\"c1\":" + node(*n.c1) +
+             ",\"c2\":" + node(*n.c2) + "}";
     case Node::While:
       return "{\"node\":\"while\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.a) + ",\"inv\":" + assn(n.inv) +
              ",\"pot\":" + pexp(n.pot) + ",\"d\":" + u(n.d) + ",\"k\":" + std::to_string(n.k) +

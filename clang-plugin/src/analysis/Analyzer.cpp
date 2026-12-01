@@ -993,6 +993,13 @@ class Analyzer {
     /// bound can decrease in a parameter or depend on a difference; with their names.
     std::vector<cert::PExp> extraGhosts;
     std::vector<std::string> extraNames;
+    /// The variables of the function's own certificate (its parameters and locals, and
+    /// those of the callees it inlines), its flag variables by name and its scratch
+    /// variables: reused when the function is inlined, so that the inlined code is its
+    /// certified body, which the checker accepts for a call of the source (mini-C `vmatch`).
+    std::map<const VarDecl*, std::size_t> vars;
+    std::map<std::string, std::size_t> flags;
+    std::map<const Expr*, std::size_t> olds;
   };
   std::optional<CertPiece> certCallNode(CertCtx& cc, const CertFunInfo& ci,
                                         const std::vector<const Expr*>& args, const cert::Assn& pre);
@@ -1017,7 +1024,7 @@ class Analyzer {
   std::optional<CertPiece> certIfThen(CertCtx& cc, const cert::PExp& g, std::uint64_t w,
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& thenF,
                                       const std::function<std::optional<CertPiece>(const cert::Assn&)>& elseF,
-                                      const cert::Assn& pre);
+                                      const cert::Assn& pre, bool eq = false);
   bool certTestList(CertCtx& cc, const Expr* e, std::vector<cert::PExp>& out, bool& nondet,
                     std::optional<cert::PExp>* ne = nullptr);
   std::optional<CertPiece> certStoreDivisionOf(CertCtx& cc, std::uint64_t w, std::size_t x, const cert::PExp& y,
@@ -4691,10 +4698,29 @@ void Analyzer::armSums(const CertPiece& b1, const CertPiece& b2, cert::Assn& can
 std::optional<Analyzer::CertPiece> Analyzer::certIfThen(
     CertCtx& cc, const cert::PExp& g, std::uint64_t w,
     const std::function<std::optional<CertPiece>(const cert::Assn&)>& thenF,
-    const std::function<std::optional<CertPiece>(const cert::Assn&)>& elseF, const cert::Assn& pre) {
+    const std::function<std::optional<CertPiece>(const cert::Assn&)>& elseF, const cert::Assn& pre,
+    bool eq) {
   Assn pre1 = pre, pre2 = pre;
-  pre1.insert(pre1.begin(), cert::toLin(g));
-  pre2.insert(pre2.begin(), cert::negLin(g));
+  // An equality `g = 0` (Lean `iteEq`): the then branch is given `-g <= 0` and `g <= 0`, the
+  // else branch the precondition and, if it gives a sign of `g`, `g >= 1` or `g <= -1`.
+  std::optional<bool> sgn;
+  Farkas sgnCert;
+  if (eq) {
+    pre1.insert(pre1.begin(), cert::toLin(g));
+    pre1.insert(pre1.begin(), cert::nonnegLin(g));
+    if (std::optional<Farkas> c = cert::farkas(pre, cert::nonnegLin(g))) {
+      sgn = true;
+      sgnCert = *c;
+      pre2.insert(pre2.begin(), cert::neLin(g));
+    } else if (std::optional<Farkas> c2 = cert::farkas(pre, cert::toLin(g))) {
+      sgn = false;
+      sgnCert = *c2;
+      pre2.insert(pre2.begin(), cert::neNegLin(g));
+    }
+  } else {
+    pre1.insert(pre1.begin(), cert::toLin(g));
+    pre2.insert(pre2.begin(), cert::negLin(g));
+  }
   auto branch = [&](const std::function<std::optional<CertPiece>(const Assn&)>& f,
                     const Assn& p) -> std::optional<CertPiece> {
     if (!cert::feasible(p))
@@ -4726,9 +4752,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certIfThen(
   std::optional<NodeP> n1 = wrap(*b1, pre1), n2 = wrap(*b2, pre2);
   if (!n1 || !n2) return cc.failed("internal: join"), std::nullopt;
   Node n;
-  n.kind = Node::Ite;
+  n.kind = eq ? Node::IteEq : Node::Ite;
   n.w = w;
   n.a = g;
+  n.hasNe = sgn.has_value();
+  n.sT = sgn.value_or(true);
+  n.sgnCert = sgnCert;
   n.b1 = b1->bound;
   n.b2 = b2->bound;
   n.c1 = *n1;
@@ -4881,7 +4910,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
 
 // The lowering of a test, as mini-C's `lowerCond` lowers the test the exporter writes
 // (`MiniC.cpp`, `ifCond`): `a && b` tests `a`, then `b` if `a` holds; `a || b` tests `a`, then
-// `b` if `a` fails; `a == b` is `a <= b && a >= b`; `!e` is one test if it has a guard, else `e`
+// `b` if `a` fails; `a == b` is `a <= b && a >= b`, one node `iteEq`; `!e` is one test if it has a guard, else `e`
 // with the branches exchanged; a comparison of affine values is one test; any other test
 // (and a part with a field, a dereference, an array element or a call, which the exporter
 // writes as unknown values) is a choice of `cc.choice`, made where it is tested. The first
@@ -4903,8 +4932,9 @@ std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e
     v.TraverseStmt(const_cast<Expr*>(x));
     return v.ok;
   };
-  // `a == b` as the exporter's `a <= b && a >= b` (`b` absent: 0): two tests; one unknown test
-  // (one choice, the exporter's `other`) if a side is not affine.
+  // `a == b` as the exporter's `a <= b && a >= b` (`b` absent: 0): one node `iteEq` (mini-C's
+  // `lowerCond`), its else branch certified once; one unknown test (one choice, the
+  // exporter's `other`) if a side is not affine.
   auto eqCase = [&](const Expr* l, const Expr* r, const BranchF& t, const BranchF& f) {
     std::optional<PExp> a, b;
     if (plain(l) && (!r || plain(r))) {
@@ -4915,9 +4945,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e
     std::optional<PExp> g2 = a && b ? addP(*b, *a, -1) : std::nullopt;
     if (!g1 || !g2) return certLeaf(cc, std::nullopt, w, t, f, pre);
     trimP(*g1);
-    trimP(*g2);
-    BranchF inner = [&, g2](const Assn& q) { return certLeaf(cc, g2, 0, t, f, q); };
-    return certLeaf(cc, g1, w, inner, f, pre);
+    return certIfThen(cc, *g1, w, t, f, pre, true);
   };
   const Expr* x = e->IgnoreParenImpCasts();
   // An integer as a test (`if (v)`, not a comparison or a logical operator): `!(v == 0)`, as
@@ -6508,6 +6536,15 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   };
   std::string savedPrefix = cc.prefix;
   cc.prefix = def->getNameAsString() + "::";
+  // A callee with a certificate of its own keeps its variables: the inlined code is then
+  // its certified body (the names of flags of callees that it inlines itself already have
+  // their prefix).
+  if (auto ci = certFunOf_.find(def->getCanonicalDecl()); ci != certFunOf_.end()) {
+    for (const auto& [v, i] : ci->second.vars) cc.var.emplace(v, i);
+    for (const auto& [n, i] : ci->second.flags)
+      cc.flagIdx.emplace(n.find("::") != std::string::npos ? n : cc.prefix + n, i);
+    for (const auto& [e, i] : ci->second.olds) cc.oldVar.emplace(e, i);
+  }
   // Parameters receive the arguments (evaluated in the caller's variables).
   std::vector<std::pair<std::size_t, std::optional<PExp>>> binds;
   for (unsigned i = 0; i < def->getNumParams() && i < args.size(); ++i) {
@@ -7025,6 +7062,9 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     fj.sourceRefused = r.reason;
   }
   info.index = certFuns_.size();
+  info.vars = cc.var;
+  info.flags = cc.flagIdx;
+  info.olds = cc.oldVar;
   certFuns_.push_back(std::move(fj));
   certFunOf_[def->getCanonicalDecl()] = info;
   // The bound at the largest parameter values the precondition allows (for the report).

@@ -78,6 +78,7 @@ postcondition. Everything is integer data:
 | `assume w cs` | weight, constraints `cs` (each `g ≤ 0`, program variables only) | `Q = P ++ cs`; `B ≥ w`. The state is kept; an execution in which a constraint fails is blocked (a trusted assumption of the source: the bound holds for the executions that satisfy it) |
 | `seq c₁ mid B₁ B₂ c₂` | intermediate assertion, two bounds | both parts accepted, `B = B₁ + B₂` |
 | `ite w g B₁ B₂ c₁ c₂` | test `g ≤ 0`, two bounds | `c₁` accepted from `g ≤ 0 :: P`, `c₂` from `1 − g ≤ 0 :: P`, `B = w + max B₁ B₂` |
+| `iteEq w g sgn sgnCert B₁ B₂ c₁ c₂` | test `g = 0` (2026-12-01): the meaning of `if (g ≤ 0) { if (0 ≤ g) c₁ else c₂ } else c₂` (inner test of weight 0), with `c₂` written once; JSON `sgn` (`true`/`false`) and `sgnCert` optional | `c₁` accepted from `−g ≤ 0 :: g ≤ 0 :: P`; `c₂` from `P`, or from `1 − g ≤ 0 :: P` when `sgn = true` and `sgnCert` proves `g ≥ 0` from `P`, or from `g + 1 ≤ 0 :: P` when `sgn = false` and it proves `g ≤ 0` (`eqElse`, `eqSignOk`); `B = w + max B₁ B₂`. Mini-C's `lowerCond` emits it for `x ≤ y ∧ x ≥ y`, the exporter's `x == y` (`MCond.eqTest`, `lowerCond_and_toCmd`); example `eqCert_checks` |
 | `while w g inv pot d k kl j posCert Wb body` | invariant, potential `pot/d`, entry bound `K = k + Σ kl[i]·γᵢ` (`kl` optional), logical variable `j`, certificate of `pot ≥ d`, body bound | `d ≥ 1`; `P = (pot − K ≤ 0) :: inv`; `Q = (1 − g ≤ 0) :: inv`; `γⱼ` not in `inv`; `posCert` proves `d − pot ≤ 0` from `g :: inv`; body accepted from `(pot − γⱼ ≤ 0) :: g :: inv` to `(pot + d − γⱼ ≤ 0) :: inv` with bound `Wb`; then (`loopOk`) either `γⱼ` not in `Wb` and: `kl = 0` and `B ≥ ⌊k/d⌋·(w + Wb) + w`, or `Wb` constant (no quadratic term), `B.c ≥ w`, `(w+Wb)·k ≤ d·(B.c − w)` and `(w+Wb)·kl ≤ d·B.co`, or, **a product**, `d = 1`, `Wb` linear and `B ≥ (w + Wb)·⟨max(0,k), kl⟩ + w` (`SB.mul`; a nest of two loops over parameters) (`loopBoundOk`; `γⱼ` in no linear or quadratic term of `Wb`, `qfree`); or, **amortised** (`triOk`, soundness `triloop_sound`, paper `prop:amortised-loop`): `kl = 0`, `Wb = a + c·max(0, γⱼ)` with no other logical variable, and `2·B.c ≥ 2((N+1)w + N·a) + c·(2Nk − dN(N−1))`, `N = ⌊k/d⌋` (`triBound2`) |
 | `whileAnd w gs inv pot d k j posCert Wb body` | as `while`, with a list of tests `gs` (the loop runs while every `g ≤ 0`) | as `while` with `g :: inv` replaced by `gs ++ inv` (each `g` as the constraint `g ≤ 0`), except `Q = inv`: the negation of a conjunction is not an assertion |
 | `whileLog w gs inv pot b k j posCert Wb body` | tests `gs`, invariant, potential `pot`, base `b`, constant entry bound `k`, logical variable `j`, certificate of `pot ≥ 1`, constant body bound | `b ≥ 2`; `P = (pot − k ≤ 0) :: inv`; `Q = (1 − g ≤ 0) :: inv` if `gs = [g]`, else `inv`; `γⱼ` not in `inv`; `Wb` constant; `posCert` proves `1 − pot ≤ 0` from `gs ++ inv`; body accepted from `(pot − γⱼ ≤ 0) :: gs ++ inv` to `(b·pot − γⱼ ≤ 0) :: inv`; `B ≥ N·(w + Wb) + w` with `N = 0` if `k ≤ 0`, else `⌊log_b k⌋ + 1` (`logIters`; soundness `logloop_sound`, paper `thm:checker-soundness`) |
@@ -125,10 +126,18 @@ also carry `"source"`: the C function as a **mini-C** program (Lean `MiniC.MStmt
 `crosscheck-check` then runs the verified `MiniC.validate`: it lowers the source
 (`MiniC.lower`, the definition of mini-C's meaning) and compares it with the
 certificate's program after removing annotations, `weaken` and `dead` nodes (keeping the
-code they contain), `skip` and the nesting of sequences (`MiniC.nf`). It prints
+code they contain), `skip` and the nesting of sequences (`MiniC.nf`). The comparison
+(`MiniC.vmatch`) is equality, except that a call of the source (`call 0 f`) may appear in
+the certificate as the normal form of the body of function `f` of the same file, its
+statements in the place of the call in the sequence: a callee certified again in its
+calling context (inlined), which the generator does when the callee's summary is a
+constant above its bound in that context; it then uses the callee's own variables, so that
+the inlined code is the callee's certified body (`MiniC.vmatch_equiv`: a call of weight 0
+has the executions of the callee's body). It prints
 
 ```
 VALIDATED f: the certificate's program is the lowering of its source
+VALIDATED f: the certificate's program is the lowering of its source (with calls inlined)
 NOT VALIDATED f: the certificate's program is not the lowering of its source
 ```
 

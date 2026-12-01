@@ -118,37 +118,40 @@ python3 benchmarks/tacle/run_tacle.py --extra-arg=--gcc-install-dir=/usr/lib/gcc
 
 The run with certificates and validation takes about two and a half minutes.
 
-Kernels (164 certified, 2026-11-30): **154 certificates validated** (jumps, `switch` and `do` are
-exported as they are and eliminated by the checker, `MiniC.elim`);
-148 are validated together with every function they call; 38 contain loops (67 of the
-98 loops of the certified programs), 9 are entry functions `<kernel>_main`
-(`binarysearch`, `bsort`, `complex_updates`, `countnegative`, `fft`, `iir`, `jfdctint`,
-`matrix1`, `st`; all but `st` with all their callees); many of the others are small
-(initialisations, `*_return`). Refused by the exporter: calls of functions without an
-entry in the certificate file (5), calls in tests (3). **Two not validated**, where the
-generator inlined a callee while the source has a call (the checker refuses them, as it
-should): `isqrt_main`, whose second call `isqrt_usqrt(isqrt_l, ...)` has an argument (a
-global) without a bound, so that the callee's summary could not be used, and `ludcmp_main`,
-whose callee's summary is the constant bound above.
+Kernels (164 certified, 2026-12-01): **156 certificates validated, none failing** (jumps,
+`switch` and `do` are exported as they are and eliminated by the checker, `MiniC.elim`);
+148 are validated together with every function they call; 40 contain loops (79 of the
+98 loops of the certified programs), 11 are entry functions `<kernel>_main`
+(`binarysearch`, `bsort`, `complex_updates`, `countnegative`, `fft`, `iir`, `isqrt`,
+`jfdctint`, `ludcmp`, `matrix1`, `st`; 8 with all their callees, not `isqrt`, `ludcmp`,
+`st`); many of the others are small (initialisations, `*_return`). Refused by the exporter:
+calls of functions without an entry in the certificate file (5), calls in tests (3).
+`isqrt_main` and `ludcmp_main` are validated **with calls inlined** (since 2026-12-01; before,
+not validated): the generator inlined a callee while the source has a call (`isqrt_main`,
+whose second call `isqrt_usqrt(isqrt_l, ...)` has an argument, a global, without a bound,
+so that the callee's summary could not be used, and `ludcmp_main`, whose callee's summary is
+the constant bound above); the inlined code uses the callee's own variables, so it is the
+callee's certified body, which the checker accepts for the call (`MiniC.vmatch_equiv`).
 
-Sequential and application programs (`--category sequential --category app`, 2026-11-30):
-tables unchanged; 228 of 263 certified, all accepted (231 before the size limit below and
-the generator's work budget); 206 certified bounds equal to the analyser's, 12 lower,
+Sequential and application programs (`--category sequential --category app`, 2026-12-01):
+tables unchanged; 230 of 263 certified, all accepted (228 on 2026-11-30, with the size limit
+and before the equality node below); 206 certified bounds equal to the analyser's, 14 lower,
 among them `susan_median`, a sort of 8 values in a triangular nest, 1,047 → 648 with the
-amortised loop rule, validated against its source; **192 validated, none failing**,
+amortised loop rule, validated against its source; **194 validated, none failing**,
 including `adpcm_dec_main`, `adpcm_enc_main`, `petrinet_main` and
-`powerwindow_controlexclusion_main`; 187 with all their callees. Refused (36): divisions or
+`powerwindow_controlexclusion_main`; 189 with all their callees. Refused (36): divisions or
 shifts outside the modelled forms (12), calls of functions without an entry in the
 certificate file (11), variables of narrow types (9), calls in tests (3), a table read (1).
 `ndes_ks` was not validated from 2026-11-29 to 2026-11-30: a loop copied by the lowering of
 `n == 1 || n == 2 || ...` into a path that cannot be taken was lowered as `skip` in its dead
 node; such loops now keep their code (`minic.c` `ok_or_equalities`).
-Three functions are not certified for a limit of the generator: the size of its
-certificate (`statemate_generic_KINDERSICHERUNG_CTRL`; the lowering of tests copies a branch,
-`a == b` as `a <= b` then `a >= b`, so `statemate`'s chains of tests gave a certificate of
-600,000 nodes, 200 MB, that the checker did not read in hours; option `cert-max-nodes`,
-50,000 nodes) and its work budget (`statemate_generic_FH_TUERMODUL_CTRL`,
-`mpeg2_dpframe_estimate`; option `cert-budget`). On GitHub's machines the checker reads
+One function is not certified for a limit of the generator, its work budget
+(`mpeg2_dpframe_estimate`; option `cert-budget`). From 2026-11-30 to 2026-12-01 two
+functions of `statemate` were not certified either: the lowering of `a == b` as `a <= b`
+then `a >= b` copied the else branch, so `statemate`'s chains of tests gave a certificate of
+600,000 nodes, 200 MB, that the checker did not read in hours (hence the size limit, option
+`cert-max-nodes`, 50,000 nodes); an equality is now one checker node, `iteEq`, its else
+branch written once, and `statemate`'s certificates total 35 MB. On GitHub's machines the checker reads
 each certificate file in under a minute (`run_tacle.py` checks one file at a time and names
 a file it does not finish in `CROSSCHECK_CHECKER_TIMEOUT` seconds).
 The run takes 23 to 32 minutes (2026-11-17 and
@@ -196,11 +199,11 @@ instead of 197 s.)
   does not track.
 - **Entry functions** bounded without annotation: `adpcm_dec`, `adpcm_enc`, `petrinet`,
   `statemate`.
-- **Certificates: 228 of 263 bounded functions, all 228 accepted by the checker**
-  (2026-11-30); 206 equal to the plugin's bound, 12 smaller; 182 calls are checked against
+- **Certificates: 230 of 263 bounded functions, all 230 accepted by the checker**
+  (2026-12-01); 206 equal to the plugin's bound, 14 smaller; 167 calls are checked against
   the callee's certificate. Not certified: assignments inside expressions (17), loop tests
   or conditions with a call or an assignment (10), calls with a trusted cost (5), and the
-  generator's limits (3, above). Assignments inside expressions are mostly in `gsm_dec` and
+  generator's work budget (1, above). Assignments inside expressions are mostly in `gsm_dec` and
   `gsm_enc` (the macros of the GSM code, e.g. `STEP`, use `*LARc++` inside an expression);
   the calls with a trusted cost are library functions (`susan`: `sqrtf`, `atanf`, `cosf`, …).
 

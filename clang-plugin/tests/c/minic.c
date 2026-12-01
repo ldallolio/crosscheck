@@ -541,13 +541,44 @@ int ok_if_unknown_int(const int *a, int x) {
   return x;
 }
 
-/* equalities in a disjunction (TACLeBench ndes_ks): the lowering copies the else branch, a
-   loop, into paths that cannot be taken; there it is a dead node that keeps the loop */
+/* equalities in a disjunction (TACLeBench ndes_ks): each equality is one node `iteEq`, the
+   then branch copied at each one (jumping code of `||`), the else branch, a loop, once */
 int ok_or_equalities(int n) {
   int g = 0;
   if (n == 1 || n == 2 || n == 9 || n == 16) g = 1;
   else for (int i = 1; i <= 2; i++) g = g + 2;
   return g;
+}
+
+/* a chain of equalities (TACLeBench statemate), in conjunctions and negated: each one node
+   `iteEq`, whose else branch (the rest of the chain) is written once */
+int ok_eq_chain(int s, int e) {
+  CROSSCHECK_REQUIRE(s >= 0 && s <= 20);
+  int r = 0;
+  if (s == 1) r = 1;
+  else if (s == 2 && e == 3) r = 2;
+  else if (s != 4) r = 3;
+  else if (!(e == s)) r = 5;
+  else r = 4;
+  while (r > 0) r = r - 1;
+  return r;
+}
+
+/* a callee certified for every input with a constant only (a cubic nest), called with a
+   small argument: the caller's certificate inlines its certified body, which the checker
+   accepts for the call (mini-C `vmatch`) */
+int ok_cube(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 20);
+  int s = 0;
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < n; j++)
+      for (int k = 0; k < n; k++) s = s + 1;
+  return s;
+}
+
+int ok_cube_small(void) {
+  int r = ok_cube(2);
+  return r;
 }
 
 /* a loop bounded once per case of its entry: `if (fwd > 0) L1 else L2`, the test of

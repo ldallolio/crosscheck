@@ -29,7 +29,8 @@ certificate as it was understood.
 A function may also carry its source program in mini-C (`"source"`, the fragment
 `MiniC.MStmt`); the checker then runs the verified `MiniC.validate`, and prints
 `VALIDATED` when the certificate's program is the lowering of the source (theorem
-`MiniC.validated_sound`: the bound then holds for the source program). The conversion of
+`MiniC.validated_sound`: the bound then holds for the source program), where a call of the
+source may appear as the body of the callee's certificate, inlined (`MiniC.vmatch`). The conversion of
 the source from JSON is trusted in the same way. A source with early exits or `switch`
 (`"jsource"`, the fragment `MiniC.JStmt`, with its return flag) is validated by the
 verified `MiniC.validateJ`, which eliminates the jumps itself; the checker also requires
@@ -172,6 +173,12 @@ def optBool (j : Json) (k : String) : Except String Bool :=
   | .ok v => v.getBool?
   | .error _ => .ok true
 
+/-- An optional sign (`iteEq`): absent is `none`. -/
+def optSign (j : Json) (k : String) : Except String (Option Bool) :=
+  match j.getObjVal? k with
+  | .ok v => some <$> v.getBool?
+  | .error _ => .ok none
+
 def optFarkas (j : Json) (k : String) : Except String (Nat × List Nat) :=
   match j.getObjVal? k with
   | .ok v => parseFarkas v
@@ -196,6 +203,10 @@ partial def parseCmd (j : Json) : Except String ACmd := do
   | "ite" =>
       pure (.ite (← getNat j "w") (← parsePExp (← field j "g")) (← getSB j "B1")
         (← getSB j "B2") (← parseCmd (← field j "c1")) (← parseCmd (← field j "c2")))
+  | "iteEq" =>
+      pure (.iteEq (← getNat j "w") (← parsePExp (← field j "g")) (← optSign j "sgn")
+        (← optFarkas j "sgnCert") (← getSB j "B1") (← getSB j "B2")
+        (← parseCmd (← field j "c1")) (← parseCmd (← field j "c2")))
   | "while" =>
       pure (.while (← getNat j "w") (← parsePExp (← field j "g")) (← parseArr j "inv" parseLin)
         (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k") (← optNatList j "kl")
@@ -850,6 +861,14 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
       s!"{ind}if ({showAffine vars g.sv [] g.c} <= 0) \{    [test cost {w}]\n" ++
       showCmd vars (ind ++ "  ") c₁ ++ s!"{ind}} else \{\n" ++ showCmd vars (ind ++ "  ") c₂ ++
       s!"{ind}}\n"
+  | .iteEq w g sgn _ _ _ c₁ c₂ =>
+      let sign := match sgn with
+        | none => ""
+        | some true => s!"; else {showAffine vars g.sv [] g.c} >= 1"
+        | some false => s!"; else {showAffine vars g.sv [] g.c} <= -1"
+      s!"{ind}if ({showAffine vars g.sv [] g.c} == 0) \{    [test cost {w}{sign}]\n" ++
+      showCmd vars (ind ++ "  ") c₁ ++ s!"{ind}} else \{\n" ++ showCmd vars (ind ++ "  ") c₂ ++
+      s!"{ind}}\n"
   | .while w g inv pot d k kl j _ Wb body =>
       s!"{ind}while ({showAffine vars g.sv [] g.c} <= 0) \{    [test cost {w}; invariant " ++
       s!"{showAssn vars inv}; potential ({showAffine vars pot.sv [] pot.c})/{d} <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; " ++
@@ -1021,19 +1040,24 @@ def main (args : List String) : IO UInt32 := do
             | some src =>
               -- plain mini-C: `validate`; with jumps: `validateJ`, and no body of the
               -- program touches the ghost variables (`quietCmd`)
+              -- the bodies of the file's functions, which a call of the source may appear
+              -- as, inlined (`vmatch`)
+              let bs := fs.map (·.body)
               let (okV, lowered, note) := match src with
-                | .plain s => (validate b s, lower s, "")
+                | .plain s => (validate bs b s, lower s,
+                    if validate [] b s then "" else " (with calls inlined)")
                 | .jumps r j =>
                   let G := ghostSet r j
                   let callable := fs.take i
                   let quiet := callable.all fun F' => match F'.body with
                     | some b' => quietCmd i (costVar :: G) G b'
                     | none => true
-                  (validateJ i b r j && quiet, (elim r i j).bind lower,
-                    if j.ghosts.isEmpty then ""
-                    else if callable.any (·.body.isNone) then
-                      " (with jumps; the contracts it may call are assumed not to touch its flags)"
-                    else " (with jumps)")
+                  (validateJ bs i b r j && quiet, (elim r i j).bind lower,
+                    (if j.ghosts.isEmpty then ""
+                     else if callable.any (·.body.isNone) then
+                       " (with jumps; the contracts it may call are assumed not to touch its flags)"
+                     else " (with jumps)") ++
+                    (if validateJ [] i b r j then "" else " (with calls inlined)"))
               if okV then
                 IO.println s!"VALIDATED {name}: the certificate's program is the lowering of its source{note}"
               else
