@@ -139,7 +139,7 @@ least element of a set), which the next section bounds from above.
 
 ## 3.4 From exact minimisation to bounds (`sec:application`)
 
-### Equation generation (`subsec:equation-generation`)
+### Equation generation (`subsec:equation-generation`, Appendix A of Paper I)
 
 For simple loops — each variable updated by `x := x + c` (a **translation**) — the iterates
 have a closed form `x_n = x₀ + n·c`, and `n̄` can be solved exactly. The paper describes rules
@@ -413,7 +413,10 @@ with stated hypotheses: no signed overflow, no aliasing of the tracked variables
 
 ---
 
-## 3.8 Interrupts, fork-join, stack depth
+## 3.8 Interrupts, fork-join, stack depth (now in Paper III)
+
+These results moved to Paper III on 2026-12-01 (they concern time and machines); the labels
+are unchanged.
 
 ### Interrupts (`subsec:concurrency`)
 
@@ -459,7 +462,7 @@ flowchart TD
 
 ---
 
-## 3.9 The worked examples (`sec:examples`)
+## 3.9 The worked examples (`sec:examples`, Appendix B of Paper I)
 
 | Example | Program | What it shows | Lean |
 |---|---|---|---|

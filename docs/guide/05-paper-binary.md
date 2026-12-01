@@ -616,7 +616,7 @@ Result: one more loop of the larger programs (`ammunition`), nothing changed on 
 - **Other processors.** The same flow facts on OTAWA's own graphs of binaries for a
   Cortex-M4 and an M7 (OTAWA's STM32 models): 169 and 163 functions bounded; not checked
   against executions.
-- **Stack bounds.** The high-water mark of the stack (Paper I, `prop:stack`) on the same
+- **Stack bounds.** The high-water mark of the stack (`prop:stack`, in Paper III since 2026-12-01) on the same
   binaries: 151 of 267 functions; 11 of the 12 `main` bounds equal the observed stack (the
   stack pointer restored from the frame pointer is followed).
 - **Floating point on its machine code.** The Cortex-M0 has no floating-point unit: `a * b`

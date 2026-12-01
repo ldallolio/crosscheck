@@ -406,7 +406,7 @@ Handlers annotated `CROSSCHECK_INTERRUPT(T)` are analysed like real-time functio
 other bounded function then gets `response_time` in the report: the least `R` with
 `C + Σₖ (cₖ + o)·⌈R/Tₖ⌉ ≤ R`, where `C` is its bound (in context if known), `cₖ` the
 handlers' bounds and `o` the `interrupt-overhead` (Lean `Interrupts.response_time_bound`,
-Paper I `thm:response-time`). A `CROSSCHECK_DEADLINE` is checked against the response time.
+Paper III `thm:response-time`). A `CROSSCHECK_DEADLINE` is checked against the response time.
 With certificates, when the function and all handlers have constant certified bounds, the
 certificate file contains a response-time claim with those bounds, and `crosscheck-check`
 prints `RESPONSE … completes within R` (`Interrupts.rtaHolds_sound`). Assumptions, listed

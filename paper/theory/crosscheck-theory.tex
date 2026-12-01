@@ -62,106 +62,26 @@
 \author{Luca Dall'Olio}
 \thanks{Alter Ego Engineering, 5 rue du Docteur Lequeux, 92330 Sceaux, France. Email: \texttt{ld@aego.ai}. ORCID: \href{https://orcid.org/0009-0006-8839-5909}{0009-0006-8839-5909}. This preprint: \href{https://doi.org/10.5281/zenodo.24444576}{doi:10.5281/zenodo.24444576}.}
 \begin{abstract}
-Static analysis of imperative programs often relies on iterative fixed-point approximations or concrete path exploration. We show that structured imperative control flow---while loops, linear recursion and branching recursion---can be mapped into constrained optimization problems over the free monoid of execution traces and the free algebra of computation trees. Ordering traces and trees by an intensional \textit{order-by-composition} ($\sqsubseteq$), halting is characterized as finding the minimal trace or tree that satisfies the exit condition, and we prove that this characterization coincides with the standard big-step semantics. Exact state recurrences are undecidable in general, so we relax them into cost envelopes, using ranking potentials and the tropical $(\max,+)$ reading of the timing schema, and obtain sound upper bounds on execution cost. The bounds compose over whole programs in a cost logic for a small language with nondeterministic actions, procedures, recursion and assumed contracts, which we prove sound for terminating and non-terminating executions. A linear instance of the logic has certificates---programs annotated with invariants, potentials and Farkas multipliers---and a checker that validates them with integer arithmetic only; an accepted certificate bounds the cost of every execution. All results, the checker and the worked examples are machine-checked in Lean~4. A companion paper describes a Clang plugin that produces such certificates and its evaluation.
+We show that loops and recursion can be read as constrained optimization problems over the free monoid of execution traces and the free algebra of computation trees, ordered by an intensional \textit{order-by-composition} ($\sqsubseteq$): a recursion with $b$ self-calls per activation executes the least feasible computation tree, a loop being the case of one call, and this characterization coincides with the standard big-step semantics. Exact state recurrences are undecidable in general, so we relax them into cost bounds, all obtained from the potential method: one measured loop rule, of which the ranking, amortised, logarithmic and size rules are instances, and one cost potential on call trees, of which the size and depth envelopes are instances. The bounds compose in a cost logic for a small language with nondeterministic actions, procedures and assumed contracts, sound for terminating and non-terminating executions. Its linear instance has certificates, programs annotated with invariants, potentials and Farkas multipliers, which a checker accepts with integer arithmetic only and validates against an independent description of the source. All results and the checker are machine-checked in Lean~4. Companion papers describe a Clang plugin that produces such certificates, and certified bounds of machine code.
 \end{abstract}
 
 \maketitle
 
 \section{Introduction}
 
-Static analysis of imperative programs has traditionally followed two divergent trajectories:
-concrete path exploration (such as bounded model checking and symbolic execution) and semantic
-over-approximation (such as abstract interpretation). Tools operating at the source or bytecode level
-rely on traversing control-flow graphs (CFGs) or computing iterative fixed points over abstract
-domains \cite{cousot1977abstract}. While effective for detecting specific property violations,
-these approaches do not directly provide closed-form analytical descriptions of execution resources,
-and may suffer from state-space explosion or precision loss during domain widening.
+In safety-critical and hard real-time systems the central verification question is rarely the exact final state of a program; it is whether the program terminates within an execution budget (Worst-Case Execution Time, or WCET) \cite{wilhelm2008worst}. Classical approaches, such as the Implicit Path Enumeration Technique (IPET) \cite{li1995ilp}, analyze execution frequencies over control-flow graphs and take loop bounds as an input, obtained from annotations or from a separate bound analysis \cite{sinn2014complexity,alias2010multi}; recursion, branching recursion in particular, is usually excluded or annotated.
 
-In safety-critical and hard real-time systems, the central verification question is rarely whether
-one can predict the exact contents of every memory cell upon termination; rather, it is whether the
-program is guaranteed to terminate within a strict execution budget
-(Worst-Case Execution Time, or WCET) \cite{wilhelm2008worst}. Classical approaches to this problem,
-such as the Implicit Path Enumeration Technique (IPET) \cite{li1995ilp}, analyze execution frequencies
-over control-flow graphs and require loop bounds as an input, obtained from annotations or from a
-separate bound analysis \cite{sinn2014complexity,alias2010multi}; recursion, and branching recursion
-in particular, is usually excluded or handled by dedicated annotations.
-
-In this paper, we introduce \textbf{CrossCheck}, a framework that transforms structured imperative control
-flow---iterative loops, linear recursion, and non-linear branching recursion---into
-constrained optimization problems without step-by-step simulation or unrolling.
-The framework rests on a dual-layer semantic architecture:
+This paper develops \textbf{CrossCheck}, a framework that treats loops and recursion as constrained optimization problems, without simulation or unrolling, and derives from it bounds that a small verified checker accepts. It is organized around three ideas, each with one general statement of which the special cases are instances.
 \begin{enumerate}
-    \item \textbf{An Intensional Layer:} Execution is modeled as words in the free instruction
-    monoid $(\Sigma^*, \cdot, \epsilon)$ and as computation trees in a free term algebra $\mathcal{T}_\Sigma$.
-    Both structures carry an \textit{order-by-composition} relation ($\sqsubseteq$), a well-founded partial
-    order along which execution cost (instruction or work count) is additive and monotone.
-    \item \textbf{An Extensional Layer:} A semantic valuation maps traces to state transformers
-    over a pointed execution domain $S_\bot$.
+    \item \textbf{Execution is a least element.} Executions are words of the free instruction monoid $\Sigma^*$ and computation trees of a free term algebra $\mathcal{T}_\Sigma$ (the \emph{intensional layer}), valued as state transformers (the \emph{extensional layer}), and ordered by \emph{order-by-composition} $\sqsubseteq$, along which cost is additive and monotone. A recursion with $b$ self-calls per activation executes the least feasible tree (Proposition~\ref{prop:tree-optimization}); a loop is the case of one call, its execution the least exiting trace, whose length is the minimal iteration count $\bar{n} = \min\{n \mid \neg P(f^n(s_0))\}$ (Corollary~\ref{cor:unary}, Theorem~\ref{thm:extensional-equivalence}).
+    \item \textbf{Bounds are potentials.} Exact state calculation is undecidable \cite{matiyasevich1970enumerable}, so the problems are relaxed into cost bounds. All of them come from the potential method of amortized analysis \cite{tarjan1985complexity}: for loops, one \emph{measured loop rule} (an integer measure that each iteration lowers and a monotone function that turns it into cost, Proposition~\ref{prop:measured-loop}), of which the ranking, amortised, logarithmic and size rules are instances; for recursion, one \emph{cost potential on call trees} (Proposition~\ref{prop:size-potential}), of which the size and depth envelopes are instances. They are the loop rules of a cost logic for a small language with nondeterministic actions, sound for terminating and non-terminating executions (Theorem~\ref{thm:cost-logic-soundness}).
+    \item \textbf{Bounds are checked derivations.} A derivation of the linear instance of the logic is a certificate: a program annotated with invariants, potentials and Farkas multipliers, which a checker using integer arithmetic only accepts or rejects (Theorems~\ref{thm:checker-soundness} and~\ref{thm:program-soundness}), and which it also validates against an independent description of the source, so that the producer of the certificate need not be trusted (Theorem~\ref{thm:validated}).
 \end{enumerate}
+Everything above is formalized in Lean~4 \cite{demoura2021lean4} over mathlib \cite{mathlib2020}, without \lean{sorry} and without axioms beyond Lean's three standard ones (Section~\ref{sec:mechanization}); the checker program is compiled from the Lean definitions.
 
-Under this framework, loop execution and recursive unwinding are characterized as finding the
-\textit{minimal exiting trace or computation tree} under $\sqsubseteq$ that satisfies the
-exit condition. For loops whose updates are translations, this optimization problem yields exact
-closed-form terminal states and cycle counts simultaneously.
+The ingredients are classical, and we do not claim otherwise: the minimal iteration count is Kleene's minimization operator; ranking functions go back to Floyd \cite{floyd1967assigning}, and their use for complexity bounds is established \cite{alias2010multi,sinn2014complexity}; the rule that bounds a conditional by its most expensive branch and a loop by its iteration bound times its body is the timing schema of Shaw and of Puschner and Koza \cite{shaw1989reasoning,puschner1989calculating}, which we read in the max-plus semiring \cite{baccelli1992synchronization}; potentials are Tarjan's. The contribution is their arrangement into one order-theoretic formulation, from the semantics of loops and recursion to a certificate checker, with few general statements and their soundness machine-checked end to end.
 
-For general programs, exact state calculation is undecidable: this already follows from the
-undecidability of the halting problem, and by Matiyasevich's Theorem \cite{matiyasevich1970enumerable}
-it persists for loops restricted to polynomial integer arithmetic. The extensional state equations
-are therefore relaxed into cost envelopes. By combining the timing schema of structured programs
-\cite{shaw1989reasoning,puschner1989calculating}, read in the tropical $(\max, +)$ semiring \cite{baccelli1992synchronization},
-with Lyapunov-style ranking potentials
-\cite{floyd1967assigning,podelski2004transition}, CrossCheck derives sound upper bounds on execution cost.
-
-\subsection*{Positioning}
-The individual ingredients of this work are classical, and we do not claim otherwise. The minimal iteration count
-$\bar{n} = \min\{n \mid \neg P(f^n(s_0))\}$ is an instance of Kleene's minimization ($\mu$) operator; ranking functions
-date back to Floyd \cite{floyd1967assigning}, and their use to derive complexity bounds is well established
-\cite{alias2010multi,sinn2014complexity}; the rule that bounds a conditional by its most expensive
-branch and a loop by its iteration bound times its body is the timing schema of Shaw and of Puschner and Koza
-\cite{shaw1989reasoning,puschner1989calculating}, which we merely phrase in max-plus algebra \cite{baccelli1992synchronization}. The contribution of CrossCheck is the \emph{uniform packaging} of these
-ingredients: a single order-theoretic formulation (minimality under $\sqsubseteq$) that covers loops, linear recursion
-and branching recursion alike, that carries cost and state at the same time, and whose soundness with respect to a
-standard big-step semantics is machine-checked end to end.
-
-\subsection*{Contributions}
-The primary contributions of this work are:
-\begin{itemize}
-    \item \textbf{Order-by-Composition:} We use the prefix order $\sqsubseteq$ on the free trace monoid
-    and the corresponding order on computation trees, in which a leaf may be replaced by any tree
-    (Courcelle's order on trees \cite{courcelle1983trees}), prove the Minimal Exiting Trace Theorem via
-    the well-ordering of $\mathbb{N}$, and prove that the minimizer coincides with the result of the standard
-    big-step semantics of while loops (Theorems~\ref{thm:minimal-trace} and~\ref{thm:extensional-equivalence}).
-    \item \textbf{Generalization to Recursion:} We extend the characterization to linear recursion
-    (Proposition~\ref{prop:linrec}) and to branching recursion, where the execution tree is the \emph{least} tree, with respect to the
-    tree order-by-composition, whose leaves all exit (Proposition~\ref{prop:tree-optimization}); uniform recursive
-    unfolding corresponds to tree exponentiation ($B^{\otimes d}$). A loop is the recursion with one call per activation, so the tree
-    statement contains the loop statement (Corollary~\ref{cor:unary}).
-    \item \textbf{Cost Envelopes:} We relax the exact problems into sound upper bounds: tropical branch collapsing,
-    a Lyapunov iteration bound with termination (Theorem~\ref{thm:lyapunov-bound}), and, for recursion, one potential
-    on call trees, each activation paying for its own cost and its callees' potentials, of which the depth envelope is an
-    instance (Proposition~\ref{prop:size-potential}).
-    \item \textbf{A Sound Cost Logic:} For a small imperative language with nondeterministic atomic actions we give a
-    proof system for cost bounds whose loop rule takes these certificates as premises, and prove it sound for
-    terminating and non-terminating executions (Theorem~\ref{thm:cost-logic-soundness}). Every loop rule, the amortised ones included, is an instance of one measured loop rule: an integer measure that each iteration decreases, and a monotone function that converts it into cost (Proposition~\ref{prop:measured-loop}). The system has assumed
-    triples for code that is not analyzed and a rule for recursive procedures, and covers bounds that depend on the
-    initial state, with a call rule for function summaries (Proposition~\ref{prop:summary-call}).
-    \item \textbf{A Verified Certificate Checker:} For the linear instance of the logic we define certificates,
-    programs annotated with invariants, potentials and Farkas multipliers, and a checker that uses integer
-    arithmetic only; a certificate that it accepts bounds the cost of every execution of its program
-    (Theorem~\ref{thm:checker-soundness}). Bounds may be affine or quadratic in the parameters of a function, and calls are
-    checked against the callee's summary and against assumed contracts instead of being inlined
-    (Theorem~\ref{thm:program-soundness}). A certificate can also be validated against an independent
-    description of the source in a small fragment of C, so that its bound holds for that description
-    without trusting the producer of the certificate (Theorem~\ref{thm:validated}).
-    \item \textbf{Machine-Checked Soundness:} All of the above, together with the worked examples, are formalized
-    in Lean~4 \cite{demoura2021lean4} on top of mathlib \cite{mathlib2020}, without \lean{sorry} and without any axiom
-    beyond the three standard axioms of Lean's logic (Section~\ref{sec:mechanization}).
-    \item \textbf{Constraint Generation:} We describe operational rules that emit recurrence constraint systems from
-    imperative code, and the design of an SMT-based synthesis of linear ranking potentials for compile-time
-    enforcement of timing budgets (Section~\ref{sec:application}).
-\end{itemize}
-
-A companion paper \cite{crosscheckTool} describes a Clang plugin that implements the relaxed analysis for C and C++ functions, emits certificates for the checker of Section~\ref{subsec:checker}, and compares its results with five existing analyzers on established benchmarks; a third paper \cite{crosscheckBinary} certifies cycle bounds of compiled machine code, its loop bounds included. This paper contains no measurement.
+A companion paper \cite{crosscheckTool} describes a Clang plugin that implements the analysis for C and C++ functions, emits certificates for the checker, and compares its results with five existing analyzers; a third paper \cite{crosscheckBinary} certifies cycle bounds of compiled machine code and turns cost bounds into response times and stack bounds. This paper contains no measurement.
 
 \section{Related Work}
 \label{sec:related}
@@ -173,9 +93,8 @@ Modern analyzers derive bounds from ranking functions, counters and invariants
 relations solved into closed forms \cite{albert2011closed}, or from potential-based
 amortized analysis \cite{hoffmann2012multivariate,carbonneaux2015compositional}; see \cite{hoffmann2022two} for a survey of
 the latter. Our Lyapunov bound (Theorem~\ref{thm:lyapunov-bound})
-is the single-loop core shared by these methods; we do not improve on their precision (in particular we perform no
-amortization across nested loops), but we embed the bound in a semantics where cost, trace and state are
-defined by the same minimization problem.
+is the single-loop core shared by these methods, and our amortised rules (Proposition~\ref{prop:amortised-loop}) cover only triangular nests; we do not improve on their precision, but we embed the bounds in a semantics where cost, trace and state are
+defined by the same minimization problem, and check them.
 
 \paragraph{Ranking function synthesis.}
 Linear ranking functions can be synthesized by linear programming through Farkas' Lemma
@@ -594,31 +513,7 @@ whose result $\bar{x} = \text{fwd}^{\bar{n}}(s_0)$ is the first point of the orb
 \section{Application to Imperative Programming}
 \label{sec:application}
 
-We now describe how an imperative program is translated into a constrained optimization problem: first exactly (Section~\ref{subsec:equation-generation}), then in the relaxed form that yields cost bounds (Section~\ref{subsec:asymptotic-relaxation}).
-
-\subsection{Equation generation}
-\label{subsec:equation-generation}
-
-The exact translation is a symbolic evaluation in the style of operational semantics \cite{winskel1993formal}: instead of executing the code, it emits unknowns and equations. We describe it at the level of detail needed to follow the examples of Section~\ref{sec:examples}; its justification is Section~\ref{sec:optimization}, and it is not part of the mechanized development.
-
-A symbolic store $\sigma$ maps each program variable $L$ to a family of unknowns $L_0, L_1, \dots$, one per assignment: an assignment $L \coloneqq E$ creates the next unknown of $L$ and emits the equation binding it to the value of $E$, and a read of $L$ evaluates to its current unknown. For each loop three symbolic stores are used: $\sigma_{init}$ (on entry, after the first successful guard), $\sigma_{loop}$ (after $n$ iterations, at the last successful guard) and $\sigma_{last}$ (at the failing guard). They separate the unknowns constrained by the entry condition, by the iterated body and by the exit condition, and they are linked by binding equations: the initial unknown of a variable in a store equals its current unknown in the previous one. The loop itself is translated following Proposition~\ref{prop:min_x}:
-
-\[
-\frac{\begin{array}{c}
-\left\langle \underset{n\in\mathbb{N}}{\min\,}\mathit{body}^{\circ n}(E),\sigma_{loop}\right\rangle \rightarrow\sigma_{last}\\
-\left\langle \mathit{cond}(E),\sigma_{init}\right\rangle \rightarrow \mathit{true}\\
-\left\langle \mathit{cond}(E),\sigma_{loop}\right\rangle \rightarrow \mathit{true}\\
-\left\langle \mathit{cond}(E),\sigma_{last}\right\rangle \rightarrow \mathit{false}
-\end{array}}{\left\langle \mathit{while}(\mathit{cond}(E),\mathit{body}(E)),\sigma\right\rangle \rightarrow\sigma_{last}}
-\]
-
-The constraints on $\sigma_{loop}$ and $\sigma_{last}$ express that the guard holds just before the last iteration and fails just after it; together with monotonicity of the guard along the orbit, when available, they determine the minimum. If the guard fails at the initial state the loop is bypassed and the store is unchanged. If no $n \in \mathbb{N}$ satisfies the exit constraint, the system is infeasible and the loop does not terminate (Theorem~\ref{thm:extensional-equivalence}). The term $\mathit{body}^{\circ n}$ can be eliminated whenever the $n$-fold iterate has a closed form, for instance for translations $x \mapsto x + c$, whose iterate is $x \mapsto x + n \cdot c$.
-
-Recursion is translated in the same way. For linear recursion the system consists of the loop constraints for the descending phase, which determine the depth $\bar{n}$, followed by the equations of the ascending phase (Proposition~\ref{prop:linrec}). For branching recursion the unknowns and equations are indexed by the positions $\pi$ of the least feasible tree (Proposition~\ref{prop:tree-optimization}): the guard holds at internal positions and fails at leaves, and values are combined bottom-up. Section~\ref{sec:examples} shows one system of each kind.
-
-\begin{rem*}[Decidability Boundaries]
-The generated systems are as hard as the programs they come from. If every update is a translation $x \coloneqq x + c$ and guards are conjunctions of linear inequalities, the iterates are linear in $n$ and the minimization problem is a formula of Presburger arithmetic, hence decidable; this is the setting of loop acceleration \cite{bardin2008fast}, and the examples of Section~\ref{sec:examples} belong to this class. With multiplication between variables, deciding whether the exit constraint has a solution $n$ subsumes the solvability of Diophantine equations, which is undecidable by Matiyasevich's Theorem \cite{matiyasevich1970enumerable}. No complete procedure exists, which motivates the relaxation below.
-\end{rem*}
+An imperative program can be translated exactly into the optimization problems of Section~\ref{sec:optimization}: a symbolic evaluation emits one unknown per assignment and the equations that bind them, with the minimization of Proposition~\ref{prop:min_x} for each loop (Appendix~\ref{subsec:equation-generation}, with worked examples in Appendix~\ref{sec:examples}). These systems are as hard as the programs: with linear updates and guards they are formulas of Presburger arithmetic, and with multiplication between variables their solvability subsumes that of Diophantine equations, undecidable by Matiyasevich's Theorem \cite{matiyasevich1970enumerable}. This section relaxes them into cost bounds.
 
 \subsection{Relaxation and WCET Envelopes}
 \label{subsec:asymptotic-relaxation}
@@ -1097,10 +992,96 @@ Under the hypotheses of Theorem~\ref{thm:program-soundness}, let the body of the
 By induction on the derivation of the execution of $j$, generalised over the enclosing loops and \texttt{switch} statements and over the continuation $k$: from every state that agrees with the initial one outside the ghost variables and in which the flags of the context are $0$, the lowering of $\mathcal{E}(j)$ followed by $k$ has an execution that costs at least as much and ends in a state that again agrees outside them, with the flag of the jump taken, if any, set and $k$ skipped; an interrupted execution is matched by an execution prefix. Statements of the source and earlier functions do not touch the ghost variables, so they run alike from such states; a lowered loop evaluates its test once more after a \texttt{break}, which only adds cost; the groups of a \texttt{switch} before the one entered are skipped by the unknown choice, at no cost. Theorem~\ref{thm:validated} applied to $\mathcal{E}(j)$ concludes (\lean{sim}, \lean{validatedJ\_\allowbreak sound}).
 \end{proof}
 
-\section{Examples}
+\section{Mechanization in Lean 4}
+\label{sec:mechanization}
+
+The development accompanying this paper consists of about 12{,}900 lines of Lean~4 \cite{demoura2021lean4} over mathlib \cite{mathlib2020}, with 562 theorems; the modules of the third paper \cite{crosscheckBinary} (about 8{,}700 lines, 359 theorems) are in the same repository. It contains no \lean{sorry} and declares no axioms; the Lean command \lean{\#print axioms} reports, for every theorem cited here, at most the three standard axioms of Lean's logic (\lean{propext}, \lean{Quot.\allowbreak sound}, \lean{Classical.\allowbreak choice}). Table~\ref{tab:lean} lists the correspondence between the statements of the paper and the Lean theorems.
+
+
+
+\paragraph{Artifact.}
+The Lean sources are in the directory \lean{formalization} of release v1.0 of the repository
+\begin{center}\url{https://github.com/ldallolio/crosscheck}\end{center}
+archived at Zenodo, \href{https://doi.org/10.5281/zenodo.24425070}{doi:10.5281/zenodo.24425070}, and at Software Heritage, \href{https://archive.softwareheritage.org/swh:1:rel:70c77563037e6db2a55b48b3ad4963c86a67773f}{\nolinkurl{swh:1:rel:70c77563037e6db2a55b48b3ad4963c86a67773f}}; they build with \lean{lake build} against Lean \lean{v4.16.0} and the matching mathlib release. The file \lean{formalization/formalization.yaml} gives a machine-readable version of Table~\ref{tab:lean}.
+
+\paragraph{Modelling choices.}
+Traces are lists of instructions; the pointed domain $S_\bot$ is \lean{Option S}; partial transitions are functions into \lean{Option S}. The big-step semantics of loops, linear recursion and branching recursion are inductive predicates (\lean{WhileBigStep}, \lean{FramedBigStep}, \lean{TreeBigStep}). Ranking potentials are integer-valued, and the bound $\bar{N}$ is the natural number \lean{rankBound}.
+
+\paragraph{Scope of the mechanization.}
+The following points are \emph{not} mechanized, and the corresponding statements rest on the proofs given in the text:
+\begin{itemize}
+    \item the equation-generating rules of Section~\ref{sec:application}, which describe a method of translation rather than a statement (their justification is Section~\ref{sec:optimization}); and the completeness direction of Farkas' Lemma, which is cited;
+    \item in Section~\ref{subsec:cost-logic}, the remarks on weights and architectures and on parallel composition, which are not formalized;
+    \item in Section~\ref{subsec:validation}, that a C function means its mini-C description (with jumps, Definition~\ref{def:minic-jumps}), including the arithmetic facts assumed of quotients, remainders and masks, the reading of unsigned arithmetic over the integers, that no other code writes the tracked global variables while the function runs, and, for assumed contracts, that they do not touch the ghost variables of Theorem~\ref{thm:validated-jumps};
+    \item the lexicographic potential of Proposition~\ref{prop:lex-log} is mechanized as a bound on the length of runs and as a pair of premises of the loop rule (\lean{lex\_\allowbreak potential}), but it is not a rule of the cost logic nor a case of the checker: with a constant $K_2$ it is an affine potential of the existing loop case, and with a symbolic $K_2$ it is not covered (the logarithmic one is a case of the checker, reduced to rule (5) of the logic); the checker of Section~\ref{subsec:checker} covers assignments, unknown values, sequences, conditionals, loops with a linear or conjunctive test, calls of earlier functions (no recursion) and assumed contracts, with bounds affine in the parameters;
+    \item the analyzer of the companion paper \cite{crosscheckTool}, and the translation from C or C++ source to the certificates of Section~\ref{subsec:checker}; for a validated certificate (Section~\ref{subsec:validation}) the translation of the source into mini-C instead, and the hypotheses under which a C function means its mini-C description. The checker program is compiled from the Lean definitions of the checker and of validation by Lean's compiler, together with a parser of the certificate format that is not verified.
+\end{itemize}
+
+\section{Limitations}
+\label{sec:limitations}
+
+\paragraph{Cost is not time.}
+The bounds of this paper are bounds on a cost norm. With unit weights they count instructions; with weights $\omega$ they bound execution time only insofar as $\omega(a)$ is a valid worst-case duration of instruction $a$ in every context. On processors with caches, pipelines and branch prediction, instruction durations are context-dependent, and obtaining valid weights is the task of micro-architectural analysis \cite{wilhelm2008worst}. CrossCheck provides the loop-bound and path-cost components of a WCET analysis, not a complete WCET analyzer.
+
+\paragraph{Precision.}
+Tropical collapsing ignores infeasible paths. The nested-loop envelope is a product of worst cases without amortization. The branching envelope assumes a full tree of maximal depth, which is exponentially pessimistic for unbalanced recursions; size potentials avoid this only when an affine potential exists. Recursive functions are charged the worst-case cost of one activation for every activation.
+
+\paragraph{Completeness.}
+Exact solutions are available only for fragments with closed-form iterates. The relaxed analysis depends on finding a ranking potential; the linear template is incomplete for loops that require lexicographic or non-linear arguments, and it depends on externally supplied invariants.
+
+\paragraph{Language coverage.}
+The framework covers structured control flow (sequencing, conditionals, while loops, linear and branching recursion of the given schemes) over a store of scalar variables. Unstructured jumps, pointers and aliasing, dynamic allocation, mutual recursion and concurrency are not covered.
+
+\paragraph{Evaluation.}
+This paper contains no experimental evaluation; the companion paper \cite{crosscheckTool} measures an implementation on established benchmarks and compares it with other tools.
+
+\section*{Conclusions}
+
+The relation \textit{order-by-composition} ($\sqsubseteq$) has been defined on the free monoid of execution traces $\Sigma^*$ and on computation trees $\mathcal{T}_\Sigma$ as an intensional partial order along which computational cost is monotone. It justifies replacing iterative loops and recursive control flow with constrained optimization problems: the terminal state corresponds to the first iterate, or to the least computation tree, that satisfies the negation of the continuation condition, and we have proved that this minimizer is exactly the result of the standard big-step semantics.
+
+General recurrence systems are undecidable; relaxing exactness into envelopes based on ranking potentials and the tropical semiring yields sound cost bounds. The bounds compose over whole programs, with procedures, recursion and assumed contracts, in a cost logic that is sound for terminating and non-terminating executions, and a linear instance of the logic has certificates that a small checker validates with integer arithmetic only. The foundations, the envelopes, the cost logic, the checker and the examples are machine-checked in Lean~4.
+
+Future work on the theory includes lexicographic potentials as rules of the cost logic and of the checker, amortization beyond the two forms of Proposition~\ref{prop:amortised-loop} (symbolic entry bounds, non-linear costs), logarithmic loops with symbolic entry bounds or early exits, calls and early exits in the checker, the mechanization of the tree order for arbitrary arity, a verified translation from a fragment of C to the certificates, and the treatment of concurrent execution traces.
+
+\section*{Statement on the Use of AI}
+
+Following the recommendations on the responsible release of AI-generated mathematics \cite{agmai2026responsible}, we document how AI was used in this work. The framework, the examples and the original manuscript are due to the author. In November 2026 an AI coding assistant (Anthropic's Claude, models Opus~5.5 and Fable~5.2, and Haiku~5.5 inside the component that reads web pages, used through the Claude Code tool) was asked to review the manuscript critically and to improve the paper, the bibliography and the Lean development. In that process the assistant restructured and rewrote substantial parts of the text, corrected several statements, compiled the related-work bibliography, and wrote the Lean modules \lean{WhileLoop}, \lean{Ranking}, \lean{Recursion}, \lean{Certificate}, \lean{Arity}, \lean{Language}, \lean{Checker}, \lean{MiniC}, \lean{MiniCJump}, \lean{Interrupts}, \lean{ForkJoin}, \lean{Stack}, \lean{Norms}, \lean{Branching}, and \lean{Divergence} (with the cost logic of Section~\ref{subsec:cost-logic}, the certificates and checker of Section~\ref{subsec:checker}, the validation of Section~\ref{subsec:validation}, Proposition~\ref{prop:lex-log}, and their statements and proofs in the text) together with extensions of the other modules. The assistant also proposed the simplifications and the bibliography changes of the present version, which the author approved, and wrote the Clang plugin and the evaluation of the companion paper \cite{crosscheckTool}; how the assistant was used, part by part, is recorded in the file \lean{AI\_USAGE.md} of the repository. The assistant also compared the sentences that cite a paper with the copies of the cited works that it could obtain. Every Lean proof is checked by the Lean kernel; the statements that are not mechanized are listed in Section~\ref{sec:mechanization}. An initial draft of the paper was hand-written, including a java program for the mechanical generation and solving of the minimization problem from source code; I have read the text and take full responsibility for the content.
+
+\section*{Acknowledgements}
+
+Thanks are also due to Prof. E. Denti, Dr. B. Franceschiello and Prof.
+A. Omicini for their valuable suggestions and discussions.
+
+\appendix
+
+\section{Equation generation}
+\label{subsec:equation-generation}
+
+The exact translation is a symbolic evaluation in the style of operational semantics \cite{winskel1993formal}: instead of executing the code, it emits unknowns and equations. We describe it at the level of detail needed to follow the examples of Section~\ref{sec:examples}; its justification is Section~\ref{sec:optimization}, and it is not part of the mechanized development.
+
+A symbolic store $\sigma$ maps each program variable $L$ to a family of unknowns $L_0, L_1, \dots$, one per assignment: an assignment $L \coloneqq E$ creates the next unknown of $L$ and emits the equation binding it to the value of $E$, and a read of $L$ evaluates to its current unknown. For each loop three symbolic stores are used: $\sigma_{init}$ (on entry, after the first successful guard), $\sigma_{loop}$ (after $n$ iterations, at the last successful guard) and $\sigma_{last}$ (at the failing guard). They separate the unknowns constrained by the entry condition, by the iterated body and by the exit condition, and they are linked by binding equations: the initial unknown of a variable in a store equals its current unknown in the previous one. The loop itself is translated following Proposition~\ref{prop:min_x}:
+
+\[
+\frac{\begin{array}{c}
+\left\langle \underset{n\in\mathbb{N}}{\min\,}\mathit{body}^{\circ n}(E),\sigma_{loop}\right\rangle \rightarrow\sigma_{last}\\
+\left\langle \mathit{cond}(E),\sigma_{init}\right\rangle \rightarrow \mathit{true}\\
+\left\langle \mathit{cond}(E),\sigma_{loop}\right\rangle \rightarrow \mathit{true}\\
+\left\langle \mathit{cond}(E),\sigma_{last}\right\rangle \rightarrow \mathit{false}
+\end{array}}{\left\langle \mathit{while}(\mathit{cond}(E),\mathit{body}(E)),\sigma\right\rangle \rightarrow\sigma_{last}}
+\]
+
+The constraints on $\sigma_{loop}$ and $\sigma_{last}$ express that the guard holds just before the last iteration and fails just after it; together with monotonicity of the guard along the orbit, when available, they determine the minimum. If the guard fails at the initial state the loop is bypassed and the store is unchanged. If no $n \in \mathbb{N}$ satisfies the exit constraint, the system is infeasible and the loop does not terminate (Theorem~\ref{thm:extensional-equivalence}). The term $\mathit{body}^{\circ n}$ can be eliminated whenever the $n$-fold iterate has a closed form, for instance for translations $x \mapsto x + c$, whose iterate is $x \mapsto x + n \cdot c$.
+
+Recursion is translated in the same way. For linear recursion the system consists of the loop constraints for the descending phase, which determine the depth $\bar{n}$, followed by the equations of the ascending phase (Proposition~\ref{prop:linrec}). For branching recursion the unknowns and equations are indexed by the positions $\pi$ of the least feasible tree (Proposition~\ref{prop:tree-optimization}): the guard holds at internal positions and fails at leaves, and values are combined bottom-up. Section~\ref{sec:examples} shows one system of each kind.
+
+\begin{rem*}[Decidability Boundaries]
+The generated systems are as hard as the programs they come from. If every update is a translation $x \coloneqq x + c$ and guards are conjunctions of linear inequalities, the iterates are linear in $n$ and the minimization problem is a formula of Presburger arithmetic, hence decidable; this is the setting of loop acceleration \cite{bardin2008fast}, and the examples of Section~\ref{sec:examples} belong to this class. With multiplication between variables, deciding whether the exit constraint has a solution $n$ subsumes the solvability of Diophantine equations, which is undecidable by Matiyasevich's Theorem \cite{matiyasevich1970enumerable}. No complete procedure exists, which motivates the relaxation below.
+\end{rem*}
+
+\section{Worked examples}
 \label{sec:examples}
 
-The following examples are simple enough for the equation systems to be solved in closed form, so that the results can be checked by hand. The method is that of an earlier prototype implementation of the rules of Section~\ref{sec:application} (2008--2017, directory \lean{history/revenge} of the repository), which analyzes the source code without executing it and whose tests include the infinite loop and the linear recursion below; the systems are given with minor simplifications for readability. Solving each system is equivalent to executing the code, and each solution has additionally been verified in Lean~4 against the big-step semantics (Section~\ref{sec:mechanization}).
+The following examples are simple enough for the equation systems to be solved in closed form, so that the results can be checked by hand. The method is that of an earlier prototype implementation of the rules of Appendix~\ref{subsec:equation-generation} (2008--2017, directory \lean{history/revenge} of the repository), which analyzes the source code without executing it and whose tests include the infinite loop and the linear recursion below; the systems are given with minor simplifications for readability. Solving each system is equivalent to executing the code, and each solution has additionally been verified in Lean~4 against the big-step semantics (Section~\ref{sec:mechanization}).
 
 \subsection{Parametric while loop}
 
@@ -1261,12 +1242,10 @@ The solution is the minimal computation tree $\bar{T} = B^{\otimes 2}$, the full
 \]
 and the value synthesized at the root is $v_{\varepsilon} = 4$. The function $V_{\text{tree}}(x) = \max(x, 0)$ is a depth ranking potential, so Proposition~\ref{prop:tree-envelope} bounds the work of $\text{foo}(x)$ by $2^{x+1} - 1$ for every $x \ge 0$; here the envelope is attained.
 
-\section{Mechanization in Lean 4}
-\label{sec:mechanization}
+\section{Correspondence with the Lean development}
+\label{app:lean}
 
-The development accompanying this paper consists of about 13{,}200 lines of Lean~4 \cite{demoura2021lean4} over mathlib \cite{mathlib2020}, with 564 theorems; the modules of the third paper \cite{crosscheckBinary} (about 7{,}900 lines, 330 theorems) are in the same repository. It contains no \lean{sorry} and declares no axioms; the Lean command \lean{\#print axioms} reports, for every theorem cited here, at most the three standard axioms of Lean's logic (\lean{propext}, \lean{Quot.\allowbreak sound}, \lean{Classical.\allowbreak choice}). Table~\ref{tab:lean} lists the correspondence between the statements of the paper and the Lean theorems.
-
-\begin{table}[p]
+\begin{table}[ht]
 \centering
 \scriptsize
 \setlength{\tabcolsep}{3pt}
@@ -1299,7 +1278,7 @@ Prop.~\ref{prop:tree-envelope} & \lean{exec\_\allowbreak depth\_\allowbreak le},
 \label{tab:lean}
 \end{table}
 
-\begin{table}[p]
+\begin{table}[ht]
 \centering
 \scriptsize
 \setlength{\tabcolsep}{3pt}
@@ -1331,59 +1310,6 @@ Section~\ref{sec:examples} & \lean{parametric\_\allowbreak loop\_\allowbreak min
 \addtocounter{table}{-1}\renewcommand{\theHtable}{\arabic{table}.cont}% second part: its own hyperref anchor
 \caption{Correspondence between the paper and the Lean~4 development (continued).}
 \end{table}
-
-\paragraph{Artifact.}
-The Lean sources are in the directory \lean{formalization} of release v1.0 of the repository
-\begin{center}\url{https://github.com/ldallolio/crosscheck}\end{center}
-archived at Zenodo, \href{https://doi.org/10.5281/zenodo.24425070}{doi:10.5281/zenodo.24425070}, and at Software Heritage, \href{https://archive.softwareheritage.org/swh:1:rel:70c77563037e6db2a55b48b3ad4963c86a67773f}{\nolinkurl{swh:1:rel:70c77563037e6db2a55b48b3ad4963c86a67773f}}; they build with \lean{lake build} against Lean \lean{v4.16.0} and the matching mathlib release. The file \lean{formalization/formalization.yaml} gives a machine-readable version of Table~\ref{tab:lean}.
-
-\paragraph{Modelling choices.}
-Traces are lists of instructions; the pointed domain $S_\bot$ is \lean{Option S}; partial transitions are functions into \lean{Option S}. The big-step semantics of loops, linear recursion and branching recursion are inductive predicates (\lean{WhileBigStep}, \lean{FramedBigStep}, \lean{TreeBigStep}). Ranking potentials are integer-valued, and the bound $\bar{N}$ is the natural number \lean{rankBound}.
-
-\paragraph{Scope of the mechanization.}
-The following points are \emph{not} mechanized, and the corresponding statements rest on the proofs given in the text:
-\begin{itemize}
-    \item the equation-generating rules of Section~\ref{sec:application}, which describe a method of translation rather than a statement (their justification is Section~\ref{sec:optimization}); and the completeness direction of Farkas' Lemma, which is cited;
-    \item in Section~\ref{subsec:cost-logic}, the remarks on weights and architectures and on parallel composition, which are not formalized;
-    \item in Section~\ref{subsec:validation}, that a C function means its mini-C description (with jumps, Definition~\ref{def:minic-jumps}), including the arithmetic facts assumed of quotients, remainders and masks, the reading of unsigned arithmetic over the integers, that no other code writes the tracked global variables while the function runs, and, for assumed contracts, that they do not touch the ghost variables of Theorem~\ref{thm:validated-jumps};
-    \item the lexicographic potential of Proposition~\ref{prop:lex-log} is mechanized as a bound on the length of runs and as a pair of premises of the loop rule (\lean{lex\_\allowbreak potential}), but it is not a rule of the cost logic nor a case of the checker: with a constant $K_2$ it is an affine potential of the existing loop case, and with a symbolic $K_2$ it is not covered (the logarithmic one is a case of the checker, reduced to rule (5) of the logic); the checker of Section~\ref{subsec:checker} covers assignments, unknown values, sequences, conditionals, loops with a linear or conjunctive test, calls of earlier functions (no recursion) and assumed contracts, with bounds affine in the parameters;
-    \item the analyzer of the companion paper \cite{crosscheckTool}, and the translation from C or C++ source to the certificates of Section~\ref{subsec:checker}; for a validated certificate (Section~\ref{subsec:validation}) the translation of the source into mini-C instead, and the hypotheses under which a C function means its mini-C description. The checker program is compiled from the Lean definitions of the checker and of validation by Lean's compiler, together with a parser of the certificate format that is not verified.
-\end{itemize}
-
-\section{Limitations}
-\label{sec:limitations}
-
-\paragraph{Cost is not time.}
-The bounds of this paper are bounds on a cost norm. With unit weights they count instructions; with weights $\omega$ they bound execution time only insofar as $\omega(a)$ is a valid worst-case duration of instruction $a$ in every context. On processors with caches, pipelines and branch prediction, instruction durations are context-dependent, and obtaining valid weights is the task of micro-architectural analysis \cite{wilhelm2008worst}. CrossCheck provides the loop-bound and path-cost components of a WCET analysis, not a complete WCET analyzer.
-
-\paragraph{Precision.}
-Tropical collapsing ignores infeasible paths. The nested-loop envelope is a product of worst cases without amortization. The branching envelope assumes a full tree of maximal depth, which is exponentially pessimistic for unbalanced recursions; size potentials avoid this only when an affine potential exists. Recursive functions are charged the worst-case cost of one activation for every activation.
-
-\paragraph{Completeness.}
-Exact solutions are available only for fragments with closed-form iterates. The relaxed analysis depends on finding a ranking potential; the linear template is incomplete for loops that require lexicographic or non-linear arguments, and it depends on externally supplied invariants.
-
-\paragraph{Language coverage.}
-The framework covers structured control flow (sequencing, conditionals, while loops, linear and branching recursion of the given schemes) over a store of scalar variables. Unstructured jumps, pointers and aliasing, dynamic allocation, mutual recursion and concurrency are not covered.
-
-\paragraph{Evaluation.}
-This paper contains no experimental evaluation; the companion paper \cite{crosscheckTool} measures an implementation on established benchmarks and compares it with other tools.
-
-\section*{Conclusions}
-
-The relation \textit{order-by-composition} ($\sqsubseteq$) has been defined on the free monoid of execution traces $\Sigma^*$ and on computation trees $\mathcal{T}_\Sigma$ as an intensional partial order along which computational cost is monotone. It justifies replacing iterative loops and recursive control flow with constrained optimization problems: the terminal state corresponds to the first iterate, or to the least computation tree, that satisfies the negation of the continuation condition, and we have proved that this minimizer is exactly the result of the standard big-step semantics.
-
-General recurrence systems are undecidable; relaxing exactness into envelopes based on ranking potentials and the tropical semiring yields sound cost bounds. The bounds compose over whole programs, with procedures, recursion and assumed contracts, in a cost logic that is sound for terminating and non-terminating executions, and a linear instance of the logic has certificates that a small checker validates with integer arithmetic only. The foundations, the envelopes, the cost logic, the checker and the examples are machine-checked in Lean~4.
-
-Future work on the theory includes lexicographic potentials as rules of the cost logic and of the checker, amortization beyond the two forms of Proposition~\ref{prop:amortised-loop} (symbolic entry bounds, non-linear costs), logarithmic loops with symbolic entry bounds or early exits, calls and early exits in the checker, the mechanization of the tree order for arbitrary arity, a verified translation from a fragment of C to the certificates, and the treatment of concurrent execution traces.
-
-\section*{Statement on the Use of AI}
-
-Following the recommendations on the responsible release of AI-generated mathematics \cite{agmai2026responsible}, we document how AI was used in this work. The framework, the examples and the original manuscript are due to the author. In November 2026 an AI coding assistant (Anthropic's Claude, models Opus~5.5 and Fable~5.2, and Haiku~5.5 inside the component that reads web pages, used through the Claude Code tool) was asked to review the manuscript critically and to improve the paper, the bibliography and the Lean development. In that process the assistant restructured and rewrote substantial parts of the text, corrected several statements, compiled the related-work bibliography, and wrote the Lean modules \lean{WhileLoop}, \lean{Ranking}, \lean{Recursion}, \lean{Certificate}, \lean{Arity}, \lean{Language}, \lean{Checker}, \lean{MiniC}, \lean{MiniCJump}, \lean{Interrupts}, \lean{ForkJoin}, \lean{Stack}, \lean{Norms}, \lean{Branching}, and \lean{Divergence} (with the cost logic of Section~\ref{subsec:cost-logic}, the certificates and checker of Section~\ref{subsec:checker}, the validation of Section~\ref{subsec:validation}, Proposition~\ref{prop:lex-log}, and their statements and proofs in the text) together with extensions of the other modules. The assistant also proposed the simplifications and the bibliography changes of the present version, which the author approved, and wrote the Clang plugin and the evaluation of the companion paper \cite{crosscheckTool}; how the assistant was used, part by part, is recorded in the file \lean{AI\_USAGE.md} of the repository. The assistant also compared the sentences that cite a paper with the copies of the cited works that it could obtain. Every Lean proof is checked by the Lean kernel; the statements that are not mechanized are listed in Section~\ref{sec:mechanization}. An initial draft of the paper was hand-written, including a java program for the mechanical generation and solving of the minimization problem from source code; I have read the text and take full responsibility for the content.
-
-\section*{Acknowledgements}
-
-Thanks are also due to Prof. E. Denti, Dr. B. Franceschiello and Prof.
-A. Omicini for their valuable suggestions and discussions.
 
 \bibliographystyle{unsrt}
 \bibliography{../crosscheck}
