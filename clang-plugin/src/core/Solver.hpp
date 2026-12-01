@@ -145,6 +145,13 @@ struct SizeProblem {
 std::optional<RankingResult> synthesizeSizePotential(const SymbolTable& syms,
                                                      const SizeProblem& problem);
 
+/// A basis of the integer vectors `w` with `rows * w = 0` (each row has `n` entries), each
+/// basis vector scaled to coprime integers; empty when the only solution is `0`, or on
+/// overflow. Used for the affine equalities that every path of a loop preserves (the
+/// null space of the update minus the identity, as in Karr's analysis).
+std::vector<std::vector<std::int64_t>> integerNullSpace(const std::vector<std::vector<std::int64_t>>& rows,
+                                                        std::size_t n);
+
 }  // namespace crosscheck
 
 #endif

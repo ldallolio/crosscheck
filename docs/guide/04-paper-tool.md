@@ -175,13 +175,13 @@ TACLeBench favours CrossCheck (constant loop bounds). The complexity category of
 **Termination Problem Database** (553 C programs with integer parameters, symbolic costs)
 favours complexity analysers. With option `symbolic` (no input ranges needed; a potential
 is enough, and the certificate generator derives a bound in `max(0, x)`, `max(0, x − y)`
-terms, possibly quadratic), **185** programs get a certificate valid for all inputs; KoAT2
+terms, possibly quadratic), **187** programs get a certificate valid for all inputs; KoAT2
 and CoFloCo bound 288 and 264. CrossCheck is clearly weaker there, and the paper says so.
 Since 2026-11-29 the paper compares these bounds by class (Table `tab:tpdb`: CrossCheck 15
 constant, 118 linear, 52 quadratic; KoAT2 23 / 178 / 70 and 17 higher): it is the only
 comparison where both sides give bounds valid for all inputs. On the 184 that a tool also
 bounds, CrossCheck's degree equals the better tool's for 163 and is higher for 21 (17 nests that would need amortisation),
-never lower; one, `Piecewise`, neither tool bounds. The run with ranges (276 bounded, 260 certified) is presented as a diagnostic of
+never lower; one, `Piecewise`, neither tool bounds. The run with ranges (279 bounded, 262 certified) is presented as a diagnostic of
 what the analysis lacks, not as a comparison.
 
 ### CMSIS-DSP
@@ -247,5 +247,5 @@ callees in their calling contexts; for a linear fragment it emits certificates t
 Lean-verified checker accepts (164 of 165 bounded TACLeBench kernel functions, 156 also
 validated against the source). Its in-context loop bounds agree with oRange's on all but
 one common loop and are never below observed counts. Without annotations it certifies
-bounds valid for all inputs for 185 of 553 complexity benchmarks, where KoAT2 and CoFloCo
+bounds valid for all inputs for 187 of 553 complexity benchmarks, where KoAT2 and CoFloCo
 bound 288 and 264.

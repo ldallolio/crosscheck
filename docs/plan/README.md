@@ -16,7 +16,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 11 as is; 276 with inputs in [-1000, 1000] (249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 260 of them certified (238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 185 certified for all inputs (`symbolic`; 168 before the cases, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 12 as is; 279 with inputs in [-1000, 1000] (276 before the affine-equality candidates and entry-decided cases, 2026-12-01; 249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 262 of them certified (260 before 2026-12-01, 238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 187 certified for all inputs (`symbolic`; 185 before 2026-12-01, 168 before the cases, 147 before) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
@@ -178,7 +178,11 @@ Open, by expected effect:
   Fig8a-modified, exclusive_phases, speed_pldi09_fig4_5, Loopus2011_ex3), all certified.
   Left: case changes inside the loop (Fig8b, svcomp_flag, Lobnya: a potential per case
   with transitions), DivMinus2 (the inner loop's effect on the outer potential), aaron1
-  (3 alternatives), multiphase (GopanReps, MenloPark).
+  (3 alternatives). Done 2026-12-01: GopanReps (a potential per case whose case the entry
+  decides) and MenloPark (affine equalities preserved by the body as candidate invariants);
+  neither needed multiphase ranking functions (Ben-Amram and Genaim, CAV 2017, read: their
+  linear bound for nested ranking functions can be made a measure for the measured loop
+  rule, should a program need it).
 - **The 29 still without a range**: exponential growth in an earlier loop (8: `size14`
   `b = b*b`, sums of variables; KoAT's "scaled sums"), relations between two variables
   (`end <= i`: `Loopus2015_big`, `CPU2006_XNU`), an inner loop's effect on a value that the

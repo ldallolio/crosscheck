@@ -621,4 +621,100 @@ std::optional<RankingResult> synthesizeSizePotential(const SymbolTable& syms,
   }
 }
 
+namespace {
+struct Frac {
+  __int128 p = 0, q = 1;
+};
+__int128 gcd128(__int128 a, __int128 b) {
+  if (a < 0) a = -a;
+  if (b < 0) b = -b;
+  while (b != 0) {
+    __int128 t = a % b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+bool norm(Frac& f) {
+  if (f.q < 0) {
+    f.p = -f.p;
+    f.q = -f.q;
+  }
+  __int128 g = gcd128(f.p, f.q);
+  if (g > 1) {
+    f.p /= g;
+    f.q /= g;
+  }
+  const __int128 lim = static_cast<__int128>(1) << 62;
+  return f.p < lim && f.p > -lim && f.q < lim;
+}
+}  // namespace
+
+std::vector<std::vector<std::int64_t>> integerNullSpace(const std::vector<std::vector<std::int64_t>>& rows,
+                                                        std::size_t n) {
+  std::vector<std::vector<Frac>> m;
+  for (const auto& r : rows) {
+    if (r.size() != n) return {};
+    std::vector<Frac> fr(n);
+    for (std::size_t j = 0; j < n; ++j) fr[j].p = r[j];
+    m.push_back(std::move(fr));
+  }
+  // Reduced row echelon form.
+  std::vector<std::size_t> pivotCol;
+  std::size_t row = 0;
+  for (std::size_t col = 0; col < n && row < m.size(); ++col) {
+    std::size_t piv = row;
+    while (piv < m.size() && m[piv][col].p == 0) ++piv;
+    if (piv == m.size()) continue;
+    std::swap(m[piv], m[row]);
+    Frac pv = m[row][col];
+    for (Frac& x : m[row]) {
+      x = Frac{x.p * pv.q, x.q * pv.p};
+      if (!norm(x)) return {};
+    }
+    for (std::size_t r = 0; r < m.size(); ++r) {
+      if (r == row || m[r][col].p == 0) continue;
+      Frac f = m[r][col];
+      for (std::size_t j = 0; j < n; ++j) {
+        Frac t{f.p * m[row][j].p, f.q * m[row][j].q};
+        if (!norm(t)) return {};
+        Frac d{m[r][j].p * t.q - t.p * m[r][j].q, m[r][j].q * t.q};
+        if (!norm(d)) return {};
+        m[r][j] = d;
+      }
+    }
+    pivotCol.push_back(col);
+    ++row;
+  }
+  std::vector<bool> isPivot(n, false);
+  for (std::size_t c : pivotCol) isPivot[c] = true;
+  std::vector<std::vector<std::int64_t>> basis;
+  for (std::size_t free = 0; free < n; ++free) {
+    if (isPivot[free]) continue;
+    std::vector<Frac> w(n);
+    w[free] = Frac{1, 1};
+    for (std::size_t i = 0; i < pivotCol.size(); ++i) w[pivotCol[i]] = Frac{-m[i][free].p, m[i][free].q};
+    __int128 l = 1;
+    for (const Frac& x : w) {
+      __int128 g = gcd128(l, x.q);
+      l = l / g * x.q;
+      if (l > (static_cast<__int128>(1) << 62)) return {};
+    }
+    std::vector<__int128> v(n);
+    __int128 g = 0;
+    for (std::size_t j = 0; j < n; ++j) {
+      v[j] = w[j].p * (l / w[j].q);
+      g = gcd128(g, v[j]);
+    }
+    std::vector<std::int64_t> out(n);
+    for (std::size_t j = 0; j < n; ++j) {
+      __int128 x = g > 1 ? v[j] / g : v[j];
+      if (x > INT64_MAX || x < -INT64_MAX) return {};
+      out[j] = static_cast<std::int64_t>(x);
+    }
+    basis.push_back(std::move(out));
+  }
+  return basis;
+}
+
 }  // namespace crosscheck

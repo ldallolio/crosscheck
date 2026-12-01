@@ -2059,3 +2059,81 @@ TEST(Options, Parsing) {
 }
 
 }  // namespace
+
+// A potential per case whose case the entry decides (GopanReps, TPDB): `x` starts at 0, so
+// the split on `x <= 50` is no use at the entry, but the case changes inside the loop.
+TEST(PiecewisePotential, EntryDecidedCase) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f() {
+      int x = 0, y = 0;
+      while (y >= 0) {
+        if (x <= 50) y = y + 1;
+        else y = y - 1;
+        x = x + 1;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_GE(f.loops[0].bound, 103u);  // 51 up, 52 down: 103 iterations
+}
+
+// Must not be bounded: past x = 50 the loop keeps raising y.
+TEST(Unsound, EntryDecidedCaseNeverFalls) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f() {
+      int x = 0, y = 0;
+      while (y >= 0) {
+        if (x <= 50) y = y + 1;
+        else y = y + 0;
+        x = x + 1;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// Affine equalities preserved by the body (Karr) and the bounds of a negated variable
+// (MenloPark, TPDB): 2y - z = 199 and -1 <= z <= 1, so y >= 99 and x falls by at least 99.
+TEST(Invariants, AffineEqualityAndNegation) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x) {
+      int y = 100, z = 1;
+      while (x >= 0) {
+        x = x - y;
+        y = y - z;
+        z = -z;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_GE(f.loops[0].bound, 11u);  // x = 1000: 11 iterations
+}
+
+// Must not be bounded: without the negation y keeps falling (1, 0, -1, ...), and from
+// x >= 1 the loop never ends (x rises again once y < 0); 2y - z is not preserved.
+TEST(Unsound, AffineEqualityBroken) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x) {
+      int y = 1, z = 1;
+      while (x >= 0) {
+        x = x - y;
+        y = y - z;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}

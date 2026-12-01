@@ -115,8 +115,19 @@ def compiler_rt(cache, clang):
         if not out.exists():
             out.parent.mkdir(parents=True, exist_ok=True)
             req = urllib.request.Request(base + f, headers={"User-Agent": "Mozilla/5.0 (generic client)"})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                out.write_bytes(r.read())
+            # raw.githubusercontent.com answers 429 (too many requests) under load: retry with
+            # a growing pause before giving up
+            import time
+            import urllib.error
+            for attempt in range(6):
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        out.write_bytes(r.read())
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code not in (429, 500, 502, 503, 504) or attempt == 5:
+                        raise
+                    time.sleep(10 * 2 ** attempt)
     objs = []
     for f in COMPILER_RT_FILES:
         if f.endswith((".c", ".S")):
