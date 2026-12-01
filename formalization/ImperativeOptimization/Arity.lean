@@ -85,6 +85,21 @@ def geom (b : ℕ) : ℕ → ℕ
 theorem geom_pos (b d : ℕ) : 1 ≤ geom b d := by
   cases d <;> simp [geom]
 
+theorem geom_mono (b : ℕ) : Monotone (geom b) := by
+  intro m n h
+  induction n with
+  | zero => rw [Nat.le_zero.mp h]
+  | succ n ih =>
+    rcases Nat.lt_or_ge m (n + 1) with hm | hm
+    · have := ih (by omega)
+      have h2 : geom b n ≤ geom b (n + 1) := by
+        simp only [geom]
+        rcases Nat.eq_zero_or_pos b with hb | hb
+        · subst hb; cases n <;> simp [geom]
+        · nlinarith [geom_pos b n]
+      omega
+    · rw [show m = n + 1 by omega]
+
 /-- Closed form: `(b - 1) * (1 + b + … + b^d) + 1 = b^(d+1)`, stated with `b = c + 1`. -/
 theorem geom_closed (c d : ℕ) : c * geom (c + 1) d + 1 = (c + 1) ^ (d + 1) := by
   induction d with
@@ -158,32 +173,62 @@ def Forest.IsCallForest (calls : α → List α) : Forest α → List α → Pro
 end
 
 mutual
-/-- **Size potential.** If `1 + Σ_{y ∈ calls x} U y ≤ U x` for every argument, the
-    call tree of `x` has at most `U x` nodes. -/
-theorem RTree.size_le_potential {β : Type} [Field β] [LinearOrder β] [IsStrictOrderedRing β] (calls : α → List α)
-    (U : α → β) (hU : ∀ x, 1 + ((calls x).map U).sum ≤ U x) :
-    ∀ t : RTree α, t.IsCallTree calls → (t.size : β) ≤ U t.root
+/-- Total weight of the nodes, a node labelled `x` weighing `w x` (its own cost). -/
+def RTree.cost (w : α → ℕ) : RTree α → ℕ
+  | .node a f => w a + f.cost w
+/-- Total weight of a forest. -/
+def Forest.cost (w : α → ℕ) : Forest α → ℕ
+  | .nil => 0
+  | .cons t f => t.cost w + f.cost w
+end
+
+mutual
+theorem RTree.cost_one : ∀ t : RTree α, t.cost (fun _ => 1) = t.size
+  | .node _ f => by simp only [RTree.cost, RTree.size, Forest.cost_one f]
+theorem Forest.cost_one : ∀ f : Forest α, f.cost (fun _ => 1) = f.size
+  | .nil => rfl
+  | .cons t f => by simp only [Forest.cost, Forest.size, RTree.cost_one t, Forest.cost_one f]
+end
+
+mutual
+/-- **Cost potential on call trees** (Paper I `prop:size-potential`). If
+    `w x + Σ_{y ∈ calls x} U y ≤ U x` for every argument, the call tree of `x` weighs at
+    most `U x`: the potential method, each activation paying for its own cost and for the
+    potentials of the activations it calls. -/
+theorem RTree.cost_le_potential {β : Type} [Field β] [LinearOrder β] [IsStrictOrderedRing β]
+    (calls : α → List α) (w : α → ℕ)
+    (U : α → β) (hU : ∀ x, (w x : β) + ((calls x).map U).sum ≤ U x) :
+    ∀ t : RTree α, t.IsCallTree calls → (t.cost w : β) ≤ U t.root
   | .node a f, h => by
-    have hf := Forest.size_le_potential calls U hU f (calls a) h
+    have hf := Forest.cost_le_potential calls w U hU f (calls a) h
     have ha := hU a
-    simp only [RTree.size, RTree.root]
+    simp only [RTree.cost, RTree.root]
     push_cast
     linarith
-theorem Forest.size_le_potential {β : Type} [Field β] [LinearOrder β] [IsStrictOrderedRing β] (calls : α → List α)
-    (U : α → β) (hU : ∀ x, 1 + ((calls x).map U).sum ≤ U x) :
-    ∀ (f : Forest α) (ys : List α), f.IsCallForest calls ys → (f.size : β) ≤ (ys.map U).sum
-  | .nil, [], _ => by simp [Forest.size]
+theorem Forest.cost_le_potential {β : Type} [Field β] [LinearOrder β] [IsStrictOrderedRing β]
+    (calls : α → List α) (w : α → ℕ)
+    (U : α → β) (hU : ∀ x, (w x : β) + ((calls x).map U).sum ≤ U x) :
+    ∀ (f : Forest α) (ys : List α), f.IsCallForest calls ys → (f.cost w : β) ≤ (ys.map U).sum
+  | .nil, [], _ => by simp [Forest.cost]
   | .cons t f, y :: ys, h => by
     obtain ⟨hy, ht, hf⟩ := h
-    have h1 := RTree.size_le_potential calls U hU t ht
-    have h2 := Forest.size_le_potential calls U hU f ys hf
+    have h1 := RTree.cost_le_potential calls w U hU t ht
+    have h2 := Forest.cost_le_potential calls w U hU f ys hf
     rw [hy] at h1
-    simp only [Forest.size, List.map_cons, List.sum_cons]
+    simp only [Forest.cost, List.map_cons, List.sum_cons]
     push_cast
     linarith
   | .nil, _ :: _, h => by exact absurd h (by simp [Forest.IsCallForest])
   | .cons _ _, [], h => by exact absurd h (by simp [Forest.IsCallForest])
 end
+
+/-- **Size potential.** If `1 + Σ_{y ∈ calls x} U y ≤ U x` for every argument, the
+    call tree of `x` has at most `U x` nodes: the cost potential with every weight `1`. -/
+theorem RTree.size_le_potential {β : Type} [Field β] [LinearOrder β] [IsStrictOrderedRing β]
+    (calls : α → List α) (U : α → β) (hU : ∀ x, 1 + ((calls x).map U).sum ≤ U x)
+    (t : RTree α) (h : t.IsCallTree calls) : (t.size : β) ≤ U t.root := by
+  have := RTree.cost_le_potential calls (fun _ => 1) U (by simpa using hU) t h
+  rwa [RTree.cost_one] at this
 
 /-- The number reported by the analyser: `⌊U x⌋`. -/
 theorem callTree_size_le_potential {β : Type} [Field β] [LinearOrder β] [IsStrictOrderedRing β] [FloorSemiring β]
@@ -220,11 +265,41 @@ theorem Forest.callTree_shape (calls : α → List α) (b : ℕ) (hb : ∀ x, (c
   | .cons _ _, [], _, h, _ => by exact absurd h (by simp [Forest.IsCallForest])
 end
 
+/-- A strictly decreasing depth measure `V` and at most `b` self-calls per activation make
+    `geom b ∘ V` a size potential: the depth envelope is an instance of the size potential. -/
+theorem geom_potential (calls : α → List α) (b : ℕ) (hb : ∀ x, (calls x).length ≤ b)
+    (V : α → ℕ) (hV : ∀ x, ∀ y ∈ calls x, V y < V x) (x : α) :
+    (1 : ℚ) + ((calls x).map (fun y => (geom b (V y) : ℚ))).sum ≤ (geom b (V x) : ℚ) := by
+  have hN : 1 + ((calls x).map (fun y => geom b (V y))).sum ≤ geom b (V x) := by
+    cases hx : V x with
+    | zero =>
+      have : calls x = [] := by
+        cases hc : calls x with
+        | nil => rfl
+        | cons y ys => have := hV x y (by simp [hc]); omega
+      simp [this, geom]
+    | succ n =>
+      have hle : ∀ z ∈ (calls x).map (fun y => geom b (V y)), z ≤ geom b n := by
+        intro z hz
+        obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hz
+        exact geom_mono b (by have := hV x y hy; omega)
+      have hs := List.sum_le_length_nsmul _ _ hle
+      simp only [List.length_map, smul_eq_mul] at hs
+      have := Nat.mul_le_mul_right (geom b n) (hb x)
+      simp only [geom]
+      omega
+  have hc : ((calls x).map (fun y => (geom b (V y) : ℚ))).sum =
+      (((calls x).map (fun y => geom b (V y))).sum : ℚ) := by
+    rw [Nat.cast_list_sum, List.map_map]; rfl
+  rw [hc]
+  exact_mod_cast hN
+
 /-- **Depth envelope for a recursive scheme of arbitrary arity.** -/
 theorem callTree_size_le_geom (calls : α → List α) (b : ℕ) (hb : ∀ x, (calls x).length ≤ b)
     (V : α → ℕ) (hV : ∀ x, ∀ y ∈ calls x, V y < V x)
     (t : RTree α) (ht : t.IsCallTree calls) : t.size ≤ geom b (V t.root) := by
-  have h := RTree.callTree_shape calls b hb V hV t ht
-  exact RTree.size_le_geom b t _ h.1 h.2
+  have h := RTree.size_le_potential calls (fun y => (geom b (V y) : ℚ))
+    (geom_potential calls b hb V hV) t ht
+  exact_mod_cast h
 
 end ImperativeOptimization

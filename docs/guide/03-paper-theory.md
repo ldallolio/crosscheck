@@ -76,19 +76,16 @@ theorem: if one exits, there is a **least** one. Its proof is the well-ordering 
 natural numbers — every non-empty set of naturals has a least element. Lean:
 `exists_minimal_iteration`. This least exiting trace is what the loop executes.
 
-### Bodies whose path depends on the state (`def:path-selector`, `prop:worst-case-step`)
+### The timing schema on traces (`def:path-selector`, `prop:worst-case-step`)
 
 A loop body with an `if` does not execute the same trace every time. A **path selector**
-chooses, from the current state, which trace the body runs. Then the cost of `n`
-iterations is at most `n` times the most expensive body path (`runTrace_cost_le`) — the
-first appearance of the "iterations × worst body" rule.
-
-### Nested loops, conditionals, the tropical algebra
-
-`prop:nested-cost` gives the cost of nested and sequential loops (sums and products of
-iteration counts). `prop:tropical-dominance` says a conditional costs at most its test plus
-the larger branch (`condTrace_cost_le`). Together these are the timing schema of Part 2,
-section 2.12; the paper remarks they are the operations of the `(max, +)` semiring.
+chooses, from the current state, which trace the body runs. One proposition (labels
+`prop:worst-case-step`, `prop:tropical-dominance` and `prop:nested-cost` all point to it)
+gives the three rules of the timing schema of Part 2, section 2.12: (1) a conditional costs
+at most its test plus the larger branch (`condTrace_cost_le`); (2) `n` iterations cost at
+most `n` times the most expensive body path (`runTrace_cost_le`), the first appearance of
+the "iterations × worst body" rule; (3) nested and sequential loops cost sums and products
+of iteration counts. The paper remarks they are the operations of the `(max, +)` semiring.
 
 ### Big-step semantics (`thm:extensional-equivalence`)
 
@@ -131,6 +128,9 @@ flowchart LR
 - `prop:tree-optimization` (`exec_least`, `exec_unique`, `treeBigStep_iff`): for a
   recursion with several calls, the execution tree is the **least** tree (in the tree
   order) all of whose leaves are base cases.
+- `cor:unary` (`KRecurrence.unary_exec_iff`, `unary_eval`): this one statement contains
+  the other two. A loop is a recursion with one call per activation (`b = 1`): its trees
+  are chains, its execution tree is the chain of length `n̄`, and its value is `f^{n̄}(s₀)`.
 
 Why bother? Because it makes "how many iterations?" a precise mathematical object (`n̄`, the
 least element of a set), which the next section bounds from above.
@@ -151,7 +151,7 @@ example of section 3.10 uses them.
 In general there is no closed form. The paper **relaxes**: instead of computing `n̄`, bound
 it. Three tools:
 
-1. **The timing schema** (`subsubsec:tropical-semiring`, `prop:tropical-dominance`(2)): sum for
+1. **The timing schema** (`subsubsec:tropical-semiring`, `prop:worst-case-step`(1)): sum for
    sequences, max for branches, `K · (test + body) + test` for a loop of at most `K`
    iterations (Lean `while_cost_bound`).
 2. **Ranking potentials** (`subsubsec:ranking-potentials`): the three conditions of Part 2,
@@ -167,9 +167,12 @@ it. Three tools:
      This is what makes calling contexts (Part 2, section 2.8) sound: a function can have a
      different bound at each call site.
    - `prop:lex-log`: lexicographic pairs and logarithmic potentials (Part 2, section 2.2).
-3. **Recursion** (`subsubsec:compositional-wcet`): `prop:tree-envelope` (depth potential;
-   `exec_depth_le`, `exec_size_le`) and `prop:size-potential` (size potential;
-   `callTree_size_le_potential`, `callTree_size_le_geom`).
+3. **Recursion** (`subsubsec:compositional-wcet`): `prop:size-potential`, one cost
+   potential on call trees (`RTree.cost_le_potential`): if each activation's own cost plus
+   its callees' potentials is at most its potential, the potential bounds the whole call
+   tree. With cost 1 it counts calls (`callTree_size_le_potential`); the depth envelope
+   (`prop:tree-envelope`, `exec_depth_le`) is the potential `1 + b + … + b^V`
+   (`geom_potential`, `callTree_size_le_geom`).
 
 ### How the potentials are found (`subsubsec:smt-synthesis`)
 

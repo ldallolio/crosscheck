@@ -134,10 +134,12 @@ The primary contributions of this work are:
     \item \textbf{Generalization to Recursion:} We extend the characterization to linear recursion
     (Proposition~\ref{prop:linrec}) and to branching recursion, where the execution tree is the \emph{least} tree, with respect to the
     tree order-by-composition, whose leaves all exit (Proposition~\ref{prop:tree-optimization}); uniform recursive
-    unfolding corresponds to tree exponentiation ($B^{\otimes d}$).
+    unfolding corresponds to tree exponentiation ($B^{\otimes d}$). A loop is the recursion with one call per activation, so the tree
+    statement contains the loop statement (Corollary~\ref{cor:unary}).
     \item \textbf{Cost Envelopes:} We relax the exact problems into sound upper bounds: tropical branch collapsing,
-    a Lyapunov iteration bound with termination (Theorem~\ref{thm:lyapunov-bound}), and a depth envelope for branching
-    recursion (Proposition~\ref{prop:tree-envelope}).
+    a Lyapunov iteration bound with termination (Theorem~\ref{thm:lyapunov-bound}), and, for recursion, one potential
+    on call trees, each activation paying for its own cost and its callees' potentials, of which the depth envelope is an
+    instance (Proposition~\ref{prop:size-potential}).
     \item \textbf{A Sound Cost Logic:} For a small imperative language with nondeterministic atomic actions we give a
     proof system for cost bounds whose loop rule takes these certificates as premises, and prove it sound for
     terminating and non-terminating executions (Theorem~\ref{thm:cost-logic-soundness}). Every loop rule, the amortised ones included, is an instance of one measured loop rule: an integer measure that each iteration decreases, and a monotone function that converts it into cost (Proposition~\ref{prop:measured-loop}). The system has assumed
@@ -352,47 +354,20 @@ For a conditional $\text{if } c \text{ then } t_{\text{then}} \text{ else } t_{\
 \end{equation}
 Theorem~\ref{thm:minimal-trace} carries over verbatim with $f^n(s_0)$ in place of $\sem{t^n}(s_0)$ and $\rho_n(s_0)$ in place of $t^n$, since $\rho_n(s_0) \sqsubseteq \rho_m(s_0)$ whenever $n \le m$.
 
-\begin{prop}[Worst-Case Step Bound]\label{prop:worst-case-step}
-Let $\|\cdot\|$ be a subadditive cost norm and $W \in \mathbb{N}$ such that $\|\tau(s)\| \le W$ for all $s \in S$. Then $\|\rho_n(s)\| \le n \cdot W$ for all $n$ and $s$.
-\end{prop}
-
-\begin{proof}
-By induction on $n$, using $\rho_{n+1}(s) = \tau(s) \cdot \rho_n(f(s))$ and subadditivity.
-\end{proof}
-
-\subsection{Nested and sequential loops}
-
-\begin{prop}[Cost of Nested and Sequential Composition]\label{prop:nested-cost}
-Let $t_1, t_2 \in \Sigma^*$ and $n, m, n_1, n_2 \in \mathbb{N}$.
+\begin{prop}[Timing Schema on Traces]\label{prop:worst-case-step}\label{prop:tropical-dominance}\label{prop:nested-cost}
+Let $\|\cdot\|$ be a subadditive cost norm.
 \begin{enumerate}
-    \item \textbf{Nested loops.} If each of $n$ outer iterations executes the straight-line part $t_1$ followed by $m$ iterations of an inner body $t_2$, the executed trace is $(t_1 \cdot t_2^m)^n$ and
-    \[
-    \cost\left((t_1 \cdot t_2^m)^n\right) = n \cdot \cost(t_1) + n \cdot m \cdot \cost(t_2).
-    \]
-    \item \textbf{Sequential loops.} The trace $t_1^{n_1} \cdot t_2^{n_2}$ of two loops in sequence has cost $n_1 \cdot \cost(t_1) + n_2 \cdot \cost(t_2)$, and the first loop is a prefix of the whole: $t_1^{n_1} \sqsubseteq t_1^{n_1} \cdot t_2^{n_2}$.
+    \item \textbf{Branches.} For the conditional path selector \eqref{eq:cond-selector} and every state $s$, $\|\tau_{\text{if}}(s)\| \le \|t_c\| + \max(\|t_{\text{then}}\|, \|t_{\text{else}}\|)$. If a body consists of $k$ sequential conditional blocks, the $j$-th with guard trace $t_{c_j}$ and branch traces $t_b$, $b \in \text{Branches}_j$, its path selector $\tau$ satisfies $\|\tau(s)\| \le \sum_{j=1}^k \bigl( \|t_{c_j}\| + \max_{b \in \text{Branches}_j} \|t_b\| \bigr)$ for every state $s$.
+    \item \textbf{Iterations.} If $\|\tau(s)\| \le W$ for all $s \in S$, then $\|\rho_n(s)\| \le n \cdot W$ for all $n$ and $s$.
+    \item \textbf{Nesting and sequence.} For $t_1, t_2 \in \Sigma^*$, $\cost((t_1 \cdot t_2^m)^n) = n \cdot \cost(t_1) + n \cdot m \cdot \cost(t_2)$, the trace of $n$ outer iterations each running $t_1$ and $m$ inner iterations of $t_2$; and $\cost(t_1^{n_1} \cdot t_2^{n_2}) = n_1 \cdot \cost(t_1) + n_2 \cdot \cost(t_2)$, with $t_1^{n_1} \sqsubseteq t_1^{n_1} \cdot t_2^{n_2}$, for two loops in sequence.
 \end{enumerate}
 \end{prop}
 
 \begin{proof}
-Both statements follow from additivity of $\cost$ (Proposition~\ref{prop:poset-properties}) and Definition~\ref{def:order-by-composition}.
+(1) Execution takes exactly one branch, so by subadditivity $\|\tau_{\text{if}}(s)\|$ is at most $\|t_c\| + \|t_{\text{then}}\|$ or $\|t_c\| + \|t_{\text{else}}\|$; for $k$ blocks, apply this to each block and subadditivity across blocks (\lean{branch\_\allowbreak supremum\_\allowbreak bound}, \lean{condTrace\_\allowbreak cost\_\allowbreak le}). (2) By induction on $n$, using $\rho_{n+1}(s) = \tau(s) \cdot \rho_n(f(s))$ and subadditivity. (3) Additivity of $\cost$ (Proposition~\ref{prop:poset-properties}) and Definition~\ref{def:order-by-composition}.
 \end{proof}
 
-In general the inner iteration count depends on the state at each outer iteration; this case is covered by the path-selector formulation (Definition~\ref{def:path-selector}) and bounded in Section~\ref{subsubsec:compositional-wcet}.
-
-\subsection{The tropical algebra of control flow}
-
-\begin{prop}[Branch Rule]\label{prop:tropical-dominance}
-Let $\|\cdot\|$ be a subadditive cost norm. (1) For the conditional path selector \eqref{eq:cond-selector} and every state $s \in S$,
-\[
-\|\tau_{\text{if}}(s)\| \le \|t_c\| + \max\left(\|t_{\text{then}}\|, \|t_{\text{else}}\|\right).
-\]
-(2) If a body consists of $k$ sequential conditional blocks, the $j$-th with guard trace $t_{c_j}$ and branch traces $t_b$, $b \in \text{Branches}_j$, its path selector $\tau$ satisfies $\|\tau(s)\| \le \sum_{j=1}^k \bigl( \|t_{c_j}\| + \max_{b \in \text{Branches}_j} \|t_b\| \bigr)$ for every state $s$.
-\end{prop}
-\begin{proof}
-(1) Execution takes exactly one branch, so by subadditivity $\|\tau_{\text{if}}(s)\|$ is at most $\|t_c\| + \|t_{\text{then}}\|$ or at most $\|t_c\| + \|t_{\text{else}}\|$, and both are below the stated bound. (2) Apply (1) to each block and subadditivity across blocks (\lean{branch\_\allowbreak supremum\_\allowbreak bound}, \lean{condTrace\_\allowbreak cost\_\allowbreak le}).
-\end{proof}
-
-This is the rule for alternatives of the timing schema \cite{shaw1989reasoning,puschner1989calculating}. Together with subadditivity for sequencing, it says that costs of structured code compose in the tropical semiring: sequencing is $+$ and branching is $\max$ (Section~\ref{subsubsec:tropical-semiring}).
+These are the rules of the timing schema \cite{shaw1989reasoning,puschner1989calculating}: costs of structured code compose in the tropical semiring, sequencing being $+$ and branching $\max$ (Section~\ref{subsubsec:tropical-semiring}). When the inner iteration count depends on the state at each outer iteration, part (3) is replaced by the path-selector formulation and bounded in Section~\ref{subsubsec:compositional-wcet}.
 
 \subsection{Big-step semantics and extensional equivalence}
 
@@ -499,7 +474,7 @@ both by structural induction on $T_1$ (\lean{graft\_\allowbreak leafCount}, \lea
 \section{Loops and Recursion as Optimization Problems}
 \label{sec:optimization}
 
-This section states, for each structured control construct, the optimization problem that characterizes its execution. In each case the statement is an equivalence with the standard big-step (natural) semantics of the construct \cite{winskel1993formal}.
+This section states, for each structured control construct, the optimization problem that characterizes its execution. In each case the statement is an equivalence with the standard big-step (natural) semantics of the construct \cite{winskel1993formal}. The last statement, for branching recursion with any branching factor $b$, contains the others: a loop is the recursion with $b = 1$, whose trees are chains (Corollary~\ref{cor:unary}); the first two are given separately because their closed forms are what the rest of the paper uses.
 
 \subsection{While loops}
 
@@ -606,6 +581,15 @@ $\bar{T}$ is feasible by definition. Let $T$ be feasible; we show $\bar{T} \sqsu
 
 Note that a feasible tree may expand a position where $P$ fails; such trees are strictly above $\bar{T}$, exactly as $t^n$ for $n > \bar{n}$ may exit again without being the executed trace.
 
+\begin{cor}[Loops as unary recursion]
+\label{cor:unary}
+Let $b = 1$, $\text{fwd}_1 = f$ total. A tree is the execution tree of $s_0$ if and only if it is the chain of length $\bar{n}$, the minimal $n$ with $\neg P(f^n(s_0))$; with $\text{stop}$ the identity and $\text{combine}$ the identity on the value of the single child, its value is $f^{\bar{n}}(s_0)$, the final state of the loop of Proposition~\ref{prop:min_x}. With $\text{combine}(r) = \text{back}(r)$ it is the frame-independent linear recursion of Proposition~\ref{prop:linrec}.
+\end{cor}
+
+\begin{proof}
+By induction on the tree, and on $\bar{n}$ for the converse: a node of a unary tree has one child, the execution tree of $f(s_0)$, and $f^{n+1}(s_0) = f^n(f(s_0))$; the value by induction on $\bar{n}$ (\lean{unary\_\allowbreak exec\_\allowbreak iff}, \lean{unary\_\allowbreak eval}).
+\end{proof}
+
 \section{Application to Imperative Programming}
 \label{sec:application}
 
@@ -656,7 +640,7 @@ a \oplus b \coloneqq \max(a, b), \qquad a \otimes b \coloneqq a + b,
 \]
 with additive identity $-\infty$ and multiplicative identity $0$. Sequencing is the tropical product and branching the tropical sum.
 
-By Proposition~\ref{prop:tropical-dominance}(2), a loop body of $k$ sequential conditional blocks, the $j$-th with guard trace $t_{c_j}$ and branch traces $t_b$, $b \in \text{Branches}_j$, has a path selector $\tau$ with, for every state $s$,
+By Proposition~\ref{prop:tropical-dominance}(1), a loop body of $k$ sequential conditional blocks, the $j$-th with guard trace $t_{c_j}$ and branch traces $t_b$, $b \in \text{Branches}_j$, has a path selector $\tau$ with, for every state $s$,
 \[
 \|\tau(s)\| \;\le\; W \coloneqq \bigotimes_{j=1}^k \Bigl( \|t_{c_j}\| \otimes \bigoplus_{b \in \text{Branches}_j} \|t_b\| \Bigr).
 \]
@@ -665,7 +649,7 @@ A body with up to $2^k$ distinct paths is thus summarized by the single number $
 \subsubsection{Ranking Potentials}
 \label{subsubsec:ranking-potentials}
 
-With a uniform bound $W$ on the cost of one iteration, Proposition~\ref{prop:worst-case-step} reduces the cost of the loop to an upper bound on the minimal exiting iteration count $\bar{n}$. Rather than computing iterates, we use a ranking function in the sense of Floyd \cite{floyd1967assigning}, in the quantitative form used for bound analysis \cite{alias2010multi,podelski2004complete}.
+With a uniform bound $W$ on the cost of one iteration, Proposition~\ref{prop:worst-case-step}(2) reduces the cost of the loop to an upper bound on the minimal exiting iteration count $\bar{n}$. Rather than computing iterates, we use a ranking function in the sense of Floyd \cite{floyd1967assigning}, in the quantitative form used for bound analysis \cite{alias2010multi,podelski2004complete}.
 
 \begin{defn}[Ranking Potential]\label{def:ranking-potential}
 Let $f : S \to S$ be the state update of a loop body and $P$ its continuation predicate. A function $V : S \to \mathbb{Z}$ is a \textit{ranking potential} with step decrease $\Delta \in \mathbb{Z}$, $\Delta > 0$, if for all states $s \in S$ with $P(s) = \text{true}$:
@@ -689,7 +673,7 @@ Consequently, if $\|\tau(s)\| \le \|t_{\text{wc}}\|$ for all $s$, the executed t
 \end{thm}
 
 \begin{proof}
-Write $s_k \coloneqq f^k(s_0)$ and suppose $P(s_j)$ holds for all $j < n$. By induction on $k \le n$, descent gives $V(s_k) \le V(s_0) - k \cdot \Delta$. If $n \ge 1$, positivity at $s_{n-1}$ gives $0 < V(s_{n-1}) \le V(s_0) - (n-1) \cdot \Delta$, hence $n - 1 < V(s_0)/\Delta$ and, $n$ being an integer, $n \le \lceil V(s_0)/\Delta \rceil$. So every run of $n$ consecutive continuing iterations has $n \le \bar{N}(s_0)$. In particular $P$ cannot hold at all of $s_0, \dots, s_{\bar{N}(s_0)}$: some iterate exits, the minimal exiting count $\bar{n}$ exists by Theorem~\ref{thm:minimal-trace}, and applying the bound to $n = \bar{n}$ gives $\bar{n} \le \bar{N}(s_0)$. The cost bound is Proposition~\ref{prop:worst-case-step} (\lean{ranking\_\allowbreak bound}, \lean{ranking\_\allowbreak terminates}, \lean{wcet\_\allowbreak bound}).
+Write $s_k \coloneqq f^k(s_0)$ and suppose $P(s_j)$ holds for all $j < n$. By induction on $k \le n$, descent gives $V(s_k) \le V(s_0) - k \cdot \Delta$. If $n \ge 1$, positivity at $s_{n-1}$ gives $0 < V(s_{n-1}) \le V(s_0) - (n-1) \cdot \Delta$, hence $n - 1 < V(s_0)/\Delta$ and, $n$ being an integer, $n \le \lceil V(s_0)/\Delta \rceil$. So every run of $n$ consecutive continuing iterations has $n \le \bar{N}(s_0)$. In particular $P$ cannot hold at all of $s_0, \dots, s_{\bar{N}(s_0)}$: some iterate exits, the minimal exiting count $\bar{n}$ exists by Theorem~\ref{thm:minimal-trace}, and applying the bound to $n = \bar{n}$ gives $\bar{n} \le \bar{N}(s_0)$. The cost bound is Proposition~\ref{prop:worst-case-step}(2) (\lean{ranking\_\allowbreak bound}, \lean{ranking\_\allowbreak terminates}, \lean{wcet\_\allowbreak bound}).
 \end{proof}
 
 The theorem is stated for integer-valued potentials and a deterministic update. A tool computes rational potentials, for transition relations that may be nondeterministic or partial, whose conditions hold only on the states that a run can reach; and the bound on the initial potential depends on what is known about the initial state. The next statement covers these cases (with $I = S$ and $C = \{s_0\}$ it is the relational form of Theorem~\ref{thm:lyapunov-bound}; a rational potential with decrease $\Delta$ is brought to it by dividing by $\Delta$).
@@ -711,7 +695,7 @@ By induction on $k$ and assumption~(1), $s_k \in I$ for every $k \le n$, and by 
 
 The set $I$ is an inductive invariant of the loop. The set $C$ is a \emph{context}: a constraint on the initial state, for instance on the values of the parameters of a function at its entry. Two consequences are used by the implementation of the companion paper \cite{crosscheckTool}. First, since every state of the run is in $I$, the invariant holds wherever the run stops, in particular when a loop is left by an early exit and not by its guard. Second, the bound is a function of the context: if a cost bound $B$ has been derived for a function under a context $C$, it applies to every call whose arguments satisfy $C$, so that $m$ such calls cost at most $m \cdot B$; a function may thus be given different bounds at different call sites, each under a context that is proved at that site.
 
-Two classical shapes of termination argument give bounds for loops that have no single affine potential; Floyd \cite{floyd1967assigning} already used, besides the number of steps until termination or an upper bound on it, $n$-tuples of non-negative integers ordered lexicographically; lexicographic and multi-dimensional rankings are studied in \cite{alias2010multi,benamram2014ranking}.
+Two classical shapes of termination argument give bounds for loops that have no single affine potential; both are potentials of Proposition~\ref{prop:context-bound}, a combination of two affine ones and a logarithm of one; Floyd \cite{floyd1967assigning} already used, besides the number of steps until termination or an upper bound on it, $n$-tuples of non-negative integers ordered lexicographically; lexicographic and multi-dimensional rankings are studied in \cite{alias2010multi,benamram2014ranking}.
 
 \begin{prop}[Lexicographic and logarithmic potentials]
 \label{prop:lex-log}
@@ -723,7 +707,7 @@ Let $\to$ be a transition relation on $S$ and $I \subseteq S$ a set preserved by
 \end{prop}
 
 \begin{proof}
-(1) Let $W = V_1 (K_2 + 1) + V_2$. A step of the first kind decreases $V_1 (K_2 + 1)$ by at least $K_2 + 1$ and increases $V_2$ by at most $K_2$, since $V_2(s') \le K_2$ and $V_2(s) \ge 0$; a step of the second kind does not increase $V_1 (K_2 + 1)$ and decreases $V_2$ by at least $1$. In both cases $W(s') \le W(s) - 1$, and $W(s) \ge 1$ because either $V_1(s) \ge 1$ and $V_2(s) \ge 0$, or $V_2(s) \ge 1$ and $V_1(s) \ge 0$. Proposition~\ref{prop:context-bound} applies to $W$. (2) By induction, $b^k V(s_k) \le V(s_0)$ along a run. If the run has $n \ge 1$ steps, the last one starts from $s_{n-1}$ with $V(s_{n-1}) \ge 1$, so $b^{n-1} \le V(s_0)$ and $n - 1 \le \lfloor \log_b V(s_0) \rfloor$.
+(1) Let $W = V_1 (K_2 + 1) + V_2$. A step of the first kind decreases $V_1 (K_2 + 1)$ by at least $K_2 + 1$ and increases $V_2$ by at most $K_2$, since $V_2(s') \le K_2$ and $V_2(s) \ge 0$; a step of the second kind does not increase $V_1 (K_2 + 1)$ and decreases $V_2$ by at least $1$. In both cases $W(s') \le W(s) - 1$, and $W(s) \ge 1$ because either $V_1(s) \ge 1$ and $V_2(s) \ge 0$, or $V_2(s) \ge 1$ and $V_1(s) \ge 0$. Proposition~\ref{prop:context-bound} applies to $W$. (2) Let $L(s) = \lfloor \log_b V(s) \rfloor + 1$ if $V(s) \ge 1$ and $L(s) = 0$ otherwise. Before a step $V(s) \ge 1$, so $L(s) \ge 1$; after it, either $V(s') = 0$ and $L(s') = 0 \le L(s) - 1$, or $1 \le V(s') \le V(s)/b$ and $\lfloor \log_b V(s') \rfloor \le \lfloor \log_b V(s) \rfloor - 1$. Proposition~\ref{prop:context-bound} applies to $L$ (\lean{log\_\allowbreak ranking\_\allowbreak bound}).
 \end{proof}
 
 The first statement covers loops in which an inner counter is reset when an outer one advances. Its proof shows more than a bound on runs: $W$ satisfies the two premises of the loop rule, decrease by $1$ and $W \ge 1$ before a step (\lean{lex\_\allowbreak potential}), so that with affine $V_1$, $V_2$ and a constant $K_2$ the pair is one affine potential, found by the synthesis of Section~\ref{subsubsec:smt-synthesis} as soon as the bounds of $V_2$ are among the invariants; the second covers halving loops such as binary search, for which an affine potential gives only a linear bound.
@@ -732,7 +716,7 @@ The first statement covers loops in which an inner counter is reset when an oute
 \label{subsubsec:compositional-wcet}
 
 \paragraph{Nested loops.}
-Let the outer body consist of a straight-line part $t_1$ followed by an inner loop with body cost at most $\|t_2\|$. Suppose the inner loop has a ranking potential $V_2$ with decrease $\Delta_2$, and let $M_{\max}$ be an upper bound of $\lceil V_2(s)/\Delta_2 \rceil$ over all states $s$ at which the inner loop can be entered. Then every outer iteration costs at most $\|t_1\| + M_{\max} \cdot \|t_2\|$, and if the outer loop has a ranking potential with bound $N_{\max}$, Proposition~\ref{prop:worst-case-step} yields the product envelope (compare Proposition~\ref{prop:nested-cost})
+Let the outer body consist of a straight-line part $t_1$ followed by an inner loop with body cost at most $\|t_2\|$. Suppose the inner loop has a ranking potential $V_2$ with decrease $\Delta_2$, and let $M_{\max}$ be an upper bound of $\lceil V_2(s)/\Delta_2 \rceil$ over all states $s$ at which the inner loop can be entered. Then every outer iteration costs at most $\|t_1\| + M_{\max} \cdot \|t_2\|$, and if the outer loop has a ranking potential with bound $N_{\max}$, Proposition~\ref{prop:worst-case-step}(2) yields the product envelope (compare part (3))
 \[
 \left\|\rho_{\bar{n}}(s_0)\right\| \le N_{\max} \cdot \|t_1\| + N_{\max} \cdot M_{\max} \cdot \|t_2\|
 \]
@@ -761,19 +745,19 @@ The envelope counts calls. If each call performs at most $w$ units of local work
 
 The depth envelope is exponential in $D_{\max}$ even when the recursion is balanced and its tree is small. A second certificate bounds the number of calls directly. It is stated for a general recursive scheme: an activation with argument $x$ performs self-calls with arguments $c_1(x), \dots, c_{k(x)}(x)$, where $k(x) = 0$ for base cases, and the \textit{call tree} of $x$ has a root labelled $x$ whose subtrees are the call trees of the $c_i(x)$.
 
-\begin{prop}[Size Potential]\label{prop:size-potential}
-Let $U : S \to \mathbb{Q}$ satisfy, for every argument $x$,
+\begin{prop}[Cost Potential on Call Trees]\label{prop:size-potential}
+Let $w : S \to \mathbb{N}$ give the cost of an activation apart from its calls, and let $U : S \to \mathbb{Q}$ satisfy, for every argument $x$,
 \[
-U(x) \;\ge\; 1 + \sum_{i=1}^{k(x)} U\left(c_i(x)\right).
+U(x) \;\ge\; w(x) + \sum_{i=1}^{k(x)} U\left(c_i(x)\right).
 \]
-If the call with argument $x$ terminates, its call tree has at most $\lfloor U(x) \rfloor$ nodes. If moreover $k(x) \le b$ for all $x$ and $V : S \to \mathbb{N}$ strictly decreases at every self-call, the call tree has at most $\sum_{j=0}^{V(x)} b^j$ nodes.
+If the call with argument $x$ terminates, the total cost of its call tree, the sum of $w$ over its nodes, is at most $\lfloor U(x) \rfloor$. In particular, with $w = 1$ (a \emph{size potential}), the call tree has at most $\lfloor U(x) \rfloor$ nodes; and if $k(x) \le b$ for all $x$ and $V : S \to \mathbb{N}$ strictly decreases at every self-call, $U(x) = \sum_{j=0}^{V(x)} b^j$ is a size potential, so that the call tree has at most $\sum_{j=0}^{V(x)} b^j$ nodes.
 \end{prop}
 
 \begin{proof}
-By induction on the call tree: its size is $1$ plus the sizes of its subtrees, which by induction are at most $U(c_i(x))$. The second statement is Proposition~\ref{prop:tree-envelope} for trees whose nodes have at most $b$ children (\lean{callTree\_\allowbreak size\_\allowbreak le\_\allowbreak potential}, \lean{callTree\_\allowbreak size\_\allowbreak le\_\allowbreak geom}).
+By induction on the call tree: its cost is $w(x)$ plus the costs of its subtrees, which by induction are at most $U(c_i(x))$; the cost is an integer (\lean{RTree.\allowbreak cost\_\allowbreak le\_\allowbreak potential}, \lean{callTree\_\allowbreak size\_\allowbreak le\_\allowbreak potential}). For the last statement, write $g(v) = \sum_{j=0}^{v} b^j$, which is monotone and satisfies $g(v + 1) = 1 + b\,g(v)$. If $V(x) = 0$ there is no self-call, and $g(0) = 1$; otherwise each of the at most $b$ calls has $V(c_i(x)) \le V(x) - 1$, so $1 + \sum_i g(V(c_i(x))) \le 1 + b\,g(V(x) - 1) = g(V(x))$ (\lean{geom\_\allowbreak potential}, \lean{callTree\_\allowbreak size\_\allowbreak le\_\allowbreak geom}).
 \end{proof}
 
-This is the potential method of amortized analysis \cite{tarjan1985complexity} (whose potential view Tarjan credits to Sleator), as used in automatic resource analysis \cite{hoffmann2012multivariate}, specialized to counting calls. For a function that splits a range $[lo, hi)$ with $lo < hi$ at an interior point and recurses on both halves, $U(lo, hi) = 2(hi - lo) - 1$ is a size potential, so the number of calls is linear in the size of the range.
+This is the potential method of amortized analysis \cite{tarjan1985complexity} (whose potential view Tarjan credits to Sleator), as used in automatic resource analysis \cite{hoffmann2012multivariate}, applied to call trees: each activation pays for its own cost and for the potentials of the activations it calls. The depth envelope of Proposition~\ref{prop:tree-envelope} is thus one size potential among others, and a loop, a recursion with one call per activation, is the case of the potential rule of loops (Proposition~\ref{prop:loop-potential}) with the cost of an iteration as weight. For a function that splits a range $[lo, hi)$ with $lo < hi$ at an interior point and recurses on both halves, $U(lo, hi) = 2(hi - lo) - 1$ is a size potential, so the number of calls is linear in the size of the range, where the depth envelope is exponential in it.
 
 \subsubsection{SMT-Based Synthesis of Ranking Potentials}
 \label{subsubsec:smt-synthesis}
@@ -966,7 +950,7 @@ The first statement is rule (6) applied to the triple for the budget $k$. The se
 
 The second statement is the composition rule of Nielson's logic \cite[rule R-3]{nielson1987hoare}, in which the time of $c_2$ is related to the initial values of the variables through the relation that $c_1$ establishes between its initial and final states.
 
-A calling context is the special case in which $B$ is constant on $P$. The bounds of Proposition~\ref{prop:size-potential} for branching recursion bound the \emph{number} of activations; rule (9) bounds the cost of a recursive procedure directly, level by level, and the mechanization does not connect the two.
+A calling context is the special case in which $B$ is constant on $P$. Proposition~\ref{prop:size-potential} bounds the cost of the call tree of a recursive scheme; rule (9) bounds the cost of a recursive procedure of the language directly, level by level, and the mechanization does not connect the two.
 
 \paragraph{Weights and architectures.}
 The logic is parametric in the weights. A cost model for a target is a choice of $\omega$: for a processor on which the duration of an instruction does not depend on the execution history, $\omega$ may be an upper bound of that duration, and the derived bound is then a time bound; for processors with caches or speculative execution no such context-independent weights exist in general (Section~\ref{sec:limitations}), and the loop and recursion bounds derived here are better used as flow facts for a timing analysis of the binary. The companion paper \cite{crosscheckTool} applies the timing schema to the compiled code of a processor of the first kind, with the loop bounds derived on the source; that step relies on the compiler preserving the loops' iteration counts, which is checked there on executions, not proved.
@@ -1063,18 +1047,31 @@ The checker is a small program, independent of the analysis that produces certif
 
 Theorems~\ref{thm:checker-soundness} and~\ref{thm:program-soundness} bound the cost of the program contained in a certificate. That this program is the function that was analysed is a property of the producer of the certificate, which these theorems do not cover. Following the idea of translation validation \cite{pnueli1998translation,necula2000translation}, the producer is not verified; instead the checker compares the program of a certificate with a second description of the source, produced independently, in a small fragment of C whose meaning is defined in Lean.
 
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.69\textwidth}@{}}
+\toprule
+Mini-C & Lowering $\mathcal{L}$ \\
+\midrule
+$e_1 < e_2$, $e_1 \le e_2$ (and $>$, $\ge$) & the constraint $e_1 - e_2 + 1 \le 0$, $e_1 - e_2 \le 0$ (symmetrically); the negation of $g \le 0$ is $1 - g \le 0$ \\
+$x_i := e$, $\mathtt{cost}(\omega)$ & $x_i := e$ if $e$ is affine, $x_i := ?$ otherwise; $\mathtt{cost}(\omega)$ assigns an unknown value of weight $\omega$ to a variable that no assertion mentions \\
+$x_i := e \odot c$, $e$ affine without $x_i$ & $\mathbf{if}_0\ (-e \le 0)\ x_i := ?\ \mathrm{with}\ F^{+}\ \mathbf{else}\ x_i := ?\ \mathrm{with}\ F$; $F^{+}$: $c\,x_i \le e \le c\,x_i + c - 1$ (quotient), $0 \le x_i \le c - 1 \wedge x_i \le e$ (remainder), $0 \le x_i \le c \wedge x_i \le e$ (mask); $F$: nothing for a quotient or a remainder, $0 \le x_i \le c$ for a mask. If $x_i$ occurs in $e$, through a named scratch variable $x_t := e$ (weight $0$); $x_i := ?$ if $e$ is not affine \\
+$x_i :=_h e$, $e$ affine & $\mathbf{if}_0\ (e - h \le 0)\ \{\mathbf{if}_0\ (-e \le 0)\ x_i := e\ \mathbf{else}\ x_i := ?\}\ \mathbf{else}\ x_i := ?$ \\
+$\mathtt{call}\ f(x_{p_j} := e_j)$ & the stores of the arguments into the callee's parameters (weight $0$; $:=_h$ for unsigned ones), then the call node of $f$ (weight $0$) with the $x_{p_j}$ as its logical variables \\
+$\mathbf{if}_\omega\ t\ a\ \mathbf{else}\ b$ & $\mathcal{L}_\omega(t, \mathcal{L}(a), \mathcal{L}(b))$: $\mathcal{L}_\omega(t_1 \wedge t_2, A, B) = \mathcal{L}_\omega(t_1, \mathcal{L}_0(t_2, A, B), B)$, $\mathcal{L}_\omega(t_1 \vee t_2, A, B) = \mathcal{L}_\omega(t_1, A, \mathcal{L}_0(t_2, A, B))$, $\mathcal{L}_\omega(\neg t, A, B) = \mathcal{L}_\omega(t, B, A)$; a comparison with an affine form is $\mathbf{if}_\omega\ (g \le 0)\ A\ \mathbf{else}\ B$; any other test $x_c := ?\,;\ \mathbf{if}_\omega\ (x_c \le 0)\ A\ \mathbf{else}\ B$ for a dedicated variable $x_c$ \\
+$\mathbf{if}_\omega\ (e_1 \le e_2 \wedge e_1 \ge e_2)\ a\ \mathbf{else}\ b$ & the equality conditional $\mathbf{if}_\omega\ (e_1 - e_2 = 0)\ \mathcal{L}(a)\ \mathbf{else}\ \mathcal{L}(b)$, whose meaning is the jumping code of the conjunction but which contains $\mathcal{L}(b)$ once (the jumping code of a chain of $n$ equalities contains its last branch $2^n$ times) \\
+$\mathbf{while}\ (t_1 \wedge \dots)\ b$, $\mathbf{for}\,(i;\ t;\ u)\ b$ & a loop with the test $t_1$, or the conjunctive test $t_1 \wedge \dots$; $i\,;\ \mathbf{while}\ t\ (b\,;\ u)$ \\
+\bottomrule
+\end{tabular}
+\caption{The lowering of mini-C (Definition~\ref{def:minic}); $\mathbf{if}_0$ is a test of weight $0$.}
+\label{tab:lowering}
+\end{table}
+
 \begin{defn}[Mini-C, lowering, validation]
 \label{def:minic}
-The expressions of \emph{mini-C} are variables $x_i$, integer constants, sums, differences, products, negations and an expression $\top$ that stands for an unknown value; its tests are comparisons $e_1 \bowtie e_2$ with ${\bowtie} \in \{<, \le, >, \ge\}$, negations of tests, conjunctions $t_1 \wedge t_2$ and disjunctions $t_1 \vee t_2$ of tests (in the test of a conditional: the exporter writes $e_1 = e_2$ as $e_1 \le e_2 \wedge e_1 \ge e_2$), and an unknown test; its statements are \texttt{skip}, assignments $x_i := e$, assignments $x_i := e \odot c$ of a quotient, a remainder or a mask by a constant $c$ (${\odot} \in \{/, \bmod, \mathbin{\&}\}$, with $c \ge 1$ for the first two and $c \ge 0$ for a mask; a right shift by $k$ is the quotient by $2^k$), stores $x_i :=_h e$ into an unsigned variable whose largest value is $h$, calls $\mathtt{call}\ f(x_{p_1} := e_1, \dots, x_{p_n} := e_n)$ of the function number $f$ of the program, statements $\mathtt{cost}(\omega)$ that modify no variable, sequences, conditionals, \texttt{while} loops whose test is a conjunction of tests, and \texttt{for} loops. Every assignment, $\mathtt{cost}$ statement, conditional and loop carries a weight $\omega$, the cost of the statement or of the evaluation of its test. The \emph{lowering} $\mathcal{L}$ maps a statement to a program of the checker without annotations (Definition~\ref{def:certificate}):
-\begin{itemize}
-    \item an expression to its affine form if it has one (a product is affine if one factor is a constant); $e_1 < e_2$ to $e_1 - e_2 + 1 \le 0$, $e_1 \le e_2$ to $e_1 - e_2 \le 0$, and symmetrically for $>$ and $\ge$; the negation of $g \le 0$ to $1 - g \le 0$;
-    \item an assignment whose right-hand side has no affine form to $x_i := ?$; $\mathtt{cost}(\omega)$ to an assignment of an unknown value to a variable that no assertion mentions, of weight $\omega$;
-    \item $x_i := e \odot c$, for an affine $e$ in which $x_i$ does not occur, to $\mathbf{if}\ (-e \le 0)\ x_i := ?\ \mathrm{with}\ F^{+}\ \mathbf{else}\ x_i := ?\ \mathrm{with}\ F$, a test of weight $0$ followed by an unknown value constrained by facts: $F^{+}$ is $c\,x_i \le e \le c\,x_i + c - 1$ for a quotient, $0 \le x_i \le c - 1$ and $x_i \le e$ for a remainder, $0 \le x_i \le c$ and $x_i \le e$ for a mask; $F$ is empty for a quotient and a remainder (nothing is said for a negative operand) and $0 \le x_i \le c$ for a mask. If $x_i$ occurs in $e$, the statement names a scratch variable $x_t$, different from $x_i$ and from the two dedicated variables below, and its lowering is $x_t := e$ (of weight $0$) followed by the lowering of $x_i := x_t \odot c$ (a scratch variable may be named in any case); if $e$ has no affine form the lowering is $x_i := ?$;
-    \item $x_i :=_h e$, for an affine $e$, to $\mathbf{if}\ (e - h \le 0)\ \{\mathbf{if}\ (-e \le 0)\ x_i := e\ \mathbf{else}\ x_i := ?\}\ \mathbf{else}\ x_i := ?$, with tests of weight $0$: the variable receives the value if it is in its range and an unknown value otherwise (and an unknown value if $e$ has no affine form);
-    \item a call to the stores of its arguments into the variables $x_{p_j}$ of the callee's parameters, of weight $0$ (stores $:=_h$ for unsigned parameters), followed by the call node of the checker for $f$, of weight $0$, in which the expressions for the callee's logical variables are the variables $x_{p_j}$ (the cost of evaluating the call belongs to the statement that contains it);
-    \item a conditional $\mathbf{if}_\omega\ t\ a\ \mathbf{else}\ b$ to $\mathcal{L}_\omega(t, \mathcal{L}(a), \mathcal{L}(b))$, the \emph{jumping code} of its test (the translation of Boolean tests into branches of compilers, \cite[Sections~6.6.2 and~6.6.4, Fig.~6.37]{aho2006compilers}): $\mathcal{L}_\omega(t_1 \wedge t_2, A, B) = \mathcal{L}_\omega(t_1, \mathcal{L}_0(t_2, A, B), B)$, $\mathcal{L}_\omega(t_1 \vee t_2, A, B) = \mathcal{L}_\omega(t_1, A, \mathcal{L}_0(t_2, A, B))$, $\mathcal{L}_\omega(\neg t, A, B) = \mathcal{L}_\omega(t, B, A)$ unless $\neg t$ is a negated comparison with an affine form, which, as a comparison $e_1 \bowtie e_2$ with an affine form, is one test $\mathbf{if}_\omega\ (g \le 0)\ A\ \mathbf{else}\ B$ with its guard $g$; any other test is $x_c := ?\,;\ \mathbf{if}_\omega\ (x_c \le 0)\ A\ \mathbf{else}\ B$, for a dedicated variable $x_c$; the conjunction $e_1 \le e_2 \wedge e_1 \ge e_2$ that writes $e_1 = e_2$, with affine forms, is the \emph{equality conditional} $\mathbf{if}_\omega\ (g = 0)\ A\ \mathbf{else}\ B$ with $g = e_1 - e_2$, whose meaning is the jumping code $\mathbf{if}_\omega\ (g \le 0)\ \{\mathbf{if}_0\ (-g \le 0)\ A\ \mathbf{else}\ B\}\ \mathbf{else}\ B$ of the conjunction, but which contains $B$ once (with the jumping code, a chain of $n$ equalities $\mathbf{if}\ (x = 1)\ \dots\ \mathbf{else}\ \mathbf{if}\ (x = n)\ \dots$ contains its last branch $2^n$ times);
-    \item a loop with one test to a \texttt{while} loop, with several to a loop with a conjunctive test; $\mathbf{for}\,(i;\ t;\ u)\ b$ to $i\,;\ \mathbf{while}\ t\ (b\,;\ u)$;
-\end{itemize}
+The expressions of \emph{mini-C} are variables $x_i$, integer constants, sums, differences, products, negations and an expression $\top$ that stands for an unknown value; its tests are comparisons $e_1 \bowtie e_2$ with ${\bowtie} \in \{<, \le, >, \ge\}$, negations of tests, conjunctions $t_1 \wedge t_2$ and disjunctions $t_1 \vee t_2$ of tests (in the test of a conditional: the exporter writes $e_1 = e_2$ as $e_1 \le e_2 \wedge e_1 \ge e_2$), and an unknown test; its statements are \texttt{skip}, assignments $x_i := e$, assignments $x_i := e \odot c$ of a quotient, a remainder or a mask by a constant $c$ (${\odot} \in \{/, \bmod, \mathbin{\&}\}$, with $c \ge 1$ for the first two and $c \ge 0$ for a mask; a right shift by $k$ is the quotient by $2^k$), stores $x_i :=_h e$ into an unsigned variable whose largest value is $h$, calls $\mathtt{call}\ f(x_{p_1} := e_1, \dots, x_{p_n} := e_n)$ of the function number $f$ of the program, statements $\mathtt{cost}(\omega)$ that modify no variable, sequences, conditionals, \texttt{while} loops whose test is a conjunction of tests, and \texttt{for} loops. Every assignment, $\mathtt{cost}$ statement, conditional and loop carries a weight $\omega$, the cost of the statement or of the evaluation of its test. The \emph{lowering} $\mathcal{L}$ maps a statement to a program of the checker without annotations (Definition~\ref{def:certificate}), as in Table~\ref{tab:lowering}: an expression to its affine form when it has one (a product is affine if one factor is a constant), a comparison to one constraint, a statement whose value the fragment does not model to an unknown value, constrained by the facts that hold of it, and a conditional to the \emph{jumping code} of its test, the translation of Boolean tests into branches of compilers \cite[Sections~6.6.2 and~6.6.4, Fig.~6.37]{aho2006compilers};
 and $\mathcal{L}$ is undefined on a loop with a conjunct that has no affine form, and on a quotient, remainder or mask whose constant is out of range or whose operand mentions $x_i$ without a scratch variable. The \emph{normal form} $\mathrm{nf}(c)$ of a program $c$ of the checker replaces its annotations (assertions, bounds, invariants, potentials, multipliers) by fixed values (so that a loop with a logarithmic potential becomes the ordinary loop with the same test and body), replaces each consequence or dead-code node by the program it contains, associates sequences to the right, removes \texttt{skip} from sequences, removes trailing zero coefficients from affine expressions, and replaces a conditional whose test has weight $0$ and whose two branches have the same normal form by that normal form. The last rule lets a certificate analyse a loop once per case of its entry: $L$ is certified as $\mathtt{if}\ (g \le 0)\ L_1\ \mathtt{else}\ L_2$, a test of weight $0$, where $L_1$ and $L_2$ are copies of $L$ with different annotations (for $\mathtt{while}\ (x \ne 0)\ \{\mathtt{if}\ (x > 0)\ x := x - 1\ \mathtt{else}\ x := x + 1\}$, the potential $x$ when $x \ge 1$ on entry and $-x$ otherwise), which the rule of the conditional checks, and which is validated against $L$; in the same way the body $\mathbf{if}\ (q \le 0)\ c_T\ \mathbf{else}\ c_F$ of a loop with a potential per case, two copies of the body with different annotations, has the normal form of the body (a loop with a potential per case becomes the ordinary loop with its test and that body). Given the bodies $c_0, c_1, \dots$ of the functions of a program certificate (Definition~\ref{def:program-certificate}), a program $c$ \emph{matches} a program $d$, both in normal form, if they are equal, except that a call of $F_f$ of weight $0$ in $d$ may appear in $c$ as $\mathrm{nf}(c_f)$, the statements of the sequence $\mathrm{nf}(c_f)$ taking the place of the call in the sequence around it (a callee certified again in its calling context, \emph{inlined}, when its bound in that context is lower than its summary). A certificate with program $c$ is \emph{validated} against a mini-C statement $s$ if $\mathcal{L}(s)$ is defined and $\mathrm{nf}(c)$ matches $\mathrm{nf}(\mathcal{L}(s))$.
 \end{defn}
 
@@ -1373,10 +1370,10 @@ Def.~\ref{def:subadditive-norm} (weighted cost) & \lean{wcost\_\allowbreak appen
 Prop.~\ref{prop:poset-properties} & \lean{order\_\allowbreak refl/\allowbreak trans/\allowbreak antisymm}, \lean{order\_\allowbreak cost\_\allowbreak le} & \lean{Trace} \\
 Prop.~\ref{prop:n-monotony} & \lean{iter\_\allowbreak monotone\_\allowbreak iff} & \lean{Trace} \\
 Thm.~\ref{thm:minimal-trace} & \lean{exists\_\allowbreak minimal\_\allowbreak iteration} & \lean{Trace} \\
-Prop.~\ref{prop:worst-case-step} & \lean{runTrace\_\allowbreak cost\_\allowbreak le}, \lean{runTrace\_\allowbreak wcost\_\allowbreak le} & \lean{WhileLoop} \\
-Prop.~\ref{prop:nested-cost} & \lean{nested\_\allowbreak trace\_\allowbreak cost}, \lean{sequential\_\allowbreak loops\_\allowbreak cost/\allowbreak prefix} & \lean{Trace} \\
-Prop.~\ref{prop:tropical-dominance} & \lean{condTrace\_\allowbreak cost\_\allowbreak le}, \lean{branch\_\allowbreak supremum\_\allowbreak bound} & \lean{Dominance} \\
-Def.~\ref{def:subadditive-norm}, Props.~\ref{prop:worst-case-step}, \ref{prop:tropical-dominance}, Thm.~\ref{thm:lyapunov-bound}, for every subadditive norm & \lean{CostNorm}, \lean{CostNorm.\allowbreak runTrace\_\allowbreak le}, \lean{CostNorm.\allowbreak condTrace\_\allowbreak le}, \lean{CostNorm.\allowbreak blocks\_\allowbreak le}, \lean{CostNorm.\allowbreak wcet\_\allowbreak bound} & \lean{Norms} \\
+Prop.~\ref{prop:worst-case-step}(2) & \lean{runTrace\_\allowbreak cost\_\allowbreak le}, \lean{runTrace\_\allowbreak wcost\_\allowbreak le} & \lean{WhileLoop} \\
+Prop.~\ref{prop:worst-case-step}(3) & \lean{nested\_\allowbreak trace\_\allowbreak cost}, \lean{sequential\_\allowbreak loops\_\allowbreak cost/\allowbreak prefix} & \lean{Trace} \\
+Prop.~\ref{prop:worst-case-step}(1) & \lean{condTrace\_\allowbreak cost\_\allowbreak le}, \lean{branch\_\allowbreak supremum\_\allowbreak bound} & \lean{Dominance} \\
+Def.~\ref{def:subadditive-norm}, Prop.~\ref{prop:worst-case-step}, Thm.~\ref{thm:lyapunov-bound}, for every subadditive norm & \lean{CostNorm}, \lean{CostNorm.\allowbreak runTrace\_\allowbreak le}, \lean{CostNorm.\allowbreak condTrace\_\allowbreak le}, \lean{CostNorm.\allowbreak blocks\_\allowbreak le}, \lean{CostNorm.\allowbreak wcet\_\allowbreak bound} & \lean{Norms} \\
 Prop.~\ref{prop:poset-properties}, Thm.~\ref{thm:minimal-trace}, Prop.~\ref{prop:min_x} ($\epsilon$, well-foundedness, least trace) & \lean{order\_\allowbreak nil}, \lean{order\_\allowbreak wf}, \lean{minimal\_\allowbreak iteration\_\allowbreak least}, \lean{runTrace\_\allowbreak prefix} & \lean{Norms} \\
 Thm.~\ref{thm:extensional-equivalence} & \lean{while\_\allowbreak trace\_\allowbreak semantics} & \lean{WhileLoop} \\
 Prop.~\ref{prop:min_x} & \lean{whileBigStep\_\allowbreak iff\_\allowbreak minimalExit}, \lean{MinimalExit.\allowbreak unique} & \lean{WhileLoop} \\
@@ -1384,6 +1381,7 @@ Prop.~\ref{prop:tree-order-properties} & \lean{treePrefix\_\allowbreak refl/\all
 Prop.~\ref{prop:tree-power-complexity} & \lean{treePow\_\allowbreak leafCount}, \lean{treePow\_\allowbreak size}, \lean{treePow\_\allowbreak cherry}, \lean{treePow\_\allowbreak chain}, \lean{graft\_\allowbreak size}, \lean{graft\_\allowbreak assoc} & \lean{Tree} \\
 Prop.~\ref{prop:linrec} & \lean{framedBigStep\_\allowbreak iff}, \lean{linRec\_\allowbreak iff}, \lean{linear\_\allowbreak recursion\_\allowbreak cost} & \lean{Recursion} \\
 Prop.~\ref{prop:tree-optimization} & \lean{exec\_\allowbreak least}, \lean{exec\_\allowbreak unique}, \lean{exec\_\allowbreak size\_\allowbreak min}, \lean{treeBigStep\_\allowbreak iff} & \lean{Recursion} \\
+Cor.~\ref{cor:unary} & \lean{KRecurrence.\allowbreak unary\_\allowbreak exec\_\allowbreak iff}, \lean{KRecurrence.\allowbreak unary\_\allowbreak eval} & \lean{Branching} \\
 Thm.~\ref{thm:lyapunov-bound} & \lean{ranking\_\allowbreak bound}, \lean{ranking\_\allowbreak terminates}, \lean{wcet\_\allowbreak bound} & \lean{Ranking} \\
 Prop.~\ref{prop:tree-envelope} & \lean{exec\_\allowbreak depth\_\allowbreak le}, \lean{exec\_\allowbreak size\_\allowbreak le} & \lean{Recursion} \\
 \bottomrule
@@ -1420,7 +1418,7 @@ Prop.~\ref{prop:context-bound} & \lean{ranking\_\allowbreak bound\_\allowbreak f
 Sec.~\ref{subsubsec:smt-synthesis} (Farkas) & \lean{farkas\_\allowbreak sound}, \lean{farkas\_\allowbreak sound\_\allowbreak affine} & \lean{Certificate} \\
 Loop cost formula; Prop.~\ref{prop:amortised-loop} & \lean{while\_\allowbreak cost\_\allowbreak bound}; \lean{valid\_\allowbreak whileSum}, \lean{valid\_\allowbreak whileMono}, \lean{infAbove\_\allowbreak mono} & \lean{Certificate}, \lean{Language} \\
 Prop.~\ref{prop:size-facts} & \lean{valid\_\allowbreak whileSize}; per step: \lean{size\_\allowbreak bound}, \lean{size\_\allowbreak bound\_\allowbreak of\_\allowbreak le} & \lean{Language}, \lean{Certificate} \\
-Prop.~\ref{prop:size-potential} & \lean{callTree\_\allowbreak size\_\allowbreak le\_\allowbreak potential}, \lean{callTree\_\allowbreak size\_\allowbreak le\_\allowbreak geom}, \lean{geom\_\allowbreak closed} & \lean{Arity} \\
+Prop.~\ref{prop:size-potential} & \lean{RTree.\allowbreak cost\_\allowbreak le\_\allowbreak potential}, \lean{RTree.\allowbreak size\_\allowbreak le\_\allowbreak potential}, \lean{geom\_\allowbreak potential}, \lean{callTree\_\allowbreak size\_\allowbreak le\_\allowbreak potential}, \lean{callTree\_\allowbreak size\_\allowbreak le\_\allowbreak geom}, \lean{geom\_\allowbreak closed} & \lean{Arity} \\
 Section~\ref{sec:examples} & \lean{parametric\_\allowbreak loop\_\allowbreak minimal}, \lean{parametric\_\allowbreak loop\_\allowbreak ranking}, \lean{infinite\_\allowbreak loop\_\allowbreak diverges}, \lean{linear\_\allowbreak recursion\_\allowbreak bigstep}, \lean{binary\_\allowbreak recursion\_\allowbreak bigstep}, \lean{binary\_\allowbreak recursion\_\allowbreak envelope} & \lean{Examples} \\
 \bottomrule
 \end{tabular}

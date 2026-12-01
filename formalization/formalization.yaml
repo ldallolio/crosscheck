@@ -58,6 +58,10 @@ statements:
     note: "every branching factor b (the rows above: binary trees)"
     module: ImperativeOptimization.Branching
     lean: [KTree, KTree.Le, KTree.le_refl, KTree.le_trans, KTree.le_antisymm, KTree.leaf_le, KTree.size_mono, KTree.depth_mono, KTree.le_graft, KTree.graft_leaves, KTree.graft_size, KTree.size_full, KTree.le_full, KTree.size_le_of_depth, KTree.size_le_closed, KTree.pow_leaves, KTree.pow_size_succ, KTree.pow_size_closed, KTree.pow_size_rat, KTree.pow_step, KTree.pow_chain, KRecurrence.exec_feasible, KRecurrence.exec_least, KRecurrence.exec_unique, KRecurrence.exec_size_min, KRecurrence.exec_depth_min, KRecurrence.bigStep_iff, tern_exec, tern_cost]
+  - paper_labels: [cor:unary]
+    note: "a while loop is the recursion with b = 1: its execution tree is the chain of the minimal exiting count, its value the final state"
+    module: ImperativeOptimization.Branching
+    lean: [KRecurrence.unary_exec_iff, KRecurrence.unary_eval]
   - paper_labels: [prop:linrec]
     module: ImperativeOptimization.Recursion
     lean: [framedBigStep_iff, linRec_iff, linear_recursion_cost]
@@ -190,7 +194,8 @@ statements:
     lean: [while_cost_bound]
   - paper_labels: [prop:size-potential]
     module: ImperativeOptimization.Arity
-    lean: [callTree_size_le_potential, callTree_size_le_geom, geom_closed, RTree.size_le_geom, RTree.size_le_potential]
+    note: "cost potential on call trees; the size potential is the case w = 1 and the depth envelope the potential geom b o V"
+    lean: [RTree.cost_le_potential, RTree.cost_one, geom_potential, geom_mono, callTree_size_le_potential, callTree_size_le_geom, geom_closed, RTree.size_le_geom, RTree.size_le_potential]
   - paper_labels: [sec:examples]
     module: ImperativeOptimization.Examples
     lean: [parametric_loop_minimal, parametric_loop_ranking, infinite_loop_diverges, linear_recursion_bigstep, binary_recursion_bigstep, binary_recursion_envelope]

@@ -205,6 +205,11 @@ exit, positivity per case, descent per case, bound; `tab:loop-forms`) instead of
 per node; the relational ranking variant folded into `prop:context-bound`; the tropical
 collapse into the branch rule; validation (`lem:nf-equiv`) as a list of equations between
 equivalent programs, of which normal forms and inlined calls are consequences.
+Done the same day, second pass: one cost potential on call trees (`RTree.cost_le_potential`,
+`prop:size-potential`), of which the size potential and the depth envelope (`geom_potential`)
+are instances; loops as the unary case of branching recursion (`unary_exec_iff`,
+`cor:unary`); the three trace propositions merged into one timing schema; the logarithmic
+potential as an instance of `prop:context-bound`; the lowering of mini-C as a table.
 Possible next step, not done: one checker node for the affine loop forms with cases
 (`while`, `whileAnd`, `whileNe`, `whileNeD`, `whileOr`, `whileCase`) whose meaning is a loop
 over a dispatch of cases; it changes the certificate format and the programs that
