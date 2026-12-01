@@ -37,23 +37,30 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
   | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
-/-- The value of a potential: `max(0, ·)`. -/
-def potVal (A : Lin) (ρ s : Env) : ℕ := (A.eval ρ s).toNat
+/-- The value of a potential: `k + max(0, e)`. -/
+def potVal (A : Pot) (ρ s : Env) : ℕ := A.k + (A.e.eval ρ s).toNat
+
 
 theorem Lin.const_eval (w : ℤ) (ρ s : Env) : (Lin.const w).eval ρ s = w := by
   simp [Lin.const, Lin.eval, dot]
 
-theorem potLe_sound {P : List Lin} {w : ℕ} {B A : Lin} {cert : PotCert}
+theorem potLe_sound {P : List Lin} {w : ℕ} {B A : Pot} {cert : PotCert}
     (h : potLe P w B A cert = true) {ρ s : Env} (hP : holds P ρ s) :
     w + potVal B ρ s ≤ potVal A ρ s := by
-  simp only [potLe, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
-  have h1 := entails1_sound h.1 hP
-  simp only [potGoal, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at h1
+  simp only [potLe, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
+  obtain ⟨h1, h2⟩ := h
   simp only [potVal]
-  rcases h.2 with hw | h2
-  · subst hw; omega
-  · have := entails1_sound h2 hP
-    simp only [potFloor, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at this
+  have h2' : w + B.k ≤ A.k ∨ (w : ℤ) + B.k - A.k - A.e.eval ρ s ≤ 0 := by
+    rcases h2 with hw | h2
+    · exact Or.inl hw
+    · have := entails1_sound h2 hP
+      simp only [potFloor, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at this
+      right; linarith
+  rcases h1 with h1 | h1
+  · have := entails1_sound h1 hP
+    simp only [potGoal, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at this
+    omega
+  · have := entails1_sound h1 hP
     omega
 
 theorem holds_cons_iff (e : Lin) (A : List Lin) (ρ s : Env) :
@@ -67,7 +74,7 @@ theorem holds_cons_iff (e : Lin) (A : List Lin) (ρ s : Env) :
 
 /-- **Soundness of certificates with potentials.** -/
 theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
-    ∀ (P : List Lin) (A : Lin) (Q : List Lin) (B : Lin), checkPot P A c Q B = true → ∀ ρ,
+    ∀ (P : List Lin) (A : Pot) (Q : List Lin) (B : Pot), checkPot P A c Q B = true → ∀ ρ,
       ValidPot Φ (holds P ρ) (potVal A ρ) c.toCmd (holds Q ρ) (potVal B ρ) := by
   induction c with
   | skip cert =>
@@ -86,8 +93,7 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
     · have := hs (e.subst x a) (List.mem_map.mpr ⟨e, he, rfl⟩)
       rwa [Lin.subst_eval] at this
     · have := potLe_sound hle hs
-      simp only [potVal, Lin.subst_eval] at this ⊢
-      exact this
+      simpa only [Pot.subst, potVal, Lin.subst_eval] using this
   | havoc w x cert =>
     intro P A Q B h ρ
     simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
@@ -205,7 +211,7 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
       (fun t ht => ⟨entailsAll_sound hQ ht, by have := potLe_sound hB ht; omega⟩)
 
 /-- Every execution, terminated or not, costs at most the potential at the start. -/
-theorem checkPot_cost_le {Φ : ℕ → Cmd ℕ Env} {P Q : List Lin} {A B : Lin} {c : PCmd}
+theorem checkPot_cost_le {Φ : ℕ → Cmd ℕ Env} {P Q : List Lin} {A B : Pot} {c : PCmd}
     (h : checkPot P A c Q B = true) {ρ s : Env} (hP : holds P ρ s) {n : ℕ}
     (hn : Pre Φ c.toCmd s n) : n ≤ potVal A ρ s :=
   (checkPot_sound Φ c P A Q B h ρ s hP).1 n hn
@@ -250,14 +256,14 @@ def nestCert : PCmd :=
           nestInnerCert)))
 
 theorem nestCert_checks :
-    checkPot nestInv (nestP 1) nestCert (PExp.negLin ⟨[-1, 0], 1⟩ :: nestInv) ⟨[], [], 0⟩ =
-      true := by decide
+    checkPot nestInv (nestP 1) nestCert (PExp.negLin ⟨[-1, 0], 1⟩ :: nestInv)
+      (⟨[], [], 0⟩ : Lin) = true := by decide
 
 /-- A smaller potential, `4a + 2b + 1`, is refused: each outer iteration costs `5` besides
     the inner loop. -/
 theorem nestCert_4_rejected :
-    checkPot nestInv ⟨[4, 2], [], 1⟩ nestCert (PExp.negLin ⟨[-1, 0], 1⟩ :: nestInv)
-      ⟨[], [], 0⟩ = false := by decide
+    checkPot nestInv (⟨[4, 2], [], 1⟩ : Lin) nestCert (PExp.negLin ⟨[-1, 0], 1⟩ :: nestInv)
+      (⟨[], [], 0⟩ : Lin) = false := by decide
 
 /-- Every execution of the nest from `a, b ≥ 0` costs at most `5a + 2b + 1`. -/
 theorem nestCert_cost (Φ : ℕ → Cmd ℕ Env) {ρ s : Env} (ha : 0 ≤ s 0) (hb : 0 ≤ s 1) {n : ℕ}

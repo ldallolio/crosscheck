@@ -284,6 +284,15 @@ struct PotCert {
 struct PNode;
 using PNodeP = std::shared_ptr<const PNode>;
 
+/// A potential `k + max(0, e)` (Lean `Pot`).
+struct Pot {
+  std::uint64_t k = 0;
+  Lin e;
+  Pot() = default;
+  Pot(Lin l) : e(std::move(l)) {}  // NOLINT: a Lin is the potential max(0, l)
+  Pot(std::uint64_t k0, Lin l) : k(k0), e(std::move(l)) {}
+};
+
 /// A node of a certificate with potentials (Lean `PCmd`).
 struct PNode {
   enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, While, WhileAnd, Weaken, Dead } kind = Skip;
@@ -294,24 +303,26 @@ struct PNode {
                          ///< certExit; Weaken: certPot, certPotAfter
   PNodeP c1, c2;         ///< Seq, Ite: both; While: c1 = body; Weaken: c1 = c
   Assn mid;              ///< Seq
-  Lin midPot;            ///< Seq
+  Pot midPot;            ///< Seq
   PExp g;                ///< Ite, While
-  Lin A1, A2;            ///< Ite: the potential of each branch
-  Lin Ab;                ///< While: the potential of the body
+  Pot A1, A2;            ///< Ite: the potential of each branch
+  Pot Ab;                ///< While: the potential of the body
   std::vector<PExp> gs;  ///< HavocC, Assume: the constraints; WhileAnd: the conjuncts
   Farkas deadCert;       ///< Dead: the precondition implies `1 <= 0`
   Assn pre, post;        ///< Weaken
-  Lin pot, potAfter;     ///< Weaken
+  Pot pot, potAfter;     ///< Weaken
   std::vector<Farkas> certsPre, certsPost;  ///< Weaken
 };
 
 std::string potNodeJson(const PNode& n);
 /// `e` as text (`5*a + 2*b + 1`), program variables named by `names`, logical ones `g<i>`.
 std::string linString(const Lin& e, const std::vector<std::string>& names);
+/// `k + max(0, e)` as text.
+std::string potString(const Pot& p, const std::vector<std::string>& names);
 /// One function: `{pre; potential} program {post; potential_after}`.
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
-                               const Assn& pre, const Lin& potential, const Assn& post,
-                               const Lin& potentialAfter, const PNode& program);
+                               const Assn& pre, const Pot& potential, const Assn& post,
+                               const Pot& potentialAfter, const PNode& program);
 std::string potFileJson(const std::vector<std::string>& certificates);
 
 }  // namespace crosscheck::cert

@@ -3,6 +3,8 @@
 
 #include <z3++.h>
 
+#include <cstdlib>
+#include <iostream>
 #include <memory>
 #include <set>
 #include <vector>
@@ -70,7 +72,7 @@ struct Builder {
     return out;
   }
   void collectGhosts(const Node& n) {
-    if (n.kind == Node::While || n.kind == Node::WhileAnd) ghosts.insert(n.j);
+    if ((n.kind == Node::While || n.kind == Node::WhileAnd) && n.j != kNoGhost) ghosts.insert(n.j);
     if (n.c1) collectGhosts(*n.c1);
     if (n.c2) collectGhosts(*n.c2);
   }
@@ -218,8 +220,12 @@ struct Builder {
         if (!s->plain) return fail("a node not yet in certificates with potentials (in dead code)");
         return s;
       }
-      default:
-        return fail("a node not yet in certificates with potentials (calls, other loop forms, iteEq)");
+      default: {
+        static const char* names[] = {"skip", "assign", "havoc", "havocC", "seq", "ite", "iteEq", "while",
+                                      "whileAnd", "whileLog", "whileGrow", "whileUp", "whileSz", "whileNe",
+                                      "whileNeD", "whileOr", "whileCase", "assume", "weaken", "dead", "call"};
+        return fail(std::string("node '") + names[n.kind] + "' not yet in certificates with potentials");
+      }
     }
   }
 };
@@ -231,18 +237,20 @@ Lin linOf(const std::vector<std::int64_t>& sv, const std::vector<std::int64_t>& 
   return e;
 }
 
-Lin applyTerm(const std::vector<Lin>& val, const Term& t) {
-  const Lin& b = val[t.slot];
-  return t.sub ? subst(b, t.x, t.a) : b;
+Pot applyTerm(const std::vector<Pot>& val, const Term& t) {
+  const Pot& b = val[t.slot];
+  return t.sub ? Pot{b.k, subst(b.e, t.x, t.a)} : b;
 }
 
-/// `B + w - A` and `w - A`.
-Lin goalOf(const Lin& B, std::uint64_t w, const Lin& A) {
-  return Lin{vadd(B.sv, vsmul(-1, A.sv)), vadd(B.lv, vsmul(-1, A.lv)),
-             B.c + static_cast<std::int64_t>(w) - A.c};
+std::int64_t kDiff(std::uint64_t w, const Pot& B, const Pot& A) {
+  return static_cast<std::int64_t>(w) + static_cast<std::int64_t>(B.k) - static_cast<std::int64_t>(A.k);
 }
-Lin floorOf(std::uint64_t w, const Lin& A) {
-  return Lin{vsmul(-1, A.sv), vsmul(-1, A.lv), static_cast<std::int64_t>(w) - A.c};
+/// `B.e + (w + B.k - A.k) - A.e` and `(w + B.k - A.k) - A.e` (Lean `potGoal`, `potFloor`).
+Lin goalOf(const Pot& B, std::uint64_t w, const Pot& A) {
+  return Lin{vadd(B.e.sv, vsmul(-1, A.e.sv)), vadd(B.e.lv, vsmul(-1, A.e.lv)), B.e.c + kDiff(w, B, A) - A.e.c};
+}
+Lin floorOf(std::uint64_t w, const Pot& B, const Pot& A) {
+  return Lin{vsmul(-1, A.e.sv), vsmul(-1, A.e.lv), kDiff(w, B, A) - A.e.c};
 }
 
 }  // namespace
@@ -267,17 +275,23 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   for (std::size_t j : b.ghosts) m = std::max(m, j + 1);
   for (const auto& [s, x] : b.zeroSv) n = std::max(n, x + 1);
 
-  std::vector<Lin> val(b.slots);
+  std::vector<Pot> val(b.slots);
   try {
     z3::context ctx;
-    z3::optimize opt(ctx);
+    z3::solver opt(ctx);
     z3::params prm(ctx);
     z3limits::apply(prm);
     opt.set(prm);
-    struct SlotV { std::vector<z3::expr> sv, lv; z3::expr c; };
+    // Each potential `k + max(0, sv.x + lv.gamma + c)`.
+    struct SlotV { std::vector<z3::expr> sv, lv; z3::expr c, k; };
+    // The old form first (`k = 0`, the first alternative of each test of `potLe`): a linear
+    // program, much faster; the alternatives only if it has no solution.
+    std::vector<z3::expr> simple;
     std::vector<SlotV> sl;
     for (int s = 0; s < b.slots; ++s) {
-      SlotV v{{}, {}, ctx.int_const(("c" + std::to_string(s)).c_str())};
+      SlotV v{{}, {}, ctx.int_const(("c" + std::to_string(s)).c_str()), ctx.int_const(("k" + std::to_string(s)).c_str())};
+      opt.add(v.k >= 0);
+      simple.push_back(v.k == 0);
       for (std::size_t i = 0; i < n; ++i)
         v.sv.push_back(ctx.int_const(("s" + std::to_string(s) + "_" + std::to_string(i)).c_str()));
       for (std::size_t i = 0; i < m; ++i) {
@@ -289,6 +303,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     for (std::size_t i = 0; i < n; ++i) opt.add(sl[Bz].sv[i] == 0);
     for (std::size_t i = 0; i < m; ++i) opt.add(sl[Bz].lv[i] == 0);
     opt.add(sl[Bz].c == 0);
+    opt.add(sl[Bz].k == 0);
     for (const auto& [s, x] : b.zeroSv) opt.add(sl[s].sv[x] == 0);
     auto I = [&](std::int64_t k) { return ctx.int_val(static_cast<int64_t>(k)); };
     // The coefficient of variable i (program: part 0, logical: part 1) of a term, and its constant.
@@ -305,12 +320,19 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       return t.sub && t.a.c != 0 ? v.c + v.sv[t.x] * I(t.a.c) : v.c;
     };
     unsigned fresh = 0;
+    int curOb = -1;
+    std::vector<std::pair<int, z3::expr>> tagged;  // the obligations' constraints (debugging)
+    auto addC = [&](const z3::expr& e) {
+      opt.add(e);
+      tagged.push_back({curOb, e});
+    };
+    // Farkas conditions of `goal <= 0` under `prem`, when `on` holds.
     auto farkasCons = [&](const Assn& prem, const std::function<z3::expr(int, std::size_t)>& goalCoef,
-                          const z3::expr& goalConst) {
+                          const z3::expr& goalConst, const z3::expr& on) {
       std::vector<z3::expr> lam;
       for (std::size_t k = 0; k < prem.size(); ++k) {
         lam.push_back(ctx.real_const(("m" + std::to_string(fresh++)).c_str()));
-        opt.add(lam.back() >= 0);
+        addC(lam.back() >= 0);
       }
       for (int part = 0; part < 2; ++part)
         for (std::size_t i = 0; i < (part == 0 ? n : m); ++i) {
@@ -319,21 +341,27 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
             std::int64_t c = at(part == 0 ? prem[k].sv : prem[k].lv, i);
             if (c != 0) sum = sum + lam[k] * ctx.real_val(static_cast<int64_t>(c));
           }
-          opt.add(z3::to_real(goalCoef(part, i)) == sum);
+          addC(z3::implies(on, z3::to_real(goalCoef(part, i)) == sum));
         }
       z3::expr q = ctx.real_val(0);
       for (std::size_t k = 0; k < prem.size(); ++k)
         if (prem[k].c != 0) q = q + lam[k] * ctx.real_val(static_cast<int64_t>(prem[k].c));
-      opt.add(z3::to_real(goalConst) - q <= 0);
+      addC(z3::implies(on, z3::to_real(goalConst) - q <= 0));
     };
     for (const Ob& o : b.obs) {
-      // B + w - A <= 0
+      curOb = static_cast<int>(&o - b.obs.data());
+      const z3::expr kd = I(static_cast<std::int64_t>(o.w)) + sl[o.B.slot].k - sl[o.A.slot].k;
+      // B.e + (w + B.k - A.k) - A.e <= 0, or B.e <= 0
+      z3::expr negB = ctx.bool_const(("negb" + std::to_string(curOb)).c_str());
       farkasCons(o.prem, [&](int part, std::size_t i) { return coef(o.B, part, i) - coef(o.A, part, i); },
-                 cst(o.B) + I(static_cast<std::int64_t>(o.w)) - cst(o.A));
-      // w - A <= 0, when w > 0
-      if (o.w > 0)
-        farkasCons(o.prem, [&](int part, std::size_t i) { return -coef(o.A, part, i); },
-                   I(static_cast<std::int64_t>(o.w)) - cst(o.A));
+                 cst(o.B) + kd - cst(o.A), !negB);
+      farkasCons(o.prem, [&](int part, std::size_t i) { return coef(o.B, part, i); }, cst(o.B), negB);
+      // w + B.k <= A.k, or (w + B.k - A.k) - A.e <= 0
+      z3::expr byK = ctx.bool_const(("byk" + std::to_string(curOb)).c_str());
+      simple.push_back(!negB);
+      simple.push_back(o.w == 0 ? byK : !byK);
+      addC(z3::implies(byK, kd <= 0));
+      farkasCons(o.prem, [&](int part, std::size_t i) { return -coef(o.A, part, i); }, kd - cst(o.A), !byK);
     }
     // Objective: the entry potential with the smallest coefficients, then the smallest constant.
     z3::expr size = I(0);
@@ -343,13 +371,94 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       opt.add(a >= v && a >= -v);
       size = size + a;
     }
-    opt.minimize(size);
-    opt.minimize(sl[A0].c);
-    if (z3limits::check(opt) != z3::sat) {
+    // One objective, the coefficients first: W * size + k + max(0, c) (the bound where the
+    // variables are 0).
+    const std::int64_t W = std::int64_t(1) << 24, cLow = 0;
+    z3::expr cPos = ctx.int_const("cpos");
+    opt.add(cPos >= 0 && cPos >= sl[A0].c);
+    const z3::expr obj = size * I(W) + sl[A0].k + cPos;
+    if (std::getenv("CROSSCHECK_POT_DEBUG")) {
+      auto term = [](const Term& t) {
+        return "A" + std::to_string(t.slot) + (t.sub ? "[x" + std::to_string(t.x) + ":=..]" : "");
+      };
+      for (std::size_t k = 0; k < b.obs.size(); ++k) {
+        const Ob& o = b.obs[k];
+        std::cerr << "ob" << k << ": " << o.w << " + " << term(o.B) << " <= " << term(o.A) << " under";
+        for (const Lin& e : o.prem) std::cerr << " [" << linString(e, {}) << " <= 0]";
+        std::cerr << "\n";
+      }
+    }
+    auto objOf = [&](const z3::model& md) -> std::optional<std::int64_t> {
+      int64_t v;
+      if (!md.eval(obj, true).is_numeral_i64(v)) return std::nullopt;
+      return v;
+    };
+    // A feasible solution, then a binary search on the objective (each call within the
+    // solver's work limit; the best model found is kept).
+    auto search = [&]() -> std::optional<z3::model> {
+      if (z3limits::check(opt) != z3::sat) return std::nullopt;
+      z3::model md = opt.get_model();
+      std::optional<std::int64_t> hi = objOf(md);
+      std::int64_t lo = cLow;
+      for (int it = 0; hi && lo < *hi && it < 40; ++it) {
+        const std::int64_t mid = lo + (*hi - lo) / 2;
+        opt.push();
+        opt.add(obj <= I(mid));
+        if (z3limits::check(opt) == z3::sat) {
+          md = opt.get_model();
+          hi = objOf(md);
+        } else {
+          lo = mid + 1;  // unsat, or the solver gave up below `mid`: search above it
+        }
+        opt.pop();
+      }
+      return md;
+    };
+    opt.push();
+    for (const z3::expr& e : simple) opt.add(e);
+    std::optional<z3::model> found = search();
+    opt.pop();
+    if (!found) found = search();
+    if (!found) {
+      if (std::getenv("CROSSCHECK_POT_DEBUG")) {
+        std::cerr << "potentials: " << "no solution" << "\n";
+        // an infeasible subset of the obligations
+        z3::solver sv(ctx);
+        for (int s2 = 0; s2 < b.slots; ++s2) {
+          for (std::size_t i = 0; i < m; ++i)
+            if (b.ghosts.count(i)) sv.add(sl[s2].lv[i] == 0);
+        }
+        for (int s2 = 0; s2 < b.slots; ++s2) sv.add(sl[s2].k >= 0);
+        sv.add(sl[Bz].k == 0);
+        for (std::size_t i = 0; i < n; ++i) sv.add(sl[Bz].sv[i] == 0);
+        for (std::size_t i = 0; i < m; ++i) sv.add(sl[Bz].lv[i] == 0);
+        sv.add(sl[Bz].c == 0);
+        for (const auto& [s2, x] : b.zeroSv) sv.add(sl[s2].sv[x] == 0);
+        z3::expr_vector lits(ctx);
+        for (std::size_t k = 0; k < b.obs.size(); ++k) lits.push_back(ctx.bool_const(("ob" + std::to_string(k)).c_str()));
+        for (const auto& [k, e] : tagged) sv.add(z3::implies(lits[k], e));
+        if (sv.check(lits) == z3::unsat) {
+          z3::expr_vector core = sv.unsat_core();
+          std::vector<z3::expr> keep;
+          for (unsigned i = 0; i < core.size(); ++i) keep.push_back(core[i]);
+          for (std::size_t i = 0; i < keep.size();) {
+            z3::expr_vector without(ctx);
+            for (std::size_t k = 0; k < keep.size(); ++k)
+              if (k != i) without.push_back(keep[k]);
+            if (sv.check(without) == z3::unsat) keep.erase(keep.begin() + static_cast<long>(i));
+            else ++i;
+          }
+          std::cerr << "infeasible:";
+          for (const z3::expr& e : keep) std::cerr << " " << e;
+          std::cerr << "\n";
+        } else {
+          std::cerr << "feasible without the objective\n";
+        }
+      }
       if (why) *why = "no potentials satisfy the rules (or the solver gave up)";
       return std::nullopt;
     }
-    z3::model mdl = opt.get_model();
+    z3::model mdl = *found;
     auto num = [&](const z3::expr& e) -> std::optional<std::int64_t> {
       z3::expr v = mdl.eval(e, true);
       int64_t k;
@@ -368,9 +477,9 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         if (!k) { if (why) *why = "a potential coefficient out of range"; return std::nullopt; }
         lv.push_back(*k);
       }
-      auto c = num(sl[s].c);
-      if (!c) { if (why) *why = "a potential constant out of range"; return std::nullopt; }
-      val[s] = linOf(sv, lv, *c);
+      auto c = num(sl[s].c), k = num(sl[s].k);
+      if (!c || !k || *k < 0) { if (why) *why = "a potential constant out of range"; return std::nullopt; }
+      val[s] = Pot{static_cast<std::uint64_t>(*k), linOf(sv, lv, *c)};
     }
   } catch (const z3::exception& e) {
     if (why) *why = std::string("solver error: ") + e.msg();
@@ -383,11 +492,12 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     PotCert pc;
     if (k < 0) return pc;
     const Ob& o = b.obs[k];
-    const Lin Bv = applyTerm(val, o.B), Av = applyTerm(val, o.A);
+    const Pot Bv = applyTerm(val, o.B), Av = applyTerm(val, o.A);
     if (auto f = farkas(o.prem, goalOf(Bv, o.w, Av))) pc.le = *f;
+    else if (auto g = farkas(o.prem, Bv.e)) pc.le = *g;
     else if (err.empty()) err = "a potential inequality without a Farkas certificate";
-    if (o.w > 0) {
-      if (auto f = farkas(o.prem, floorOf(o.w, Av))) pc.floor = *f;
+    if (kDiff(o.w, Bv, Av) > 0) {
+      if (auto f = farkas(o.prem, floorOf(o.w, Bv, Av))) pc.floor = *f;
       else if (err.empty()) err = "a potential lower bound without a Farkas certificate";
     }
     return pc;

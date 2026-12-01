@@ -17,9 +17,13 @@
 
 namespace crosscheck::cert {
 
+/// The `j` of a loop node without a logical variable of its own (the generator's potential
+/// mode): its invariant mentions no loop ghost.
+inline constexpr std::size_t kNoGhost = static_cast<std::size_t>(-1);
+
 struct PotResult {
   PNode program;   ///< the certificate with potentials
-  Lin potential;   ///< the potential at the entry: every execution costs at most max(0, it)
+  Pot potential;   ///< the potential at the entry: every execution costs at most it
 };
 
 /// Supported nodes: skip, assignments, unknown values (with constraints), assumptions,

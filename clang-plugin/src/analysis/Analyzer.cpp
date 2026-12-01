@@ -1006,7 +1006,7 @@ class Analyzer {
                                         const std::vector<const Expr*>& args, const cert::Assn& pre);
   std::optional<CertFunInfo> contractFun(CertCtx& cc, const FunctionDecl* fd);
   bool certificate(const FunctionDecl* def, std::string& reason, cert::SB& bound,
-                   std::optional<std::uint64_t>& numeric, std::string& summary);
+                   std::optional<std::uint64_t>& numeric, std::string& summary, bool potMode = false);
   std::optional<CertPiece> certStmt(CertCtx& cc, const Stmt* s, const cert::Assn& pre);
   std::optional<CertPiece> certList(CertCtx& cc, const std::vector<const Stmt*>& list,
                                     std::size_t from, const cert::Assn& pre);
@@ -1065,6 +1065,10 @@ class Analyzer {
   std::map<std::size_t, unsigned> certUWidth_;
   std::map<const VarDecl*, std::size_t> certGlobalVar_;
   std::vector<cert::FunJson> certFuns_;
+  /// Programs lowered in the potential mode (`CertCtx::potMode`), for functions without an
+  /// ordinary certificate: only for `pot-certificates`, never in the ordinary file.
+  std::vector<cert::FunJson> potFuns_;
+  std::map<std::string, std::set<std::string>> potAssumed_;  ///< contracts each one assumes
   std::map<const FunctionDecl*, CertFunInfo> certFunOf_;
   std::map<const FunctionDecl*, CertFunInfo> certContractOf_;
   bool onStack(const FunctionDecl* fd) {
@@ -3807,6 +3811,24 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
         rep.certificate = "no certificate: " + reason;
       }
     }
+    // Without an ordinary certificate, the program for a certificate with potentials.
+    if (!opts_.potCertificatesPath.empty() && rep.certificate != "emitted") {
+      std::string reason, summary;
+      cert::SB cb;
+      std::optional<std::uint64_t> numeric;
+      cert::CertStats& cs = cert::certStats();
+      const std::uint64_t outerLimit = cs.limit;
+      const bool outerSpent = cs.spent;
+      if (opts_.certBudget) {
+        const std::uint64_t mine = cs.work + opts_.certBudget;
+        cs.limit = outerLimit ? std::min(outerLimit, mine) : mine;
+      }
+      cs.spent = false;
+      if (!certificate(def, reason, cb, numeric, summary, true))
+        rep.potCertificate = "no certificate with potentials: " + (cs.spent ? "budget spent (" + reason + ")" : reason);
+      cs.limit = outerLimit;
+      cs.spent = outerSpent || cs.spent;
+    }
   }
 
   rep.solverWork = solverCalls() - fc.queriesAtStart;
@@ -3875,6 +3897,11 @@ struct Analyzer::CertCtx {
   std::optional<bool> pwStart;
   std::size_t depthBase = 0;  ///< `depth` outside every loop (the number of parameters' variables)
   int inDead = 0;          ///< lowering code that is not reached (inside a dead node)
+  /// The potential mode (`pot-certificates`, functions without an ordinary certificate):
+  /// loops lowered with their invariant only, as `while`/`whileAnd`, without a potential
+  /// or a bound (core/PotSynth finds the potentials); not a certificate for `check`.
+  bool potMode = false;
+  std::set<std::string> potAssumed;  ///< the potential mode: the contracts lowered to their cost
   std::size_t gammas = 0;  ///< logical variables 0..gammas-1 are the parameters' values
   /// Inner loops may take an entry bound in the logical variables of enclosing loops
   /// (their potentials before the body), for amortised bounds (Lean `triOk`).
@@ -5164,7 +5191,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
   std::string failBefore = cc.fail;
   // A loop that the analysis bounded once per case of its entry: `if (case) L1 else L2`,
   // the test of weight 0, each copy with the potential of its case.
-  if (const LoopPotential* lpp = cc.potFor(loop); lpp && lpp->caseT && lpp->caseF) {
+  if (const LoopPotential* lpp = cc.potFor(loop); lpp && lpp->caseT && lpp->caseF && !cc.potMode) {
     PExp g;
     for (std::size_t i = 0; i < lpp->slots.size() && i < lpp->caseW.size(); ++i) {
       if (lpp->caseW[i] == 0) continue;
@@ -5191,7 +5218,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
   // A loop with a potential per case (Lean `whileCase`): the case of the entry decides which
   // potential bounds the loop, `if (c <= 0) L else L` with a test of weight 0, both copies
   // the same `whileCase` loop started in a different case.
-  if (const LoopPotential* lpp = cc.potFor(loop); lpp && lpp->pw && !cc.pwStart) {
+  if (const LoopPotential* lpp = cc.potFor(loop); lpp && lpp->pw && !cc.pwStart && !cc.potMode) {
     PExp g;
     for (std::size_t i = 0; i < lpp->slots.size() && i < lpp->pwW.size(); ++i) {
       if (lpp->pwW[i] == 0) continue;
@@ -5215,7 +5242,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
   // A test `a || b` (each a conjunction of comparisons, no side effect): first as a
   // `whileOr` loop, the body once given `a` and once given `b`.
   if (const auto* bo = cond ? dyn_cast<BinaryOperator>(cond->IgnoreParenImpCasts()) : nullptr;
-      bo && bo->getOpcode() == BO_LOr && !cond->HasSideEffects(ctx_) && !cc.inDead) {
+      bo && bo->getOpcode() == BO_LOr && !cond->HasSideEffects(ctx_) && !cc.inDead && !cc.potMode) {
     cc.orMode = true;
     std::optional<CertPiece> o = certLoopCore(cc, loop, cond, body, inc, pre);
     cc.orMode = false;
@@ -5226,7 +5253,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
   const std::optional<PExp> unsignedDiff = l ? std::nullopt : cc.neUnsigned;
   const std::string failFirst = cc.fail;
   bool splitTried = false;
-  if (!l && unsignedDiff && cc.neSplits < 2 && !cc.inDead) {
+  if (!l && unsignedDiff && cc.neSplits < 2 && !cc.inDead && !cc.potMode) {
     splitTried = true;
     // `x != y` whose sign is fixed by the entry only: the loop once per sign (the same
     // program: `if (a >= 0) L else L`, the test of weight 0), each copy with its sign.
@@ -5242,7 +5269,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
     if (split) return split;
     cc.fail = failFirst;
   }
-  if (!l && unsignedDiff && cc.neSplits == 0 && !cc.inDead) {
+  if (!l && unsignedDiff && cc.neSplits == 0 && !cc.inDead && !cc.potMode) {
     // `x != y` whose sign may change from one iteration to the next: the body once per
     // sign of the difference (Lean `whileNeD`); tried only where the other forms failed.
     cc.fail = failBefore;
@@ -5284,6 +5311,16 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
                                                          const Stmt* body, const Expr* inc,
                                                          const cert::Assn& pre) {
   const LoopPotential* lpp = cc.potFor(loop);
+  // In the potential mode only the analysis' invariants serve (as candidates).
+  std::optional<LoopPotential> invOnly;
+  if (cc.potMode) {
+    invOnly.emplace();
+    if (lpp) {
+      invOnly->slots = lpp->slots;
+      invOnly->invs = lpp->invs;
+    }
+    lpp = &*invOnly;
+  }
   const std::optional<bool> pwStart = cc.pwStart;
   cc.pwStart.reset();  // not for the loops of the body
   // Code that is not reached has no potential; inside a dead node nothing is checked,
@@ -5729,6 +5766,32 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     cands = std::move(pruned);
   }
   const Assn& inv = cands;
+
+  // The potential mode: the loop with its invariant, no potential (core/PotSynth).
+  if (cc.potMode) {
+    if (twoBodies) return cc.failed("loop form not in certificates with potentials"), std::nullopt;
+    Assn bodyPre = testLins();
+    bodyPre.insert(bodyPre.end(), inv.begin(), inv.end());
+    std::optional<CertPiece> b = runBody(bodyPre, inv);
+    if (!b) return std::nullopt;
+    std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, inv);
+    if (!qc) return cc.failed("internal: the invariant is not kept by the body"), std::nullopt;
+    Node wn;
+    wn.w = w;
+    wn.inv = inv;
+    wn.j = cert::kNoGhost;
+    Assn qw = inv;
+    if (single) {
+      wn.kind = Node::While;
+      wn.a = gs[0];
+      qw.insert(qw.begin(), cert::negLin(gs[0]));
+    } else {
+      wn.kind = Node::WhileAnd;
+      wn.gs = gs;
+    }
+    wn.c1 = weaken(bodyPre, identityCerts(bodyPre), b->bound, b->post, *qc, b->node);
+    return seqPiece(prolog, CertPiece{mk(wn), qw, cert::SB(0)});
+  }
 
   // A logarithmic potential (Lean `whileLog`, `logloop_sound`): the body must take
   // `pot <= gamma_j` to `b*pot <= gamma_j`; constant entry and body bounds.
@@ -6629,6 +6692,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   if (std::optional<CertFunInfo> ci = contractFun(cc, fd)) {
     std::optional<CertPiece> acc = argCalls(pre);
     if (!acc) return std::nullopt;
+    // The potential mode: a contract with a constant bound that writes no variable is a step
+    // of that cost leaving the state as it is (`assume` with no constraint); the contract
+    // stays an assumption (listed in the report's `pot_certificate`).
+    if (const cert::FunJson& F = certFuns_.at(ci->index);
+        cc.potMode && F.mods.empty() && F.pre.empty() && F.bound.constant()) {
+      Node n;
+      n.kind = Node::Assume;
+      n.w = F.bound.c;
+      cc.potAssumed.insert(fd->getQualifiedNameAsString());
+      return seqPiece(*acc, CertPiece{mk(n), acc->post, F.bound});
+    }
     std::optional<CertPiece> c = certCallNode(cc, *ci, cargs, acc->post);
     if (!c) return cc.failed("call of '" + fd->getQualifiedNameAsString() + "': its contract's precondition or argument bounds could not be shown"), std::nullopt;
     return seqPiece(*acc, *c);
@@ -6991,9 +7065,10 @@ struct FlowScan : RecursiveASTVisitor<FlowScan> {
 }  // namespace
 
 bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::SB& bound,
-                           std::optional<std::uint64_t>& numeric, std::string& summary) {
+                           std::optional<std::uint64_t>& numeric, std::string& summary, bool potMode) {
   FnCtx& fc = cur();
   CertCtx cc;
+  cc.potMode = potMode;
   if (callsItself(def)) { reason = "recursive function (not in the fragment yet)"; return false; }
   // The variables of the program certificate of the translation unit; this function's
   // own variables are added to them (kept only if its certificate is emitted).
@@ -7161,6 +7236,15 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       reason = "certificate too large (above " + std::to_string(opts_.certMaxNodes) + " nodes, option cert-max-nodes)";
       return false;
     }
+  }
+  if (potMode) {
+    cert::FunJson pj;
+    pj.name = def->getQualifiedNameAsString();
+    pj.pre = pre;
+    pj.body = top;
+    potFuns_.push_back(std::move(pj));
+    potAssumed_[def->getQualifiedNameAsString()] = cc.potAssumed;
+    return true;
   }
   bound = p->bound;
   std::vector<std::vector<std::size_t>> mods;
@@ -7389,15 +7473,20 @@ Report Analyzer::run() {
   // Certificates with potentials (core/PotSynth): potentials for each certified function's
   // certificate, checked by the checker's `checkPot` (Lean `checkPot_sound`).
   if (!opts_.potCertificatesPath.empty())
-    for (const cert::FunJson& f : certFuns_) {
+    for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
+    for (const cert::FunJson& f : *fs) {
       if (!f.body) continue;
       std::string why;
       std::optional<cert::PotResult> r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why);
       std::string text;
       if (r) {
         report.potCertificates.push_back(cert::potCertificateJson(
-            f.name, certNames_, f.pre, r->potential, f.post, cert::Lin{}, r->program));
-        text = "potential max(0, " + cert::linString(r->potential, certNames_) + ")";
+            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program));
+        text = "potential " + cert::potString(r->potential, certNames_);
+        if (auto pa = potAssumed_.find(f.name); pa != potAssumed_.end() && !pa->second.empty()) {
+          text += ", assuming the contracts";
+          for (const std::string& c : pa->second) text += " " + c;
+        }
       } else {
         text = "no certificate with potentials: " + why;
       }

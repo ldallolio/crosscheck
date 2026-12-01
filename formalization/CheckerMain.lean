@@ -944,6 +944,11 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
 def parsePotCert (j : Json) : Except String PotCert := do
   pure (← parseFarkas (← field j "le"), ← parseFarkas (← field j "floor"))
 
+/-- A potential: an affine expression (`sv`, `lv`, `c`), and `k`, the constant outside the
+    maximum (optional, default 0). -/
+def parsePot (j : Json) : Except String Pot := do
+  pure ⟨(← optNat j "k").getD 0, ← parseLin j⟩
+
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with
     | .ok s => pure s
@@ -954,24 +959,24 @@ partial def parsePCmd (j : Json) : Except String PCmd := do
       (← parsePotCert (← field j "cert")))
   | "havoc" => pure (.havoc (← getNat j "w") (← getNat j "x") (← parsePotCert (← field j "cert")))
   | "seq" => pure (.seq (← parsePCmd (← field j "c1")) (← parseArr j "mid" parseLin)
-      (← parseLin (← field j "midPot")) (← parsePCmd (← field j "c2")))
+      (← parsePot (← field j "midPot")) (← parsePCmd (← field j "c2")))
   | "ite" => pure (.ite (← getNat j "w") (← parsePExp (← field j "g"))
-      (← parseLin (← field j "A1")) (← parseLin (← field j "A2"))
+      (← parsePot (← field j "A1")) (← parsePot (← field j "A2"))
       (← parsePotCert (← field j "cert1")) (← parsePotCert (← field j "cert2"))
       (← parsePCmd (← field j "c1")) (← parsePCmd (← field j "c2")))
   | "while" => pure (.while (← getNat j "w") (← parsePExp (← field j "g"))
-      (← parseLin (← field j "Ab")) (← parsePotCert (← field j "certTest"))
+      (← parsePot (← field j "Ab")) (← parsePotCert (← field j "certTest"))
       (← parsePotCert (← field j "certExit")) (← parsePCmd (← field j "body")))
   | "havocC" => pure (.havocC (← getNat j "w") (← getNat j "x") (← parseArr j "cs" parsePExp)
       (← parsePotCert (← field j "cert")))
   | "assume" => pure (.assume (← getNat j "w") (← parseArr j "cs" parsePExp)
       (← parsePotCert (← field j "cert")))
   | "whileAnd" => pure (.whileAnd (← getNat j "w") (← parseArr j "gs" parsePExp)
-      (← parseLin (← field j "Ab")) (← parsePotCert (← field j "certTest"))
+      (← parsePot (← field j "Ab")) (← parsePotCert (← field j "certTest"))
       (← parsePotCert (← field j "certExit")) (← parsePCmd (← field j "body")))
   | "dead" => pure (.dead (← parseFarkas (← field j "cert")) (← parsePCmd (← field j "c")))
-  | "weaken" => pure (.weaken (← parseArr j "pre" parseLin) (← parseLin (← field j "pot"))
-      (← parseArr j "post" parseLin) (← parseLin (← field j "potAfter"))
+  | "weaken" => pure (.weaken (← parseArr j "pre" parseLin) (← parsePot (← field j "pot"))
+      (← parseArr j "post" parseLin) (← parsePot (← field j "potAfter"))
       (← parseArr j "certsPre" parseFarkas) (← parsePotCert (← field j "certPot"))
       (← parseArr j "certsPost" parseFarkas) (← parsePotCert (← field j "certPotAfter"))
       (← parsePCmd (← field j "c")))
@@ -982,9 +987,9 @@ structure PotCertificate where
   name : String
   vars : List String
   pre : List Lin
-  pot : Lin
+  pot : Pot
   post : List Lin
-  potAfter : Lin
+  potAfter : Pot
   body : PCmd
 
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
@@ -992,8 +997,8 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   if ver != 1 then throw s!"unsupported version {ver} (certificates with potentials: version 1)"
   parseArr j "certificates" fun c => do
     pure ⟨nameOf c "function", strList c "variables", ← parseArr c "pre" parseLin,
-      ← parseLin (← field c "potential"), ← parseArr c "post" parseLin,
-      ← parseLin (← field c "potential_after"), ← parsePCmd (← field c "program")⟩
+      ← parsePot (← field c "potential"), ← parseArr c "post" parseLin,
+      ← parsePot (← field c "potential_after"), ← parsePCmd (← field c "program")⟩
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
     execution from `pre` costs at most `max(0, potential)`. -/
@@ -1001,8 +1006,9 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
   let mut status : UInt32 := 0
   for c in certs do
     let ok := checkPot c.pre c.pot c.body c.post c.potAfter
-    let A := showAffine c.vars c.pot.sv c.pot.lv c.pot.c
-    IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: potential max(0, {A})"
+    let A := showAffine c.vars c.pot.e.sv c.pot.e.lv c.pot.e.c
+    let K := if c.pot.k = 0 then "" else s!"{c.pot.k} + "
+    IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: potential {K}max(0, {A})"
     if !ok then status := 1
   return status
 
