@@ -360,6 +360,53 @@ theorem bigStep_iff (s : S) (v : R) :
     | leaf => exact BigStep.base ht
     | node f ih => exact BigStep.branch ht.1 fun i => ih i _ (ht.2 i)
 
+/-! ### Loops are the unary case
+
+A `while` loop is the recursion with one self-call per activation (`b = 1`): its
+execution tree is the chain `full 1 n` of the minimal exiting iteration count `n`
+(Paper I `prop:min_x`), and with the identity on the way back its value is the final
+state `f^n s`. The tree statements for every `b` thus contain those of loops. -/
+
+/-- For `b = 1`, the execution tree of `s` is the chain of length `n` exactly when `n`
+    is the minimal number of iterations of `fwd 0` after which `cond` fails. -/
+theorem unary_exec_iff (kr : KRecurrence 1 S R) (s : S) (t : KTree 1) :
+    kr.IsExec t s ↔ ∃ n, t = KTree.full 1 n ∧ kr.cond ((kr.fwd 0)^[n] s) = false ∧
+      ∀ k < n, kr.cond ((kr.fwd 0)^[k] s) = true := by
+  constructor
+  · intro h
+    induction t generalizing s with
+    | leaf => exact ⟨0, rfl, h, fun k hk => absurd hk (Nat.not_lt_zero k)⟩
+    | node g ih =>
+      obtain ⟨hc, hg⟩ := h
+      obtain ⟨n, hn, hstop, hrun⟩ := ih 0 (kr.fwd 0 s) (hg 0)
+      refine ⟨n + 1, ?_, ?_, ?_⟩
+      · simp only [KTree.full]
+        congr 1
+        funext i
+        rw [Subsingleton.elim i 0, hn]
+      · rw [Function.iterate_succ_apply]; exact hstop
+      · intro k hk
+        cases k with
+        | zero => exact hc
+        | succ k => rw [Function.iterate_succ_apply]; exact hrun k (by omega)
+  · rintro ⟨n, rfl, hstop, hrun⟩
+    induction n generalizing s with
+    | zero => exact hstop
+    | succ n ih =>
+      refine ⟨hrun 0 (Nat.succ_pos n), fun i => ?_⟩
+      rw [Subsingleton.elim i 0]
+      exact ih (kr.fwd 0 s) (by rw [← Function.iterate_succ_apply]; exact hstop)
+        (fun k hk => by rw [← Function.iterate_succ_apply]; exact hrun (k + 1) (by omega))
+
+/-- With `stop = id` and `combine g = g 0`, the value of the chain is the final state of
+    the loop. -/
+theorem unary_eval (kr : KRecurrence 1 S S) (hstop : ∀ s, kr.stop s = s)
+    (hcomb : ∀ g, kr.combine g = g 0) (n : ℕ) (s : S) :
+    kr.eval (KTree.full 1 n) s = (kr.fwd 0)^[n] s := by
+  induction n generalizing s with
+  | zero => simp [KTree.full, eval, hstop]
+  | succ n ih => simp only [KTree.full, eval, hcomb, ih, Function.iterate_succ_apply]
+
 end KRecurrence
 
 /-! ### Example: a ternary recursion (the hypotheses are satisfiable) -/
