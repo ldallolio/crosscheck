@@ -210,7 +210,13 @@ Done the same day, second pass: one cost potential on call trees (`RTree.cost_le
 are instances; loops as the unary case of branching recursion (`unary_exec_iff`,
 `cor:unary`); the three trace propositions merged into one timing schema; the logarithmic
 potential as an instance of `prop:context-bound`; the lowering of mini-C as a table.
-Possible next step, not done: one checker node for the affine loop forms with cases
+Shorter Paper I (2026-12-01, the author's choice): the checker and validation described at
+the level of their schemes, with the Lean `check` as the exact specification; interrupts,
+fork-join and stack depth moved to Paper III; equation generation, the worked examples and
+Table 1 in appendices; introduction around three ideas. 47 -> 39 pages, about 30 of main text.
+The single checker node was considered and dropped by the author (no theorem gained, format
+change).
+Considered and dropped (2026-12-01): one checker node for the affine loop forms with cases
 (`while`, `whileAnd`, `whileNe`, `whileNeD`, `whileOr`, `whileCase`) whose meaning is a loop
 over a dispatch of cases; it changes the certificate format and the programs that
 validation compares, so the old nodes would have to stay as abbreviations.
