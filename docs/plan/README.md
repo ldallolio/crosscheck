@@ -199,6 +199,36 @@ Rules that stay: never make the checker accept more without a Lean proof (three 
 axioms); figures in papers and READMEs from the scripts' output; a new loop feature needs a
 must-be-rejected test.
 
+## The TPDB gap after 2026-12-01 (49 programs)
+
+Done on 2026-12-01 (branches `invariants`, `integer-farkas`): potentials per case whose case
+the entry decides, affine equalities preserved by the body (Karr) and bounds of negated
+variables as candidates, the checker's Farkas test over the integers (Chvatal-Gomory
+rounding, Lean `entails1_sound`) with rounded facts and candidates, entry facts as
+candidates, the case split of a disjunctive test, loops skipped by paths that cannot enter
+them. TPDB 276 -> 284 bounded, 260 -> 265 certified, 185 -> 191 for all inputs.
+
+Tried and dropped the same day (no program gained): candidates `v >= entry`, `v <= entry` for
+every variable in the second attempt (the second attempt runs only when the loop itself has
+no potential; `Loopus2011_ex1` fails in its inner loop); the Karr equalities in the first
+Houdini round (proved earlier, but the generator cannot use them: they relate the variables
+to their entry values, and its invariants are over the loop's variables only).
+
+What the remaining programs need, by expected number of programs:
+- **Amortisation across nested loops** (about 10: `Loopus2014_ex1`, `CPU2006_SingleLinkCluster`,
+  `Loopus2015_ex1`, `perfect*`, `unperfect`, `ex_paper1`, `ex_paper3`, `DivMinus2`,
+  `MinusUserDefined`): an inner loop that consumes a counter that the outer loop (or the inner
+  one) refills; one potential for the whole nest (Sinn et al.'s difference constraints). A
+  general rule: a body that costs at most `W + c (Psi(s) - Psi(t))` for a `Psi >= 0`, the
+  potential `floor(V)(w + W) + w + c Psi` (an instance of `valid_whilePot`).
+- **Invariants relative to the entry in the generator** (3 bounded, not certified:
+  `NoriSharma-FSE2013-Fig7`, `speed_popl10_simple_single_2`, `speedSingleSingle2`): `i - j =
+  i0 - j0`, entry values as the certificate's logical variables.
+- **An outer loop retried when an inner loop fails** (`Loopus2011_ex1`): the outer counter's
+  lower bound is what the inner loop lacks.
+- **Potentials with three pieces** (`GulwaniJainKoskinen-PLDI2009-Fig1`), exponential growth
+  (8 programs, `size*`, `amir*`), non-linear updates (`svcomp_ex3a/b`), `goto` (2).
+
 ## Unification of the loop rules (2026-12-01)
 
 Done: one measured loop rule (`valid_whileMono`, Paper I `prop:measured-loop`: an integer
