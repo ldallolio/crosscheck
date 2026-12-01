@@ -5,6 +5,7 @@ Authors: Luca Dall'Olio
 -/
 import ImperativeOptimization.JsonCore
 import ImperativeOptimization.CheckerCore
+import ImperativeOptimization.PotCheckerCore
 import ImperativeOptimization.MiniCCore
 import ImperativeOptimization.MiniCJumpCore
 import ImperativeOptimization.ResponseCore
@@ -937,6 +938,66 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
   | .call w f inst _ _ _ =>
       s!"{ind}call #{f}({", ".intercalate (inst.map fun a => showAffine vars a.sv [] a.c)})    [cost {w}]\n"
 
+/-! ### Certificates with potentials (`PotCheckerCore`, theorem `checkPot_sound`) -/
+
+/-- `{"le": Farkas, "floor": Farkas}`: the two certificates of `potLe`. -/
+def parsePotCert (j : Json) : Except String PotCert := do
+  pure (← parseFarkas (← field j "le"), ← parseFarkas (← field j "floor"))
+
+partial def parsePCmd (j : Json) : Except String PCmd := do
+  let node ← match (← field j "node").getStr? with
+    | .ok s => pure s
+    | .error _ => throw "field 'node' must be a string"
+  match node with
+  | "skip" => pure (.skip (← parsePotCert (← field j "cert")))
+  | "assign" => pure (.assign (← getNat j "w") (← getNat j "x") (← parsePExp (← field j "a"))
+      (← parsePotCert (← field j "cert")))
+  | "havoc" => pure (.havoc (← getNat j "w") (← getNat j "x") (← parsePotCert (← field j "cert")))
+  | "seq" => pure (.seq (← parsePCmd (← field j "c1")) (← parseArr j "mid" parseLin)
+      (← parseLin (← field j "midPot")) (← parsePCmd (← field j "c2")))
+  | "ite" => pure (.ite (← getNat j "w") (← parsePExp (← field j "g"))
+      (← parseLin (← field j "A1")) (← parseLin (← field j "A2"))
+      (← parsePotCert (← field j "cert1")) (← parsePotCert (← field j "cert2"))
+      (← parsePCmd (← field j "c1")) (← parsePCmd (← field j "c2")))
+  | "while" => pure (.while (← getNat j "w") (← parsePExp (← field j "g"))
+      (← parseLin (← field j "Ab")) (← parsePotCert (← field j "certTest"))
+      (← parsePotCert (← field j "certExit")) (← parsePCmd (← field j "body")))
+  | "weaken" => pure (.weaken (← parseArr j "pre" parseLin) (← parseLin (← field j "pot"))
+      (← parseArr j "post" parseLin) (← parseLin (← field j "potAfter"))
+      (← parseArr j "certsPre" parseFarkas) (← parsePotCert (← field j "certPot"))
+      (← parseArr j "certsPost" parseFarkas) (← parsePotCert (← field j "certPotAfter"))
+      (← parsePCmd (← field j "c")))
+  | other => throw s!"unknown node '{other}' in a certificate with potentials"
+
+/-- A certificate with potentials of one function: `{P; A} c {Q; B}`. -/
+structure PotCertificate where
+  name : String
+  vars : List String
+  pre : List Lin
+  pot : Lin
+  post : List Lin
+  potAfter : Lin
+  body : PCmd
+
+def parsePotFile (j : Json) : Except String (List PotCertificate) := do
+  let ver ← getNat j "version"
+  if ver != 1 then throw s!"unsupported version {ver} (certificates with potentials: version 1)"
+  parseArr j "certificates" fun c => do
+    pure ⟨nameOf c "function", strList c "variables", ← parseArr c "pre" parseLin,
+      ← parseLin (← field c "potential"), ← parseArr c "post" parseLin,
+      ← parseLin (← field c "potential_after"), ← parsePCmd (← field c "program")⟩
+
+/-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
+    execution from `pre` costs at most `max(0, potential)`. -/
+def runPot (certs : List PotCertificate) : IO UInt32 := do
+  let mut status : UInt32 := 0
+  for c in certs do
+    let ok := checkPot c.pre c.pot c.body c.post c.potAfter
+    let A := showAffine c.vars c.pot.sv c.pot.lv c.pot.c
+    IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: potential max(0, {A})"
+    if !ok then status := 1
+  return status
+
 end CheckerMain
 
 open CheckerMain in
@@ -1006,6 +1067,14 @@ def main (args : List String) : IO UInt32 := do
             status := max status 1
           | none =>
             status := max status (← runBinary s!"the code and the function entries checked against {f}" mul abi code progs)
+      continue
+    if (Json.parse text).toOption.bind (fun j => (j.getObjValAs? String "format").toOption) == some "crosscheck-potential-certificates" then
+      match Json.parse text >>= parsePotFile with
+      | .error e =>
+        IO.eprintln s!"{path}: malformed certificate file with potentials: {e}"
+        return 2
+      | .ok certs =>
+        status := max status (← runPot certs)
       continue
     if (Json.parse text).toOption.bind (fun j => (j.getObjValAs? String "format").toOption) == some "crosscheck-cycles" then
       match Json.parse text >>= parseCyclesFile with

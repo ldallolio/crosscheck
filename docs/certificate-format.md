@@ -254,6 +254,43 @@ of functions without an entry; loops without a test that are left by a jump; `go
 type, or whose address is taken; divisions and shifts outside the modelled forms; reads
 of constant tables.
 
+## Certificates with potentials (`"format": "crosscheck-potential-certificates"`)
+
+Version 1 (2026-12-01; Lean `PotCheckerCore.PCmd`, `checkPot`, theorem `checkPot_sound`,
+Paper I `thm:pot-checker`). A certificate proves a triple with potentials `{pre; A} c {post; B}`:
+every execution of `c` from `pre`, terminated or not, costs at most `max(0, A)`, and one that
+terminates ends in `post` with its cost plus `max(0, B)` at most `max(0, A)`. Potentials are
+affine expressions `Lin` (`{"sv", "lv", "c"}`) over the program and logical variables, read as
+`max(0, ·)`. A potential left by a command pays for what follows: this bounds nests whose inner
+loop consumes what the enclosing loop provides, where the product of the iteration counts is a
+looser bound.
+
+```json
+{"format": "crosscheck-potential-certificates", "version": 1, "certificates": [
+  {"function": "nest", "variables": ["a", "b"],
+   "pre": [Lin, ...], "potential": Lin, "post": [Lin, ...], "potential_after": Lin,
+   "program": PNode}]}
+```
+
+A `PotCert` is `{"le": Farkas, "floor": Farkas}`: certificates of `B + w - A <= 0` and of
+`w - A <= 0` under the assertion, which give `w + max(0, B) <= max(0, A)` (`potLe`).
+
+| Node | Fields | Accepted when (`checkPot P A c Q B`) |
+|---|---|---|
+| `skip` | `cert` | `P = Q`; `cert`: `0 + B <= A` under `P` |
+| `assign` | `w`, `x`, `a` (PExp), `cert` | `P` is `Q` with `a` for `x`; `cert`: `w + B[a/x] <= A` under `P` |
+| `havoc` | `w`, `x`, `cert` | `P = Q`, no `x` in `Q` nor in `B`; `cert`: `w + B <= A` under `P` |
+| `seq` | `c1`, `mid`, `midPot`, `c2` | `{P; A} c1 {mid; midPot}` and `{mid; midPot} c2 {Q; B}` |
+| `ite` | `w`, `g`, `A1`, `A2`, `cert1`, `cert2`, `c1`, `c2` | `{g <= 0, P; A1} c1 {Q; B}`, `{1 - g <= 0, P; A2} c2 {Q; B}`; `cert1`: `w + A1 <= A` under `g <= 0, P`; `cert2`: `w + A2 <= A` under `1 - g <= 0, P` |
+| `while` | `w`, `g`, `Ab`, `certTest`, `certExit`, `body` | `P` is the invariant and `A` its potential; `Q = 1 - g <= 0, P`; `{g <= 0, P; Ab} body {P; A}`; `certTest`: `w + Ab <= A` under `g <= 0, P`; `certExit`: `w + B <= A` under `1 - g <= 0, P` |
+| `weaken` | `pre`, `pot`, `post`, `potAfter`, `certsPre`, `certPot`, `certsPost`, `certPotAfter`, `c` | `certsPre`: `P` gives each constraint of `pre`; `certPot`: `pot <= A` under `P`; `{pre; pot} c {post; potAfter}`; `certsPost`: `post` gives `Q`; `certPotAfter`: `B <= potAfter` under `post` |
+
+The checker prints `ACCEPTED f: potential max(0, A)` or `REJECTED`, exit status 1 on a
+rejection. Not yet: calls, the other loop forms, validation against the source. Example and
+must-be-rejected mutations: `formalization/test/pot_nest.py` (Lean CI); the plugin's structures
+(`cert::PNode`, `potFileJson` in `clang-plugin/src/core/Cert.hpp`) write the same certificate
+(ctest `pot_certificates_accepted`).
+
 ## Cycle certificates (`"format": "crosscheck-cycles"`)
 
 Cycle bounds of machine code, in a file of their own (produced by

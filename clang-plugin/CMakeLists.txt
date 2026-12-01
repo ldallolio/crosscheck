@@ -155,6 +155,8 @@ if(BUILD_TESTING)
   # Certificates checked by the verified Lean checker (formalization/: lake build crosscheck-check).
   set(CROSSCHECK_CHECKER "" CACHE FILEPATH "Path to the crosscheck-check executable (optional)")
   if(CROSSCHECK_CHECKER)
+    add_test(NAME pot_certificates_accepted
+      COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_pot.sh $<TARGET_FILE:core_test> ${CROSSCHECK_CHECKER})
     add_test(NAME certificates_accepted_by_lean_checker
       COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_certificates.sh $<TARGET_FILE:crosscheck-tool>
         ${CROSSCHECK_CHECKER} "${BENCH}:${CMAKE_CURRENT_SOURCE_DIR}/tests/certificates" ${CMAKE_CURRENT_SOURCE_DIR}/include ${CROSSCHECK_CLANG_EXTRA_FLAGS_LIST})

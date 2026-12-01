@@ -273,6 +273,43 @@ std::optional<std::uint64_t> responseTime(std::uint64_t C,
 /// The whole file around program certificates produced by `programJson`.
 std::string fileJson(const std::vector<std::string>& programs);
 
+// --- Certificates with potentials (Lean `PCmd`, `checkPot`, theorem `checkPot_sound`) -------
+// Format `crosscheck-potential-certificates`, version 1 (docs/certificate-format.md).
+
+/// The two Farkas certificates of `potLe`: for `B + w - A <= 0` and for `w - A <= 0`.
+struct PotCert {
+  Farkas le, floor;
+};
+
+struct PNode;
+using PNodeP = std::shared_ptr<const PNode>;
+
+/// A node of a certificate with potentials (Lean `PCmd`).
+struct PNode {
+  enum Kind { Skip, Assign, Havoc, Seq, Ite, While, Weaken } kind = Skip;
+  std::uint64_t w = 0;
+  std::size_t x = 0;
+  PExp a;                ///< Assign
+  PotCert cert, cert2;   ///< Skip/Assign/Havoc: cert; Ite: cert1, cert2; While: certTest,
+                         ///< certExit; Weaken: certPot, certPotAfter
+  PNodeP c1, c2;         ///< Seq, Ite: both; While: c1 = body; Weaken: c1 = c
+  Assn mid;              ///< Seq
+  Lin midPot;            ///< Seq
+  PExp g;                ///< Ite, While
+  Lin A1, A2;            ///< Ite: the potential of each branch
+  Lin Ab;                ///< While: the potential of the body
+  Assn pre, post;        ///< Weaken
+  Lin pot, potAfter;     ///< Weaken
+  std::vector<Farkas> certsPre, certsPost;  ///< Weaken
+};
+
+std::string potNodeJson(const PNode& n);
+/// One function: `{pre; potential} program {post; potential_after}`.
+std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
+                               const Assn& pre, const Lin& potential, const Assn& post,
+                               const Lin& potentialAfter, const PNode& program);
+std::string potFileJson(const std::vector<std::string>& certificates);
+
 }  // namespace crosscheck::cert
 
 #endif

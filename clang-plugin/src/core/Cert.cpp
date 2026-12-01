@@ -1010,4 +1010,53 @@ std::string fileJson(const std::vector<std::string>& programs) {
   return s + "\n]}\n";
 }
 
+namespace {
+std::string pc(const PotCert& c) { return "{\"le\":" + fk(c.le) + ",\"floor\":" + fk(c.floor) + "}"; }
+}  // namespace
+
+std::string potNodeJson(const PNode& n) {
+  auto sub = [](const PNodeP& p) { return p ? potNodeJson(*p) : std::string("{\"node\":\"skip\"}"); };
+  switch (n.kind) {
+    case PNode::Skip: return "{\"node\":\"skip\",\"cert\":" + pc(n.cert) + "}";
+    case PNode::Assign:
+      return "{\"node\":\"assign\",\"w\":" + u(n.w) + ",\"x\":" + u(n.x) + ",\"a\":" + pexp(n.a) +
+             ",\"cert\":" + pc(n.cert) + "}";
+    case PNode::Havoc:
+      return "{\"node\":\"havoc\",\"w\":" + u(n.w) + ",\"x\":" + u(n.x) + ",\"cert\":" + pc(n.cert) + "}";
+    case PNode::Seq:
+      return "{\"node\":\"seq\",\"c1\":" + sub(n.c1) + ",\"mid\":" + assn(n.mid) + ",\"midPot\":" +
+             lin(n.midPot) + ",\"c2\":" + sub(n.c2) + "}";
+    case PNode::Ite:
+      return "{\"node\":\"ite\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.g) + ",\"A1\":" + lin(n.A1) +
+             ",\"A2\":" + lin(n.A2) + ",\"cert1\":" + pc(n.cert) + ",\"cert2\":" + pc(n.cert2) +
+             ",\"c1\":" + sub(n.c1) + ",\"c2\":" + sub(n.c2) + "}";
+    case PNode::While:
+      return "{\"node\":\"while\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.g) + ",\"Ab\":" + lin(n.Ab) +
+             ",\"certTest\":" + pc(n.cert) + ",\"certExit\":" + pc(n.cert2) + ",\"body\":" + sub(n.c1) + "}";
+    case PNode::Weaken:
+      return "{\"node\":\"weaken\",\"pre\":" + assn(n.pre) + ",\"pot\":" + lin(n.pot) + ",\"post\":" +
+             assn(n.post) + ",\"potAfter\":" + lin(n.potAfter) + ",\"certsPre\":" + fks(n.certsPre) +
+             ",\"certPot\":" + pc(n.cert) + ",\"certsPost\":" + fks(n.certsPost) +
+             ",\"certPotAfter\":" + pc(n.cert2) + ",\"c\":" + sub(n.c1) + "}";
+  }
+  return "{}";
+}
+
+std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
+                               const Assn& pre, const Lin& potential, const Assn& post,
+                               const Lin& potentialAfter, const PNode& program) {
+  std::string vs = "[";
+  for (std::size_t i = 0; i < variables.size(); ++i) vs += (i ? "," : "") + str(variables[i]);
+  vs += "]";
+  return "{\"function\":" + str(function) + ",\"variables\":" + vs + ",\"pre\":" + assn(pre) +
+         ",\"potential\":" + lin(potential) + ",\"post\":" + assn(post) +
+         ",\"potential_after\":" + lin(potentialAfter) + ",\"program\":" + potNodeJson(program) + "}";
+}
+
+std::string potFileJson(const std::vector<std::string>& certificates) {
+  std::string s = "{\"format\":\"crosscheck-potential-certificates\",\"version\":1,\"certificates\":[\n";
+  for (std::size_t i = 0; i < certificates.size(); ++i) s += (i ? ",\n" : "") + certificates[i];
+  return s + "\n]}\n";
+}
+
 }  // namespace crosscheck::cert

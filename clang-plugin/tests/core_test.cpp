@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Luca Dall'Olio. Released under the MIT license.
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <fstream>
+
 #include "core/Cost.hpp"
 #include "core/LinExpr.hpp"
 #include "core/Solver.hpp"
@@ -291,4 +294,67 @@ TEST(Cert, Tightened) {
   auto u = crosscheck::cert::tightened(Lin{{3}, {}, -4});  // 3x <= 4  ->  x <= 1
   ASSERT_TRUE(u.has_value());
   EXPECT_EQ(u->c, -1);
+}
+
+// The amortised nest of Lean `PotChecker.nestCert` built with the plugin's structures for
+// certificates with potentials: the JSON is written where CROSSCHECK_POT_OUT says (ctest
+// `pot_certificates_accepted` then runs the Lean checker on it).
+TEST(PotCert, NestJson) {
+  using namespace crosscheck::cert;
+  auto L = [](Vec sv, std::int64_t c) { return Lin{std::move(sv), {}, c}; };
+  auto E = [](Vec sv, std::int64_t c) { return PExp{std::move(sv), c}; };
+  auto F = [](std::uint64_t mu, std::vector<std::uint64_t> lam) { return Farkas{mu, std::move(lam)}; };
+  auto C = [&](Farkas le, Farkas fl) { return PotCert{std::move(le), std::move(fl)}; };
+  auto P = [&](std::int64_t c) { return L({5, 2}, c); };
+  const Assn inv{L({-1, 0}, 0), L({0, -1}, 0)};
+  auto mk = [](PNode n) { return std::make_shared<const PNode>(std::move(n)); };
+
+  PNode innerAssign{PNode::Assign};
+  innerAssign.w = 1; innerAssign.x = 1; innerAssign.a = E({0, 1}, -1);
+  innerAssign.cert = C(F(1, {0, 0}), F(1, {5, 2}));
+  PNode innerBody{PNode::Weaken};
+  innerBody.pre = {L({-1, 0}, 0), L({0, -1}, 1)}; innerBody.pot = P(1);
+  innerBody.post = inv; innerBody.potAfter = P(2);
+  innerBody.certsPre = {F(1, {0, 1, 0}), F(1, {1, 0, 0})};
+  innerBody.cert = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
+  innerBody.certsPost = {F(1, {1, 0}), F(1, {0, 1})};
+  innerBody.cert2 = C(F(1, {0, 0}), F(1, {5, 2}));
+  innerBody.c1 = mk(innerAssign);
+  PNode inner{PNode::While};
+  inner.w = 1; inner.g = E({0, -1}, 1); inner.Ab = P(1);
+  inner.cert = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
+  inner.cert2 = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
+  inner.c1 = mk(innerBody);
+  PNode innerW{PNode::Weaken};
+  innerW.pre = inv; innerW.pot = P(2);
+  innerW.post = {L({0, 1}, 0), L({-1, 0}, 0), L({0, -1}, 0)}; innerW.potAfter = P(1);
+  innerW.certsPre = {F(1, {1, 0, 0}), F(1, {0, 0, 1})};
+  innerW.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
+  innerW.certsPost = {F(1, {0, 1, 0}), F(1, {0, 0, 1})};
+  innerW.cert2 = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
+  innerW.c1 = mk(inner);
+  PNode decA{PNode::Assign};
+  decA.w = 1; decA.x = 0; decA.a = E({1}, -1); decA.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
+  PNode incB{PNode::Assign};
+  incB.w = 0; incB.x = 1; incB.a = E({0, 1}, 1); incB.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
+  PNode seq2{PNode::Seq};
+  seq2.c1 = mk(incB); seq2.mid = {L({-1, 0}, 0), L({-1, 0}, -1), L({0, -1}, 1)}; seq2.midPot = P(2);
+  seq2.c2 = mk(innerW);
+  PNode seq1{PNode::Seq};
+  seq1.c1 = mk(decA); seq1.mid = {L({-1, 0}, 0), L({-1, 0}, -1), L({0, -1}, 0)}; seq1.midPot = P(4);
+  seq1.c2 = mk(seq2);
+  PNode outer{PNode::While};
+  outer.w = 1; outer.g = E({-1, 0}, 1); outer.Ab = P(0);
+  outer.cert = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
+  outer.cert2 = C(F(1, {0, 5, 2}), F(1, {0, 5, 2}));
+  outer.c1 = mk(seq1);
+
+  const std::string json = potFileJson({potCertificateJson(
+      "nest", {"a", "b"}, inv, P(1), {L({1, 0}, 0), L({-1, 0}, 0), L({0, -1}, 0)}, L({}, 0), outer)});
+  EXPECT_NE(json.find("\"format\":\"crosscheck-potential-certificates\""), std::string::npos);
+  EXPECT_NE(json.find("\"node\":\"weaken\""), std::string::npos);
+  if (const char* out = std::getenv("CROSSCHECK_POT_OUT")) {
+    std::ofstream f(out);
+    f << json;
+  }
 }
