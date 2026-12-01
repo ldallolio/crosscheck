@@ -2222,7 +2222,9 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
   // with the others they would lose what excludes the test (`x = 0; y = 1` on one path,
   // `x = 1; y = 0` on the other, then `while (x == y)`). The test is evaluated on a copy;
   // a skipping state keeps its facts.
-  if (!isDo && cond && !cond->HasSideEffects(ctx_) && !normals.empty()) {
+  // Only where states would be merged (two or more, a few: each check is a solver query
+  // charged to the function's work budget).
+  if (!isDo && cond && !cond->HasSideEffects(ctx_) && normals.size() >= 2 && normals.size() <= 8) {
     std::vector<State> enter, skip;
     for (State& s : normals) {
       State probe = s;
