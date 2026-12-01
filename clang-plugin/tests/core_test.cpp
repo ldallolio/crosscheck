@@ -266,3 +266,16 @@ TEST(Cert, EliminationAndBounds) {
 }
 
 }  // namespace
+
+TEST(NullSpace, AffineEqualities) {
+  // x' = x - y, y' = y - z, z' = -z: the change is (-y, -z, -2z); w . change = 0 for every
+  // x, y, z gives w = (0, -2, 1) up to scale (2y - z is preserved).
+  // Rows: coefficient of y, of z in w . change.
+  std::vector<std::vector<std::int64_t>> rows{{-1, 0, 0}, {0, -1, -2}};
+  auto b = crosscheck::integerNullSpace(rows, 3);
+  ASSERT_EQ(b.size(), 1u);
+  EXPECT_EQ(b[0][0], 0);
+  EXPECT_EQ(2 * b[0][2], -b[0][1]);
+  EXPECT_TRUE(crosscheck::integerNullSpace({{1, 0}, {0, 1}}, 2).empty());
+  EXPECT_EQ(crosscheck::integerNullSpace({}, 2).size(), 2u);
+}

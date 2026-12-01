@@ -2620,6 +2620,73 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       rich.push_back({c, std::nullopt});
     };
     auto relaxed = [](const Constraint& c) { return Constraint{c.e - LinExpr::constant(1)}; };
+    // Affine equalities that every path back to the head preserves, as in Karr's analysis:
+    // the vectors w with sum_v w_v (v' - v) = 0 identically on every complete path (the null
+    // space of the update minus the identity), each kept as sum_v w_v v <= and >= its entry
+    // value (`x -= y; y -= z; z = -z` preserves 2y - z). First, so that the limit on the
+    // number of candidates keeps them.
+    {
+      std::vector<std::pair<const VarDecl*, SymId>> vs;
+      for (const auto& [var, id] : headSym) {
+        auto ev = entry.val.find(var);
+        if (ev == entry.val.end() || ev->second.poisoned()) continue;
+        bool ok = !it.complete.empty();
+        for (const State& p : it.complete) {
+          auto pv = p.val.find(var);
+          ok = ok && pv != p.val.end() && !pv->second.poisoned();
+        }
+        if (ok) vs.push_back({var, id});
+      }
+      if (vs.size() >= 2 && vs.size() <= 12) {
+        std::vector<std::vector<std::int64_t>> rows;
+        bool ok = true;
+        for (const State& p : it.complete) {
+          std::map<SymId, std::vector<std::int64_t>> bySym;
+          std::vector<std::int64_t> cst(vs.size(), 0);
+          for (std::size_t k = 0; k < vs.size(); ++k) {
+            const LinExpr d = p.val.at(vs[k].first) - LinExpr::symbol(vs[k].second);
+            if (d.poisoned()) ok = false;
+            for (const auto& [sid, co] : d.terms()) {
+              std::vector<std::int64_t>& r = bySym[sid];
+              if (r.empty()) r.assign(vs.size(), 0);
+              r[k] += co;
+            }
+            cst[k] = d.constantTerm();
+          }
+          for (auto& [sid, r] : bySym) rows.push_back(std::move(r));
+          rows.push_back(std::move(cst));
+        }
+        if (ok)
+          for (const std::vector<std::int64_t>& w : integerNullSpace(rows, vs.size())) {
+            int nonZero = 0;
+            for (std::int64_t x : w) nonZero += x != 0;
+            if (nonZero < 2) continue;
+            LinExpr lhs = LinExpr::constant(0), rhs = LinExpr::constant(0);
+            for (std::size_t k = 0; k < vs.size(); ++k)
+              if (w[k] != 0) {
+                lhs = lhs + LinExpr::symbol(vs[k].second).scaled(w[k]);
+                rhs = rhs + entry.val.at(vs[k].first).scaled(w[k]);
+              }
+            add(le(lhs, rhs));
+            add(ge(lhs, rhs));
+          }
+      }
+      // A variable that some path negates (`z = -z`): the symmetric bounds of its entry value.
+      for (const auto& [var, id] : headSym) {
+        bool negated = false;
+        for (const State& p : it.complete) {
+          auto pv = p.val.find(var);
+          negated = negated || (pv != p.val.end() && pv->second == -LinExpr::symbol(id));
+        }
+        auto ev = entry.val.find(var);
+        if (!negated || ev == entry.val.end() || ev->second.poisoned()) continue;
+        std::optional<Interval> b = boundsOf(syms_, entry.facts, ev->second);
+        if (!b || !b->lo || !b->hi) continue;
+        const std::int64_t m = std::max(*b->hi < 0 ? -*b->hi : *b->hi, *b->lo < 0 ? -*b->lo : *b->lo);
+        add(le(LinExpr::symbol(id), LinExpr::constant(m)));
+        add(ge(LinExpr::symbol(id), LinExpr::constant(-m)));
+      }
+    }
     for (std::size_t i = head.facts.size(); i < it.startFacts.size(); ++i) {
       add(it.startFacts[i]);
       add(relaxed(it.startFacts[i]));
@@ -2731,18 +2798,25 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       return false;
     };
     std::vector<Constraint> cases;
+    // Cases that the entry decides: no use for a split of the entry, but the case may change
+    // inside the loop, so they are kept for a potential per case (`x = 0; while (y >= 0)
+    // { if (x <= 50) y++; else y--; x++; }`).
+    std::vector<Constraint> entryDecided;
     const std::size_t maxCases = fc.caseDepth == 0 ? 4 : 2;
     auto addCase = [&](const Constraint& c) {
-      if (c.e.poisoned() || c.e.isConstant() || cases.size() >= maxCases) return;
+      if (c.e.poisoned() || c.e.isConstant() || cases.size() + entryDecided.size() >= maxCases) return;
       for (const auto& [id, co] : c.e.terms())
         if (id >= headMark) return;
       for (const Constraint& o : cases)
         if (o == c) return;
-      // (not a case that the entry already decides)
+      for (const Constraint& o : entryDecided)
+        if (o == c) return;
       const Constraint cT{c.e.substitute(toEntry)};
-      if (cT.e.poisoned() || entails(syms_, origin.facts, cT) ||
-          entails(syms_, origin.facts, Constraint{LinExpr::constant(1) - cT.e}))
+      if (cT.e.poisoned()) return;
+      if (entails(syms_, origin.facts, cT) || entails(syms_, origin.facts, Constraint{LinExpr::constant(1) - cT.e})) {
+        entryDecided.push_back(c);
         return;
+      }
       cases.push_back(c);
     };
     if (!hasLoop(body)) {
@@ -2829,8 +2903,10 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     // case it leads to (Lean `whileCase`, `loopV_sound`; Leike and Heizmann's piecewise
     // ranking template, two pieces): `while (x != M) { if (x <= M) x++; else x = 0; }`,
     // `M - x` where `x <= M` and `M + 1` where `x > M`.
+    std::vector<Constraint> pwCases = cases;
+    pwCases.insert(pwCases.end(), entryDecided.begin(), entryDecided.end());
     if (fc.caseDepth == 0)
-      for (const Constraint& c : cases) {
+      for (const Constraint& c : pwCases) {
         auto form = formOf(c.e);
         if (!form || !searchBudgetLeft()) continue;
         const RankingProblem problem = problemOf(it);
