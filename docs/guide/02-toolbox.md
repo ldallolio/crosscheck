@@ -327,7 +327,10 @@ integers as well, so it may miss some integer facts but never accepts a false on
 ### Why this is the heart of the checker
 
 Checking a Farkas certificate needs only multiplications and additions of integers: build
-`μ·g − Σ λᵢ pᵢ`, check every coefficient is zero and the constant is not positive. No
+`μ·g − Σ λᵢ pᵢ`, check every coefficient is zero and the constant is at most `μ − 1`
+(not positive would be Farkas over the rationals; up to `μ − 1` is one rounding over the
+integers, a cutting plane of Chvátal and Gomory: from `1 − 2y ≤ 0`, `μ = 2` gives
+`2(1 − y) − (1 − 2y) = 1 ≤ 1`, so `y ≥ 1`, which holds because `y` is an integer). No
 search, no solver, no rational arithmetic. Every inference of a CrossCheck certificate —
 an invariant preserved by an assignment, a potential that drops, a branch condition that
 implies a fact — is reduced to such a check.
@@ -338,7 +341,7 @@ implies a fact — is reduced to such a check.
 > ```lean
 > def entails1 (ps : List Lin) (g : Lin) (cert : Nat × List Nat) : Bool :=
 >   let r := (g.smul cert.1).add ((comb cert.2 ps).smul (-1))
->   decide (0 < cert.1) && isZero r.sv && isZero r.lv && decide (r.c ≤ 0)
+>   decide (0 < cert.1) && isZero r.sv && isZero r.lv && decide (r.c < cert.1)
 > ```
 >
 > `cert.1` is `μ`, `cert.2` the `λᵢ`, `comb` the sum `Σ λᵢ pᵢ`. In certificate files a

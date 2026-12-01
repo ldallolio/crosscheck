@@ -206,7 +206,7 @@ of responsibility; the papers carry no marks left for the author.
 1. **Translation gap**: certificates are checked; the C++ → certificate lowering is not.
    For the functions whose certificate is validated against their mini-C export, the
    generator is out of the trusted base, the exporter (syntactic) is in it.
-2. **Coverage**: 279 of 553 TPDB programs with input ranges (187 certified for all inputs without; 262 of the 279 certified with the ranges) vs 288 for KoAT2. Certificates give summaries
+2. **Coverage**: 284 of 553 TPDB programs with input ranges (191 certified for all inputs without; 265 of the 284 certified with the ranges) vs 288 for KoAT2. Certificates give summaries
    affine in the parameters; since option `symbolic` the analyser can propose potentials
    without ranges and the certificate carries the parametric bound, affine or quadratic
    (no degree above two).

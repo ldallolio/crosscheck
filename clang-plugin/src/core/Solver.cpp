@@ -6,6 +6,7 @@
 #include "Z3Limits.hpp"
 
 #include <memory>
+#include <numeric>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -47,8 +48,23 @@ z3::expr encodeInt(z3::context& ctx, const LinExpr& e) {
   return acc;
 }
 
-/// Drops poisoned constraints (dropping a premise is always sound) and adds the
-/// ranges of every symbol mentioned, including those in `extra`.
+/// A constraint `g e' + c <= 0` whose coefficients have a common divisor `g > 1`, over
+/// integer symbols, as `e' + ceil(c / g) <= 0` (one Chvatal-Gomory rounding: `2y >= 1`
+/// gives `y >= 1`); the Farkas reasoning of the queries is over the rationals, where the
+/// rounded form is stronger.
+Constraint tightened(const Constraint& c) {
+  std::int64_t g = 0;
+  for (const auto& [id, co] : c.e.terms()) g = std::gcd(g, co < 0 ? -co : co);
+  if (g <= 1) return c;
+  const std::int64_t k = c.e.constantTerm();
+  const std::int64_t ceilDiv = k / g + ((k % g != 0 && k > 0) ? 1 : 0);
+  LinExpr e = LinExpr::constant(ceilDiv);
+  for (const auto& [id, co] : c.e.terms()) e = e + LinExpr::symbol(id).scaled(co / g);
+  return Constraint{e};
+}
+
+/// Drops poisoned constraints (dropping a premise is always sound), rounds the others
+/// (`tightened`), and adds the ranges of every symbol mentioned, including those in `extra`.
 std::vector<Constraint> closePremises(const SymbolTable& syms,
                                       const std::vector<Constraint>& facts,
                                       const std::vector<LinExpr>& extra) {
@@ -56,7 +72,7 @@ std::vector<Constraint> closePremises(const SymbolTable& syms,
   std::set<SymId> used;
   for (const Constraint& c : facts) {
     if (c.e.poisoned()) continue;
-    out.push_back(c);
+    out.push_back(tightened(c));
     collectSymbols(c.e, used);
   }
   for (const LinExpr& e : extra) collectSymbols(e, used);

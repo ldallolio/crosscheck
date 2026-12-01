@@ -2218,6 +2218,38 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
 
   std::vector<State> normals, out;
   for (State& s : states) (s.flow == Flow::Normal ? normals : out).push_back(std::move(s));
+  // The incoming states in which the test is false skip the loop, after one test: merged
+  // with the others they would lose what excludes the test (`x = 0; y = 1` on one path,
+  // `x = 1; y = 0` on the other, then `while (x == y)`). The test is evaluated on a copy;
+  // a skipping state keeps its facts.
+  // Only where states would be merged (two or more, a few: each check is a solver query
+  // charged to the function's work budget).
+  if (!isDo && cond && !cond->HasSideEffects(ctx_) && normals.size() >= 2 && normals.size() <= 8) {
+    std::vector<State> enter, skip;
+    for (State& s : normals) {
+      State probe = s;
+      ++cur().speculative;
+      CondResult r = evalCond(cond, probe);
+      --cur().speculative;
+      std::vector<Constraint> f = probe.facts;
+      for (const Constraint& c : r.ifTrue) f.push_back(c);
+      (isFeasible(syms_, f) ? enter : skip).push_back(std::move(s));
+    }
+    if (enter.empty()) {
+      // The loop is not entered from any state: its cost is one evaluation of the test.
+      LoopReport lr;
+      locate(lr, loc, loop->getEndLoc());
+      lr.bound = 0;
+      lr.verified = true;
+      lr.potential = "test false on entry";
+      if (!cur().speculative) cur().loops[loop] = std::move(lr);
+      for (State& x : skip) out.push_back(std::move(x));
+      states = std::move(out);
+      return seq(exprCost(cond), unit(w_.branch));
+    }
+    normals = std::move(enter);
+    for (State& x : skip) out.push_back(std::move(x));
+  }
   const bool reachable = !normals.empty();
   State origin = reachable ? mergeStates(normals) : State{};
 
@@ -2671,6 +2703,30 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
             add(ge(lhs, rhs));
           }
       }
+      // The facts known at the entry, on the variables at the head where an entry value is
+      // a variable's (`if (y > x) while (x >= 0) x -= y;`: `y - x >= 1` stays true, and
+      // with the test gives the decrease of `x`).
+      {
+        std::map<SymId, SymId> toHead;
+        for (const auto& [var, id] : headSym) {
+          auto ev = entry.val.find(var);
+          if (ev == entry.val.end() || ev->second.poisoned() || ev->second.constantTerm() != 0 ||
+              ev->second.terms().size() != 1 || ev->second.terms().begin()->second != 1)
+            continue;
+          toHead.emplace(ev->second.terms().begin()->first, id);
+        }
+        for (const Constraint& f : entry.facts) {
+          if (f.e.poisoned() || f.e.terms().size() < 2) continue;
+          LinExpr e = LinExpr::constant(f.e.constantTerm());
+          bool mapped = false;
+          for (const auto& [sid, co] : f.e.terms()) {
+            auto m = toHead.find(sid);
+            mapped = mapped || m != toHead.end();
+            e = e + LinExpr::symbol(m != toHead.end() ? m->second : sid).scaled(co);
+          }
+          if (mapped) add(Constraint{e});
+        }
+      }
       // A variable that some path negates (`z = -z`): the symmetric bounds of its entry value.
       for (const auto& [var, id] : headSym) {
         bool negated = false;
@@ -2825,10 +2881,17 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       for (const Candidate& c : candidates) probe.facts.push_back(c.inv);
       if (cond && !cond->HasSideEffects(ctx_)) {
         State q = probe;
-        for (const auto& [a, b] : evalCond(cond, q).neqTrue) {
+        CondResult r = evalCond(cond, q);
+        for (const auto& [a, b] : r.neqTrue) {
           addCase(le(a, b));
           addCase(le(b, a));
         }
+        // A test that is a disjunction of two comparisons, `e1 <= 0 || e2 <= 0` (its
+        // negation is the two facts `1 - e1 <= 0`, `1 - e2 <= 0`): which side holds first
+        // is the case `e1 - e2 <= 0` (`while (x >= 0 || y >= 0) { x--; y--; }`: `y + 1` where
+        // `x <= y`, `x + 1` otherwise, the larger of the two).
+        if (r.ifTrue.empty() && r.ifFalse.size() == 2)
+          addCase(Constraint{r.ifFalse[1].e - r.ifFalse[0].e});
       }
       std::function<void(const Stmt*)> walk = [&](const Stmt* st) {
         if (!st || isa<LambdaExpr>(st)) return;
@@ -5552,6 +5615,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     }
     if (known) cands.push_back(std::move(e));
   }
+  cands = cert::normalize(cands);
+  // Each rounded over the integers (`2y >= 1` becomes `y >= 1`): at least as strong, and
+  // proved like the original (one rounding of the goal, which the checker's Farkas test
+  // allows), with no further candidate to try.
+  for (Lin& c : cands)
+    if (std::optional<Lin> t = cert::tightened(c)) c = *t;
   cands = cert::normalize(cands);
   // The size facts of the loop (Lean `whileSz`), from the analysis' per-iteration changes
   // and the upper bounds of `f` on entry.

@@ -2137,3 +2137,129 @@ TEST(Unsound, AffineEqualityBroken) {
   EXPECT_FALSE(fn(r, "f").bounded);
   EXPECT_NE(fn(r, "f").certificate, "emitted");
 }
+
+// Integer rounding (Chvatal-Gomory): `2y >= 1` gives `y >= 1`, so `x` falls by `2y - 1 >= 1`
+// (HeizmannHoenickeLeikePodelski-ATVA2013-Fig8, TPDB); certified, the checker's Farkas test
+// accepting a constant up to `mu - 1`.
+TEST(Invariants, IntegerRounding) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      if (2 * y >= 1) {
+        while (x >= 0) x = x - 2 * y + 1;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");
+}
+
+// Must not be bounded: `2y >= 0` allows `y = 0`, where `x` grows by 1 forever.
+TEST(Unsound, IntegerRoundingTooFar) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      if (2 * y >= 0) {
+        while (x >= 0) x = x - 2 * y + 1;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// A fact of the entry that the loop keeps (Bangalore_v4, TPDB): `y > x`, with the test
+// `x >= 0`, gives `y >= 1`, the decrease of `x`.
+TEST(Invariants, EntryFactKept) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      if (y > x) {
+        while (x >= 0) x = x - y;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");
+}
+
+// Must not be bounded: `y >= x` allows `y = x = 0`, where the loop never ends.
+TEST(Unsound, EntryFactTooWeak) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      if (y >= x) {
+        while (x >= 0) x = x - y;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// A loop that no incoming path enters (IntPath, TPDB): each branch makes `x != y`, which the
+// merged state would forget; the states where the test is false skip the loop.
+TEST(LoopEntry, NoPathEnters) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int i) {
+      int x = 0, y = 0;
+      if (i > 10) x = 1;
+      else y = 1;
+      while (x == y) { }
+      return 0;
+    })");
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+}
+
+// Must not be bounded: the path with i <= 10 enters the loop, which never ends.
+TEST(Unsound, OnePathEntersForever) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int i) {
+      int x = 0, y = 0;
+      if (i > 10) x = 1;
+      while (x == y) { }
+      return 0;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// A disjunctive test whose potential is the larger side (Gothenburg, TPDB): the case split
+// `x <= y` from the two sides of `x >= 0 || y >= 0`.
+TEST(PiecewisePotential, DisjunctionLargerSide) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      while (x >= 0 || y >= 0) {
+        x = x - 1;
+        y = y - 1;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  // (the TPDB program, inside `if (a == b)`, is certified, once per case of its entry; this
+  // one is not yet: the generator does not show the potential of a copy positive)
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_GE(f.loops[0].bound, 1001u);  // x = 1000: 1001 iterations
+}
+
+// Must not be bounded: `y` grows, so `y >= 0` holds forever once it does.
+TEST(Unsound, DisjunctionOneSideGrows) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      while (x >= 0 || y >= 0) {
+        x = x - 1;
+        y = y + 1;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}

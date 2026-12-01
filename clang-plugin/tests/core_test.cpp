@@ -279,3 +279,16 @@ TEST(NullSpace, AffineEqualities) {
   EXPECT_TRUE(crosscheck::integerNullSpace({{1, 0}, {0, 1}}, 2).empty());
   EXPECT_EQ(crosscheck::integerNullSpace({}, 2).size(), 2u);
 }
+
+TEST(Cert, Tightened) {
+  using crosscheck::cert::Lin;
+  // 1 - 2y <= 0  ->  1 - y <= 0;  -2y + 0 <= 0 is already tight (no rounding).
+  auto t = crosscheck::cert::tightened(Lin{{-2}, {}, 1});
+  ASSERT_TRUE(t.has_value());
+  EXPECT_EQ(t->sv, std::vector<std::int64_t>{-1});
+  EXPECT_EQ(t->c, 1);
+  EXPECT_FALSE(crosscheck::cert::tightened(Lin{{-2}, {}, 0}).has_value());
+  auto u = crosscheck::cert::tightened(Lin{{3}, {}, -4});  // 3x <= 4  ->  x <= 1
+  ASSERT_TRUE(u.has_value());
+  EXPECT_EQ(u->c, -1);
+}

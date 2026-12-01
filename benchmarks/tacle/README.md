@@ -83,8 +83,10 @@ the certificate fragment (see `docs/certificate-format.md`), and with
 checker on them and fails if one is rejected.
 
 **164 of the 165 bounded functions** get a certificate, **all accepted by the checker**
-(2026-11-30, GitHub Actions run), including the entry functions `<kernel>_main` of 12 kernels. 148 certified
-bounds equal the plugin's bound and 15 are lower: forward assertions show that an expensive
+(2026-12-01, GitHub Actions run), including the entry functions `<kernel>_main` of 12 kernels. 145 certified
+bounds equal the plugin's bound and 18 are lower (15 before 2026-12-01: since the checker's
+Farkas test rounds over the integers, `binarysearch_binary_search` is certified with 202
+units instead of 384, its callers with it): forward assertions show that an expensive
 branch cannot follow an earlier test (`__kernel_cosf` and its callers, in four kernels),
 the iteration that leaves `bsort`'s loop by `break` is counted without the increment, and
 the triangular nests of `ludcmp_main` are amortised (Paper I `prop:amortised-loop`: 3,474

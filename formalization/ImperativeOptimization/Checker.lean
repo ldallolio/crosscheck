@@ -151,7 +151,9 @@ theorem entails1_sound {ps : List Lin} {g : Lin} {cert : ℕ × List ℕ}
     (h : entails1 ps g cert = true) {ρ s : Env} (hps : holds ps ρ s) : g.eval ρ s ≤ 0 := by
   simp only [entails1, Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨hmu, hsv⟩, hlv⟩, hc⟩ := h
-  have hr : ((g.smul cert.1).add ((comb cert.2 ps).smul (-1))).eval ρ s ≤ 0 := by
+  -- `μ g - Σ λᵢ pᵢ` is the constant `r < μ`; with `Σ λᵢ pᵢ ≤ 0`, `μ g < μ`, so the integer
+  -- `g` is at most `0` (one Chvátal–Gomory rounding)
+  have hr : ((g.smul cert.1).add ((comb cert.2 ps).smul (-1))).eval ρ s < cert.1 := by
     simp only [Lin.eval, dot_isZero hsv, dot_isZero hlv]
     linarith
   rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at hr
@@ -159,7 +161,8 @@ theorem entails1_sound {ps : List Lin} {g : Lin} {cert : ℕ × List ℕ}
   have hmu' : (0 : ℤ) < cert.1 := by exact_mod_cast hmu
   by_contra hg
   push Not at hg
-  have := mul_pos hmu' hg
+  have h1 : (1 : ℤ) ≤ g.eval ρ s := hg
+  have := mul_le_mul_of_nonneg_left h1 (le_of_lt hmu')
   linarith
 
 theorem entailsAll_sound {ps gs : List Lin} {certs : List (ℕ × List ℕ)}
@@ -2505,6 +2508,13 @@ def countCert : ACmd :=
     (.while 1 ⟨[1, -1], 1⟩ [] ⟨[-1, 1], 0⟩ 1 10 [] 0 (1, [1]) (SB.const 1)
       (.weaken [⟨[-1, 1], [-1], 0⟩] [(1, [1, 0])] (SB.const 1) [⟨[-1, 1], [-1], 1⟩] [(1, [1])]
         (.assign 1 0 ⟨[1], 1⟩)))
+
+/-- Integer rounding (one Chvátal–Gomory step): from `1 - 2y ≤ 0`, the multipliers `μ = 2`,
+    `λ = 1` leave the constant `1 ≤ μ - 1`, so the checker accepts `1 - y ≤ 0` (`y ≥ 1`). -/
+theorem round_checks : entails1 [⟨[-2], [], 1⟩] ⟨[-1], [], 1⟩ (2, [1]) = true := by decide
+
+/-- …but not `2 - y ≤ 0` (`y ≥ 2`), which `y = 1` falsifies: the constant would be `3 > μ - 1`. -/
+theorem round_too_far_rejected : entails1 [⟨[-2], [], 1⟩] ⟨[-1], [], 2⟩ (2, [1]) = false := by decide
 
 /-- Precondition `i ≤ 0`, `-i ≤ 0`, `n - 10 ≤ 0`; postcondition `n - i ≤ 0`. -/
 theorem countCert_checks :

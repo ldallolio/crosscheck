@@ -93,7 +93,7 @@ def comb : List Nat → List Lin → Lin
     `mu • g - Σ lam[i] • ps[i]` is a non-positive constant. -/
 def entails1 (ps : List Lin) (g : Lin) (cert : Nat × List Nat) : Bool :=
   let r := (g.smul cert.1).add ((comb cert.2 ps).smul (-1))
-  decide (0 < cert.1) && isZero r.sv && isZero r.lv && decide (r.c ≤ 0)
+  decide (0 < cert.1) && isZero r.sv && isZero r.lv && decide (r.c < cert.1)
 
 /-- One certificate per goal. -/
 def entailsAll (ps : List Lin) : List Lin → List (Nat × List Nat) → Bool
