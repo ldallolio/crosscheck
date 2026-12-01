@@ -471,12 +471,40 @@ Grafting satisfies $\leaves(T_1 \otimes T_2) = \leaves(T_1) \cdot \leaves(T_2)$ 
 both by structural induction on $T_1$ (\lean{graft\_\allowbreak leafCount}, \lean{graft\_\allowbreak size}). (1) follows by induction on $d$. For (2), the identity gives $\cost(B^{\otimes (d+1)}) = I + L \cdot \cost(B^{\otimes d})$ with $\cost(B^{\otimes 0}) = 1$, whose solution is the stated closed form. For (3), associativity gives $B^{\otimes (d+1)} = B^{\otimes d} \otimes B$, and Proposition~\ref{prop:tree-order-properties}(2) applies.
 \end{proof}
 
-\section{Loops and Recursion as Optimization Problems}
+\section{Recursion and Loops as Optimization Problems}
 \label{sec:optimization}
 
-This section states, for each structured control construct, the optimization problem that characterizes its execution. In each case the statement is an equivalence with the standard big-step (natural) semantics of the construct \cite{winskel1993formal}. The last statement, for branching recursion with any branching factor $b$, contains the others: a loop is the recursion with $b = 1$, whose trees are chains (Corollary~\ref{cor:unary}); the first two are given separately because their closed forms are what the rest of the paper uses.
+This section states the optimization problem that characterizes the execution of recursion and of loops, as an equivalence with the standard big-step (natural) semantics \cite{winskel1993formal}. The general statement is the first: a recursion with $b$ self-calls per activation executes the least feasible computation tree. A loop is the recursion with one call per activation, whose trees are chains (Corollary~\ref{cor:unary}), and a linear recursion adds a phase that combines the results on the way back; their statements are given with the closed forms that the rest of the paper uses.
 
-\subsection{While loops}
+\subsection{Recursion}
+
+\begin{defn*}
+A recursive function with $b \ge 1$ self-calls per activation (its \emph{branching factor}) has the generic form
+\begin{lstlisting}
+function rtree(x) {
+  if (cond(x))
+    return combine(rtree(fwd_1(x)), ..., rtree(fwd_b(x)));
+  return stop(x);
+}
+\end{lstlisting}
+\end{defn*}
+
+Positions in a computation tree are addressed by paths $\pi \in \{1, \dots, b\}^*$; the state at position $\pi = i_1 i_2 \cdots i_k$ is $s_\pi \coloneqq (\text{fwd}_{i_k} \circ \dots \circ \text{fwd}_{i_1})(s_0)$. A tree $T$ is \textit{feasible} for $s_0$ if every leaf position $\pi$ of $T$ satisfies $\neg P(s_\pi)$. The \textit{execution tree} of the call $\text{rtree}(s_0)$ is the tree whose internal positions are exactly the calls with $P(s_\pi)$ and whose leaves are the calls with $\neg P(s_\pi)$; it exists if and only if the call terminates.
+
+\begin{prop}[Recursion as Tree Optimization]\label{prop:tree-optimization}
+Assume the call $\text{rtree}(s_0)$ terminates. Its execution tree $\bar{T}$ is the least feasible tree:
+\[
+\bar{T} = \min\nolimits_{\sqsubseteq_{\text{tree}}} \left\{ T \in \mathcal{T}_\Sigma \;\middle|\; \forall\, \pi \in \text{Leaves}(T), \; \neg P\left(s_\pi\right) \right\}.
+\]
+In particular $\bar{T}$ is unique and has minimal cost and minimal depth among feasible trees. The returned value is the bottom-up catamorphism over $\bar{T}$ that evaluates $\text{stop}(s_\pi)$ at leaves and $\text{combine}$ at internal nodes.
+\end{prop}
+\begin{proof}
+$\bar{T}$ is feasible by definition. Let $T$ be feasible; we show $\bar{T} \sqsubseteq_{\text{tree}} T$ by induction on $\bar{T}$, simultaneously for all initial states. If $\bar{T}$ is a leaf the claim holds since $\epsilon$ is least. Otherwise $P(s_0)$ holds, so $T$ cannot be a leaf (its only leaf would violate feasibility); hence $T$ is a node whose $i$-th subtree is feasible for $\text{fwd}_i(s_0)$, and the induction hypothesis applies to each subtree. Uniqueness follows from antisymmetry, minimality of cost and depth from Proposition~\ref{prop:tree-order-properties}(1), and the statement on the value by induction on the big-step derivation (\lean{exec\_\allowbreak least}, \lean{exec\_\allowbreak unique}, \lean{treeBigStep\_\allowbreak iff}).
+\end{proof}
+
+Note that a feasible tree may expand a position where $P$ fails; such trees are strictly above $\bar{T}$, exactly as $t^n$ for $n > \bar{n}$ may exit again without being the executed trace.
+
+\subsection{Loops: one call per activation}
 
 \begin{defn*}
 In imperative programming, a while loop can be written in the generic form
@@ -491,6 +519,20 @@ which corresponds, in the lambda calculus, to the fixed-point definition \cite{m
 \text{while} \coloneqq \text{Y}\,\left(\lambda w.\lambda x.\, \text{cond}(x)\, (w\,(\text{body}(x)))\, x\right).
 \]
 \end{defn*}
+
+Its execution is the case $b = 1$ of Proposition~\ref{prop:tree-optimization}:
+
+\begin{cor}[Loops as unary recursion]
+\label{cor:unary}
+Let $b = 1$, $\text{fwd}_1 = f$ total. A tree is the execution tree of $s_0$ if and only if it is the chain of length $\bar{n}$, the minimal $n$ with $\neg P(f^n(s_0))$; with $\text{stop}$ the identity and $\text{combine}$ the identity on the value of the single child, its value is $f^{\bar{n}}(s_0)$, the final state of the loop of Proposition~\ref{prop:min_x}. With $\text{combine}(r) = \text{back}(r)$ it is the frame-independent linear recursion of Proposition~\ref{prop:linrec}.
+\end{cor}
+
+\begin{proof}
+By induction on the tree, and on $\bar{n}$ for the converse: a node of a unary tree has one child, the execution tree of $f(s_0)$, and $f^{n+1}(s_0) = f^n(f(s_0))$; the value by induction on $\bar{n}$ (\lean{unary\_\allowbreak exec\_\allowbreak iff}, \lean{unary\_\allowbreak eval}).
+\end{proof}
+
+For a body that is a partial function, given by its path selector, the same characterization reads as follows, with the executed trace as the least exiting one.
+
 
 \begin{prop}[Loop Execution as Trace Minimization]
 \label{prop:min_x}
@@ -507,7 +549,7 @@ The proof of Theorem~\ref{thm:extensional-equivalence} uses only that the body a
 
 Thus executing a loop and solving the minimization problem for $\bar{n}$ are the same thing; a loop is solved, rather than executed, whenever a closed form of $n \mapsto f^n(s_0)$ is available.
 
-\subsection{Linear recursion}
+\subsection{Linear recursion: one call and a way back}
 
 \begin{defn*}
 A linear recursion has the generic form
@@ -552,43 +594,6 @@ function trlin(x) {
 \end{lstlisting}
 whose result $\bar{x} = \text{fwd}^{\bar{n}}(s_0)$ is the first point of the orbit of $s_0$ that falsifies $\text{cond}$.
 \end{rem*}
-
-\subsection{Branching recursion}
-
-\begin{defn*}
-A non-linear (branching) recursive function with branching factor $b$ has the generic form
-\begin{lstlisting}
-function rtree(x) {
-  if (cond(x))
-    return combine(rtree(fwd_1(x)), ..., rtree(fwd_b(x)));
-  return stop(x);
-}
-\end{lstlisting}
-\end{defn*}
-
-Positions in a computation tree are addressed by paths $\pi \in \{1, \dots, b\}^*$; the state at position $\pi = i_1 i_2 \cdots i_k$ is $s_\pi \coloneqq (\text{fwd}_{i_k} \circ \dots \circ \text{fwd}_{i_1})(s_0)$. A tree $T$ is \textit{feasible} for $s_0$ if every leaf position $\pi$ of $T$ satisfies $\neg P(s_\pi)$. The \textit{execution tree} of the call $\text{rtree}(s_0)$ is the tree whose internal positions are exactly the calls with $P(s_\pi)$ and whose leaves are the calls with $\neg P(s_\pi)$; it exists if and only if the call terminates.
-
-\begin{prop}[Non-Linear Recursion as Tree Optimization]\label{prop:tree-optimization}
-Assume the call $\text{rtree}(s_0)$ terminates. Its execution tree $\bar{T}$ is the least feasible tree:
-\[
-\bar{T} = \min\nolimits_{\sqsubseteq_{\text{tree}}} \left\{ T \in \mathcal{T}_\Sigma \;\middle|\; \forall\, \pi \in \text{Leaves}(T), \; \neg P\left(s_\pi\right) \right\}.
-\]
-In particular $\bar{T}$ is unique and has minimal cost and minimal depth among feasible trees. The returned value is the bottom-up catamorphism over $\bar{T}$ that evaluates $\text{stop}(s_\pi)$ at leaves and $\text{combine}$ at internal nodes.
-\end{prop}
-\begin{proof}
-$\bar{T}$ is feasible by definition. Let $T$ be feasible; we show $\bar{T} \sqsubseteq_{\text{tree}} T$ by induction on $\bar{T}$, simultaneously for all initial states. If $\bar{T}$ is a leaf the claim holds since $\epsilon$ is least. Otherwise $P(s_0)$ holds, so $T$ cannot be a leaf (its only leaf would violate feasibility); hence $T$ is a node whose $i$-th subtree is feasible for $\text{fwd}_i(s_0)$, and the induction hypothesis applies to each subtree. Uniqueness follows from antisymmetry, minimality of cost and depth from Proposition~\ref{prop:tree-order-properties}(1), and the statement on the value by induction on the big-step derivation (\lean{exec\_\allowbreak least}, \lean{exec\_\allowbreak unique}, \lean{treeBigStep\_\allowbreak iff}).
-\end{proof}
-
-Note that a feasible tree may expand a position where $P$ fails; such trees are strictly above $\bar{T}$, exactly as $t^n$ for $n > \bar{n}$ may exit again without being the executed trace.
-
-\begin{cor}[Loops as unary recursion]
-\label{cor:unary}
-Let $b = 1$, $\text{fwd}_1 = f$ total. A tree is the execution tree of $s_0$ if and only if it is the chain of length $\bar{n}$, the minimal $n$ with $\neg P(f^n(s_0))$; with $\text{stop}$ the identity and $\text{combine}$ the identity on the value of the single child, its value is $f^{\bar{n}}(s_0)$, the final state of the loop of Proposition~\ref{prop:min_x}. With $\text{combine}(r) = \text{back}(r)$ it is the frame-independent linear recursion of Proposition~\ref{prop:linrec}.
-\end{cor}
-
-\begin{proof}
-By induction on the tree, and on $\bar{n}$ for the converse: a node of a unary tree has one child, the execution tree of $f(s_0)$, and $f^{n+1}(s_0) = f^n(f(s_0))$; the value by induction on $\bar{n}$ (\lean{unary\_\allowbreak exec\_\allowbreak iff}, \lean{unary\_\allowbreak eval}).
-\end{proof}
 
 \section{Application to Imperative Programming}
 \label{sec:application}
