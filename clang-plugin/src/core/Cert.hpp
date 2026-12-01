@@ -306,6 +306,8 @@ struct PNode {
 };
 
 std::string potNodeJson(const PNode& n);
+/// `e` as text (`5*a + 2*b + 1`), program variables named by `names`, logical ones `g<i>`.
+std::string linString(const Lin& e, const std::vector<std::string>& names);
 /// One function: `{pre; potential} program {post; potential_after}`.
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Lin& potential, const Assn& post,

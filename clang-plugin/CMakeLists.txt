@@ -41,7 +41,8 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 add_library(crosscheck_core STATIC
   src/core/LinExpr.cpp
   src/core/Solver.cpp
-  src/core/Cert.cpp)
+  src/core/Cert.cpp
+  src/core/PotSynth.cpp)
 target_include_directories(crosscheck_core PUBLIC src)
 target_include_directories(crosscheck_core SYSTEM PRIVATE ${Z3_CXX_INCLUDE_DIRS})
 target_link_libraries(crosscheck_core PUBLIC z3::libz3)

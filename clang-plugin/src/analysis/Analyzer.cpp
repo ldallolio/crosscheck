@@ -44,6 +44,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 
 #include "../core/Cert.hpp"
+#include "../core/PotSynth.hpp"
 #include "../core/Cost.hpp"
 #include "../core/LinExpr.hpp"
 #include "../core/Solver.hpp"
@@ -7385,6 +7386,24 @@ Report Analyzer::run() {
                               ->getName())
             : std::string("translation unit"),
         certNames_, certFuns_, responses));
+  // Certificates with potentials (core/PotSynth): potentials for each certified function's
+  // certificate, checked by the checker's `checkPot` (Lean `checkPot_sound`).
+  if (!opts_.potCertificatesPath.empty())
+    for (const cert::FunJson& f : certFuns_) {
+      if (!f.body) continue;
+      std::string why;
+      std::optional<cert::PotResult> r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why);
+      std::string text;
+      if (r) {
+        report.potCertificates.push_back(cert::potCertificateJson(
+            f.name, certNames_, f.pre, r->potential, f.post, cert::Lin{}, r->program));
+        text = "potential max(0, " + cert::linString(r->potential, certNames_) + ")";
+      } else {
+        text = "no certificate with potentials: " + why;
+      }
+      for (FunctionReport& rep : report.functions)
+        if (rep.name == f.name) rep.potCertificate = text;
+    }
   return report;
 }
 

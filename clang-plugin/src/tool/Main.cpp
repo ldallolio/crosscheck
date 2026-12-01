@@ -43,8 +43,10 @@ class Action : public clang::ASTFrontendAction {
   void EndSourceFileAction() override {
     for (auto& f : last_.functions) combined.functions.push_back(std::move(f));
     for (auto& c : last_.certificates) combined.certificates.push_back(std::move(c));
+    for (auto& c : last_.potCertificates) combined.potCertificates.push_back(std::move(c));
     last_.functions.clear();
     last_.certificates.clear();
+    last_.potCertificates.clear();
   }
 
  private:
@@ -83,6 +85,15 @@ int main(int argc, const char** argv) {
       return 2;
     }
     out << combined.toJson();
+  }
+  if (!options.potCertificatesPath.empty()) {
+    std::error_code ec;
+    llvm::raw_fd_ostream out(options.potCertificatesPath, ec);
+    if (ec) {
+      llvm::errs() << "crosscheck-tool: cannot write '" << options.potCertificatesPath << "'\n";
+      return 2;
+    }
+    out << crosscheck::cert::potFileJson(combined.potCertificates);
   }
   if (!options.certificatesPath.empty()) {
     std::error_code ec;

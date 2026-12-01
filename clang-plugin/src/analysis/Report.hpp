@@ -74,6 +74,7 @@ struct FunctionReport {
   std::string certificate;
   std::optional<std::uint64_t> certificateBound;  ///< the certified bound at the largest admissible arguments
   std::string certificateSummary;  ///< the certified bound as a function of the parameters
+  std::string potCertificate;  ///< `pot-certificates`: the potential found, or why none
   /// With interrupt handlers in the translation unit: a bound on the time from the start of
   /// the function to its completion, under their interference (none if not derived).
   std::optional<std::uint64_t> responseTime;
@@ -101,6 +102,7 @@ struct Report {
   std::vector<FunctionReport> functions;
   /// Certificates in the JSON format of `cert::toJson` (one per emitted function).
   std::vector<std::string> certificates;
+  std::vector<std::string> potCertificates;  ///< certificates with potentials (`pot-certificates`)
 
   const FunctionReport* find(const std::string& name) const {
     for (const FunctionReport& f : functions)

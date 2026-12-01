@@ -273,7 +273,8 @@ looser bound.
 ```
 
 A `PotCert` is `{"le": Farkas, "floor": Farkas}`: certificates of `B + w - A <= 0` and of
-`w - A <= 0` under the assertion, which give `w + max(0, B) <= max(0, A)` (`potLe`).
+`w - A <= 0` under the assertion, which give `w + max(0, B) <= max(0, A)` (`potLe`); when
+`w = 0` the second is not needed (`B <= A` suffices).
 
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |
 |---|---|---|
@@ -283,6 +284,10 @@ A `PotCert` is `{"le": Farkas, "floor": Farkas}`: certificates of `B + w - A <= 
 | `seq` | `c1`, `mid`, `midPot`, `c2` | `{P; A} c1 {mid; midPot}` and `{mid; midPot} c2 {Q; B}` |
 | `ite` | `w`, `g`, `A1`, `A2`, `cert1`, `cert2`, `c1`, `c2` | `{g <= 0, P; A1} c1 {Q; B}`, `{1 - g <= 0, P; A2} c2 {Q; B}`; `cert1`: `w + A1 <= A` under `g <= 0, P`; `cert2`: `w + A2 <= A` under `1 - g <= 0, P` |
 | `while` | `w`, `g`, `Ab`, `certTest`, `certExit`, `body` | `P` is the invariant and `A` its potential; `Q = 1 - g <= 0, P`; `{g <= 0, P; Ab} body {P; A}`; `certTest`: `w + Ab <= A` under `g <= 0, P`; `certExit`: `w + B <= A` under `1 - g <= 0, P` |
+| `havocC` | `w`, `x`, `cs` (PExps), `cert` | `Q = P ++ cs`; no `x` in `P` nor in `A`; `cert`: `w + B <= A` under `Q` |
+| `assume` | `w`, `cs`, `cert` | `Q = P ++ cs`; `cert`: `w + B <= A` under `Q` |
+| `whileAnd` | `w`, `gs` (PExps), `Ab`, `certTest`, `certExit`, `body` | as `while` with the conjunction `gs` for `g <= 0`; `Q = P`; `certExit` under `P` |
+| `dead` | `cert` (Farkas), `c` | `cert`: `1 <= 0` under `P` |
 | `weaken` | `pre`, `pot`, `post`, `potAfter`, `certsPre`, `certPot`, `certsPost`, `certPotAfter`, `c` | `certsPre`: `P` gives each constraint of `pre`; `certPot`: `pot <= A` under `P`; `{pre; pot} c {post; potAfter}`; `certsPost`: `post` gives `Q`; `certPotAfter`: `B <= potAfter` under `post` |
 
 The checker prints `ACCEPTED f: potential max(0, A)` or `REJECTED`, exit status 1 on a
@@ -290,6 +295,20 @@ rejection. Not yet: calls, the other loop forms, validation against the source. 
 must-be-rejected mutations: `formalization/test/pot_nest.py` (Lean CI); the plugin's structures
 (`cert::PNode`, `potFileJson` in `clang-plugin/src/core/Cert.hpp`) write the same certificate
 (ctest `pot_certificates_accepted`).
+
+**Producer.** With `--opt=pot-certificates=FILE` the plugin writes, for every function with an
+ordinary certificate, a certificate with potentials of the same program
+(`clang-plugin/src/core/PotSynth.cpp`, untrusted): the assertions are the ordinary
+certificate's without the constraints on its loops' logical variables; a `while`/`whileAnd`
+becomes a `weaken` to its invariant around the loop; the potentials, one affine expression per
+point, are the unknowns of one integer linear program over the Farkas conditions of every
+`potLe` (rational multipliers; Z3, smallest coefficients of the entry potential, then smallest
+constant), as in Carbonneaux, Hoffmann and Shao's analysis; the Farkas certificates are then
+found as for ordinary certificates. The report's `pot_certificate` gives the potential or why
+there is none (calls and the other loop forms are not yet supported). On the amortised nest
+`clang-plugin/tests/certificates/amortised.cpp` the potential is 1,604 against 41,204 for the
+ordinary certificate (ctest `certificates_accepted_by_lean_checker` writes and checks the
+certificates with potentials of every example).
 
 ## Cycle certificates (`"format": "crosscheck-cycles"`)
 

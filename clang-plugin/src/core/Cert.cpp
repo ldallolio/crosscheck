@@ -1019,6 +1019,24 @@ std::string pexps(const std::vector<PExp>& v) {
 std::string pc(const PotCert& c) { return "{\"le\":" + fk(c.le) + ",\"floor\":" + fk(c.floor) + "}"; }
 }  // namespace
 
+std::string linString(const Lin& e, const std::vector<std::string>& names) {
+  std::string out;
+  auto term = [&](std::int64_t c, const std::string& v) {
+    if (c == 0) return;
+    if (!out.empty()) out += c < 0 ? " - " : " + ";
+    else if (c < 0) out += "-";
+    std::int64_t a = c < 0 ? -c : c;
+    out += (a == 1 ? std::string() : std::to_string(a) + "*") + v;
+  };
+  for (std::size_t i = 0; i < e.sv.size(); ++i) term(e.sv[i], i < names.size() ? names[i] : "x" + std::to_string(i));
+  for (std::size_t i = 0; i < e.lv.size(); ++i) term(e.lv[i], "g" + std::to_string(i));
+  if (e.c != 0 || out.empty()) {
+    if (out.empty()) out = std::to_string(e.c);
+    else out += (e.c < 0 ? " - " : " + ") + std::to_string(e.c < 0 ? -e.c : e.c);
+  }
+  return out;
+}
+
 std::string potNodeJson(const PNode& n) {
   auto sub = [](const PNodeP& p) { return p ? potNodeJson(*p) : std::string("{\"node\":\"skip\"}"); };
   switch (n.kind) {

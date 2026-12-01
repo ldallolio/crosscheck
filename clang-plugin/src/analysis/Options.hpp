@@ -49,6 +49,10 @@ struct Options {
   /// the plugin to `certificatesPath` when it is not empty.
   bool certificates = false;
   std::string certificatesPath;
+  /// Certificates with potentials (`pot-certificates=FILE`, format
+  /// `crosscheck-potential-certificates`): for each certified function, potentials found for
+  /// its certificate (core/PotSynth), which may give an amortised bound.
+  std::string potCertificatesPath;
   /// Loop bounds as flow facts for WCET tools (src/analysis/Export.hpp), written to
   /// `flowFactsPath` in `flowFactsFormat` ("ffx": OTAWA; "ais": aiT, AIS;
   /// "ais2": aiT, AIS2), with the bounds valid for every call or, with
@@ -138,6 +142,10 @@ struct Options {
       return inputRange;
     }
     if (key == "sarif-base") { sarifBase = value; return !value.empty(); }
+    if (key == "pot-certificates") {
+      potCertificatesPath = value;
+      return !value.empty();
+    }
     if (key == "certificates") {
       certificates = true;
       certificatesPath = value;

@@ -32,6 +32,10 @@ class Consumer : public clang::ASTConsumer {
         diags.Report(id) << options_.reportPath;
       }
     }
+    if (!options_.potCertificatesPath.empty() && !out_) {
+      std::ofstream file(options_.potCertificatesPath);
+      file << cert::potFileJson(report.potCertificates);
+    }
     if (!options_.certificatesPath.empty() && !out_) {
       // Plugin: one file per translation unit (the tool combines its inputs itself).
       std::ofstream file(options_.certificatesPath);
