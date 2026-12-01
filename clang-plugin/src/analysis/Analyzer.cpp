@@ -2218,6 +2218,36 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
 
   std::vector<State> normals, out;
   for (State& s : states) (s.flow == Flow::Normal ? normals : out).push_back(std::move(s));
+  // The incoming states in which the test is false skip the loop, after one test: merged
+  // with the others they would lose what excludes the test (`x = 0; y = 1` on one path,
+  // `x = 1; y = 0` on the other, then `while (x == y)`). The test is evaluated on a copy;
+  // a skipping state keeps its facts.
+  if (!isDo && cond && !cond->HasSideEffects(ctx_) && !normals.empty()) {
+    std::vector<State> enter, skip;
+    for (State& s : normals) {
+      State probe = s;
+      ++cur().speculative;
+      CondResult r = evalCond(cond, probe);
+      --cur().speculative;
+      std::vector<Constraint> f = probe.facts;
+      for (const Constraint& c : r.ifTrue) f.push_back(c);
+      (isFeasible(syms_, f) ? enter : skip).push_back(std::move(s));
+    }
+    if (enter.empty()) {
+      // The loop is not entered from any state: its cost is one evaluation of the test.
+      LoopReport lr;
+      locate(lr, loc, loop->getEndLoc());
+      lr.bound = 0;
+      lr.verified = true;
+      lr.potential = "test false on entry";
+      if (!cur().speculative) cur().loops[loop] = std::move(lr);
+      for (State& x : skip) out.push_back(std::move(x));
+      states = std::move(out);
+      return seq(exprCost(cond), unit(w_.branch));
+    }
+    normals = std::move(enter);
+    for (State& x : skip) out.push_back(std::move(x));
+  }
   const bool reachable = !normals.empty();
   State origin = reachable ? mergeStates(normals) : State{};
 

@@ -2200,3 +2200,30 @@ TEST(Unsound, EntryFactTooWeak) {
   EXPECT_FALSE(fn(r, "f").bounded);
   EXPECT_NE(fn(r, "f").certificate, "emitted");
 }
+
+// A loop that no incoming path enters (IntPath, TPDB): each branch makes `x != y`, which the
+// merged state would forget; the states where the test is false skip the loop.
+TEST(LoopEntry, NoPathEnters) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int i) {
+      int x = 0, y = 0;
+      if (i > 10) x = 1;
+      else y = 1;
+      while (x == y) { }
+      return 0;
+    })");
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+}
+
+// Must not be bounded: the path with i <= 10 enters the loop, which never ends.
+TEST(Unsound, OnePathEntersForever) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int i) {
+      int x = 0, y = 0;
+      if (i > 10) x = 1;
+      while (x == y) { }
+      return 0;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
