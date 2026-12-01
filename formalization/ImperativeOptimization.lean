@@ -18,6 +18,8 @@ import ImperativeOptimization.Branching
 import ImperativeOptimization.Divergence
 import ImperativeOptimization.CheckerCore
 import ImperativeOptimization.Checker
+import ImperativeOptimization.PotCheckerCore
+import ImperativeOptimization.PotChecker
 import ImperativeOptimization.MiniCCore
 import ImperativeOptimization.MiniC
 import ImperativeOptimization.MiniCJumpCore

@@ -86,6 +86,10 @@ statements:
     note: "the potential rule of loops (potential method, Tarjan; invariant potential of Carbonneaux et al.'s Q:Loop): one induction on executions and prefixes, the case B = 0 of validPot_while; valid_whileMono is its instance with the potential F o V"
     module: ImperativeOptimization.Language
     lean: [valid_whilePot]
+  - paper_labels: [thm:pot-checker]
+    note: "certificates with potentials (linear instance of the triples with potentials); the example nest certified with 5a + 2b + 1"
+    module: ImperativeOptimization.PotChecker
+    lean: [PCmd, checkPot, potLe, potLe_sound, PCmd.toCmd, checkPot_sound, checkPot_cost_le, nestCert, nestCert_checks, nestCert_4_rejected, nestCert_cost]
   - paper_labels: [def:pot-triple, prop:pot-rules]
     note: "triples with potentials (Carbonneaux, Hoffmann and Shao's {Phi} S {Phi'}, also bounding non-terminating executions); the loop rule Q:Loop; example: an amortised nest, linear where the product bound is quadratic"
     module: ImperativeOptimization.Language

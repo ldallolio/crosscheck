@@ -290,7 +290,7 @@ theorem validPot_ite {P Q : S → Prop} {A A₁ A₂ B : S → ℕ} {w : ℕ} {b
     {c₁ c₂ : Cmd ι S}
     (h₁ : ValidPot Φ (fun s => P s ∧ b s = true) A₁ c₁ Q B)
     (h₂ : ValidPot Φ (fun s => P s ∧ b s = false) A₂ c₂ Q B)
-    (hA : ∀ s, P s → w + A₁ s ≤ A s ∧ w + A₂ s ≤ A s) :
+    (hA : ∀ s, P s → (b s = true → w + A₁ s ≤ A s) ∧ (b s = false → w + A₂ s ≤ A s)) :
     ValidPot Φ P A (Cmd.ite w b c₁ c₂) Q B := by
   intro s hP
   have H := hA s hP
@@ -299,17 +299,17 @@ theorem validPot_ite {P Q : S → Prop} {A A₁ A₂ B : S → ℕ} {w : ℕ} {b
     | stop => exact Nat.zero_le _
     | done he =>
       cases he with
-      | iteTrue hb e => have := ((h₁ s ⟨hP, hb⟩).2 _ _ e).2; omega
-      | iteFalse hb e => have := ((h₂ s ⟨hP, hb⟩).2 _ _ e).2; omega
-    | iteTrue hb p => have := (h₁ s ⟨hP, hb⟩).1 _ p; omega
-    | iteFalse hb p => have := (h₂ s ⟨hP, hb⟩).1 _ p; omega
+      | iteTrue hb e => have := ((h₁ s ⟨hP, hb⟩).2 _ _ e).2; have := H.1 hb; omega
+      | iteFalse hb e => have := ((h₂ s ⟨hP, hb⟩).2 _ _ e).2; have := H.2 hb; omega
+    | iteTrue hb p => have := (h₁ s ⟨hP, hb⟩).1 _ p; have := H.1 hb; omega
+    | iteFalse hb p => have := (h₂ s ⟨hP, hb⟩).1 _ p; have := H.2 hb; omega
   · cases he with
     | iteTrue hb e =>
       obtain ⟨hQ, hn⟩ := (h₁ s ⟨hP, hb⟩).2 _ _ e
-      exact ⟨hQ, by omega⟩
+      exact ⟨hQ, by have := H.1 hb; omega⟩
     | iteFalse hb e =>
       obtain ⟨hQ, hn⟩ := (h₂ s ⟨hP, hb⟩).2 _ _ e
-      exact ⟨hQ, by omega⟩
+      exact ⟨hQ, by have := H.2 hb; omega⟩
 
 /-- Terminating executions of a loop whose body is a triple with potentials. -/
 theorem validPot_while_exec {I : S → Prop} {A Ab B : S → ℕ} {w : ℕ} {b : S → Bool}
