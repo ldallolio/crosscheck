@@ -2227,3 +2227,39 @@ TEST(Unsound, OnePathEntersForever) {
     })");
   EXPECT_FALSE(fn(r, "f").bounded);
 }
+
+// A disjunctive test whose potential is the larger side (Gothenburg, TPDB): the case split
+// `x <= y` from the two sides of `x >= 0 || y >= 0`.
+TEST(PiecewisePotential, DisjunctionLargerSide) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      while (x >= 0 || y >= 0) {
+        x = x - 1;
+        y = y - 1;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  // (the TPDB program, inside `if (a == b)`, is certified, once per case of its entry; this
+  // one is not yet: the generator does not show the potential of a copy positive)
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_GE(f.loops[0].bound, 1001u);  // x = 1000: 1001 iterations
+}
+
+// Must not be bounded: `y` grows, so `y >= 0` holds forever once it does.
+TEST(Unsound, DisjunctionOneSideGrows) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      while (x >= 0 || y >= 0) {
+        x = x - 1;
+        y = y + 1;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}

@@ -2879,10 +2879,17 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       for (const Candidate& c : candidates) probe.facts.push_back(c.inv);
       if (cond && !cond->HasSideEffects(ctx_)) {
         State q = probe;
-        for (const auto& [a, b] : evalCond(cond, q).neqTrue) {
+        CondResult r = evalCond(cond, q);
+        for (const auto& [a, b] : r.neqTrue) {
           addCase(le(a, b));
           addCase(le(b, a));
         }
+        // A test that is a disjunction of two comparisons, `e1 <= 0 || e2 <= 0` (its
+        // negation is the two facts `1 - e1 <= 0`, `1 - e2 <= 0`): which side holds first
+        // is the case `e1 - e2 <= 0` (`while (x >= 0 || y >= 0) { x--; y--; }`: `y + 1` where
+        // `x <= y`, `x + 1` otherwise, the larger of the two).
+        if (r.ifTrue.empty() && r.ifFalse.size() == 2)
+          addCase(Constraint{r.ifFalse[1].e - r.ifFalse[0].e});
       }
       std::function<void(const Stmt*)> walk = [&](const Stmt* st) {
         if (!st || isa<LambdaExpr>(st)) return;
