@@ -195,6 +195,21 @@ Rules that stay: never make the checker accept more without a Lean proof (three 
 axioms); figures in papers and READMEs from the scripts' output; a new loop feature needs a
 must-be-rejected test.
 
+## Unification of the loop rules (2026-12-01)
+
+Done: one measured loop rule (`valid_whileMono`, Paper I `prop:measured-loop`: an integer
+measure and a monotone accounting function), of which `valid_while`, `valid_whileSum` and,
+through them, every checker loop case are proved as instances (Table `tab:measures`); Paper
+I's certificate definition and checker describe the ten loop forms by one scheme (entry,
+exit, positivity per case, descent per case, bound; `tab:loop-forms`) instead of one clause
+per node; the relational ranking variant folded into `prop:context-bound`; the tropical
+collapse into the branch rule; validation (`lem:nf-equiv`) as a list of equations between
+equivalent programs, of which normal forms and inlined calls are consequences.
+Possible next step, not done: one checker node for the affine loop forms with cases
+(`while`, `whileAnd`, `whileNe`, `whileNeD`, `whileOr`, `whileCase`) whose meaning is a loop
+over a dispatch of cases; it changes the certificate format and the programs that
+validation compares, so the old nodes would have to stay as abbreviations.
+
 ## Other directions, by expected effect on the comparisons
 
 - **Across calls** (Infer bounds 25 more TACLeBench functions): summaries in the parameters.

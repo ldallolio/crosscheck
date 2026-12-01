@@ -151,7 +151,7 @@ example of section 3.10 uses them.
 In general there is no closed form. The paper **relaxes**: instead of computing `n̄`, bound
 it. Three tools:
 
-1. **The timing schema** (`subsubsec:tropical-semiring`, `prop:tropical-collapse`): sum for
+1. **The timing schema** (`subsubsec:tropical-semiring`, `prop:tropical-dominance`(2)): sum for
    sequences, max for branches, `K · (test + body) + test` for a loop of at most `K`
    iterations (Lean `while_cost_bound`).
 2. **Ranking potentials** (`subsubsec:ranking-potentials`): the three conditions of Part 2,
@@ -159,10 +159,10 @@ it. Three tools:
    - `def:ranking-potential`, `thm:lyapunov-bound` (`ranking_bound`, `ranking_terminates`,
      `wcet_bound`): an integer potential that is ≥ 1 while the loop runs and drops by at
      least `Δ` per iteration gives at most `⌈V₀/Δ⌉` iterations, and the loop terminates.
-     The relational version (`ranking_bound_floor`) allows a rational potential, unknown
-     inputs and nondeterminism: at most `⌊V(s₀)⌋` iterations. This is the one tools use.
-   - `prop:context-bound` (`run_invariant`, `ranking_bound_of_context`,
-     `call_bound_of_context`): the conditions are needed only on the states of an
+   - `prop:context-bound` (`ranking_bound_floor`, `run_invariant`,
+     `ranking_bound_of_context`, `call_bound_of_context`): the general form, the one tools
+     use. It allows a rational potential, unknown inputs and nondeterminism (at most
+     `⌊V(s₀)⌋` iterations), and the conditions are needed only on the states of an
      **inductive invariant** `I`, and the bound `K` only on a **context** `C` of start states.
      This is what makes calling contexts (Part 2, section 2.8) sound: a function can have a
      different bound at each call site.
@@ -244,21 +244,34 @@ pre/postconditions) can be used at every call where the precondition holds
 (`validSym_call`, `validSym_seq`). The second part of the proposition is Nielson's
 composition rule (1987).
 
-### Amortised loops (`prop:amortised-loop`)
+### One loop rule for all: the measured loop rule (`prop:measured-loop`)
 
-The loop rule pays every iteration the worst body. When the cost of an iteration depends on
-the potential (the inner loop of a triangular nest), the iterations can be summed
-(`valid_whileSum`, `valid_whileMono`). Both, and the plain loop rule, are instances of one
-statement, the potential rule of loops (`prop:loop-potential`, Lean `valid_whilePot`): a
-potential `P` (a number per state) that pays, at each iteration, for the test, the body and
-the potential left after it, and that is at least the cost of the test where the loop
-exits. This is Tarjan's potential method (1985) applied to loop iterations, and the
-invariant potential of the loop rule Q:Loop of Carbonneaux, Hoffmann and Shao (2015). The
-loop rule takes `P = ⌊V⌋·(w + W) + w`, part (2) `P = F(V)`, part (1) the least `F(X)` with
-`X ≥ V`. Prior work: Nielson 1987, whose while rule takes the
-loop's time as a solution of a recurrence in the unfoldings and derives bubble sort's
-triangular sum this way; Healy et al. 2000 (WCET), Albert, Genaim and Masud 2011 (cost
-analysis). The paper claims only the rule's checker case and its Lean proof. Part 2, section 2.12 has the picture.
+Every loop rule of Paper I is one statement with two choices. The **measure** `V` is an
+integer that each iteration lowers by at least `d` (how much work is left); the
+**accounting function** `F` turns it into cost, and must pay for one iteration plus what
+follows: `w + W(v) + F(v − d) ≤ F(v)` for `v ≥ d`, with `F` monotone and `F ≥ w`. Then the
+loop costs at most `F(K)` from `V ≤ K` (Lean `valid_whileMono`). Table `tab:measures` lists
+the choices:
+
+- the plain loop rule (5): measure `⌊V⌋`, `F(X) = X·(w + W) + w` (`valid_while`);
+- amortised loops (`prop:amortised-loop`, the inner loop of a triangular nest): `F` the
+  sum of the costs of the iterations; part (1) accepts any `F` that pays from every larger
+  bound, through the greatest monotone function below it, `infAbove F` (`valid_whileSum`);
+- size facts (`prop:size-facts`): the plain rule under a stronger invariant
+  (`valid_whileSize`);
+- the checker's logarithmic loops (measure `⌊log_b e⌋ + 1`), growing loops
+  (`N − ⌊log_b e⌋`) and potentials per case (`e_τ/d` in the case `τ`).
+
+The measured rule itself is the potential rule of loops (`prop:loop-potential`, Lean
+`valid_whilePot`) with the potential `F ∘ V`: a potential `P` (a number per state) that
+pays, at each iteration, for the test, the body and the potential left after it, and that
+is at least the cost of the test where the loop exits. This is Tarjan's potential method
+(1985) applied to loop iterations, and the invariant potential of the loop rule Q:Loop of
+Carbonneaux, Hoffmann and Shao (2015). Prior work on summing iterations: Nielson 1987,
+whose while rule takes the loop's time as a solution of a recurrence in the unfoldings and
+derives bubble sort's triangular sum this way; Healy et al. 2000 (WCET), Albert, Genaim and
+Masud 2011 (cost analysis). The paper claims only the rule's checker cases and their Lean
+proofs. Part 2, section 2.12 has the picture.
 
 ### Prior work
 
@@ -322,7 +335,16 @@ iteration": the body is checked **once**, from `pot ≤ γⱼ` to `pot + d ≤ �
 dropped by `d`). Because the check is valid for every value of `γⱼ`, the soundness proof can
 instantiate it with the actual potential of each iteration.
 
-Three loop nodes exist:
+Paper I lists ten loop forms in one table (`tab:loop-forms`), and checks them by one
+scheme: (1) the precondition is the invariant and the entry bound; (2) the postcondition is
+the invariant (plus what the failed test says, when it is one constraint); (3) in each
+**case** of the test, Farkas multipliers prove the potential positive; (4) each case's body
+takes the potential from `≤ γⱼ` to `+ d ≤ γⱼ`; (5) the bound dominates
+`⌊K/d⌋·(test + body) + test`. The forms differ in their cases: one (a conjunction, or a
+disequality whose sign the invariant fixes), two (the two signs of a disequality, the two
+sides of a disjunction, or two cases each with its own potential, `whileCase`); and in their
+measure (Table `tab:measures`): logarithmic, growing, amortised, with size facts. Three of
+the forms, in Lean:
 
 | Node | What is checked | Iterations | Potential used in the proof |
 |---|---|---|---|
@@ -370,8 +392,12 @@ flowchart LR
   `while`, `for`, comparisons). Its meaning is defined by `lower`: a mini-C statement means
   a checker program without annotations.
 - The checker computes a **normal form** `nf` of both programs (erase annotations, flatten
-  sequences, drop `skip`) and compares them (`validate`). `lem:nf-equiv` (`nf_equiv`): a
-  program and its normal form have the same runs and costs.
+  sequences, drop `skip`) and compares them (`validate`), allowing a call to be replaced by
+  the callee's certified body (an inlined call). `lem:nf-equiv` (`nf_equiv`,
+  `vmatch_equiv`) is a short list of equations between programs with the same runs and
+  costs (annotations do not matter, `skip` is a unit, sequences are associative, a free
+  test between equal branches can go, a free call is its callee's body); the normal form
+  and the matching only use these equations.
 - `thm:validated` (`validated_sound`): if the certificate is accepted and validated, the
   bound holds for the mini-C description.
 - `def:minic-jumps`, `thm:validated-jumps` (`MiniCJump`): `break`, `continue`, `return` and

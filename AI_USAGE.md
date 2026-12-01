@@ -50,7 +50,10 @@ measurements and the checks listed in Section 4, and reported what it could not 
   `formalization/formalization.yaml`. On 2026-11-27 the assistant ported the whole development
   from Lean and mathlib `v4.16.0` (the toolchain of the archived `v1.0`) to `v4.36.0`: renamed
   library lemmas, removed `simp` arguments and tactics that the new linters report as unused,
-  and repaired the proofs that broke; no statement changed.
+  and repaired the proofs that broke; no statement changed. On 2026-12-01 it restructured the
+  loop rules around one measured loop rule (`valid_whileMono`), of which the other rules are
+  now proved as instances, and rewrote Paper I's description of the checker's loop forms and
+  of validation around the corresponding general statements.
 - **Split into papers.** The single paper was split into Papers I and II on 2026-11-14 and
   the work on binaries became Paper III on 2026-11-18 (the earlier versions are in git).
 

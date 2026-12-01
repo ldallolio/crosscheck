@@ -36,10 +36,10 @@ statements:
   - paper_labels: [prop:nested-cost]
     module: ImperativeOptimization.Trace
     lean: [nested_trace_cost, sequential_loops_cost, sequential_loops_prefix]
-  - paper_labels: [def:subadditive-norm, prop:poset-properties, thm:minimal-trace, prop:worst-case-step, prop:tropical-dominance, prop:tropical-collapse, prop:min_x, thm:lyapunov-bound]
+  - paper_labels: [def:subadditive-norm, prop:poset-properties, thm:minimal-trace, prop:worst-case-step, prop:tropical-dominance, prop:min_x, thm:lyapunov-bound]
     module: ImperativeOptimization.Norms
     lean: [CostNorm, costNorm, wcostNorm, CostNorm.flatten_le, CostNorm.runTrace_le, CostNorm.condTrace_le, CostNorm.blocks_le, CostNorm.wcet_bound, order_nil, order_wf, minimal_iteration_least, runTrace_prefix]
-  - paper_labels: [prop:tropical-dominance, prop:tropical-collapse]
+  - paper_labels: [prop:tropical-dominance]
     module: ImperativeOptimization.Dominance
     lean: [condTrace_cost_le, branch_supremum_bound]
   - paper_labels: [thm:extensional-equivalence]
@@ -70,8 +70,8 @@ statements:
   - paper_labels: [prop:tree-envelope]
     module: ImperativeOptimization.Recursion
     lean: [exec_depth_le, exec_size_le]
-  - paper_labels: [thm:lyapunov-bound]
-    note: "relational variant with potentials valued in an ordered field"
+  - paper_labels: [prop:context-bound]
+    note: "relational form of thm:lyapunov-bound, with potentials valued in an ordered field"
     module: ImperativeOptimization.Certificate
     lean: [ranking_bound_floor, ranking_bound_of_le, while_ranking_floor, partial_ranking_floor]
   - paper_labels: [def:valid-triple, def:derivable-triple]
@@ -79,9 +79,13 @@ statements:
     module: ImperativeOptimization.Language
     lean: [Cmd, Exec, Pre, Valid, Specs, Derivable]
   - paper_labels: [prop:loop-potential]
-    note: "the potential rule of loops (potential method, Tarjan; invariant potential of Carbonneaux et al.'s Q:Loop): one induction on executions and prefixes, of which valid_while, valid_whileSum and valid_whileMono are instances"
+    note: "the potential rule of loops (potential method, Tarjan; invariant potential of Carbonneaux et al.'s Q:Loop): one induction on executions and prefixes, of which valid_whileMono is the instance with the potential F o V"
     module: ImperativeOptimization.Language
     lean: [valid_whilePot, whilePot_exec, whilePot_pre]
+  - paper_labels: [prop:measured-loop, tab:measures]
+    note: "measured loop rule: an integer measure decreased by d per iteration and a monotone accounting function F; valid_while, valid_whileSum (through the greatest monotone function below F) and valid_whileSize are proved as its instances"
+    module: ImperativeOptimization.Language
+    lean: [valid_whileMono, infAbove, infAbove_mono, valid_while, valid_whileSum, valid_whileSize]
   - paper_labels: [thm:cost-logic-soundness]
     module: ImperativeOptimization.Language
     lean: [soundness, valid_skip, valid_atom, valid_unreachable, valid_seq, valid_ite, valid_while, valid_call, valid_conseq, derivable_cost_le, countLoop_derivable, countLoop_cost, down_derivable, down_cost]
