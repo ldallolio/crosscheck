@@ -139,6 +139,10 @@ struct CertStats {
 CertStats& certStats();
 /// Integer Farkas multipliers for `p |- g`, if `g` follows rationally from `p`.
 std::optional<Farkas> farkas(const Assn& p, const Lin& g);
+/// `g e + c <= 0` with `g > 1` the gcd of the coefficients and `c` not a multiple of `g`,
+/// rounded over the integers to `e + ceil(c / g) <= 0` (one Chvatal-Gomory rounding, which
+/// `farkas` and the checker justify); nothing when no rounding applies.
+std::optional<Lin> tightened(const Lin& e);
 /// One certificate per goal, or nothing if one goal does not follow.
 std::optional<std::vector<Farkas>> farkasAll(const Assn& p, const Assn& goals);
 /// The least integer `k` with `p |- e - k <= 0` (rational maximum, rounded up),

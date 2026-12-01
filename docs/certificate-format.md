@@ -66,7 +66,10 @@ postcondition. Everything is integer data:
   includes zero coefficients).
 - **Farkas certificate** `(mu, lam)`: `mu ≥ 1` and one multiplier per premise, in the
   order of the premise list, such that `mu·goal − Σ lam[i]·premise[i]` is a constant
-  `≤ 0`. Z3 gives rational multipliers: multiply by the common denominator.
+  `≤ mu − 1` (since 2026-12-01; `≤ 0` before): the variables are integers, so `mu·goal < mu`
+  gives `goal ≤ 0`, one Chvátal–Gomory rounding (Lean `entails1_sound`). Z3 gives rational
+  multipliers with a constant `< 1`: multiply by the common denominator. Binary loop
+  certificates use the same test.
 - **Nodes** (`ACmd`):
 
 | Node | Fields | Accepted when |

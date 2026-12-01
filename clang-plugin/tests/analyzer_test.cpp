@@ -2137,3 +2137,66 @@ TEST(Unsound, AffineEqualityBroken) {
   EXPECT_FALSE(fn(r, "f").bounded);
   EXPECT_NE(fn(r, "f").certificate, "emitted");
 }
+
+// Integer rounding (Chvatal-Gomory): `2y >= 1` gives `y >= 1`, so `x` falls by `2y - 1 >= 1`
+// (HeizmannHoenickeLeikePodelski-ATVA2013-Fig8, TPDB); certified, the checker's Farkas test
+// accepting a constant up to `mu - 1`.
+TEST(Invariants, IntegerRounding) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      if (2 * y >= 1) {
+        while (x >= 0) x = x - 2 * y + 1;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");
+}
+
+// Must not be bounded: `2y >= 0` allows `y = 0`, where `x` grows by 1 forever.
+TEST(Unsound, IntegerRoundingTooFar) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      if (2 * y >= 0) {
+        while (x >= 0) x = x - 2 * y + 1;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
+// A fact of the entry that the loop keeps (Bangalore_v4, TPDB): `y > x`, with the test
+// `x >= 0`, gives `y >= 1`, the decrease of `x`.
+TEST(Invariants, EntryFactKept) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      if (y > x) {
+        while (x >= 0) x = x - y;
+      }
+      return x;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded) << (f.errors.empty() ? "" : f.errors[0]);
+  EXPECT_EQ(f.certificate, "emitted");
+}
+
+// Must not be bounded: `y >= x` allows `y = x = 0`, where the loop never ends.
+TEST(Unsound, EntryFactTooWeak) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+      if (y >= x) {
+        while (x >= 0) x = x - y;
+      }
+      return x;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}

@@ -507,7 +507,9 @@ static std::optional<Farkas> farkasRaw(const Assn& p, const Lin& g) {
     }
   }
   try {
-    // Find rational lam >= 0 with  g - sum lam_i p_i  = constant <= 0.
+    // Find rational lam >= 0 with  g - sum lam_i p_i  = constant < 1: the variables are
+    // integers, so scaled by the common denominator mu the constant is at most mu - 1 and
+    // the checker rounds (Lean `entails1`, one Chvatal-Gomory rounding: `2y >= 1` gives `y >= 1`).
     z3::context& ctx = sharedContext();
     z3::solver s(ctx);
     z3::params prm(ctx);
@@ -532,7 +534,7 @@ static std::optional<Farkas> farkasRaw(const Assn& p, const Lin& g) {
     z3::expr q = ctx.real_val(0);
     for (std::size_t i = 0; i < p.size(); ++i)
       if (p[i].c != 0) q = q + lam[i] * ctx.real_val(static_cast<int64_t>(p[i].c));
-    s.add(ctx.real_val(static_cast<int64_t>(g.c)) - q <= 0);
+    s.add(ctx.real_val(static_cast<int64_t>(g.c)) - q < 1);
     z3::check_result res = z3limits::check(s);
     charge(s);
     if (res != z3::sat) return std::nullopt;
@@ -562,7 +564,7 @@ static std::optional<Farkas> farkasRaw(const Assn& p, const Lin& g) {
       }
     __int128 cq = 0;
     for (std::size_t i = 0; i < p.size(); ++i) cq += static_cast<__int128>(f.lam[i]) * p[i].c;
-    if (static_cast<__int128>(f.mu) * g.c - cq > 0) return std::nullopt;
+    if (static_cast<__int128>(f.mu) * g.c - cq > static_cast<__int128>(f.mu) - 1) return std::nullopt;
     return f;
   } catch (const z3::exception&) {
     return std::nullopt;
@@ -670,8 +672,10 @@ Assn normalize(const Assn& p) {
       out = {Lin{{}, {}, 1}};  // contradiction
       return out;
     }
-    // Divide by the gcd only when the constant is divisible too: integer tightening
-    // would not be justified by the (rational) Farkas certificates of the checker.
+    // Divide by the gcd only when the constant is divisible too: `normalize` keeps the
+    // constraint's meaning over the rationals (assertions are compared syntactically by the
+    // checker); the integer rounding is `tightened`, which the checker's Farkas test
+    // justifies (Lean `entails1`, constant at most mu - 1).
     if (g > 1 && e.c % g == 0) {
       for (auto& c : e.sv) c /= g;
       for (auto& c : e.lv) c /= g;
@@ -680,6 +684,19 @@ Assn normalize(const Assn& p) {
     if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
   }
   return out;
+}
+
+std::optional<Lin> tightened(const Lin& e0) {
+  Lin e = e0;
+  trim(e.sv), trim(e.lv);
+  std::int64_t g = 0;
+  for (std::int64_t c : e.sv) g = std::gcd(g, c < 0 ? -c : c);
+  for (std::int64_t c : e.lv) g = std::gcd(g, c < 0 ? -c : c);
+  if (g <= 1 || e.c % g == 0) return std::nullopt;
+  for (auto& c : e.sv) c /= g;
+  for (auto& c : e.lv) c /= g;
+  e.c = e.c / g + (e.c > 0 ? 1 : 0);  // ceil(c / g)
+  return e;
 }
 
 bool mentions(const Assn& p, std::size_t x) {

@@ -2671,6 +2671,30 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
             add(ge(lhs, rhs));
           }
       }
+      // The facts known at the entry, on the variables at the head where an entry value is
+      // a variable's (`if (y > x) while (x >= 0) x -= y;`: `y - x >= 1` stays true, and
+      // with the test gives the decrease of `x`).
+      {
+        std::map<SymId, SymId> toHead;
+        for (const auto& [var, id] : headSym) {
+          auto ev = entry.val.find(var);
+          if (ev == entry.val.end() || ev->second.poisoned() || ev->second.constantTerm() != 0 ||
+              ev->second.terms().size() != 1 || ev->second.terms().begin()->second != 1)
+            continue;
+          toHead.emplace(ev->second.terms().begin()->first, id);
+        }
+        for (const Constraint& f : entry.facts) {
+          if (f.e.poisoned() || f.e.terms().size() < 2) continue;
+          LinExpr e = LinExpr::constant(f.e.constantTerm());
+          bool mapped = false;
+          for (const auto& [sid, co] : f.e.terms()) {
+            auto m = toHead.find(sid);
+            mapped = mapped || m != toHead.end();
+            e = e + LinExpr::symbol(m != toHead.end() ? m->second : sid).scaled(co);
+          }
+          if (mapped) add(Constraint{e});
+        }
+      }
       // A variable that some path negates (`z = -z`): the symmetric bounds of its entry value.
       for (const auto& [var, id] : headSym) {
         bool negated = false;
@@ -5553,6 +5577,9 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (known) cands.push_back(std::move(e));
   }
   cands = cert::normalize(cands);
+  // Their rounding over the integers (`2y >= 1` gives `y >= 1`), proved like the others.
+  for (std::size_t i = 0, n = cands.size(); i < n; ++i)
+    if (std::optional<Lin> t = cert::tightened(cands[i])) cands.push_back(*t);
   // The size facts of the loop (Lean `whileSz`), from the analysis' per-iteration changes
   // and the upper bounds of `f` on entry.
   auto sizeFacts = [&]() {
