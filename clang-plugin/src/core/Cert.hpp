@@ -286,7 +286,7 @@ using PNodeP = std::shared_ptr<const PNode>;
 
 /// A node of a certificate with potentials (Lean `PCmd`).
 struct PNode {
-  enum Kind { Skip, Assign, Havoc, Seq, Ite, While, Weaken } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, While, WhileAnd, Weaken, Dead } kind = Skip;
   std::uint64_t w = 0;
   std::size_t x = 0;
   PExp a;                ///< Assign
@@ -298,6 +298,8 @@ struct PNode {
   PExp g;                ///< Ite, While
   Lin A1, A2;            ///< Ite: the potential of each branch
   Lin Ab;                ///< While: the potential of the body
+  std::vector<PExp> gs;  ///< HavocC, Assume: the constraints; WhileAnd: the conjuncts
+  Farkas deadCert;       ///< Dead: the precondition implies `1 <= 0`
   Assn pre, post;        ///< Weaken
   Lin pot, potAfter;     ///< Weaken
   std::vector<Farkas> certsPre, certsPost;  ///< Weaken

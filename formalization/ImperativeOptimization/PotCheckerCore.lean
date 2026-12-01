@@ -33,9 +33,10 @@ def potGoal (w : Nat) (B A : Lin) : Lin := (B.add (Lin.const w)).add (A.smul (-1
 /-- `w - A`. -/
 def potFloor (w : Nat) (A : Lin) : Lin := (Lin.const w).add (A.smul (-1))
 
-/-- Under `P`, `w + max(0, B) ≤ max(0, A)`. -/
+/-- Under `P`, `w + max(0, B) ≤ max(0, A)`: `B + w ≤ A`, and `w ≤ A` unless `w = 0` (then
+    `B ≤ A` suffices, `max(0, ·)` being monotone). -/
 def potLe (P : List Lin) (w : Nat) (B A : Lin) (cert : PotCert) : Bool :=
-  entails1 P (potGoal w B A) cert.1 && entails1 P (potFloor w A) cert.2
+  entails1 P (potGoal w B A) cert.1 && (w == 0 || entails1 P (potFloor w A) cert.2)
 
 /-- A program annotated with assertions and potentials. -/
 inductive PCmd where
@@ -52,6 +53,15 @@ inductive PCmd where
   /-- `while (g ≤ 0) body`, the test costing `w`: the precondition is the invariant, its
       potential the invariant potential, `Ab` the potential of the body. -/
   | while (w : Nat) (g : PExp) (Ab : Lin) (certTest certExit : PotCert) (body : PCmd) : PCmd
+  /-- `x := ?` with the constraints `cs` holding afterwards, at cost `w`. -/
+  | havocC (w : Nat) (x : Nat) (cs : List PExp) (cert : PotCert) : PCmd
+  /-- `assume (cs)` at cost `w`. -/
+  | assume (w : Nat) (cs : List PExp) (cert : PotCert) : PCmd
+  /-- `while (gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) body`: as `while`, after the loop only the invariant. -/
+  | whileAnd (w : Nat) (gs : List PExp) (Ab : Lin) (certTest certExit : PotCert) (body : PCmd) :
+      PCmd
+  /-- Dead code: the precondition implies `1 ≤ 0`. -/
+  | dead (cert : Nat × List Nat) (c : PCmd) : PCmd
   /-- Consequence: a stronger precondition with more potential, a weaker postcondition with
       less. -/
   | weaken (P' : List Lin) (A' : Lin) (Q' : List Lin) (B' : Lin)
@@ -73,6 +83,14 @@ def checkPot (P : List Lin) (A : Lin) : PCmd → List Lin → Lin → Bool
   | .while w g Ab certTest certExit body, Q, B =>
       decide (Q = g.negLin :: P) && checkPot (g.toLin :: P) Ab body P A &&
         potLe (g.toLin :: P) w Ab A certTest && potLe (g.negLin :: P) w B A certExit
+  | .havocC w x cs cert, Q, B =>
+      decide (Q = P ++ cs.map PExp.toLin) && P.all (fun e => decide (coeff e.sv x = 0)) &&
+        decide (coeff A.sv x = 0) && potLe Q w B A cert
+  | .assume w cs cert, Q, B => decide (Q = P ++ cs.map PExp.toLin) && potLe Q w B A cert
+  | .whileAnd w gs Ab certTest certExit body, Q, B =>
+      decide (Q = P) && checkPot (gs.map PExp.toLin ++ P) Ab body P A &&
+        potLe (gs.map PExp.toLin ++ P) w Ab A certTest && potLe P w B A certExit
+  | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>
       entailsAll P P' certsP && potLe P 0 A' A certA && checkPot P' A' c Q' B' &&
         entailsAll Q' Q certsQ && potLe Q' 0 B B' certB

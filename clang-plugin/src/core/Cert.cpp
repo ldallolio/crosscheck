@@ -1011,6 +1011,11 @@ std::string fileJson(const std::vector<std::string>& programs) {
 }
 
 namespace {
+std::string pexps(const std::vector<PExp>& v) {
+  std::string s = "[";
+  for (std::size_t i = 0; i < v.size(); ++i) s += (i ? "," : "") + pexp(v[i]);
+  return s + "]";
+}
 std::string pc(const PotCert& c) { return "{\"le\":" + fk(c.le) + ",\"floor\":" + fk(c.floor) + "}"; }
 }  // namespace
 
@@ -1023,6 +1028,16 @@ std::string potNodeJson(const PNode& n) {
              ",\"cert\":" + pc(n.cert) + "}";
     case PNode::Havoc:
       return "{\"node\":\"havoc\",\"w\":" + u(n.w) + ",\"x\":" + u(n.x) + ",\"cert\":" + pc(n.cert) + "}";
+    case PNode::HavocC:
+      return "{\"node\":\"havocC\",\"w\":" + u(n.w) + ",\"x\":" + u(n.x) + ",\"cs\":" + pexps(n.gs) +
+             ",\"cert\":" + pc(n.cert) + "}";
+    case PNode::Assume:
+      return "{\"node\":\"assume\",\"w\":" + u(n.w) + ",\"cs\":" + pexps(n.gs) + ",\"cert\":" + pc(n.cert) + "}";
+    case PNode::WhileAnd:
+      return "{\"node\":\"whileAnd\",\"w\":" + u(n.w) + ",\"gs\":" + pexps(n.gs) + ",\"Ab\":" + lin(n.Ab) +
+             ",\"certTest\":" + pc(n.cert) + ",\"certExit\":" + pc(n.cert2) + ",\"body\":" + sub(n.c1) + "}";
+    case PNode::Dead:
+      return "{\"node\":\"dead\",\"cert\":" + fk(n.deadCert) + ",\"c\":" + sub(n.c1) + "}";
     case PNode::Seq:
       return "{\"node\":\"seq\",\"c1\":" + sub(n.c1) + ",\"mid\":" + assn(n.mid) + ",\"midPot\":" +
              lin(n.midPot) + ",\"c2\":" + sub(n.c2) + "}";

@@ -29,6 +29,12 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
   | .seq c₁ _ _ c₂ => Cmd.seq c₁.toCmd c₂.toCmd
   | .ite w g _ _ _ _ c₁ c₂ => Cmd.ite w (fun s => decide (g.eval s ≤ 0)) c₁.toCmd c₂.toCmd
   | .while w g _ _ _ body => Cmd.while w (fun s => decide (g.eval s ≤ 0)) body.toCmd
+  | .havocC w x cs _ => Cmd.atom w (fun s t =>
+      ∃ v, t = Function.update s x v ∧ cs.all (fun g => decide (g.eval t ≤ 0)))
+  | .assume w cs _ => Cmd.atom w (fun s t => t = s ∧ cs.all (fun g => decide (g.eval s ≤ 0)))
+  | .whileAnd w gs _ _ _ body =>
+      Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd
+  | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
 /-- The value of a potential: `max(0, ·)`. -/
@@ -40,12 +46,15 @@ theorem Lin.const_eval (w : ℤ) (ρ s : Env) : (Lin.const w).eval ρ s = w := b
 theorem potLe_sound {P : List Lin} {w : ℕ} {B A : Lin} {cert : PotCert}
     (h : potLe P w B A cert = true) {ρ s : Env} (hP : holds P ρ s) :
     w + potVal B ρ s ≤ potVal A ρ s := by
-  simp only [potLe, Bool.and_eq_true] at h
+  simp only [potLe, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
   have h1 := entails1_sound h.1 hP
-  have h2 := entails1_sound h.2 hP
-  simp only [potGoal, potFloor, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at h1 h2
+  simp only [potGoal, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at h1
   simp only [potVal]
-  omega
+  rcases h.2 with hw | h2
+  · subst hw; omega
+  · have := entails1_sound h2 hP
+    simp only [potFloor, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at this
+    omega
 
 theorem holds_cons_iff (e : Lin) (A : List Lin) (ρ s : Env) :
     holds (e :: A) ρ s ↔ e.eval ρ s ≤ 0 ∧ holds A ρ s := by
@@ -132,6 +141,60 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
     · obtain ⟨hI, hg⟩ := h
       simp only [decide_eq_false_iff_not, not_le] at hg
       exact (holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hI⟩
+  | havocC w x cs cert =>
+    intro P A Q B h ρ
+    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+    obtain ⟨⟨⟨rfl, hPx⟩, hAx⟩, hle⟩ := h
+    refine validPot_atom w _ (fun s t hs ht => ?_)
+    obtain ⟨v, rfl, hcs⟩ := ht
+    have hQ : holds (P ++ cs.map PExp.toLin) ρ (Function.update s x v) := by
+      intro e he
+      rcases List.mem_append.mp he with he | he
+      · rw [Lin.eval_update, hPx e he]; simpa using hs e he
+      · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp he
+        simp only [List.all_eq_true, decide_eq_true_eq] at hcs
+        rw [PExp.toLin_eval]; exact hcs g hg
+    refine ⟨hQ, ?_⟩
+    have := potLe_sound hle hQ
+    simp only [potVal, Lin.eval_update, hAx] at this ⊢
+    simpa using this
+  | assume w cs cert =>
+    intro P A Q B h ρ
+    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨rfl, hle⟩ := h
+    refine validPot_atom w _ (fun s t hs ht => ?_)
+    obtain ⟨rfl, hcs⟩ := ht
+    have hQ : holds (P ++ cs.map PExp.toLin) ρ t := by
+      intro e he
+      rcases List.mem_append.mp he with he | he
+      · exact hs e he
+      · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp he
+        simp only [List.all_eq_true, decide_eq_true_eq] at hcs
+        rw [PExp.toLin_eval]; exact hcs g hg
+    exact ⟨hQ, potLe_sound hle hQ⟩
+  | whileAnd w gs Ab certTest certExit body ih =>
+    intro P A Q B h ρ
+    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨rfl, hb⟩, ht⟩, he⟩ := h
+    have hG : ∀ s, holds Q ρ s → gs.all (fun e => decide (e.eval s ≤ 0)) = true →
+        holds (gs.map PExp.toLin ++ Q) ρ s := by
+      intro s hs hg e he
+      rcases List.mem_append.mp he with he | he
+      · obtain ⟨g, hg', rfl⟩ := List.mem_map.mp he
+        simp only [List.all_eq_true, decide_eq_true_eq] at hg
+        rw [PExp.toLin_eval]; exact hg g hg'
+      · exact hs e he
+    refine validPot_conseq (fun s hs => ⟨hs, le_refl _⟩)
+      (validPot_while (Ab := potVal Ab ρ)
+        (validPot_conseq (fun s hs => ⟨hG s hs.1 hs.2, le_refl _⟩) (ih _ _ _ _ hb ρ)
+          (fun t h => ⟨h, le_refl _⟩))
+        (fun s hs hg => potLe_sound ht (hG s hs hg))
+        (fun s hs _ => potLe_sound he hs)) (fun t h => ⟨h.1, le_refl _⟩)
+  | dead cert c _ =>
+    intro P A Q B h ρ s hs
+    simp only [checkPot] at h
+    have := entails1_sound h hs
+    simp [Lin.eval, dot] at this
   | weaken P' A' Q' B' certsP certA certsQ certB c ih =>
     intro P A Q B h ρ
     simp only [checkPot, Bool.and_eq_true] at h
