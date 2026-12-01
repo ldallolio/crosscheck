@@ -67,7 +67,7 @@ def dot : List ℤ → Env → ℤ                 -- structural recursion on th
 Rules of thumb: arithmetic side condition → `omega` (ℕ, ℤ) or `linarith` (ℚ);
 an identity → `ring`; induction on a relation with a fixed command → first
 `generalize hW : Cmd.while w b c = W at h`, then `induction h`, closing the other cases by
-`cases hW` (see `whilePot_exec`).
+`cases hW` (see `validPot_while_exec`).
 
 ## 4. Numbers and coercions
 

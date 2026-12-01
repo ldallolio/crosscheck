@@ -83,9 +83,13 @@ statements:
     module: ImperativeOptimization.Language
     lean: [Cmd, Exec, Pre, Valid, Specs, Derivable]
   - paper_labels: [prop:loop-potential]
-    note: "the potential rule of loops (potential method, Tarjan; invariant potential of Carbonneaux et al.'s Q:Loop): one induction on executions and prefixes, of which valid_whileMono is the instance with the potential F o V"
+    note: "the potential rule of loops (potential method, Tarjan; invariant potential of Carbonneaux et al.'s Q:Loop): one induction on executions and prefixes, the case B = 0 of validPot_while; valid_whileMono is its instance with the potential F o V"
     module: ImperativeOptimization.Language
-    lean: [valid_whilePot, whilePot_exec, whilePot_pre]
+    lean: [valid_whilePot]
+  - paper_labels: [def:pot-triple, prop:pot-rules]
+    note: "triples with potentials (Carbonneaux, Hoffmann and Shao's {Phi} S {Phi'}, also bounding non-terminating executions); the loop rule Q:Loop; example: an amortised nest, linear where the product bound is quadratic"
+    module: ImperativeOptimization.Language
+    lean: [ValidPot, validPot_iff_valid, validPot_skip, validPot_atom, validPot_seq, validPot_ite, validPot_while, validPot_while_exec, validPot_conseq, nestInner, nestOuter, nestPot, nest_inner, nest_cost, nest_cost_le]
   - paper_labels: [prop:measured-loop, tab:measures]
     note: "measured loop rule: an integer measure decreased by d per iteration and a monotone accounting function F; valid_while, valid_whileSum (through the greatest monotone function below F) and valid_whileSize are proved as its instances"
     module: ImperativeOptimization.Language

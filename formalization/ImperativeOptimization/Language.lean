@@ -214,12 +214,110 @@ of the rule Q:Loop of Carbonneaux, Hoffmann and Shao). The measured loop rule
 
 section Potential
 
-/-- Terminating executions of a loop under a potential that pays for its iterations. -/
-theorem whilePot_exec {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} (P : S → ℕ)
-    (h_body : ∀ s, I s → b s = true → ∀ t n, Exec Φ c s t n → I t ∧ w + n + P t ≤ P s)
-    (h_exit : ∀ s, I s → b s = false → w ≤ P s)
+/-- **Triple with potentials** (amortised cost). From every state `s` satisfying `P`,
+    every execution prefix of `c` costs at most `A s`, and every terminating execution
+    ends in a state `t` satisfying `Q` with its cost plus `B t` at most `A s`: the command
+    leaves the potential `B` to what follows. `Valid` is the case of a constant `A` and
+    `B = 0` (`validPot_iff_valid`). -/
+def ValidPot (Φ : ι → Cmd ι S) (P : S → Prop) (A : S → ℕ) (c : Cmd ι S) (Q : S → Prop)
+    (B : S → ℕ) : Prop :=
+  ∀ s, P s → (∀ n, Pre Φ c s n → n ≤ A s) ∧ ∀ t n, Exec Φ c s t n → Q t ∧ n + B t ≤ A s
+
+theorem validPot_iff_valid {P Q : S → Prop} {c : Cmd ι S} {B : ℕ} :
+    ValidPot Φ P (fun _ => B) c Q (fun _ => 0) ↔ Valid Φ P c B Q := by
+  constructor
+  · intro h s hP
+    exact ⟨(h s hP).1, fun t n he => ((h s hP).2 t n he).1⟩
+  · intro h s hP
+    refine ⟨(h s hP).1, fun t n he => ⟨(h s hP).2 t n he, ?_⟩⟩
+    simpa using (h s hP).1 n (Pre.done he)
+
+theorem validPot_conseq {P P' Q Q' : S → Prop} {A A' B B' : S → ℕ} {c : Cmd ι S}
+    (hP : ∀ s, P' s → P s ∧ A s ≤ A' s) (h : ValidPot Φ P A c Q B)
+    (hQ : ∀ t, Q t → Q' t ∧ B' t ≤ B t) : ValidPot Φ P' A' c Q' B' := by
+  intro s hs
+  obtain ⟨hPs, hA⟩ := hP s hs
+  refine ⟨fun n hn => le_trans ((h s hPs).1 n hn) hA, fun t n he => ?_⟩
+  obtain ⟨hq, hn⟩ := (h s hPs).2 t n he
+  obtain ⟨hq', hB⟩ := hQ t hq
+  exact ⟨hq', by omega⟩
+
+theorem validPot_skip (P : S → Prop) (A : S → ℕ) : ValidPot Φ P A Cmd.skip P A := by
+  intro s hP
+  refine ⟨fun n hn => ?_, fun t n he => ?_⟩
+  · cases hn with
+    | stop => exact Nat.zero_le _
+    | done he => cases he; exact Nat.zero_le _
+  · cases he; exact ⟨hP, by omega⟩
+
+theorem validPot_atom {P Q : S → Prop} {A B : S → ℕ} (w : ℕ) (r : S → S → Prop)
+    (h : ∀ s t, P s → r s t → Q t ∧ w + B t ≤ A s) : ValidPot Φ P A (Cmd.atom w r) Q B := by
+  intro s hP
+  refine ⟨fun n hn => ?_, fun t n he => ?_⟩
+  · cases hn with
+    | stop => exact Nat.zero_le _
+    | done he =>
+      cases he with
+      | atom hr => have := (h s _ hP hr).2; omega
+  · cases he with
+    | atom hr => exact h s t hP hr
+
+theorem validPot_seq {P R Q : S → Prop} {A A₁ B : S → ℕ} {c₁ c₂ : Cmd ι S}
+    (h₁ : ValidPot Φ P A c₁ R A₁) (h₂ : ValidPot Φ R A₁ c₂ Q B) :
+    ValidPot Φ P A (Cmd.seq c₁ c₂) Q B := by
+  intro s hP
+  refine ⟨fun n hn => ?_, fun t n he => ?_⟩
+  · cases hn with
+    | stop => exact Nat.zero_le _
+    | done he =>
+      cases he with
+      | seq e₁ e₂ =>
+        obtain ⟨hR, hn₁⟩ := (h₁ s hP).2 _ _ e₁
+        obtain ⟨_, hn₂⟩ := (h₂ _ hR).2 _ _ e₂
+        omega
+    | seqLeft p => exact (h₁ s hP).1 _ p
+    | seqRight e₁ p =>
+      obtain ⟨hR, hn₁⟩ := (h₁ s hP).2 _ _ e₁
+      have := (h₂ _ hR).1 _ p
+      omega
+  · cases he with
+    | seq e₁ e₂ =>
+      obtain ⟨hR, hn₁⟩ := (h₁ s hP).2 _ _ e₁
+      obtain ⟨hQ, hn₂⟩ := (h₂ _ hR).2 _ _ e₂
+      exact ⟨hQ, by omega⟩
+
+theorem validPot_ite {P Q : S → Prop} {A A₁ A₂ B : S → ℕ} {w : ℕ} {b : S → Bool}
+    {c₁ c₂ : Cmd ι S}
+    (h₁ : ValidPot Φ (fun s => P s ∧ b s = true) A₁ c₁ Q B)
+    (h₂ : ValidPot Φ (fun s => P s ∧ b s = false) A₂ c₂ Q B)
+    (hA : ∀ s, P s → w + A₁ s ≤ A s ∧ w + A₂ s ≤ A s) :
+    ValidPot Φ P A (Cmd.ite w b c₁ c₂) Q B := by
+  intro s hP
+  have H := hA s hP
+  refine ⟨fun n hn => ?_, fun t n he => ?_⟩
+  · cases hn with
+    | stop => exact Nat.zero_le _
+    | done he =>
+      cases he with
+      | iteTrue hb e => have := ((h₁ s ⟨hP, hb⟩).2 _ _ e).2; omega
+      | iteFalse hb e => have := ((h₂ s ⟨hP, hb⟩).2 _ _ e).2; omega
+    | iteTrue hb p => have := (h₁ s ⟨hP, hb⟩).1 _ p; omega
+    | iteFalse hb p => have := (h₂ s ⟨hP, hb⟩).1 _ p; omega
+  · cases he with
+    | iteTrue hb e =>
+      obtain ⟨hQ, hn⟩ := (h₁ s ⟨hP, hb⟩).2 _ _ e
+      exact ⟨hQ, by omega⟩
+    | iteFalse hb e =>
+      obtain ⟨hQ, hn⟩ := (h₂ s ⟨hP, hb⟩).2 _ _ e
+      exact ⟨hQ, by omega⟩
+
+/-- Terminating executions of a loop whose body is a triple with potentials. -/
+theorem validPot_while_exec {I : S → Prop} {A Ab B : S → ℕ} {w : ℕ} {b : S → Bool}
+    {c : Cmd ι S} (h_body : ValidPot Φ (fun s => I s ∧ b s = true) Ab c I A)
+    (h_test : ∀ s, I s → b s = true → w + Ab s ≤ A s)
+    (h_exit : ∀ s, I s → b s = false → w + B s ≤ A s)
     {s t : S} {n : ℕ} (he : Exec Φ (Cmd.while w b c) s t n) :
-    I s → n ≤ P s ∧ I t ∧ b t = false := by
+    I s → (I t ∧ b t = false) ∧ n + B t ≤ A s := by
   generalize hW : Cmd.while w b c = Wc at he
   induction he with
   | skip => cases hW
@@ -231,28 +329,37 @@ theorem whilePot_exec {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
   | whileFalse hb =>
     cases hW
     intro hI
-    exact ⟨h_exit _ hI hb, hI, hb⟩
+    exact ⟨⟨hI, hb⟩, h_exit _ hI hb⟩
   | @whileTrue _ _ _ s' u' _ _ _ hb e₁ _ _ ih =>
     cases hW
     intro hI
-    have h1 := h_body s' hI hb _ _ e₁
-    obtain ⟨hn, hIt, hbt⟩ := ih rfl h1.1
-    exact ⟨by omega, hIt, hbt⟩
+    obtain ⟨hIu, h1⟩ := (h_body s' ⟨hI, hb⟩).2 _ _ e₁
+    obtain ⟨hend, h2⟩ := ih rfl hIu
+    have := h_test s' hI hb
+    exact ⟨hend, by omega⟩
 
-/-- The same for execution prefixes, given that a prefix of an iteration costs, with the
-    test, at most the potential. -/
-theorem whilePot_pre {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} (P : S → ℕ)
-    (h_body : ∀ s, I s → b s = true → ∀ t n, Exec Φ c s t n → I t ∧ w + n + P t ≤ P s)
-    (h_pay : ∀ s, I s → b s = true → ∀ n, Pre Φ c s n → w + n ≤ P s)
-    (h_exit : ∀ s, I s → b s = false → w ≤ P s)
-    {s : S} {n : ℕ} (hp : Pre Φ (Cmd.while w b c) s n) : I s → n ≤ P s := by
+/-- **Loop rule with potentials.** If the body, from the invariant `I` and the test,
+    leaves at most `A` of the invariant potential after costing at most `Ab`, and the test
+    costs `w` with `w + Ab ≤ A` where it holds and `w + B ≤ A` where it fails, the loop
+    costs at most `A` and leaves `B`. The potential rule of loops (`valid_whilePot`) is
+    the case `B = 0`; the potential may carry over to the commands that follow, which is
+    what an amortised bound across loops needs. -/
+theorem validPot_while {I : S → Prop} {A Ab B : S → ℕ} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
+    (h_body : ValidPot Φ (fun s => I s ∧ b s = true) Ab c I A)
+    (h_test : ∀ s, I s → b s = true → w + Ab s ≤ A s)
+    (h_exit : ∀ s, I s → b s = false → w + B s ≤ A s) :
+    ValidPot Φ I A (Cmd.while w b c) (fun t => I t ∧ b t = false) B := by
+  intro s hI
+  refine ⟨fun n hp => ?_, fun t n he => validPot_while_exec h_body h_test h_exit he hI⟩
+  revert hI
   generalize hW : Cmd.while w b c = Wc at hp
   induction hp with
   | stop => intro _; exact Nat.zero_le _
   | done he =>
     cases hW
     intro hI
-    exact (whilePot_exec P h_body h_exit he hI).1
+    have := (validPot_while_exec h_body h_test h_exit he hI).2
+    omega
   | seqLeft => cases hW
   | seqRight => cases hW
   | iteTrue => cases hW
@@ -261,12 +368,15 @@ theorem whilePot_pre {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} 
   | @whileBody _ _ _ s' _ hb p =>
     cases hW
     intro hI
-    exact h_pay s' hI hb _ p
+    have := (h_body s' ⟨hI, hb⟩).1 _ p
+    have := h_test s' hI hb
+    omega
   | @whileNext _ _ _ s' u' _ _ hb e₁ _ ih =>
     cases hW
     intro hI
-    have h1 := h_body s' hI hb _ _ e₁
-    have hn := ih rfl h1.1
+    obtain ⟨hIu, h1⟩ := (h_body s' ⟨hI, hb⟩).2 _ _ e₁
+    have h2 := ih rfl hIu
+    have := h_test s' hI hb
     omega
 
 /-- **Potential rule of loops.** Let `I` be an invariant and `P : S → ℕ` a potential such
@@ -274,16 +384,25 @@ theorem whilePot_pre {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} 
     weight `w` and the body) costs, with the potential of the state it ends in, at most
     `P s`, and a prefix of an iteration at most `P s`; and that `P s ≥ w` where the test
     fails. Then from `I ∧ P ≤ B` the loop costs at most `B` (also if it is interrupted),
-    and it ends in `I` with the test false. -/
+    and it ends in `I` with the test false. The case of `validPot_while` with no potential
+    left after the loop. -/
 theorem valid_whilePot {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} (P : S → ℕ)
     (B : ℕ)
     (h_body : ∀ s, I s → b s = true → ∀ t n, Exec Φ c s t n → I t ∧ w + n + P t ≤ P s)
     (h_pay : ∀ s, I s → b s = true → ∀ n, Pre Φ c s n → w + n ≤ P s)
     (h_exit : ∀ s, I s → b s = false → w ≤ P s) :
     Valid Φ (fun s => I s ∧ P s ≤ B) (Cmd.while w b c) B (fun t => I t ∧ b t = false) := by
+  have hw : ∀ s, I s → b s = true → w ≤ P s := fun s hI hb => by
+    have := h_pay s hI hb 0 (Pre.stop _ _); omega
+  have key := validPot_while (Φ := Φ) (I := I) (A := P) (Ab := fun s => P s - w)
+    (B := fun _ => 0) (w := w) (b := b) (c := c)
+    (fun s hs => ⟨fun n hn => by have := h_pay s hs.1 hs.2 n hn; dsimp only; omega,
+      fun t n he => by have := h_body s hs.1 hs.2 t n he; exact ⟨this.1, by dsimp only; omega⟩⟩)
+    (fun s hI hb => by have := hw s hI hb; omega)
+    (fun s hI hb => by have := h_exit s hI hb; omega)
   intro s hs
-  exact ⟨fun n hp => le_trans (whilePot_pre P h_body h_pay h_exit hp hs.1) hs.2,
-    fun t n he => (whilePot_exec P h_body h_exit he hs.1).2⟩
+  obtain ⟨hpre, hexec⟩ := key s hs.1
+  exact ⟨fun n hn => le_trans (hpre n hn) hs.2, fun t n he => (hexec t n he).1⟩
 
 end Potential
 
@@ -759,6 +878,68 @@ theorem down_derivable (n : ℕ) :
 theorem down_cost (n : ℕ) (x : ℤ) (hx : x ≤ n) (c : ℕ)
     (hp : Pre downBody (Cmd.call 1 ()) x c) : c ≤ 3 * n + 2 := by
   have := derivable_cost_le (down_derivable n) hx hp
+  omega
+
+/-! ### Example: an amortised nest
+
+`while (a > 0) { a--; b++; while (b > 0) b--; }` from `a, b ≥ 0`: the inner loop runs `b + 1`
+times in the first outer iteration and once in each other, so the whole nest costs at most
+`5a + 2b + 1`, where a bound per outer iteration multiplied by the number of iterations is
+quadratic. The potential `5a + 2b + 1` at the outer head becomes `5a + 2b + 2` at the inner
+head and is handed back, `5a + 1`, when the inner loop ends (`validPot_while` with a potential
+after the loop). States are pairs `(a, b)`. -/
+
+/-- The inner loop. -/
+def nestInner : Cmd Unit (ℤ × ℤ) :=
+  Cmd.while 1 (fun s => decide (0 < s.2)) (Cmd.atom 1 (fun s t => t = (s.1, s.2 - 1)))
+
+/-- The nest. -/
+def nestOuter : Cmd Unit (ℤ × ℤ) :=
+  Cmd.while 1 (fun s => decide (0 < s.1))
+    (Cmd.seq (Cmd.atom 1 (fun s t => t = (s.1 - 1, s.2 + 1))) nestInner)
+
+/-- The invariant potential of the outer loop. -/
+def nestPot (s : ℤ × ℤ) : ℕ := (5 * s.1 + 2 * s.2 + 1).toNat
+
+theorem nest_inner (Φ : Unit → Cmd Unit (ℤ × ℤ)) :
+    ValidPot Φ (fun s => 0 ≤ s.1 ∧ 0 ≤ s.2) (fun s => (5 * s.1 + 2 * s.2 + 2).toNat) nestInner
+      (fun t => (0 ≤ t.1 ∧ 0 ≤ t.2) ∧ decide (0 < t.2) = false) nestPot := by
+  refine validPot_while (Ab := fun s => (5 * s.1 + 2 * s.2 + 1).toNat) ?_ ?_ ?_
+  · refine validPot_atom 1 _ (fun s t hs ht => ?_)
+    subst ht
+    simp only [decide_eq_true_eq] at hs
+    exact ⟨⟨hs.1.1, by omega⟩, by dsimp only; omega⟩
+  · intro s hs hb
+    simp only [decide_eq_true_eq] at hb
+    omega
+  · intro s hs hb
+    simp only [decide_eq_false_iff_not, not_lt] at hb
+    simp only [nestPot]; omega
+
+theorem nest_cost (Φ : Unit → Cmd Unit (ℤ × ℤ)) :
+    ValidPot Φ (fun s => 0 ≤ s.1 ∧ 0 ≤ s.2) nestPot nestOuter
+      (fun t => (0 ≤ t.1 ∧ 0 ≤ t.2) ∧ decide (0 < t.1) = false) (fun _ => 0) := by
+  refine validPot_while (Ab := fun s => (5 * s.1 + 2 * s.2).toNat) ?_ ?_ ?_
+  · refine validPot_seq (A₁ := fun s => (5 * s.1 + 2 * s.2 + 2).toNat)
+      (R := fun s => 0 ≤ s.1 ∧ 0 ≤ s.2) ?_ ?_
+    · refine validPot_atom 1 _ (fun s t hs ht => ?_)
+      subst ht
+      simp only [decide_eq_true_eq] at hs
+      exact ⟨⟨by dsimp only; omega, by dsimp only; omega⟩, by dsimp only; omega⟩
+    · exact validPot_conseq (fun s hs => ⟨hs, le_refl _⟩) (nest_inner Φ)
+        (fun t ht => ⟨ht.1, le_refl _⟩)
+  · intro s hs hb
+    simp only [decide_eq_true_eq] at hb
+    simp only [nestPot]; omega
+  · intro s _ _
+    simp only [nestPot]; omega
+
+/-- The nest costs at most `5a + 2b + 1`: linear, where the product of the iteration counts is
+    quadratic. -/
+theorem nest_cost_le (Φ : Unit → Cmd Unit (ℤ × ℤ)) {s : ℤ × ℤ} (ha : 0 ≤ s.1) (hb : 0 ≤ s.2)
+    {n : ℕ} (hp : Pre Φ nestOuter s n) : (n : ℤ) ≤ 5 * s.1 + 2 * s.2 + 1 := by
+  have := (nest_cost Φ s ⟨ha, hb⟩).1 n hp
+  simp only [nestPot] at this
   omega
 
 end ImperativeOptimization
