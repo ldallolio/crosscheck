@@ -4,7 +4,7 @@
 """Tests of the cycle certificates on machine code (ipet.py) and of their check by
 crosscheck-check.
 
-    python3 benchmarks/cycles/test_ipet.py [--checker formalization/.lake/build/bin/crosscheck-check]
+    python3 benchmarks/cycles/test_ipet.py [--checker .lake/build/bin/crosscheck-check]
 
 Machine code with a loop of known worst case is certified (the bound must be exactly the
 worst case); certificates altered in each part (code, instruction list, rows, potentials,
@@ -28,7 +28,7 @@ import ipet  # noqa: E402
 import wcet  # noqa: E402
 
 CHECKER = os.environ.get("CROSSCHECK_CHECKER",
-                         str(HERE.parent.parent / "formalization/.lake/build/bin/crosscheck-check"))
+                         str(HERE.parent.parent / ".lake/build/bin/crosscheck-check"))
 
 # f at 0x100: movs r0,#0; cmp r0,#10; bge 0x10a; adds r0,#1; b 0x102; bx lr  (loop on line 5)
 LOOP = {0x100: [0x2000, 0x280A, 0xDA01, 0x3001, 0xE7FB, 0x4770]}

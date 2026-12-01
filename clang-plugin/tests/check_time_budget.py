@@ -37,7 +37,7 @@ def check(rows, status, n):
 def certified(src, rep, obj, d, rows):
     """The same with --certify: IPET bounds accepted by the verified checker, the same
     verdicts, at most the timing schema's bounds; skipped without the checker or scipy."""
-    checker = HERE.parent.parent / "formalization/.lake/build/bin/crosscheck-check"
+    checker = HERE.parent.parent / ".lake/build/bin/crosscheck-check"
     try:
         import scipy  # noqa: F401
     except ImportError:

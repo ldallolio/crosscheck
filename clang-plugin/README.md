@@ -352,8 +352,8 @@ small integer program, annotated with assertions, loop invariants, potentials an
 Farkas multipliers. The checker is compiled from its Lean definition:
 
 ```bash
-(cd ../formalization && lake build crosscheck-check)
-../formalization/.lake/build/bin/crosscheck-check --print FILE
+(cd .. && lake build crosscheck-check)
+../.lake/build/bin/crosscheck-check --print FILE
 ```
 
 An accepted certificate bounds every execution of its program
@@ -536,7 +536,7 @@ the source loops' iteration counts, and the plugin's loop bounds (for every call
 the function's machine code with a certificate (`benchmarks/cycles/ipet.py`: the code,
 the instruction addresses, one row per matched loop, an LP solver for the dual
 multipliers; needs scipy) that the verified checker `crosscheck-check` must accept
-(`--checker`, default `formalization/.lake/build/bin/crosscheck-check`): it decodes the
+(`--checker`, default `.lake/build/bin/crosscheck-check`): it decodes the
 code and builds the control-flow graphs itself (Lean `Thumb.binary_sound`, Paper I
 `thm:machine-cycles`; format in `docs/certificate-format.md`); `--cycle-certificate F`
 keeps it. The analysis, the graph construction and the bound computation leave the

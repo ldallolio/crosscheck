@@ -56,14 +56,15 @@ jobs:
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
 
       - name: Build the checker
-        run: cd formalization && lake build crosscheck-check
+        run: lake build crosscheck-check
 
       - uses: actions/upload-artifact@v4
         with:
           name: tools
+          include-hidden-files: true
           path: |
             clang-plugin/build/crosscheck-tool
-            formalization/.lake/build/bin/crosscheck-check
+            .lake/build/bin/crosscheck-check
 
       - id: matrix
         run: python3 -c "print('shards=' + str(list(range(int('${{ inputs.shards || '16' }}')))))" >> $GITHUB_OUTPUT
@@ -134,14 +135,14 @@ jobs:
         env:
           CROSSCHECK_CHECKER_TIMEOUT: "900"
         run: |
-          chmod +x tools/clang-plugin/build/crosscheck-tool tools/formalization/.lake/build/bin/crosscheck-check
+          chmod +x tools/clang-plugin/build/crosscheck-tool tools/.lake/build/bin/crosscheck-check
           mkdir -p out
           cat=""
           if [ "${{ matrix.category }}" != kernel ]; then cat="--category ${{ matrix.category }}"; fi
           python3 benchmarks/tacle/run_tacle.py --tool tools/clang-plugin/build/crosscheck-tool $cat \
             --markdown out/tacle-${{ matrix.category }}.md --latex out/tacle-${{ matrix.category }}.tex \
             --json out/tacle-${{ matrix.category }}.json --certificates out/certs-${{ matrix.category }} \
-            --checker tools/formalization/.lake/build/bin/crosscheck-check --minic \
+            --checker tools/.lake/build/bin/crosscheck-check --minic \
             2>&1 | tee out/tacle-${{ matrix.category }}.txt || true
           cat out/tacle-${{ matrix.category }}.md >> "$GITHUB_STEP_SUMMARY" || true
 
@@ -171,9 +172,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          chmod +x tools/formalization/.lake/build/bin/crosscheck-check
+          chmod +x tools/.lake/build/bin/crosscheck-check
           python3 benchmarks/tpdb/run_tpdb.py --merge out/rows-*.json --symbolic --minic \
-            --certificates out/certs --checker tools/formalization/.lake/build/bin/crosscheck-check \
+            --certificates out/certs --checker tools/.lake/build/bin/crosscheck-check \
             --json out/rows.json | tee out/summary.md
           cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
 

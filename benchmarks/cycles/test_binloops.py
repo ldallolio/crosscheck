@@ -4,7 +4,7 @@
 """Tests of the loop certificates on machine code (binloops.py) and of their check by
 crosscheck-check (`Thumb.checkData`, theorem `ThumbData.data_sound`).
 
-    python3 benchmarks/cycles/test_binloops.py [--checker formalization/.lake/build/bin/crosscheck-check]
+    python3 benchmarks/cycles/test_binloops.py [--checker .lake/build/bin/crosscheck-check]
 
 A counting loop is certified with no trusted row and the cycle bound of its worst case;
 certificates altered in each part (bound, scale, potential, invariant, kind of flags,
@@ -28,7 +28,7 @@ import ipet  # noqa: E402
 import test_ipet  # noqa: E402
 
 CHECKER = os.environ.get("CROSSCHECK_CHECKER",
-                         str(HERE.parent.parent / "formalization/.lake/build/bin/crosscheck-check"))
+                         str(HERE.parent.parent / ".lake/build/bin/crosscheck-check"))
 
 # f at 0x100: movs r4,#0; bl g; adds r4,#1; cmp r4,#10; blt 0x102; bx lr   g at 0x120: bx lr
 # (the counter lives in r4 across the call: certified only if callees preserve r4)

@@ -273,7 +273,7 @@ install rules and `--version` for the plugin (`166fb19`); the checker without `L
 (`JsonCore`, `e8ccebc`: 6.5 MB instead of 124 MB, 5 ms instead of 54 ms per run).
 
 1. The checker without a Lean toolchain: ship its Lean-generated C (about 118,000 lines,
-   `formalization/.lake/build/ir`) and Lean's runtime sources (Apache-2.0) with a CMake build,
+   `.lake/build/ir`) and Lean's runtime sources (Apache-2.0) with a CMake build,
    and a C interface (`@[export]`, e.g. `check_certificate(const char *json)`) for in-process
    use. The Lean sources stay the preferred form for modification.
 2. The IPET cycle-certificate producer (`m0.py`, `wcet.py`, `ipet.py`, about 2,000 lines)

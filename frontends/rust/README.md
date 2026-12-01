@@ -7,8 +7,8 @@ not verified: for Rust code, it is part of what is trusted, as the C++ front-end
 
 ```bash
 python3 frontends/rust/crosscheck_rust.py frontends/rust/examples/kernels.rs --out /tmp/k \
-    --checker formalization/.lake/build/bin/crosscheck-check -- --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13
-python3 frontends/rust/tests/test_rust.py --checker formalization/.lake/build/bin/crosscheck-check
+    --checker .lake/build/bin/crosscheck-check -- --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13
+python3 frontends/rust/tests/test_rust.py --checker .lake/build/bin/crosscheck-check
 ```
 
 **MIR as text.** The front-end reads what `rustc --emit=mir -O -C overflow-checks=on -C

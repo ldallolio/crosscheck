@@ -201,7 +201,7 @@ the other tools do not assume. Stored: `results/koat2/`, `results/cofloco/` (one
 
 ```bash
 python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
-    --checker=formalization/.lake/build/bin/crosscheck-check
+    --checker=.lake/build/bin/crosscheck-check
 ```
 
 In the second mode (inputs in [-K, K]), **265 of the 284 bounded entry functions are
@@ -292,7 +292,7 @@ needs the ranges to bound a loop: in the first mode ("as is") the figures are un
 
 ```bash
 python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
-    --checker=formalization/.lake/build/bin/crosscheck-check --symbolic [--only-symbolic]
+    --checker=.lake/build/bin/crosscheck-check --symbolic [--only-symbolic]
 ```
 
 A third mode, with the tool's option `symbolic`: no range is added. A loop needs only a

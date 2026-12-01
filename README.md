@@ -57,10 +57,9 @@ crosscheck/
 
 ## Building
 
-Lean 4 (toolchain `leanprover/lean4:v4.36.0`, mathlib `v4.36.0`, revisions locked in `formalization/lake-manifest.json`; the archived `v1.0` used `v4.16.0`):
+Lean 4 (toolchain `leanprover/lean4:v4.36.0`, mathlib `v4.36.0`, revisions locked in `lake-manifest.json`; the archived `v1.0` used `v4.16.0`). The Lake package is at the root of the repository, its sources in `formalization/`:
 
 ```bash
-cd formalization
 lake exe cache get
 lake build
 lake build crosscheck-check

@@ -56,7 +56,7 @@ def main():
     ap.add_argument("--tool", default=str(ROOT / "clang-plugin/build/crosscheck-tool"))
     ap.add_argument("--clang", default=tool_default("clang"))
     ap.add_argument("--objdump", default=tool_default("llvm-objdump"))
-    ap.add_argument("--checker", default=str(ROOT / "formalization/.lake/build/bin/crosscheck-check"))
+    ap.add_argument("--checker", default=str(ROOT / ".lake/build/bin/crosscheck-check"))
     ap.add_argument("--extra-arg", action="append", default=["--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13"])
     a = ap.parse_args()
     OUT.mkdir(exist_ok=True)

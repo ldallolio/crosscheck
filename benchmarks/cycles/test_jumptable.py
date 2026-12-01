@@ -36,7 +36,7 @@ import m0  # noqa: E402
 import wcet  # noqa: E402
 
 CHECKER = os.environ.get("CROSSCHECK_CHECKER",
-                         str(HERE.parent.parent / "formalization/.lake/build/bin/crosscheck-check"))
+                         str(HERE.parent.parent / ".lake/build/bin/crosscheck-check"))
 
 # at 0x100: cmp r0,#2; bhi 0x116; add r0,pc; ldrb r0,[r0,#4]; lsls r0,r0,#1; add pc,r0;
 # table (bytes 1, 2, 3, 0); bx lr (case 0 at 0x110, case 1 at 0x112, case 2 at 0x114);

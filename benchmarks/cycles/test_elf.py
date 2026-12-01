@@ -4,7 +4,7 @@
 """Tests of `crosscheck-check --elf` (Lean `ImperativeOptimization.Elf`): the code of a
 certificate on machine code checked against the ELF file it was made from.
 
-    python3 benchmarks/cycles/test_elf.py [--checker formalization/.lake/build/bin/crosscheck-check]
+    python3 benchmarks/cycles/test_elf.py [--checker .lake/build/bin/crosscheck-check]
 
 The ELF files are written here, without a linker: an executable at the address of a
 microcontroller's flash (0x08000000) with a loop, and a relocatable object with a call
@@ -30,7 +30,7 @@ import m0  # noqa: E402
 import wcet  # noqa: E402
 
 CHECKER = os.environ.get("CROSSCHECK_CHECKER",
-                         str(HERE.parent.parent / "formalization/.lake/build/bin/crosscheck-check"))
+                         str(HERE.parent.parent / ".lake/build/bin/crosscheck-check"))
 
 FLASH = 0x08000000
 # f: movs r0,#0; cmp r0,#10; bge +2; adds r0,#1; b -10; bx lr  (10 iterations)
