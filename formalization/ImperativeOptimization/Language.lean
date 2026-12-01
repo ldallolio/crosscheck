@@ -208,9 +208,9 @@ theorem valid_conseq {P P' Q Q' : S → Prop} {c : Cmd ι S} {B B' : ℕ}
 One induction on executions serves every loop rule: a potential `P : S → ℕ` that pays,
 from each state where the test holds, for the test, the body and the potential of the
 state the body ends in (Tarjan's physicist view of amortisation; the invariant potential
-of the rule Q:Loop of Carbonneaux, Hoffmann and Shao). The ranking rule `valid_while` and
-the amortised rules `valid_whileSum`, `valid_whileMono` are instances of it, each with
-its own potential. -/
+of the rule Q:Loop of Carbonneaux, Hoffmann and Shao). The measured loop rule
+`valid_whileMono` is the instance with the potential `F ∘ V`, and every other loop rule
+(`valid_while`, `valid_whileSum`, `valid_whileSize`) an instance of that. -/
 
 section Potential
 
@@ -287,6 +287,91 @@ theorem valid_whilePot {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S
 
 end Potential
 
+/-! ### The measured loop rule
+
+Every loop rule below is an instance of one statement: an integer *measure* `V` that each
+iteration decreases by at least `d`, a body cost `W` that may depend on the measure, and a
+monotone *accounting function* `F` with `F X ≥ w` and `w + W v + F (v - d) ≤ F v`; the loop
+then costs at most `F K` from `V ≤ K`. The ranking rule (`F` linear in `⌊V/d⌋`), the
+amortised rules (`F` a sum over the iterations), the logarithmic loops (`V` a logarithm)
+and the size facts (`V` under a stronger invariant) choose `V` and `F`. -/
+
+section WhileMono
+
+/-- **Measured loop rule.** The bound is a monotone function `F` of the measure: `F X ≥ w`
+    and `w + W v + F (v - d) ≤ F v` for `v ≥ d`. For `W v = a + c (K - v)` (an iteration
+    costs more when more has been spent before it) the bound is
+    `Σ_{m=1}^{N} (w + a + c (K - m d)) + w` with `N = ⌊K/d⌋`. The instance of
+    `valid_whilePot` with the potential `F ∘ V`. -/
+theorem valid_whileMono {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
+    (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ) (K : ℤ)
+    (h_body : ∀ s, I s → b s = true →
+      (∀ n, Pre Φ c s n → n ≤ W (V s)) ∧ ∀ t n, Exec Φ c s t n → I t ∧ V t + d ≤ V s)
+    (h_pos : ∀ s, I s → b s = true → (d : ℤ) ≤ V s)
+    (hF0 : ∀ X, w ≤ F X) (hmono : Monotone F)
+    (hF : ∀ v, (d : ℤ) ≤ v → w + W v + F (v - d) ≤ F v) :
+    Valid Φ (fun s => I s ∧ V s ≤ K) (Cmd.while w b c) (F K)
+      (fun t => I t ∧ b t = false) := by
+  refine valid_conseq (fun s hs => ⟨hs.1, hmono hs.2⟩)
+    (valid_whilePot (fun s => F (V s)) _ ?_ ?_ ?_) le_rfl (fun _ h => h)
+  · intro s hI hb t n he
+    have hpost := (h_body s hI hb).2 t n he
+    have hcost := (h_body s hI hb).1 n (Pre.done he)
+    have hstep := hF (V s) (h_pos s hI hb)
+    have hm := hmono (show V t ≤ V s - d by linarith [hpost.2])
+    exact ⟨hpost.1, by omega⟩
+  · intro s hI hb n hp
+    have hcost := (h_body s hI hb).1 n hp
+    have hstep := hF (V s) (h_pos s hI hb)
+    omega
+  · intro s _ _
+    exact hF0 _
+
+/-- The least value of `F` above `v`: the greatest monotone function below `F`. -/
+noncomputable def infAbove (F : ℤ → ℕ) (v : ℤ) : ℕ := sInf (F '' Set.Ici v)
+
+theorem infAbove_le (F : ℤ → ℕ) {v X : ℤ} (h : v ≤ X) : infAbove F v ≤ F X :=
+  Nat.sInf_le ⟨X, h, rfl⟩
+
+theorem infAbove_spec (F : ℤ → ℕ) (v : ℤ) : ∃ X, v ≤ X ∧ F X = infAbove F v :=
+  Nat.sInf_mem (s := F '' Set.Ici v) ⟨F v, v, le_refl v, rfl⟩
+
+theorem infAbove_mono (F : ℤ → ℕ) : Monotone (infAbove F) := by
+  intro v v' h
+  obtain ⟨X, hX, hFX⟩ := infAbove_spec F v'
+  rw [← hFX]
+  exact infAbove_le F (le_trans h hX)
+
+/-- **Amortised loop rule.** As `valid_whileMono`, for an `F` that need not be monotone
+    but pays for an iteration from any larger bound: `F X ≥ w` and
+    `w + W v + F (X - d) ≤ F X` for `d ≤ v ≤ X`. For `W v = a + c v` the bound is the sum
+    `Σᵢ (w + a + c (K - i d)) + w` over the iterations instead of their number times the
+    largest body cost. The instance of `valid_whileMono` with the greatest monotone
+    function below `F`, `infAbove F`. -/
+theorem valid_whileSum {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
+    (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ) (K : ℤ)
+    (h_body : ∀ s, I s → b s = true →
+      (∀ n, Pre Φ c s n → n ≤ W (V s)) ∧ ∀ t n, Exec Φ c s t n → I t ∧ V t + d ≤ V s)
+    (h_pos : ∀ s, I s → b s = true → (d : ℤ) ≤ V s)
+    (hF0 : ∀ X, w ≤ F X)
+    (hF : ∀ X v, (d : ℤ) ≤ v → v ≤ X → w + W v + F (X - d) ≤ F X) :
+    Valid Φ (fun s => I s ∧ V s ≤ K) (Cmd.while w b c) (F K)
+      (fun t => I t ∧ b t = false) := by
+  refine valid_conseq (fun _ h => h)
+    (valid_whileMono V d W (infAbove F) K h_body h_pos ?_ (infAbove_mono F) ?_)
+    (infAbove_le F le_rfl) (fun _ h => h)
+  · intro X
+    obtain ⟨Y, _, hFY⟩ := infAbove_spec F X
+    rw [← hFY]; exact hF0 Y
+  · intro v hv
+    obtain ⟨X, hX, hFX⟩ := infAbove_spec F v
+    have h1 := hF X v hv hX
+    have h2 := infAbove_le F (show v - d ≤ X - d by linarith)
+    omega
+
+end WhileMono
+
+
 section While
 
 variable {α : Type} [Field α] [LinearOrder α] [IsStrictOrderedRing α] [FloorSemiring α]
@@ -295,7 +380,8 @@ variable {α : Type} [Field α] [LinearOrder α] [IsStrictOrderedRing α] [Floor
     decreases by at least `1` and that is at least `1` when the guard holds, and `K` a
     bound of `V` under the context `C`. Then, from `I ∧ C`, the loop costs at most
     `⌊K⌋ · (w + Wb) + w` (also if it is interrupted), and it ends in `I` with the guard
-    false. The instance of `valid_whilePot` with the potential `⌊V⌋ · (w + Wb) + w`. -/
+    false. The instance of `valid_whileMono` with the measure `⌊V⌋` and the accounting
+    function `X ↦ X · (w + Wb) + w`. -/
 theorem valid_while {I C : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S} {Wb : ℕ}
     (V : S → α) (K : α)
     (h_body : ∀ v, Valid Φ (fun s => I s ∧ b s = true ∧ V s = v) c Wb
@@ -307,31 +393,29 @@ theorem valid_while {I C : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
   -- the floor of the potential is at least `1` where the guard holds
   have hfl : ∀ s, I s → b s = true → ∃ m, ⌊V s⌋₊ = m + 1 := fun s hI hb =>
     ⟨⌊V s⌋₊ - 1, by have := Nat.one_le_floor_iff (V s) |>.mpr (h_pos s hI hb); omega⟩
-  refine valid_conseq (fun s hs => ⟨hs.1, ?_⟩)
-    (valid_whilePot (fun s => ⌊V s⌋₊ * (w + Wb) + w) _ ?_ ?_ ?_) le_rfl (fun _ h => h)
-  · intro s hI hb t n he
+  have key := valid_whileMono (Φ := Φ) (I := I) (b := b) (c := c) (w := w)
+    (fun s => (⌊V s⌋₊ : ℤ)) 1 (fun _ => Wb) (fun X => X.toNat * (w + Wb) + w) (⌊K⌋₊ : ℤ)
+    ?_ ?_ (fun _ => Nat.le_add_left _ _) ?_ ?_
+  · refine valid_conseq (fun s hs => ⟨hs.1, ?_⟩) key (by simp) (fun _ h => h)
+    exact_mod_cast Nat.floor_le_floor (hK s hs.2)
+  · intro s hI hb
     have H := h_body (V s) s ⟨hI, hb, rfl⟩
-    have hpost := H.2 t n he
-    have hcost := H.1 n (Pre.done he)
+    refine ⟨fun n hp => H.1 n hp, fun t n he => ⟨(H.2 t n he).1, ?_⟩⟩
     obtain ⟨m, hm⟩ := hfl s hI hb
     have h1 : ⌊V t⌋₊ ≤ m := by
-      have := Nat.floor_le_floor hpost.2
+      have := Nat.floor_le_floor (H.2 t n he).2
       rw [Nat.floor_sub_one, hm] at this
       omega
-    have := Nat.mul_le_mul_right (w + Wb) h1
-    refine ⟨hpost.1, ?_⟩
-    simp only [hm]
-    have : (m + 1) * (w + Wb) = m * (w + Wb) + (w + Wb) := by ring
-    omega
-  · intro s hI hb n hp
-    have hcost := (h_body (V s) s ⟨hI, hb, rfl⟩).1 n hp
+    simp only [hm]; push_cast; omega
+  · intro s hI hb
     obtain ⟨m, hm⟩ := hfl s hI hb
-    simp only [hm]
-    have : (m + 1) * (w + Wb) = m * (w + Wb) + (w + Wb) := by ring
-    omega
-  · intro s _ _
-    exact Nat.le_add_left _ _
-  · have := Nat.mul_le_mul_right (w + Wb) (Nat.floor_le_floor (hK s hs.2))
+    simp only [hm]; push_cast; omega
+  · intro x y hxy
+    have := Nat.mul_le_mul_right (w + Wb) (Int.toNat_le_toNat hxy)
+    simp only; omega
+  · intro v hv
+    have e : v.toNat = (v - ((1 : ℕ) : ℤ)).toNat + 1 := by omega
+    simp only [e, Nat.succ_mul]
     omega
 
 end While
@@ -430,86 +514,6 @@ example : Valid (fun _ : Unit => (Cmd.skip : Cmd Unit (ℤ × ℤ)))
       fun t n he => by cases he; next h => subst h; simp; omega⟩)
 
 end WhileSize
-
-/-! ### Loops whose body cost depends on the potential (amortised loop rule) -/
-
-section WhileSum
-
-/-- The least value of `F` above `v`: the potential of `valid_whileSum`. -/
-noncomputable def infAbove (F : ℤ → ℕ) (v : ℤ) : ℕ := sInf (F '' Set.Ici v)
-
-theorem infAbove_le (F : ℤ → ℕ) {v X : ℤ} (h : v ≤ X) : infAbove F v ≤ F X :=
-  Nat.sInf_le ⟨X, h, rfl⟩
-
-theorem infAbove_spec (F : ℤ → ℕ) (v : ℤ) : ∃ X, v ≤ X ∧ F X = infAbove F v :=
-  Nat.sInf_mem (s := F '' Set.Ici v) ⟨F v, v, le_refl v, rfl⟩
-
-/-- **Amortised loop rule.** As `valid_while`, but the body may cost more when the
-    potential is larger: from a state where the guard holds, it costs at most `W (V s)`,
-    and it decreases the integer potential `V` by at least `d`. Any `F` with `F X ≥ w` and
-    `w + W v + F (X - d) ≤ F X` (for `d ≤ v ≤ X`) bounds the loop from `V ≤ K` by `F K`:
-    for `W v = a + c v` the bound is the sum `Σᵢ (w + a + c (K - i d)) + w` over the
-    iterations instead of their number times the largest body cost. The instance of
-    `valid_whilePot` with the potential `s ↦ min {F X | X ≥ V s}`. -/
-theorem valid_whileSum {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
-    (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ) (K : ℤ)
-    (h_body : ∀ s, I s → b s = true →
-      (∀ n, Pre Φ c s n → n ≤ W (V s)) ∧ ∀ t n, Exec Φ c s t n → I t ∧ V t + d ≤ V s)
-    (h_pos : ∀ s, I s → b s = true → (d : ℤ) ≤ V s)
-    (hF0 : ∀ X, w ≤ F X)
-    (hF : ∀ X v, (d : ℤ) ≤ v → v ≤ X → w + W v + F (X - d) ≤ F X) :
-    Valid Φ (fun s => I s ∧ V s ≤ K) (Cmd.while w b c) (F K)
-      (fun t => I t ∧ b t = false) := by
-  refine valid_conseq (fun s hs => ⟨hs.1, infAbove_le F hs.2⟩)
-    (valid_whilePot (fun s => infAbove F (V s)) _ ?_ ?_ ?_) le_rfl (fun _ h => h)
-  · intro s hI hb t n he
-    obtain ⟨X, hX, hFX⟩ := infAbove_spec F (V s)
-    have hpost := (h_body s hI hb).2 t n he
-    have hcost := (h_body s hI hb).1 n (Pre.done he)
-    have hstep := hF X (V s) (h_pos s hI hb) hX
-    have hrest := infAbove_le F (show V t ≤ X - d by linarith [hpost.2])
-    exact ⟨hpost.1, by omega⟩
-  · intro s hI hb n hp
-    obtain ⟨X, hX, hFX⟩ := infAbove_spec F (V s)
-    have hcost := (h_body s hI hb).1 n hp
-    have hstep := hF X (V s) (h_pos s hI hb) hX
-    omega
-  · intro s _ _
-    obtain ⟨X, _, hFX⟩ := infAbove_spec F (V s)
-    have := hF0 X
-    omega
-
-/-- **Amortised loop rule, general form.** The bound is a monotone function `F` of the
-    potential itself: `F X ≥ w` and `w + W v + F (v - d) ≤ F v` for `v ≥ d`. Unlike
-    `valid_whileSum`, the body cost `W` need not grow with the potential: for
-    `W v = a + c (K - v)` (an iteration costs more when more has been spent before it)
-    the bound is `Σ_{m=1}^{N} (w + a + c (K - m d)) + w` with `N = ⌊K/d⌋`. The instance
-    of `valid_whilePot` with the potential `F ∘ V`. -/
-theorem valid_whileMono {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S}
-    (V : S → ℤ) (d : ℕ) (W : ℤ → ℕ) (F : ℤ → ℕ) (K : ℤ)
-    (h_body : ∀ s, I s → b s = true →
-      (∀ n, Pre Φ c s n → n ≤ W (V s)) ∧ ∀ t n, Exec Φ c s t n → I t ∧ V t + d ≤ V s)
-    (h_pos : ∀ s, I s → b s = true → (d : ℤ) ≤ V s)
-    (hF0 : ∀ X, w ≤ F X) (hmono : Monotone F)
-    (hF : ∀ v, (d : ℤ) ≤ v → w + W v + F (v - d) ≤ F v) :
-    Valid Φ (fun s => I s ∧ V s ≤ K) (Cmd.while w b c) (F K)
-      (fun t => I t ∧ b t = false) := by
-  refine valid_conseq (fun s hs => ⟨hs.1, hmono hs.2⟩)
-    (valid_whilePot (fun s => F (V s)) _ ?_ ?_ ?_) le_rfl (fun _ h => h)
-  · intro s hI hb t n he
-    have hpost := (h_body s hI hb).2 t n he
-    have hcost := (h_body s hI hb).1 n (Pre.done he)
-    have hstep := hF (V s) (h_pos s hI hb)
-    have hm := hmono (show V t ≤ V s - d by linarith [hpost.2])
-    exact ⟨hpost.1, by omega⟩
-  · intro s hI hb n hp
-    have hcost := (h_body s hI hb).1 n hp
-    have hstep := hF (V s) (h_pos s hI hb)
-    omega
-  · intro s _ _
-    exact hF0 _
-
-end WhileSum
 
 /-! ### The cost logic -/
 
