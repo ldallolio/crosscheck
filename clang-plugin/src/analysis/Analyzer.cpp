@@ -5614,9 +5614,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (known) cands.push_back(std::move(e));
   }
   cands = cert::normalize(cands);
-  // Their rounding over the integers (`2y >= 1` gives `y >= 1`), proved like the others.
-  for (std::size_t i = 0, n = cands.size(); i < n; ++i)
-    if (std::optional<Lin> t = cert::tightened(cands[i])) cands.push_back(*t);
+  // Each rounded over the integers (`2y >= 1` becomes `y >= 1`): at least as strong, and
+  // proved like the original (one rounding of the goal, which the checker's Farkas test
+  // allows), with no further candidate to try.
+  for (Lin& c : cands)
+    if (std::optional<Lin> t = cert::tightened(c)) c = *t;
+  cands = cert::normalize(cands);
   // The size facts of the loop (Lean `whileSz`), from the analysis' per-iteration changes
   // and the upper bounds of `f` on entry.
   auto sizeFacts = [&]() {
