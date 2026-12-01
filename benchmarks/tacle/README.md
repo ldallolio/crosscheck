@@ -79,7 +79,7 @@ function a bound, and one more loop is bounded in context.
 
 With `--certificates=DIR` the script also emits a cost certificate for every function in
 the certificate fragment (see `docs/certificate-format.md`), and with
-`--checker=formalization/.lake/build/bin/crosscheck-check` it runs the verified Lean
+`--checker=.lake/build/bin/crosscheck-check` it runs the verified Lean
 checker on them and fails if one is rejected.
 
 **164 of the 165 bounded functions** get a certificate, **all accepted by the checker**
@@ -115,7 +115,7 @@ script prints the counts and the exporter's reasons for refusing the others.
 
 ```bash
 python3 benchmarks/tacle/run_tacle.py --extra-arg=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13 \
-    --certificates=DIR --checker=formalization/.lake/build/bin/crosscheck-check --minic
+    --certificates=DIR --checker=.lake/build/bin/crosscheck-check --minic
 ```
 
 The run with certificates and validation takes about two and a half minutes.
@@ -167,7 +167,7 @@ The run takes 23 to 32 minutes (2026-11-17 and
 ```bash
 python3 benchmarks/tacle/run_tacle.py --category sequential --category app \
     --extra-arg=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13 \
-    --certificates=DIR --checker=formalization/.lake/build/bin/crosscheck-check
+    --certificates=DIR --checker=.lake/build/bin/crosscheck-check
 ```
 
 The 23 *sequential* and 2 *app* programs of TACLeBench (larger: up to 10,000 lines after
@@ -213,7 +213,7 @@ instead of 197 s.)
 
 ```bash
 python3 benchmarks/tacle/run_tacle.py --category parallel --extra-arg=... \
-    --certificates=DIR --checker=formalization/.lake/build/bin/crosscheck-check --minic
+    --certificates=DIR --checker=.lake/build/bin/crosscheck-check --minic
 ```
 
 TACLeBench's `parallel` directory holds three programs derived from industrial systems.

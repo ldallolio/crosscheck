@@ -29,7 +29,7 @@ kernels).
 
 ```bash
 # objects and bounds (Clang; or add --gcc armgcc:local --tag=.gcc for GCC)
-python3 benchmarks/cycles/run_cycles.py --check --certify OUT --checker formalization/.lake/build/bin/crosscheck-check \
+python3 benchmarks/cycles/run_cycles.py --check --certify OUT --checker .lake/build/bin/crosscheck-check \
     --certify-loops --abi --frame --jobs 4 --json RUN.json --extra-arg=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13
 python3 benchmarks/hardware/hw.py build --run RUN.json [--tag .gcc] [--board f091] [--micro]
 python3 benchmarks/hardware/hw.py measure --port /dev/ttyACM0     # board connected

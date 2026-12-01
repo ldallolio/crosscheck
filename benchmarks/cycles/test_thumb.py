@@ -139,7 +139,7 @@ def against_objdump(checker, objdump, objects):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--checker", default=str(ROOT / "formalization/.lake/build/bin/crosscheck-check"))
+    ap.add_argument("--checker", default=str(ROOT / ".lake/build/bin/crosscheck-check"))
     ap.add_argument("--objects", default=str(ROOT / "benchmarks/tacle/.cache/work"))
     ap.add_argument("--objdump", default=shutil.which("llvm-objdump") or shutil.which("llvm-objdump-18")
                     or str(pathlib.Path.home() / "miniforge3/envs/crosscheck/bin/llvm-objdump"))

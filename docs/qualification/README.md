@@ -36,8 +36,8 @@ mini-C description (no signed overflow, no aliasing of the tracked variables).
 
 ```bash
 python3 docs/qualification/check_traceability.py
-sh docs/qualification/run_tests.sh formalization/.lake/build/bin/crosscheck-check
-python3 formalization/test/mutate_certificates.py formalization/.lake/build/bin/crosscheck-check \
+sh docs/qualification/run_tests.sh .lake/build/bin/crosscheck-check
+python3 formalization/test/mutate_certificates.py .lake/build/bin/crosscheck-check \
     formalization/test/certificates/program.json
 ```
 

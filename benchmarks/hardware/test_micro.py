@@ -31,7 +31,7 @@ import m0  # noqa: E402
 
 AS = os.environ.get("CROSSCHECK_ARM_GCC", "arm-none-eabi-gcc")
 CHECKER = os.environ.get("CROSSCHECK_CHECKER",
-                         str(HERE.parent.parent / "formalization/.lake/build/bin/crosscheck-check"))
+                         str(HERE.parent.parent / ".lake/build/bin/crosscheck-check"))
 # certified bounds that differ from the exact count (MULS 1 cycle): the worst path of the loop
 # every iteration (bcond: 50 x 10 - 2 + 2 + 3); no bound (a MOV PC from ADR)
 CERTIFIED = {"bcond": 503, "pc_writes": None}

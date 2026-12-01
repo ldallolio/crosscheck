@@ -37,7 +37,7 @@ jobs:
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
 
       - name: Build the checker
-        run: cd formalization && lake build crosscheck-check
+        run: lake build crosscheck-check
 
       - name: Build
         shell: bash -el {0}
@@ -48,7 +48,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \
             -DCMAKE_MODULE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \
             -DCROSSCHECK_CLANG_EXTRA_FLAGS="--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13" \
-            -DCROSSCHECK_CHECKER=$PWD/formalization/.lake/build/bin/crosscheck-check \
+            -DCROSSCHECK_CHECKER=$PWD/.lake/build/bin/crosscheck-check \
             -DCROSSCHECK_SARIF_SCHEMA=$PWD/sarif-schema-2.1.0.json
           ninja -C clang-plugin/build
 

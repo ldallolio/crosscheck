@@ -164,7 +164,7 @@ jobs:
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
 
       - name: Build the checker
-        run: cd formalization && lake build crosscheck-check
+        run: lake build crosscheck-check
 
       - name: Download certificates
         uses: actions/download-artifact@v4
@@ -174,7 +174,7 @@ jobs:
 
       - name: Check every certificate
         run: |
-          formalization/.lake/build/bin/crosscheck-check certificates/*/*.json | tee checked.txt
+          .lake/build/bin/crosscheck-check certificates/*/*.json | tee checked.txt
           echo "Accepted: $(grep -c '^ACCEPTED' checked.txt)" >> "$GITHUB_STEP_SUMMARY"
           echo "Validated against their mini-C source: $(grep -c '^VALIDATED' checked.txt)" >> "$GITHUB_STEP_SUMMARY"
           # `| tee` hides the checker's exit status (no pipefail): test its output instead.
@@ -198,16 +198,16 @@ jobs:
       # the Lean effects, flags and conditions with m0.py on every encoding.
       - name: Check the cycle certificates
         run: |
-          formalization/.lake/build/bin/crosscheck-check cycle-certificates/cycle-certificates/*.json cycle-certificates/cycle-certificates/rt/*.json | tee cycles-checked.txt
+          .lake/build/bin/crosscheck-check cycle-certificates/cycle-certificates/*.json cycle-certificates/cycle-certificates/rt/*.json | tee cycles-checked.txt
           echo "Cycle bounds accepted: $(grep -c '^ACCEPTED' cycles-checked.txt)" >> "$GITHUB_STEP_SUMMARY"
           if grep -E '^REJECTED|^PROGRAM .*REJECTED' cycles-checked.txt; then echo "a cycle certificate was rejected"; exit 1; fi
           sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-scipy llvm-18 gcc-arm-none-eabi
           python3 -m pip install --user --break-system-packages scipy==1.16.3
-          python3 benchmarks/cycles/test_ipet.py --checker formalization/.lake/build/bin/crosscheck-check
-          python3 benchmarks/cycles/test_binloops.py --checker formalization/.lake/build/bin/crosscheck-check
-          python3 benchmarks/cycles/test_effect.py --checker formalization/.lake/build/bin/crosscheck-check
-          python3 benchmarks/cycles/test_jumptable.py --checker formalization/.lake/build/bin/crosscheck-check
-          python3 benchmarks/cycles/test_elf.py --checker formalization/.lake/build/bin/crosscheck-check
-          python3 benchmarks/hardware/test_micro.py --checker formalization/.lake/build/bin/crosscheck-check
-          python3 benchmarks/cycles/test_thumb.py --checker formalization/.lake/build/bin/crosscheck-check \
+          python3 benchmarks/cycles/test_ipet.py --checker .lake/build/bin/crosscheck-check
+          python3 benchmarks/cycles/test_binloops.py --checker .lake/build/bin/crosscheck-check
+          python3 benchmarks/cycles/test_effect.py --checker .lake/build/bin/crosscheck-check
+          python3 benchmarks/cycles/test_jumptable.py --checker .lake/build/bin/crosscheck-check
+          python3 benchmarks/cycles/test_elf.py --checker .lake/build/bin/crosscheck-check
+          python3 benchmarks/hardware/test_micro.py --checker .lake/build/bin/crosscheck-check
+          python3 benchmarks/cycles/test_thumb.py --checker .lake/build/bin/crosscheck-check \
             --objects cycle-certificates/benchmarks/tacle/.cache/work --objdump /usr/lib/llvm-18/bin/llvm-objdump

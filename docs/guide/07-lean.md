@@ -20,11 +20,12 @@ A theorem is a type; a proof is a value of that type; checking a proof is type-c
 Functions are total and pure: partiality is `Option` (⊥ = `none`), recursion must
 terminate. Types can depend on values (`t ⊑ w`, `n ≤ m`).
 
+From the root of the repository (the Lake package; its sources are in `formalization/`):
+
 ```bash
-cd formalization
 lake exe cache get        # once: prebuilt mathlib
 lake build                # 0 errors, 0 warnings expected
-lake build crosscheck-check && .lake/build/bin/crosscheck-check --print test/certificates/count.json
+lake build crosscheck-check && .lake/build/bin/crosscheck-check --print formalization/test/certificates/count.json
 ```
 
 In an editor (VS Code + Lean extension) the *infoview* shows the goal at the cursor.

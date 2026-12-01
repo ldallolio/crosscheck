@@ -24,7 +24,7 @@ import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
-EXE = HERE.parent / ".lake" / "build" / "bin" / "json-differential"
+EXE = HERE.parent.parent / ".lake" / "build" / "bin" / "json-differential"
 
 ALPHABET = "abcXYZ019 _-\"\\/\b\f\n\r\t\u00e9\u20ac\U0001F600\u0001\u001f\u007f"
 

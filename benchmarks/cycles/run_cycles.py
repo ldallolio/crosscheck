@@ -17,7 +17,7 @@ For each kernel (the same single-file unit as benchmarks/tacle/run_tacle.py):
    (Lean `Cycles.program_sound`), otherwise `--check` fails.
 
     python3 benchmarks/cycles/run_cycles.py [--only bsort] [--json out.json] [--check]
-        [--certify DIR [--checker formalization/.lake/build/bin/crosscheck-check]]
+        [--certify DIR [--checker .lake/build/bin/crosscheck-check]]
 """
 import argparse
 import json

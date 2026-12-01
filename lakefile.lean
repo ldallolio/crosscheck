@@ -6,6 +6,9 @@ import Lake
 open Lake DSL
 
 package «ImperativeOptimization» where
+  -- the Lean sources are in `formalization/`; the package is at the root of the repository
+  -- (Reservoir indexes repositories with a root `lake-manifest.json`)
+  srcDir := "formalization"
   -- the files are not modules of the module system; mathlib is (no warning on its imports)
   allowNonModules := true
 
@@ -20,6 +23,6 @@ lean_exe «crosscheck-check» where
   root := `CheckerMain
 
 /-- Test, not part of the checker: its JSON reader (`JsonCore`) against `Lean.Json.parse`
-    (`python3 test/json_differential.py`). -/
+    (`python3 formalization/test/json_differential.py`). -/
 lean_exe «json-differential» where
   root := `test.JsonDifferential

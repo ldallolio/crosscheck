@@ -36,7 +36,7 @@ Single author: Luca Dall'Olio. MIT licensed.
 | `AI_USAGE.md` | AI usage record required by the AGMAI guidelines (see below). |
 | `docs/guide/` | Companion guide for the author, written for a non-specialist (rewritten 2026-11-18 at the author's request), 9 parts, about 3,300 lines, 27 diagrams and 9 figures (`img/`, drawn by `tools/figures.py`, plain Python): the big picture on one example, the toolbox (potentials, invariants, linear constraints, Farkas, LP duality and IPET, Z3's three uses, intervals, Fourier–Motzkin in the certificate generator, zones and shortest paths, abstract interpretation, envelopes, recursion, Lean, Cortex-M0), Papers I, II and III, plugin internals, Lean, bibliography map, expert Q&A. Quotes Lean names, plugin classes and paper labels: update it when they change; explain before abbreviating; prefer a worked example or a figure to a table of labels. |
 | `formalization/formalization.yaml` | Machine-readable paper-label ↔ Lean-name map (mirrors Table 1 of the paper). |
-| `.github/workflows/lean_build.yml` | CI: elan → `lake exe cache get` → `lake build` on push/PR to `main`. |
+| `.github/workflows/lean_build.yml` | CI: elan → `lake exe cache get` → `lake build` (from the root) on push/PR to `main`. |
 | `.github/workflows/plugin_build.yml` | CI: Ubuntu 24.04 apt packages (LLVM/Clang 18, Z3, GTest) → CMake/Ninja build → full `ctest` → TACLeBench run and comparison (`compare_tools.py --check`) → certificates of TACLeBench and the examples; a second job builds `crosscheck-check` and checks every certificate. |
 | `docs/qualification/` | Qualification-kit skeleton of the checker: `requirements.yaml` (TOR-1..13 with evidence: Lean theorems, tests, CI steps), `check_traceability.py`, `run_tests.sh` (exit statuses, integers beyond 64 bits). Not reviewed by a certification specialist; claims no compliance. Update the YAML when a Lean theorem it names is renamed. |
 | `clang-plugin/tests/fuzz_bounds.py`, `formalization/test/mutate_certificates.py` | Soundness tests: random loop programs run against their bounds, exported annotations and mini-C export; mutated certificates run by an independent interpreter (`cert_interp.py`). Both in ctest and CI. A defect they find gets a regression test in `analyzer_test.cpp` or `tests/c/minic.c`. |
@@ -56,7 +56,7 @@ parse its libstdc++ headers. Use the system `g++` and point Clang at the system 
 
 ## Commands
 ```bash
-# Lean (from formalization/). Goal: 0 errors, 0 warnings.
+# Lean (from the repository root: the Lake package, sources in formalization/). Goal: 0 errors, 0 warnings.
 lake exe cache get        # first time only: download prebuilt mathlib
 lake build
 lake build crosscheck-check   # the certificate checker program (CheckerMain.lean, no mathlib)
@@ -79,7 +79,9 @@ $E/bin/ninja -C build && (cd build && $E/bin/ctest --output-on-failure)
 ./build/crosscheck-tool --summary ../benchmarks/fir_filter.cpp -- -std=c++20 -Iinclude \
   --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13
 ```
-Toolchain: `leanprover/lean4:v4.36.0`, mathlib pinned to tag `v4.36.0` in `lakefile.lean`
+Toolchain: `leanprover/lean4:v4.36.0`, mathlib pinned to tag `v4.36.0` in `lakefile.lean` (at the root,
+`srcDir := "formalization"`, since 2026-12-01: Reservoir indexes repositories with a root `lake-manifest.json`; the
+checker is `.lake/build/bin/crosscheck-check`)
 (ported from `v4.16.0`, the toolchain of the archived `v1.0`, on 2026-11-27); `lake-manifest.json`
 is committed, so the dependency revisions are locked. The files are not modules of the module
 system (`allowNonModules := true` in the lakefile: no warning on importing mathlib).

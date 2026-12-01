@@ -86,7 +86,7 @@ def run_m0(img, i, r, f):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--checker", default=str(ROOT / "formalization/.lake/build/bin/crosscheck-check"))
+    ap.add_argument("--checker", default=str(ROOT / ".lake/build/bin/crosscheck-check"))
     ap.add_argument("--states", type=int, default=3)
     a = ap.parse_args()
     if not pathlib.Path(a.checker).exists():

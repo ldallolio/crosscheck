@@ -8,7 +8,7 @@ memory.
 ```bash
 python3 benchmarks/cycles/run_cycles.py --extra-arg=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13 \
     [--only bsort] [--json out.json] [--check] [--mul-cycles 32] \
-    [--certify DIR --checker formalization/.lake/build/bin/crosscheck-check]
+    [--certify DIR --checker .lake/build/bin/crosscheck-check]
 ```
 
 For each TACLeBench kernel (the single-file unit of `benchmarks/tacle/run_tacle.py`):
@@ -103,7 +103,7 @@ calls):
 
 ```bash
 python3 benchmarks/cycles/run_cycles.py --gcc armgcc:local --tag=.gcc --check --certify OUT \
-    --checker formalization/.lake/build/bin/crosscheck-check --certify-loops --abi --frame --jobs 4 \
+    --checker .lake/build/bin/crosscheck-check --certify-loops --abi --frame --jobs 4 \
     --extra-arg=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13
 ```
 
@@ -177,7 +177,7 @@ The GCC binaries revealed three defects, all fixed before the figures above:
 
 ## Certified cycle bounds
 
-`run_cycles.py --certify DIR --checker formalization/.lake/build/bin/crosscheck-check`
+`run_cycles.py --certify DIR --checker .lake/build/bin/crosscheck-check`
 also gives every function an IPET bound with a certificate on its **machine code**
 (`ipet.py`, format `crosscheck-binary-cycles` in `docs/certificate-format.md`): the code
 region of the binary, and per function its entry, the addresses of its instructions, one
@@ -448,7 +448,7 @@ entry functions, 158 schema bounds and 204 / 15 stack bounds; `ludcmp` (891,004 
 
 ```bash
 python3 run_cycles.py --category sequential --category app --only lift --check --certify DIR \
-  --checker ../../formalization/.lake/build/bin/crosscheck-check --certify-loops --abi --frame \
+  --checker ../../.lake/build/bin/crosscheck-check --certify-loops --abi --frame \
   --rtlib compiler-rt --json lift.json
 ```
 
@@ -982,7 +982,7 @@ richer analysis on every loop of such a function, took up to 4.5 times as long
 ### Loops that continue: amortised rows (2026-11-26)
 
 ```bash
-python3 run_cycles.py --check --certify DIR --checker ../../formalization/.lake/build/bin/crosscheck-check \
+python3 run_cycles.py --check --certify DIR --checker ../../.lake/build/bin/crosscheck-check \
   --certify-loops --abi --frame --amortised --json both.json
 ```
 

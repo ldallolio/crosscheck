@@ -86,3 +86,6 @@ paper/arxiv/
 
 # the C core of the Cortex-M0 interpreter, built by m0.py
 benchmarks/cycles/.build/
+
+# Lean / Lake build directories and cache (the Lake package is at the root)
+.lake/
