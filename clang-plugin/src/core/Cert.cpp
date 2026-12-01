@@ -484,7 +484,7 @@ std::uint64_t& z3Calls() {
   return n;
 }
 
-static std::optional<Farkas> farkasRaw(const Assn& p, const Lin& g) {
+static std::optional<Farkas> farkasRawMode(const Assn& p, const Lin& g, bool rounding) {
   // Fast paths: the goal is a premise, or a trivially true constant.
   for (std::size_t i = 0; i < p.size(); ++i)
     if (p[i] == g || (p[i].c == g.c && [&] {
@@ -534,7 +534,10 @@ static std::optional<Farkas> farkasRaw(const Assn& p, const Lin& g) {
     z3::expr q = ctx.real_val(0);
     for (std::size_t i = 0; i < p.size(); ++i)
       if (p[i].c != 0) q = q + lam[i] * ctx.real_val(static_cast<int64_t>(p[i].c));
-    s.add(ctx.real_val(static_cast<int64_t>(g.c)) - q < 1);
+    if (rounding)
+      s.add(ctx.real_val(static_cast<int64_t>(g.c)) - q < 1);
+    else
+      s.add(ctx.real_val(static_cast<int64_t>(g.c)) - q <= 0);
     z3::check_result res = z3limits::check(s);
     charge(s);
     if (res != z3::sat) return std::nullopt;
@@ -569,6 +572,14 @@ static std::optional<Farkas> farkasRaw(const Assn& p, const Lin& g) {
   } catch (const z3::exception&) {
     return std::nullopt;
   }
+}
+
+// The rational question first (constant <= 0: Z3 answers with vertex solutions, small
+// denominators), the integer rounding only when it fails (a strict bound lets Z3 answer with
+// interior points, whose denominators may overflow once scaled).
+static std::optional<Farkas> farkasRaw(const Assn& p, const Lin& g) {
+  if (std::optional<Farkas> f = farkasRawMode(p, g, false)) return f;
+  return farkasRawMode(p, g, true);
 }
 
 static std::optional<std::int64_t> upperBoundRaw(const Assn& p, const PExp& e);
