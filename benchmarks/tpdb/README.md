@@ -60,12 +60,12 @@ Programs whose entry function gets a bound:
 | Family | Programs | CrossCheck as is | CrossCheck, inputs in [-1000, 1000] | KoAT2 | CoFloCo |
 |---|---:|---:|---:|---:|---:|
 | Benamram_2025 | 14 | 0 | 3 | 8 | 0 |
-| Flores-Montoya_2017 | 458 | 12 | 260 | 254 | 246 |
+| Flores-Montoya_2017 | 458 | 13 | 265 | 254 | 246 |
 | Lommen_22 | 20 | 0 | 1 | 1 | 1 |
 | Lommen_23 | 15 | 0 | 2 | 6 | 1 |
 | Lommen_24 | 20 | 0 | 0 | 1 | 0 |
 | Sinn_2016 | 26 | 0 | 13 | 18 | 16 |
-| **Total** | **553** | **12** | **279** | **288** | **264** |
+| **Total** | **553** | **13** | **284** | **288** | **264** |
 
 (2026-11-13: 165 with ranges; then one more in `Sinn_2016`; five more in
 `Flores-Montoya_2017` since logarithmic potentials and exact unsigned division, 2026-11-15;
@@ -93,18 +93,24 @@ whose case the entry decides, `x = 0`, kept for the piecewise search), `MenloPar
 invariants from the affine equalities that every path of the body preserves, the integer
 null space of the update minus the identity, `2y - z = 199`, and the symmetric bounds of a
 negated variable, `-1 <= z <= 1`), `NoriSharma-FSE2013-Fig7` (the same candidates; not
-certified). Runs on GitHub Actions, `.github/workflows/benchmarks.yml`.)
+certified). The same day, 5 more: `HeizmannHoenickeLeikePodelski-ATVA2013-Fig8` (facts rounded
+over the integers, `2y >= 1` gives `y >= 1`, which the checker's Farkas test now allows),
+`Bangalore_v4` (the entry's facts as candidate invariants, `y > x`), `Gothenburg` and
+`Copenhagen_disj` (a disjunctive test `x >= 0 || y >= 0`: the case `x <= y` from its two
+sides, a potential per case), `IntPath` (a loop that no path enters, the paths kept apart;
+also bounded as is); all but `Copenhagen_disj` also bounded by KoAT2 or CoFloCo. Runs on
+GitHub Actions, `.github/workflows/benchmarks.yml`.)
 
 KoAT2 or CoFloCo bound 305 programs. CrossCheck with ranges against them:
 
 | | KoAT2 or CoFloCo: bound | no bound |
 |---|---:|---:|
-| CrossCheck (ranges): bound | 252 | 27 |
-| no bound | 53 | 221 |
+| CrossCheck (ranges): bound | 256 | 28 |
+| no bound | 49 | 220 |
 
 Reading the results:
 
-- **As is**, the analysis bounds only the 12 programs whose loops have constant bounds
+- **As is**, the analysis bounds only the 13 programs whose loops have constant bounds
   (for bounds in the parameters without ranges, see the last section).
 - **The 27 programs bounded only by CrossCheck** (19 on 2026-11-28, described first). Eleven (`CookSeeZuleger-TACAS2013-Fig1`,
   `Fig7a`, `Fig7b`, `Nyala-2lex`, `PastaC9`, `PodelskiRybalchenko-TACAS2011-Fig4`, and since
@@ -137,7 +143,7 @@ Reading the results:
   Keeping the facts of each `break` path at a loop exit, joining intervals where paths
   merge, and recognising `x = x + 1` as an increment (for invariant candidates) added
   24 programs and lost none; all 24 are also bounded by KoAT2 or CoFloCo.
-- **The programs bounded by KoAT2 or CoFloCo and not by CrossCheck**: 53 on 2026-12-01 (56 on 2026-11-30);
+- **The programs bounded by KoAT2 or CoFloCo and not by CrossCheck**: 49 on 2026-12-01 (53 earlier that day, 56 on 2026-11-30);
   the rest of this item is about the 75 of 2026-11-28 (107
   before the size bounds, 147 when the first sample below was drawn, 115 for the second),
   classified by the analyser's own diagnostics: in 38 a loop has bounded variables but no
@@ -198,10 +204,10 @@ python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
     --checker=formalization/.lake/build/bin/crosscheck-check
 ```
 
-In the second mode (inputs in [-K, K]), **262 of the 279 bounded entry functions are
-certified, all accepted by the checker** (2026-12-01; 260 of 276 on 2026-11-30): 149 with a *summary* in their
+In the second mode (inputs in [-K, K]), **265 of the 284 bounded entry functions are
+certified, all accepted by the checker** (2026-12-01; 262 of 279 earlier that day, 260 of 276 on 2026-11-30): 152 with a *summary* in their
 parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 113 with a
-constant bound, 17 not certified. For 99 of the 149, KoAT2 also reports a linear bound.
+constant bound, 19 not certified. For 101 of the 152, KoAT2 also reports a linear bound.
 2026-11-29: 238 of 249 (130 + 108), before loops analysed once per case of their entry
 and loops with a potential per case (`whileCase`).
 Earlier figures: 159 of 215 (97 + 62) on 2026-11-17; on 2026-11-28, 166 (99 + 67) before
@@ -250,19 +256,21 @@ invariant found with them: `t62`, `cBench_set_color_ht`, `CPU2006_xdr3dfcoord`.
 made in the generator's second attempt at a function whose first certificate failed; 33
 use the node `assume` for the harness's `CROSSCHECK_ASSUME` on a value read from the
 nondeterministic input function (the bound holds for the executions in which the value is
-in the range, as the report's assumptions say); 7 use `whileNe`, 2 `whileNeD`, 6 `whileOr`,
-8 `whileCase` (functions, 2026-12-01). With `--minic`, 163 of the 262 are
-validated against their source, none fails, 99 are not exported (a call in a test 37 or
+in the range, as the report's assumptions say); 7 use `whileNe`, 2 `whileNeD`, 7 `whileOr`,
+8 `whileCase` (functions, 2026-12-01). With `--minic`, 165 of the 265 are
+validated against their source, none fails, 100 are not exported (a call in a test 37 or
 in a loop test 10, a trusted annotation 23, a loop test that is not a conjunction of
-comparisons of tracked values 23, an assignment in a loop test 4, a loop without a test
+comparisons of tracked values 24, an assignment in a loop test 4, a loop without a test
 left by a `break` 1, a `do` loop with a `break` of its own 1), which mini-C does not model:
-for these the translation from C is trusted. The 17 not certified, by the generator's
+for these the translation from C is trusted. The 19 not certified, by the generator's
 reason: the potential not shown positive by the invariant 6 (`heapsort`: positive after
 the first iteration only; `nd_loop`, `cBench_set_color_ht`, `NoriSharma-FSE2013-Fig7`,
 `speedSingleSingle2`, `speed_popl10_simple_single_2`: the last two had a potential per case
 with an early exit before 2026-12-01), the decrease of the potential 4
 (`rank1`, `complex`, two of `AliasDarteFeautrierGonnord-SAS2010`), a potential per case in a
-loop with an early exit or an update in its test 1 (`counterex1c`), a potential per case lowered by different paths in
+loop with an early exit or an update in its test 2 (`counterex1c`, `Copenhagen_disj`), a
+loop that no path enters, bounded by the analysis with the paths kept apart, not by the
+generator 1 (`IntPath`), a potential per case lowered by different paths in
 different pieces 2 (`TelAviv-Amir-Minimum`, `min_rf`), a logarithmic loop with an early exit
 2 (`realheapsort`, `realheapsort_step1`), a label 1 (`speedpldi2`), a test with an
 assignment 1 (`cBench_send_tree`). On 2026-11-29 (238 of 249) the 11 were: the potential not
@@ -302,10 +310,10 @@ after a loop stay unknown.
 
 | Entry functions (553 programs) | |
 |---|---:|
-| certificate accepted, bound in the parameters | **171** |
+| certificate accepted, bound in the parameters | **175** |
 | certificate accepted, constant bound | 16 |
-| potentials for every loop, no certificate | 90 |
-| a loop without a potential, or another error | 276 |
+| potentials for every loop, no certificate | 91 |
+| a loop without a potential, or another error | 271 |
 | timeout | 0 |
 
 By the class of the bound (`run_tpdb.py --symbolic` prints this table; Paper II `tab:tpdb`), the
@@ -314,24 +322,24 @@ programs bounded for all inputs, for CrossCheck with a certificate accepted by t
 | Bounds for all inputs | CrossCheck (certified) | KoAT2 | CoFloCo |
 |---|---:|---:|---:|
 | O(1) | 16 | 23 | 22 |
-| O(n) | 119 | 178 | 183 |
+| O(n) | 123 | 178 | 183 |
 | O(n^2) | 52 | 70 | 57 |
 | higher (KoAT2: 9 exponential) | 0 | 17 | 2 |
-| total | 187 | 288 | 264 |
+| total | 191 | 288 | 264 |
 
-(2026-12-01, GitHub Actions run; 185 on 2026-11-30, before `GopanReps` and `MenloPark`.) On the 186 of the 187 that KoAT2 or CoFloCo also bound,
+(2026-12-01, GitHub Actions run; 187 earlier that day, 185 on 2026-11-30.) On the 190 of the 191 that KoAT2 or CoFloCo also bound,
 the degree of the certified bound equals the lower of KoAT2's and CoFloCo's
-degrees for 165 and is higher for 21, never lower: quadratic against linear for 17 (nests
+degrees for 168 and is higher for 22, never lower: quadratic against linear for 17 (nests
 whose inner loop continues a counter: `PastaB14`, `svcomp_b.16`, `speed_popl10_nested_*`,
-`t15`, `Log`, ...), linear against constant for 4 (`MinusBuiltIn`, `PastaB4`,
-`svcomp_b.04`, `ChenFlurMukhopadhyay-SAS2012-Ex1.03`). The degree of a certified bound is the
+`t15`, `Log`, ...), linear against constant for 5 (`MinusBuiltIn`, `PastaB4`,
+`svcomp_b.04`, `ChenFlurMukhopadhyay-SAS2012-Ex1.03`, and since 2026-12-01 `Bangalore_v4`). The degree of a certified bound is the
 largest number of `max(0, ·)` factors in a term of its summary.
 
-- All 187 certificates are accepted by the checker: these bounds hold **for all inputs**,
+- All 191 certificates are accepted by the checker: these bounds hold **for all inputs**,
   with no annotation and no assumption on ranges (signed overflow is assumed absent, as
-  everywhere). 186 of the 187 programs are also bounded by KoAT2 or CoFloCo; the other,
-  `Piecewise`, by neither (above). On the 171 with a bound in the parameters KoAT2 answers
-  `O(n)` for 120, `O(n^2)` for 41, `O(1)` for 4 (there our bound is looser than necessary)
+  everywhere). 190 of the 191 programs are also bounded by KoAT2 or CoFloCo; the other,
+  `Piecewise`, by neither (above). On the 175 with a bound in the parameters KoAT2 answers
+  `O(n)` for 123, `O(n^2)` for 41, `O(1)` for 5 (there our bound is looser than necessary)
   and none for 6: CoFloCo bounds five of them (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`,
   the subtractive gcd; `CookSeeZuleger-TACAS2013-Fig8b`, a potential per case;
   `exclusive_phases`; `CPU2006_asctoeg`), and `Piecewise`. Before the loops analysed once
@@ -348,7 +356,7 @@ largest number of `max(0, ·)` factors in a term of its summary.
 - Before the two changes that followed the first run of this mode the count was 59 (45 +
   14): logical variables for `-x` and `x - y` (a loop `while (a < 30)` costs
   `max(0, -a)`), and nondeterministic inputs as parameters.
-- 90 programs have a potential for every loop but no certificate (2026-12-01; 89 on 2026-11-30, 76 on
+- 91 programs have a potential for every loop but no certificate (2026-12-01; 89 on 2026-11-30, 76 on
   2026-11-29, before the analysis split loops by the case of their entry; 95 before
   loop tests with calls were lowered, 85 before conjunctions in the tests of `if`, 78
   before `whileNeD`). Their causes
