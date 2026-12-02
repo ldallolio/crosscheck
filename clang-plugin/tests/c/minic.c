@@ -610,11 +610,28 @@ int no_if_and_call(int m, int n) {
   return i;
 }
 
-/* an integer as a test, with a call: the exporter refuses the test */
-int no_if_int_call(int m, int n) {
+/* a call that C always runs, in the test of a conditional: the call first, then the test of an
+   unknown value (both outcomes) */
+int ok_if_int_call(int m, int n) {
   CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
   int i = 0;
   if (positive(n)) i = m;
+  return i;
+}
+
+int ok_if_cmp_call(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (positive(n) > 0) i = m;
+  else i = n;
+  return i;
+}
+
+/* a call behind `?:`, which C may skip: the exporter refuses the test */
+int no_if_cond_call(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (m > 0 ? positive(n) : n) i = 1;
   return i;
 }
 
