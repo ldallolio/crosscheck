@@ -299,7 +299,7 @@ struct Pot {
 
 /// A node of a certificate with potentials (Lean `PCmd`).
 struct PNode {
-  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Weaken, Dead } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Call, Weaken, Dead } kind = Skip;
   std::uint64_t w = 0;
   std::size_t x = 0;
   PExp a;                ///< Assign
@@ -313,6 +313,7 @@ struct PNode {
   Pot A1, A2;            ///< Ite: the potential of each branch
   Pot Ab;                ///< While: the potential of the body
   std::vector<PExp> gs;  ///< HavocC, Assume: the constraints; WhileAnd: the conjuncts
+  std::size_t f = 0;     ///< Call: the function, by its index in the list of contracts
   bool hasNe = false, sT = true;  ///< IteEq: the sign of `g` is known, and is >= 0
   Farkas sgnCert;        ///< IteEq: its proof
   Farkas deadCert;       ///< Dead: the precondition implies `1 <= 0`
@@ -332,7 +333,8 @@ std::string potString(const Pot& p, const std::vector<std::string>& names,
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Pot& potential, const Assn& post,
                                const Pot& potentialAfter, const PNode& program,
-                               const std::optional<std::string>& source = std::nullopt);
+                               const std::optional<std::string>& source = std::nullopt,
+                               const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts = {});
 std::string potFileJson(const std::vector<std::string>& certificates);
 
 }  // namespace crosscheck::cert

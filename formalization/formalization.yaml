@@ -95,7 +95,7 @@ statements:
     module: ImperativeOptimization.PotChecker
     lean: [PCmd, checkPot, potLe, potLe_sound, PCmd.toCmd, checkPot_sound, checkPot_cost_le, nestCert, nestCert_checks, nestCert_4_rejected, nestCert_cost]
   - paper_labels: [thm:pot-checker]
-    note: "validation of a certificate with potentials against the function's mini-C source (no calls)"
+    note: "validation of a certificate with potentials against the function's mini-C source; calls only of functions with a constant contract (ContractsOk, Quiet)"
     module: ImperativeOptimization.PotValidate
     lean: [erase_toCmd, potValidated_sound]
   - paper_labels: [def:pot-triple, prop:pot-rules]

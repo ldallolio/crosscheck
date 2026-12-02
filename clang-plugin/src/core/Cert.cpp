@@ -1096,6 +1096,8 @@ std::string potNodeJson(const PNode& n) {
              (n.hasNe ? std::string(",\"sgn\":") + (n.sT ? "true" : "false") + ",\"sgnCert\":" + fk(n.sgnCert) : "") +
              ",\"A1\":" + potj(n.A1) + ",\"A2\":" + potj(n.A2) + ",\"cert1\":" + pc(n.cert) +
              ",\"cert2\":" + pc(n.cert2) + ",\"c1\":" + sub(n.c1) + ",\"c2\":" + sub(n.c2) + "}";
+    case PNode::Call:
+      return "{\"node\":\"call\",\"w\":" + u(n.w) + ",\"f\":" + std::to_string(n.f) + ",\"cert\":" + pc(n.cert) + "}";
     case PNode::While:
       return "{\"node\":\"while\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.g) + ",\"Ab\":" + potj(n.Ab) +
              ",\"certTest\":" + pc(n.cert) + ",\"certExit\":" + pc(n.cert2) + ",\"body\":" + sub(n.c1) + "}";
@@ -1111,14 +1113,21 @@ std::string potNodeJson(const PNode& n) {
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Pot& potential, const Assn& post,
                                const Pot& potentialAfter, const PNode& program,
-                               const std::optional<std::string>& source) {
+                               const std::optional<std::string>& source,
+                               const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts) {
+  std::string ks;
+  for (std::size_t i = 0; i < contracts.size(); ++i)
+    ks += (i ? "," : "") + (contracts[i] ? "{\"name\":" + str(contracts[i]->first) + ",\"bound\":" +
+                                               std::to_string(contracts[i]->second) + "}"
+                                         : std::string("null"));
   std::string vs = "[";
   for (std::size_t i = 0; i < variables.size(); ++i) vs += (i ? "," : "") + str(variables[i]);
   vs += "]";
   return "{\"function\":" + str(function) + ",\"variables\":" + vs + ",\"pre\":" + assn(pre) +
          ",\"potential\":" + potj(potential) + ",\"post\":" + assn(post) +
          ",\"potential_after\":" + potj(potentialAfter) + ",\"program\":" + potNodeJson(program) +
-         (source ? ",\"jsource\":" + *source : std::string()) + "}";
+         (source ? ",\"jsource\":" + *source : std::string()) +
+         (contracts.empty() ? std::string() : ",\"contracts\":[" + ks + "]") + "}";
 }
 
 std::string potFileJson(const std::vector<std::string>& certificates) {

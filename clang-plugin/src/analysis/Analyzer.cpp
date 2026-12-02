@@ -1069,7 +1069,6 @@ class Analyzer {
   /// ordinary certificate: only for `pot-certificates`, never in the ordinary file.
   std::vector<cert::FunJson> potFuns_;
   std::map<std::string, std::vector<std::string>> potGhosts_;  ///< the logical variables: parameters
-  std::map<std::string, std::set<std::string>> potAssumed_;  ///< contracts each one assumes
   std::map<const FunctionDecl*, CertFunInfo> certFunOf_;
   std::map<const FunctionDecl*, CertFunInfo> certContractOf_;
   bool onStack(const FunctionDecl* fd) {
@@ -3904,7 +3903,6 @@ struct Analyzer::CertCtx {
   /// loops lowered with their invariant only, as `while`/`whileAnd`, without a potential
   /// or a bound (core/PotSynth finds the potentials); not a certificate for `check`.
   bool potMode = false;
-  std::set<std::string> potAssumed;  ///< the potential mode: the contracts lowered to their cost
   std::size_t gammas = 0;  ///< logical variables 0..gammas-1 are the parameters' values
   /// Inner loops may take an entry bound in the logical variables of enclosing loops
   /// (their potentials before the body), for amortised bounds (Lean `triOk`).
@@ -6737,15 +6735,13 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   if (std::optional<CertFunInfo> ci = contractFun(cc, fd)) {
     std::optional<CertPiece> acc = argCalls(pre);
     if (!acc) return std::nullopt;
-    // The potential mode: a contract with a constant bound that writes no variable is a step
-    // of that cost leaving the state as it is (`assume` with no constraint); the contract
-    // stays an assumption (listed in the report's `pot_certificate`).
+    // The potential mode: a call of a contract with a constant bound that writes no variable
+    // (Lean `PCmd.call`).
     if (const cert::FunJson& F = certFuns_.at(ci->index);
         cc.potMode && F.mods.empty() && F.pre.empty() && F.bound.constant()) {
       Node n;
-      n.kind = Node::Assume;
-      n.w = F.bound.c;
-      cc.potAssumed.insert(fd->getQualifiedNameAsString());
+      n.kind = Node::Call;
+      n.f = ci->index;
       return seqPiece(*acc, CertPiece{mk(n), acc->post, F.bound});
     }
     std::optional<CertPiece> c = certCallNode(cc, *ci, cargs, acc->post);
@@ -7324,11 +7320,8 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     pj.name = def->getQualifiedNameAsString();
     pj.pre = pre;
     pj.body = top;
-    // (a contract lowered to its cost is a call in the source: not compared)
-    if (!cc.potAssumed.empty()) pj.sourceRefused = "calls of assumed contracts";
-    else if (opts_.minic) exportSource(pj);
+    if (opts_.minic) exportSource(pj);
     potFuns_.push_back(std::move(pj));
-    potAssumed_[def->getQualifiedNameAsString()] = cc.potAssumed;
     for (const ParmVarDecl* q : info.ghostParams)
       potGhosts_[def->getQualifiedNameAsString()].push_back(q->getNameAsString());
     return true;
@@ -7528,6 +7521,11 @@ Report Analyzer::run() {
         certNames_, certFuns_, responses));
   // Certificates with potentials (core/PotSynth): potentials for each certified function's
   // certificate, checked by the checker's `checkPot` (Lean `checkPot_sound`).
+  std::vector<std::optional<std::uint64_t>> potContracts;
+  for (const cert::FunJson& f : certFuns_)
+    potContracts.push_back(!f.body && f.mods.empty() && f.pre.empty() && f.post.empty() && f.bound.constant()
+                               ? std::optional<std::uint64_t>(f.bound.c)
+                               : std::nullopt);
   if (!opts_.potCertificatesPath.empty())
     for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
     for (const cert::FunJson& f : *fs) {
@@ -7540,18 +7538,24 @@ Report Analyzer::run() {
       // Without its source the checker has nothing to compare the program with, and refuses it:
       // no search.
       if (f.source)
-        r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why);
+        r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why, potContracts);
       else
         why = "no source to compare it with" + (f.sourceRefused.empty() ? std::string() : " (" + f.sourceRefused + ")");
       std::string text;
       if (r) {
-        report.potCertificates.push_back(cert::potCertificateJson(
-            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source));
-        text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name]);
-        if (auto pa = potAssumed_.find(f.name); pa != potAssumed_.end() && !pa->second.empty()) {
-          text += ", assuming the contracts";
-          for (const std::string& c : pa->second) text += " " + c;
+        // The contracts it calls, at their numbers in the source's calls.
+        std::vector<std::optional<std::pair<std::string, std::uint64_t>>> used;
+        std::string names;
+        for (std::size_t k : r->calls) {
+          if (used.size() <= k) used.resize(k + 1);
+          const std::string cn = certFuns_[k].name.rfind("contract ", 0) == 0 ? certFuns_[k].name.substr(9) : certFuns_[k].name;
+          used[k] = std::make_pair(cn, *potContracts[k]);
+          names += " " + cn;
         }
+        report.potCertificates.push_back(cert::potCertificateJson(
+            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source, used));
+        text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name]);
+        if (!names.empty()) text += ", assuming the contracts" + names;
       } else {
         text = "no certificate with potentials: " + why;
       }

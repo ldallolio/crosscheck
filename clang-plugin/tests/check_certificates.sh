@@ -33,8 +33,10 @@ grep -qF 'ACCEPTED nest: potential max(0, 12*nest::a + 4*nest::b + 4)' "$out/res
 # refuses a source with another weight.
 for d in $(printf '%s' "$dirs" | tr ':' ' '); do
   [ -f "$d/amortised.cpp" ] || continue
-  "$tool" --opt=minic --opt=pot-certificates="$out/v.json" "$d/amortised.cpp" -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1
+  "$tool" --opt=minic --opt=pot-certificates="$out/v.json" "$d/amortised.cpp" -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || \
+    [ $? -eq 1 ]  # 1: the analysis alone does not bound nest_call
   "$checker" "$out/v.json" | grep -q '^VALIDATED nest' || { echo "amortised nest not validated"; exit 1; }
+  "$checker" "$out/v.json" | grep -q '^ACCEPTED nest_call: .*relative to the assumed contracts' || { echo "nest_call not accepted"; exit 1; }
   python3 - "$out/v.json" "$out/w.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))

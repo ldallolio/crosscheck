@@ -289,19 +289,21 @@ term of `A`, and a Farkas certificate `f` of
 | `assume` | `w`, `cs`, `cert` | `Q = P ++ cs`; `cert`: `w + B <= A` under `Q` |
 | `whileAnd` | `w`, `gs` (PExps), `Ab`, `certTest`, `certsExit`, `body` | as `while` with the conjunction `gs` for `g <= 0`; `Q = P`; `certsExit`: one `PotCert` per test, under its negation and `P` |
 | `iteEq` | `w`, `g`, `sgn`, `sgnCert` (optional), `A1`, `A2`, `cert1`, `cert2`, `c1`, `c2` | `if (g = 0) c1 else c2`: as `ite`, with `-g <= 0, g <= 0` for `c1`; for `c2`, the sign of `g` if `sgn` is given (`sgnCert` proves `g >= 0` or `g <= 0` under `P`), as in ordinary certificates |
+| `call` | `w`, `f`, `cert` | entry `f` of the certificate's `contracts` (`[{"name", "bound"} or null, ...]`) is a contract of bound `c`; `P = Q`; `cert`: `w + c + B <= A` under `P` (Lean `PCmd.call`, `ContractsOk`: the function costs at most `c` and leaves the variables as they are) |
 | `dead` | `cert` (Farkas), `c` | `cert`: `1 <= 0` under `P` |
 | `weaken` | `pre`, `pot`, `post`, `potAfter`, `certsPre`, `certPot`, `certsPost`, `certPotAfter`, `c` | `certsPre`: `P` gives each constraint of `pre`; `certPot`: `pot <= A` under `P`; `{pre; pot} c {post; potAfter}`; `certsPost`: `post` gives `Q`; `certPotAfter`: `B <= potAfter` under `post` |
 
 The checker prints `ACCEPTED f: potential A` only if the certificate is accepted and its program
-is the lowering of its source, else `REJECTED` (exit status 1). Not yet: calls, the other loop forms. Example and
+is the lowering of its source, else `REJECTED` (exit status 1). Not yet: calls of functions without a constant contract, the other loop forms. Example and
 must-be-rejected mutations: `formalization/test/pot_nest.py` (Lean CI); the plugin's structures
 (`cert::PNode`, `potFileJson` in `clang-plugin/src/core/Cert.hpp`) write the same certificate
 (ctest `pot_certificates_accepted`).
 
 **Producer.** With `--opt=pot-certificates=FILE` the plugin writes certificates with potentials
 (untrusted): for a function with an ordinary certificate, of the same program; for another, of
-the program lowered with loop invariants only (`CertCtx::potMode`). Calls of contracts with a
-constant cost become steps of that cost; the report's `pot_certificate` lists them as assumed.
+the program lowered with loop invariants only (`CertCtx::potMode`). The
+functions called must have a contract with a constant cost and no effect on the variables; the
+report's `pot_certificate` and the checker list them as assumed.
 `clang-plugin/src/core/PotSynth.cpp` finds the potentials as in Carbonneaux, Hoffmann and Shao's
 analysis: straight-line code is computed backwards, the potentials at branches and loops are
 unknowns of a mixed integer program over the Farkas conditions of every `potLe` (one term, then
@@ -309,7 +311,7 @@ two). The search is limited by solver work per query and per function, not by ti
 function's source (`jsource`), which the checker compares with the program without its
 assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`); a certificate without a
 source, or whose program is another, is refused (exit status 1). Functions without an exported
-source (calls of contracts, for instance) therefore get none. A loop test with one conjunct
+source therefore get none. A loop test with one conjunct
 `a != b` is written, in the source and in the program, as a loop of the other conjuncts whose body
 is `if (a != b) body else break` (`minic::Inputs::neAsBreak`). Not supported: calls of other functions, the other loop forms. The ctest
 `certificates_accepted_by_lean_checker` writes and checks those of every example.

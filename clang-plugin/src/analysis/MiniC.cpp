@@ -658,6 +658,30 @@ class Exporter {
     return jseq({jbasic(stmt(init)), l});
   }
 
+  /// No call of `e` is behind `&&`, `||` or `?:`.
+  static bool alwaysRun(const Expr* e) {
+    struct V : RecursiveASTVisitor<V> {
+      bool ok = true;
+      int under = 0;
+      bool TraverseBinaryOperator(BinaryOperator* b) {
+        const bool sc = b->isLogicalOp();
+        under += sc;
+        RecursiveASTVisitor::TraverseBinaryOperator(b);
+        under -= sc;
+        return true;
+      }
+      bool TraverseConditionalOperator(ConditionalOperator* c) {
+        ++under;
+        RecursiveASTVisitor::TraverseConditionalOperator(c);
+        --under;
+        return true;
+      }
+      bool VisitCallExpr(CallExpr*) { ok = ok && under == 0; return true; }
+    } v;
+    v.TraverseStmt(const_cast<Expr*>(e));
+    return v.ok;
+  }
+
   void checkIf(const IfStmt* is) const {
     if (is->getInit() || is->getConditionVariable() || is->isConsteval() || is->isConstexpr())
       throw Refused{"if with an initialiser, a condition variable or constexpr"};
@@ -671,9 +695,32 @@ class Exporter {
     if (isa<ContinueStmt>(st)) return "{\"j\":\"continue\",\"w\":" + unum(in_.branch) + "}";
     if (const auto* rs = dyn_cast<ReturnStmt>(st)) return "{\"j\":\"return\",\"s\":" + ret(rs) + "}";
     if (const auto* is = dyn_cast<IfStmt>(st)) {
-      checkIf(is);
-      return "{\"j\":\"if\",\"w\":" + unum(in_.costOf(is->getCond()) + in_.branch) + ",\"c\":" +
-             ifCond(is->getCond()) + ",\"a\":" + jlist(is->getThen()) + ",\"b\":" + jlist(is->getElse()) + "}";
+      // Calls in the test run before it: written before the conditional, if C always runs them
+      // (not behind `&&`, `||` or `?:`).
+      std::vector<std::string> pre;
+      if (Effects f = effects(is->getCond()); f.calls && !f.opaque && !f.writes && !callsDone_ && alwaysRun(is->getCond())) {
+        std::vector<std::string> ss;
+        callStmts(is->getCond(), ss);
+        for (const std::string& c : ss) pre.push_back(jbasic(c));
+      }
+      std::string out;
+      {
+        const bool saved = callsDone_;
+        if (!pre.empty()) callsDone_ = true;
+        try {
+          checkIf(is);
+          out = ifCond(is->getCond());
+        } catch (...) {
+          callsDone_ = saved;
+          throw;
+        }
+        callsDone_ = saved;
+      }
+      out = "{\"j\":\"if\",\"w\":" + unum(in_.costOf(is->getCond()) + in_.branch) + ",\"c\":" +
+             out + ",\"a\":" + jlist(is->getThen()) + ",\"b\":" + jlist(is->getElse()) + "}";
+      if (pre.empty()) return out;
+      pre.push_back(out);
+      return jseq(pre);
     }
     if (const auto* ws = dyn_cast<WhileStmt>(st)) {
       if (ws->getConditionVariable()) throw Refused{"condition variable"};

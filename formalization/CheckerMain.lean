@@ -980,6 +980,7 @@ partial def parsePCmd (j : Json) : Except String PCmd := do
       (← optFarkas j "sgnCert") (← parsePot (← field j "A1")) (← parsePot (← field j "A2"))
       (← parsePotCert (← field j "cert1")) (← parsePotCert (← field j "cert2"))
       (← parsePCmd (← field j "c1")) (← parsePCmd (← field j "c2")))
+  | "call" => pure (.call (← getNat j "w") (← getNat j "f") (← parsePotCert (← field j "cert")))
   | "dead" => pure (.dead (← parseFarkas (← field j "cert")) (← parsePCmd (← field j "c")))
   | "weaken" => pure (.weaken (← parseArr j "pre" parseLin) (← parsePot (← field j "pot"))
       (← parseArr j "post" parseLin) (← parsePot (← field j "potAfter"))
@@ -998,6 +999,8 @@ structure PotCertificate where
   potAfter : Pot
   body : PCmd
   source : Option Source
+  /-- The functions it may call: name and assumed constant cost, or none. -/
+  contracts : List (Option (String × Nat))
 
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   let ver ← getNat j "version"
@@ -1006,23 +1009,33 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
     pure ⟨nameOf c "function", strList c "variables", ← parseArr c "pre" parseLin,
       ← parsePot (← field c "potential"), ← parseArr c "post" parseLin,
       ← parsePot (← field c "potential_after"), ← parsePCmd (← field c "program"),
-      ← parseSource c⟩
+      ← parseSource c,
+      ← match c.getObjVal? "contracts" with
+        | .error _ => pure []
+        | .ok _ => parseArr c "contracts" fun k => match k with
+          | .null => pure none
+          | k => do pure (some (nameOf k "name", ← getNat k "bound"))⟩
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
     execution from `pre` costs at most `max(0, potential)`. -/
 def runPot (certs : List PotCertificate) : IO UInt32 := do
   let mut status : UInt32 := 0
   for c in certs do
-    let ok := checkPot c.pre c.pot c.body c.post c.potAfter
+    let Γ := c.contracts.map (·.map (·.2))
+    for k in c.contracts do
+      if let some (name, b) := k then IO.println s!"ASSUMED  contract {name}: bound {b}"
+    let ok := checkPot Γ c.pre c.pot c.body c.post c.potAfter
     let terms := c.pot.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
     let parts := if c.pot.k = 0 && !terms.isEmpty then terms else toString c.pot.k :: terms
     let A := " + ".intercalate parts
-    -- the verified `validateJ`, no callee (theorem `MiniC.potValidated_sound`): a bound for a
+    -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
+    -- contracts are assumed not to touch the source's flags): a bound for a
     -- program that nothing ties to the C function is not a result, so it is refused
     let okV := match c.source with
-      | some (.jumps r j) => validateJ [] 0 c.body.erase r j
+      | some (.jumps r j) => validateJ [] Γ.length c.body.erase r j
       | _ => false
-    IO.println s!"{if ok && okV then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}"
+    let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
+    IO.println s!"{if ok && okV then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}{rel}"
     IO.println (if okV then s!"VALIDATED {c.name}: the certificate's program is the lowering of its source"
       else if c.source.isNone then
         s!"NOT VALIDATED {c.name}: no source to compare the certificate's program with"

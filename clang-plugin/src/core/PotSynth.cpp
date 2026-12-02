@@ -43,6 +43,7 @@ struct Skel {
   Assn mid, pre, post;
   int sMid = -1, sA1 = -1, sA2 = -1, sAb = -1, sPot = -1, sPotAfter = -1;
   int ob1 = -1, ob2 = -1;
+  std::size_t f = 0;  // Call
   bool hasNe = false, sT = true;  // IteEq
   std::vector<int> obExit;  // WhileAnd: one per test
   Assn entP, entQ;  // Weaken: the assertions that entail `pre` and the postcondition
@@ -53,6 +54,8 @@ struct Skel {
 };
 
 struct Builder {
+  std::vector<std::optional<std::uint64_t>> contracts;
+  std::set<std::size_t> calls;
   std::set<std::size_t> ghosts;
   std::vector<Ob> obs;
   int slots = 0;
@@ -93,6 +96,11 @@ struct Builder {
       case Node::HavocC: p.kind = PNode::HavocC; p.w = n.w; p.x = n.x; p.gs = n.gs; break;
       case Node::Assume: p.kind = PNode::Assume; p.w = n.w; p.gs = n.gs; break;
       case Node::Seq: p.kind = PNode::Seq; p.mid = n.mid; break;
+      case Node::Call:
+        if (n.f >= contracts.size() || !contracts[n.f] || !n.inst.empty()) return nullptr;
+        calls.insert(n.f);
+        p.kind = PNode::Call; p.w = n.w; p.f = n.f;
+        break;
       case Node::IteEq: p.kind = PNode::IteEq; p.w = n.w; p.g = n.a; break;
       case Node::Ite: p.kind = PNode::Ite; p.w = n.w; p.g = n.a; break;
       case Node::While: p.kind = PNode::While; p.w = n.w; p.g = n.a; break;
@@ -136,6 +144,14 @@ struct Builder {
         s->kind = PNode::HavocC; s->w = n.w; s->x = n.x; s->gs = n.gs;
         zeroSv.push_back({A, n.x});
         s->ob1 = ob(Q, n.w, Term{B}, Term{A});
+        return s;
+      case Node::Call:
+        if (n.f >= contracts.size() || !contracts[n.f] || !n.inst.empty())
+          return fail("a call of a function without a constant contract");
+        if (P != Q) return fail("a call that changes what is known of the variables");
+        calls.insert(n.f);
+        s->kind = PNode::Call; s->w = n.w; s->f = n.f;
+        s->ob1 = ob(P, n.w + *contracts[n.f], Term{B}, Term{A});
         return s;
       case Node::Assume:
         s->kind = PNode::Assume; s->w = n.w; s->gs = n.gs;
@@ -536,9 +552,11 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
 }  // namespace
 
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
-                                              std::string* why) {
+                                              std::string* why,
+                                              const std::vector<std::optional<std::uint64_t>>& contracts) {
   const std::uint64_t stopsBefore = clockStops();
   Builder b;
+  b.contracts = contracts;
   b.collectGhosts(body);
   const int A0 = b.slot(), Bz = b.slot();
   const Assn P0 = b.filt(pre), Q0 = b.filt(post);
@@ -606,7 +624,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     PNode p;
     p.kind = s.kind; p.w = s.w; p.x = s.x; p.a = s.a; p.g = s.g; p.gs = s.gs;
     switch (s.kind) {
-      case PNode::Skip: case PNode::Assign: case PNode::Havoc: case PNode::HavocC: case PNode::Assume:
+      case PNode::Skip: case PNode::Assign: case PNode::Havoc: case PNode::HavocC: case PNode::Assume: case PNode::Call:
+        p.f = s.f;
         p.cert = potCert(s.ob1);
         break;
       case PNode::Seq:
@@ -658,7 +677,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     if (why) *why = err;
     return std::nullopt;
   }
-  return PotResult{*prog, val[A0]};
+  return PotResult{*prog, b.calls, val[A0]};
 }
 
 }  // namespace crosscheck::cert

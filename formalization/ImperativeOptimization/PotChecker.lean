@@ -36,6 +36,7 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
       Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd
   | .iteEq w g _ _ _ _ _ _ c₁ c₂ => Cmd.ite w (fun s => decide (g.eval s ≤ 0))
       (Cmd.ite 0 (fun s => decide (0 ≤ g.eval s)) c₁.toCmd c₂.toCmd) c₂.toCmd
+  | .call w f _ => Cmd.call w f
   | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
@@ -159,9 +160,19 @@ theorem holds_eqElse {P : List Lin} {g : PExp} {sgn : Option Bool} {cert : ℕ �
       simp only [eqElse, ↓reduceIte, List.cons_append, holds_cons, neLin_eval, List.nil_append]
       exact ⟨by omega, hP⟩
 
+/-- What is assumed of the functions with a contract: every execution costs at most the
+    constant, and one that ends leaves the state as it is. -/
+def ContractsOk (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option ℕ)) : Prop :=
+  ∀ f c, Γ[f]? = some (some c) → ∀ s,
+    (∀ n, Pre Φ (Φ f) s n → n ≤ c) ∧ ∀ t n, Exec Φ (Φ f) s t n → t = s ∧ n ≤ c
+
+theorem contractsOk_nil (Φ : ℕ → Cmd ℕ Env) : ContractsOk Φ [] := by
+  intro f c h; simp at h
+
 /-- **Soundness of certificates with potentials.** -/
-theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
-    ∀ (P : List Lin) (A : Pot) (Q : List Lin) (B : Pot), checkPot P A c Q B = true → ∀ ρ,
+theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option ℕ)} (hΓ : ContractsOk Φ Γ)
+    (c : PCmd) :
+    ∀ (P : List Lin) (A : Pot) (Q : List Lin) (B : Pot), checkPot Γ P A c Q B = true → ∀ ρ,
       ValidPot Φ (holds P ρ) (potVal A ρ) c.toCmd (holds Q ρ) (potVal B ρ) := by
   induction c with
   | skip cert =>
@@ -323,6 +334,27 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
         exact potLe_sound hl₂ (holds_eqElse hs hP (by omega))
     · simp only [decide_eq_false_iff_not] at hb
       exact potLe_sound hl₂ (holds_eqElse hs hP (by omega))
+  | call w f cert =>
+    intro P A Q B h ρ s hs
+    simp only [checkPot] at h
+    split at h
+    · next c hc =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨rfl, hle⟩ := h
+      have hA := potLe_sound hle hs
+      obtain ⟨hpre, hexec⟩ := hΓ f c hc s
+      refine ⟨fun n hn => ?_, fun t n he => ?_⟩
+      · cases hn with
+        | stop => exact Nat.zero_le _
+        | done he =>
+          cases he with
+          | call he => have := (hexec _ _ he).2; omega
+        | call hp => have := hpre _ hp; omega
+      · cases he with
+        | call he =>
+          obtain ⟨rfl, hn⟩ := hexec _ _ he
+          exact ⟨hs, by omega⟩
+    · simp at h
   | dead cert c _ =>
     intro P A Q B h ρ s hs
     simp only [checkPot] at h
@@ -338,10 +370,11 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
       (fun t ht => ⟨entailsAll_sound hQ ht, by have := potLe_sound hB ht; omega⟩)
 
 /-- Every execution, terminated or not, costs at most the potential at the start. -/
-theorem checkPot_cost_le {Φ : ℕ → Cmd ℕ Env} {P Q : List Lin} {A B : Pot} {c : PCmd}
-    (h : checkPot P A c Q B = true) {ρ s : Env} (hP : holds P ρ s) {n : ℕ}
+theorem checkPot_cost_le {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option ℕ)} (hΓ : ContractsOk Φ Γ)
+    {P Q : List Lin} {A B : Pot} {c : PCmd}
+    (h : checkPot Γ P A c Q B = true) {ρ s : Env} (hP : holds P ρ s) {n : ℕ}
     (hn : Pre Φ c.toCmd s n) : n ≤ potVal A ρ s :=
-  (checkPot_sound Φ c P A Q B h ρ s hP).1 n hn
+  (checkPot_sound Φ hΓ c P A Q B h ρ s hP).1 n hn
 
 /-! ### Example: the amortised nest as a certificate
 
@@ -383,13 +416,13 @@ def nestCert : PCmd :=
           nestInnerCert)))
 
 theorem nestCert_checks :
-    checkPot nestInv (nestP 1) nestCert (PExp.negLin ⟨[-1, 0], 1⟩ :: nestInv)
+    checkPot [] nestInv (nestP 1) nestCert (PExp.negLin ⟨[-1, 0], 1⟩ :: nestInv)
       (⟨[], [], 0⟩ : Lin) = true := by decide
 
 /-- A smaller potential, `4a + 2b + 1`, is refused: each outer iteration costs `5` besides
     the inner loop. -/
 theorem nestCert_4_rejected :
-    checkPot nestInv (⟨[4, 2], [], 1⟩ : Lin) nestCert (PExp.negLin ⟨[-1, 0], 1⟩ :: nestInv)
+    checkPot [] nestInv (⟨[4, 2], [], 1⟩ : Lin) nestCert (PExp.negLin ⟨[-1, 0], 1⟩ :: nestInv)
       (⟨[], [], 0⟩ : Lin) = false := by decide
 
 /-- Every execution of the nest from `a, b ≥ 0` costs at most `5a + 2b + 1`. -/
@@ -399,7 +432,7 @@ theorem nestCert_cost (Φ : ℕ → Cmd ℕ Env) {ρ s : Env} (ha : 0 ≤ s 0) (
     intro e he
     simp only [nestInv, List.mem_cons, List.mem_nil_iff, or_false] at he
     rcases he with rfl | rfl <;> simp [Lin.eval, dot] <;> omega
-  have := checkPot_cost_le nestCert_checks hP hn
+  have := checkPot_cost_le (contractsOk_nil Φ) nestCert_checks hP hn
   simp [potVal, posSum, nestP, Lin.eval, dot] at this
   omega
 
@@ -436,14 +469,43 @@ def eqPot : PCmd :=
       (.assign 0 1 ⟨[], 0⟩ [(1, [], (1, []))]))
     (.skip [(1, [], (1, []))])
 
-theorem eqPot_checks : checkPot [] ⟨1, []⟩ eqPot [] ⟨0, []⟩ = true := by decide
+theorem eqPot_checks : checkPot [] [] ⟨1, []⟩ eqPot [] ⟨0, []⟩ = true := by decide
 
 /-- Refused: without the cost of the test, and claiming `x ≥ 1` in the else branch, which the
     precondition does not give. -/
 theorem eqPot_rejected :
-    checkPot [] ⟨0, []⟩ eqPot [] ⟨0, []⟩ = false ∧
-    checkPot [] ⟨1, []⟩ (.iteEq 1 ⟨[1], 0⟩ (some true) (1, []) ⟨0, []⟩ ⟨0, []⟩ [(1, [], (1, []))]
+    checkPot [] [] ⟨0, []⟩ eqPot [] ⟨0, []⟩ = false ∧
+    checkPot [] [] ⟨1, []⟩ (.iteEq 1 ⟨[1], 0⟩ (some true) (1, []) ⟨0, []⟩ ⟨0, []⟩ [(1, [], (1, []))]
       [(1, [], (1, []))] (.skip [(1, [], (1, []))]) (.skip [(1, [], (1, []))])) [] ⟨0, []⟩ = false := by
   decide
+
+/-! ### A call of a function with a contract -/
+
+/-- `f₀(); f₀()`, each call costing at most 3. -/
+def callPot : PCmd :=
+  .seq (.call 0 0 [(1, [], (1, []))]) [] ⟨3, []⟩ (.call 0 0 [(1, [], (1, []))])
+
+theorem callPot_checks : checkPot [some 3] [] ⟨6, []⟩ callPot [] ⟨0, []⟩ = true := by decide
+
+/-- Refused: one unit too little, and without the contract. -/
+theorem callPot_rejected :
+    checkPot [some 3] [] ⟨5, []⟩ callPot [] ⟨0, []⟩ = false ∧
+    checkPot [none] [] ⟨6, []⟩ callPot [] ⟨0, []⟩ = false ∧
+    checkPot [] [] ⟨6, []⟩ callPot [] ⟨0, []⟩ = false := by decide
+
+/-- The contract can be met: a body of cost 3 that leaves the state as it is. -/
+theorem callPot_contract : ContractsOk (fun _ => Cmd.atom 3 (fun s t => t = s)) [some 3] := by
+  intro f c h s
+  have hc : c = 3 := by
+    cases f with
+    | zero => simp at h; omega
+    | succ f => simp at h
+  subst hc
+  refine ⟨fun n hn => ?_, fun t n he => ?_⟩
+  · cases hn with
+    | stop => omega
+    | done he => cases he; omega
+  · cases he with
+    | atom hr => exact ⟨hr, le_refl _⟩
 
 end ImperativeOptimization.Checker

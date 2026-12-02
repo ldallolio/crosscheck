@@ -10,8 +10,11 @@
 #ifndef CROSSCHECK_CORE_POTSYNTH_HPP
 #define CROSSCHECK_CORE_POTSYNTH_HPP
 
+#include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "Cert.hpp"
 
@@ -23,14 +26,18 @@ inline constexpr std::size_t kNoGhost = static_cast<std::size_t>(-1);
 
 struct PotResult {
   PNode program;   ///< the certificate with potentials
+  std::set<std::size_t> calls;  ///< the functions called
   Pot potential;   ///< the potential at the entry: every execution costs at most it
 };
 
 /// Supported nodes: skip, assignments, unknown values (with constraints), assumptions,
 /// sequences, conditionals (`ite`, `iteEq`), `while`/`whileAnd` loops, weakenings and dead code; anything else
-/// (calls, other loop forms) gives none, with the reason in `why`.
+/// (calls without a constant contract, other loop forms) gives none, with the reason in `why`.
+/// `contracts`: for each function number, the constant cost assumed of it (none: a call of it is
+/// not supported).
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
-                                              std::string* why = nullptr);
+                                              std::string* why = nullptr,
+                                              const std::vector<std::optional<std::uint64_t>>& contracts = {});
 
 }  // namespace crosscheck::cert
 
