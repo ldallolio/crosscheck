@@ -1068,6 +1068,7 @@ class Analyzer {
   /// Programs lowered in the potential mode (`CertCtx::potMode`), for functions without an
   /// ordinary certificate: only for `pot-certificates`, never in the ordinary file.
   std::vector<cert::FunJson> potFuns_;
+  std::map<std::string, std::vector<std::string>> potGhosts_;  ///< the logical variables: parameters
   std::map<std::string, std::set<std::string>> potAssumed_;  ///< contracts each one assumes
   std::map<const FunctionDecl*, CertFunInfo> certFunOf_;
   std::map<const FunctionDecl*, CertFunInfo> certContractOf_;
@@ -7148,7 +7149,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     pre.push_back(Lin{cert::unitVec(it->second), cert::vsmul(-1, cert::unitVec(g)), 0});
     pre.push_back(Lin{cert::vsmul(-1, cert::unitVec(it->second)), cert::unitVec(g), 0});
   }
-  if (opts_.symbolic) {
+  if (opts_.symbolic && !potMode) {  // (a potential's coefficients may be negative)
     // gamma = -x for each parameter, and gamma = x - y for each pair of up to three.
     auto ghost = [&](const PExp& e, const std::string& name) {
       std::size_t g = info.ghostVars.size() + info.extraGhosts.size();
@@ -7262,6 +7263,8 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     pj.body = top;
     potFuns_.push_back(std::move(pj));
     potAssumed_[def->getQualifiedNameAsString()] = cc.potAssumed;
+    for (const ParmVarDecl* q : info.ghostParams)
+      potGhosts_[def->getQualifiedNameAsString()].push_back(q->getNameAsString());
     return true;
   }
   bound = p->bound;
@@ -7500,7 +7503,7 @@ Report Analyzer::run() {
       if (r) {
         report.potCertificates.push_back(cert::potCertificateJson(
             f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program));
-        text = "potential " + cert::potString(r->potential, certNames_);
+        text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name]);
         if (auto pa = potAssumed_.find(f.name); pa != potAssumed_.end() && !pa->second.empty()) {
           text += ", assuming the contracts";
           for (const std::string& c : pa->second) text += " " + c;

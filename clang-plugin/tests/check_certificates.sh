@@ -27,5 +27,5 @@ IFS=$IFS_OLD
 accepted=$(grep -c '^ACCEPTED' "$out/result.txt" || true)
 if grep -q '^REJECTED\|^PROGRAM.*REJECTED' "$out/result.txt"; then echo "a certificate was rejected"; exit 1; fi
 if [ "$accepted" -lt "${MIN_CERTIFICATES:-15}" ]; then echo "only $accepted certificates"; exit 1; fi
-# The amortised nest: the potential found is below the product bound (41204).
-grep -q '^ACCEPTED nest: potential max(0, 1604)' "$out/result.txt" || { echo "amortised nest not certified"; exit 1; }
+# The amortised nest: at most 1604 for a, b <= 100, below the product bound (41204).
+grep -qF 'ACCEPTED nest: potential max(0, 12*nest::a + 4*nest::b + 4)' "$out/result.txt" || { grep nest "$out/result.txt"; echo "amortised nest not certified"; exit 1; }

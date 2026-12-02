@@ -37,31 +37,86 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
   | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
-/-- The value of a potential: `k + max(0, e)`. -/
-def potVal (A : Pot) (ρ s : Env) : ℕ := A.k + (A.e.eval ρ s).toNat
+/-- The sum of the positive parts. -/
+def posSum (es : List Lin) (ρ s : Env) : ℕ := (es.map (fun e => (e.eval ρ s).toNat)).sum
 
+/-- The value of a potential: `k + Σ max(0, e)`. -/
+def potVal (A : Pot) (ρ s : Env) : ℕ := A.k + posSum A.es ρ s
 
 theorem Lin.const_eval (w : ℤ) (ρ s : Env) : (Lin.const w).eval ρ s = w := by
   simp [Lin.const, Lin.eval, dot]
 
+/-- The sum of the positive parts is the sum of a sublist. -/
+theorem posSum_mem (es : List Lin) (ρ s : Env) :
+    ∃ S ∈ subs es, (linSum S).eval ρ s = (posSum es ρ s : ℤ) := by
+  induction es with
+  | nil => exact ⟨[], by simp [subs], by simp [linSum, Lin.const_eval, posSum]⟩
+  | cons e l ih =>
+    obtain ⟨S, hS, hv⟩ := ih
+    have hc : posSum (e :: l) ρ s = (e.eval ρ s).toNat + posSum l ρ s := by simp [posSum]
+    rcases le_total 0 (e.eval ρ s) with h | h
+    · refine ⟨e :: S, by simp [subs, hS], ?_⟩
+      rw [linSum, Lin.add_eval, hv, hc]; omega
+    · refine ⟨S, by simp [subs, hS], ?_⟩
+      rw [hv, hc]; omega
+
+/-- A weighted sum with weights at most `n` is at most `n` times the sum of the positive parts. -/
+theorem wSum_le {n : ℕ} : ∀ (ms : List ℕ) (es : List Lin), (∀ m ∈ ms, m ≤ n) → ∀ ρ s : Env,
+    (wSum ms es).eval ρ s ≤ n * (posSum es ρ s : ℤ)
+  | [], es, _, ρ, s => by
+    simp only [wSum, Lin.const_eval]; positivity
+  | _ :: _, [], _, ρ, s => by simp [wSum, Lin.const_eval, posSum]
+  | m :: ms, e :: es, h, ρ, s => by
+    have ih := wSum_le ms es (fun k hk => h k (List.mem_cons_of_mem _ hk)) ρ s
+    have hm : (m : ℤ) ≤ n := by exact_mod_cast h m List.mem_cons_self
+    have hc : (posSum (e :: es) ρ s : ℤ) = (e.eval ρ s).toNat + posSum es ρ s := by
+      simp [posSum]
+    have h1 : (m : ℤ) * e.eval ρ s ≤ m * ((e.eval ρ s).toNat : ℤ) :=
+      mul_le_mul_of_nonneg_left (Int.self_le_toNat _) (by positivity)
+    have h2 : (m : ℤ) * ((e.eval ρ s).toNat : ℤ) ≤ n * ((e.eval ρ s).toNat : ℤ) :=
+      mul_le_mul_of_nonneg_right hm (by positivity)
+    rw [wSum, Lin.add_eval, Lin.smul_eval, hc, mul_add]
+    linarith
+
+theorem potLeAll_sound {P : List Lin} {w kB : ℕ} {A : Pot} {ρ s : Env} (hP : holds P ρ s) :
+    ∀ (Ss : List (List Lin)) (cs : PotCert), potLeAll P w kB A Ss cs = true → ∀ S ∈ Ss,
+      (linSum S).eval ρ s + w + kB ≤ (potVal A ρ s : ℤ)
+  | [], _, _, S, hS => by simp at hS
+  | _ :: _, [], h, _, _ => by simp [potLeAll] at h
+  | S :: Ss, (n, ms, f) :: cs, h, T, hT => by
+    simp only [potLeAll, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+    obtain ⟨⟨⟨hn, hm⟩, hf⟩, hr⟩ := h
+    rcases List.mem_cons.mp hT with rfl | hT
+    · have h1 := entails1_sound hf hP
+      simp only [potGoal, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at h1
+      have h2 := wSum_le ms A.es hm ρ s
+      have h3 : (n : ℤ) * ((linSum T).eval ρ s + (w + kB - A.k)) ≤
+          n * (posSum A.es ρ s : ℤ) := by linarith
+      have h4 := le_of_mul_le_mul_left h3 (by exact_mod_cast hn)
+      simp only [potVal]; push_cast; linarith
+    · exact potLeAll_sound hP Ss cs hr T hT
+
 theorem potLe_sound {P : List Lin} {w : ℕ} {B A : Pot} {cert : PotCert}
     (h : potLe P w B A cert = true) {ρ s : Env} (hP : holds P ρ s) :
     w + potVal B ρ s ≤ potVal A ρ s := by
-  simp only [potLe, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
-  obtain ⟨h1, h2⟩ := h
-  simp only [potVal]
-  have h2' : w + B.k ≤ A.k ∨ (w : ℤ) + B.k - A.k - A.e.eval ρ s ≤ 0 := by
-    rcases h2 with hw | h2
-    · exact Or.inl hw
-    · have := entails1_sound h2 hP
-      simp only [potFloor, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at this
-      right; linarith
-  rcases h1 with h1 | h1
-  · have := entails1_sound h1 hP
-    simp only [potGoal, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at this
-    omega
-  · have := entails1_sound h1 hP
-    omega
+  obtain ⟨S, hS, hv⟩ := posSum_mem B.es ρ s
+  have := potLeAll_sound hP _ _ h S hS
+  rw [hv] at this
+  simp only [potVal] at this ⊢
+  push_cast at this
+  omega
+
+theorem potVal_subst (B : Pot) (x : ℕ) (a : PExp) (ρ s : Env) :
+    potVal (B.subst x a) ρ s = potVal B ρ (Function.update s x (a.eval s)) := by
+  simp [potVal, posSum, Pot.subst, Lin.subst_eval, Function.comp_def]
+
+theorem potVal_update {B : Pot} {x : ℕ} (h : B.free x = true) (v : ℤ) (ρ s : Env) :
+    potVal B ρ (Function.update s x v) = potVal B ρ s := by
+  simp only [Pot.free, List.all_eq_true, decide_eq_true_eq] at h
+  simp only [potVal, posSum]
+  congr 2
+  refine List.map_congr_left (fun e he => ?_)
+  rw [Lin.eval_update, h e he]; simp
 
 theorem holds_cons_iff (e : Lin) (A : List Lin) (ρ s : Env) :
     holds (e :: A) ρ s ↔ e.eval ρ s ≤ 0 ∧ holds A ρ s := by
@@ -71,6 +126,18 @@ theorem holds_cons_iff (e : Lin) (A : List Lin) (ρ s : Env) :
     rcases List.mem_cons.mp hx with rfl | hx
     · exact h1
     · exact h2 x hx
+
+theorem exitAll_sound {P : List Lin} {w : ℕ} {B A : Pot} {ρ s : Env} (hP : holds P ρ s) :
+    ∀ (gs : List PExp) (cs : List PotCert), exitAll P w B A gs cs = true →
+      gs.all (fun e => decide (e.eval s ≤ 0)) = false → w + potVal B ρ s ≤ potVal A ρ s
+  | [], _, _, h => by simp at h
+  | _ :: _, [], h, _ => by simp [exitAll] at h
+  | g :: gs, c :: cs, h, hg => by
+    simp only [exitAll, Bool.and_eq_true] at h
+    by_cases h0 : g.eval s ≤ 0
+    · refine exitAll_sound hP gs cs h.2 ?_
+      simpa [h0] using hg
+    · exact potLe_sound h.1 ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hP⟩)
 
 /-- **Soundness of certificates with potentials.** -/
 theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
@@ -93,7 +160,7 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
     · have := hs (e.subst x a) (List.mem_map.mpr ⟨e, he, rfl⟩)
       rwa [Lin.subst_eval] at this
     · have := potLe_sound hle hs
-      simpa only [Pot.subst, potVal, Lin.subst_eval] using this
+      rwa [potVal_subst] at this
   | havoc w x cert =>
     intro P A Q B h ρ
     simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
@@ -103,8 +170,7 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
     refine ⟨fun e he => ?_, ?_⟩
     · rw [Lin.eval_update, hQx e he]; simpa using hs e he
     · have := potLe_sound hle hs
-      simp only [potVal, Lin.eval_update, hBx] at this ⊢
-      simpa using this
+      rwa [potVal_update hBx]
   | seq c₁ mid midPot c₂ ih₁ ih₂ =>
     intro P A Q B h ρ
     simp only [checkPot, Bool.and_eq_true] at h
@@ -162,8 +228,7 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
         rw [PExp.toLin_eval]; exact hcs g hg
     refine ⟨hQ, ?_⟩
     have := potLe_sound hle hQ
-    simp only [potVal, Lin.eval_update, hAx] at this ⊢
-    simpa using this
+    rwa [potVal_update hAx] at this
   | assume w cs cert =>
     intro P A Q B h ρ
     simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -178,7 +243,7 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
         simp only [List.all_eq_true, decide_eq_true_eq] at hcs
         rw [PExp.toLin_eval]; exact hcs g hg
     exact ⟨hQ, potLe_sound hle hQ⟩
-  | whileAnd w gs Ab certTest certExit body ih =>
+  | whileAnd w gs Ab certTest certsExit body ih =>
     intro P A Q B h ρ
     simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨rfl, hb⟩, ht⟩, he⟩ := h
@@ -195,7 +260,7 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
         (validPot_conseq (fun s hs => ⟨hG s hs.1 hs.2, le_refl _⟩) (ih _ _ _ _ hb ρ)
           (fun t h => ⟨h, le_refl _⟩))
         (fun s hs hg => potLe_sound ht (hG s hs hg))
-        (fun s hs _ => potLe_sound he hs)) (fun t h => ⟨h.1, le_refl _⟩)
+        (fun s hs hg => exitAll_sound hs gs certsExit he hg)) (fun t h => ⟨h.1, le_refl _⟩)
   | dead cert c _ =>
     intro P A Q B h ρ s hs
     simp only [checkPot] at h
@@ -234,25 +299,25 @@ def nestP (c : Int) : Lin := ⟨[5, 2], [], c⟩
 /-- The inner loop: `while (b ≥ 1) b := b - 1`, invariant potential `5a + 2b + 2`. -/
 def nestInnerCert : PCmd :=
   .while 1 ⟨[0, -1], 1⟩ (nestP 1)
-    ((1, [0, 0, 0]), (1, [0, 5, 2]))
-    ((1, [0, 0, 0]), (1, [0, 5, 2]))
+    [(1, [1], (1, [0, 5, 2])), (1, [1], (1, [0, 0, 0]))]
+    [(1, [1], (1, [0, 5, 2])), (1, [1], (1, [0, 0, 0]))]
     (.weaken [⟨[-1, 0], [], 0⟩, ⟨[0, -1], [], 1⟩] (nestP 1) nestInv (nestP 2)
-      [(1, [0, 1, 0]), (1, [1, 0, 0])] ((1, [0, 0, 0]), (1, [0, 5, 2]))
-      [(1, [1, 0]), (1, [0, 1])] ((1, [0, 0]), (1, [5, 2]))
-      (.assign 1 1 ⟨[0, 1], -1⟩ ((1, [0, 0]), (1, [5, 2]))))
+      [(1, [0, 1, 0]), (1, [1, 0, 0])] [(1, [1], (1, [0, 5, 2])), (1, [1], (1, [0, 0, 0]))]
+      [(1, [1, 0]), (1, [0, 1])] [(1, [1], (1, [5, 2])), (1, [1], (1, [0, 0]))]
+      (.assign 1 1 ⟨[0, 1], -1⟩ [(1, [1], (1, [5, 2])), (1, [1], (1, [0, 0]))]))
 
 /-- The nest. -/
 def nestCert : PCmd :=
   .while 1 ⟨[-1, 0], 1⟩ (nestP 0)
-    ((1, [0, 0, 0]), (1, [0, 5, 2]))
-    ((1, [0, 5, 2]), (1, [0, 5, 2]))
-    (.seq (.assign 1 0 ⟨[1], -1⟩ ((1, [0, 0, 0]), (1, [5, 0, 2])))
+    [(1, [1], (1, [0, 5, 2])), (1, [1], (1, [0, 0, 0]))]
+    [(1, [1], (1, [0, 5, 2])), (1, [1], (1, [0, 5, 2]))]
+    (.seq (.assign 1 0 ⟨[1], -1⟩ [(1, [1], (1, [5, 0, 2])), (1, [1], (1, [0, 0, 0]))])
       [⟨[-1, 0], [], 0⟩, ⟨[-1, 0], [], -1⟩, ⟨[0, -1], [], 0⟩] (nestP 4)
-      (.seq (.assign 0 1 ⟨[0, 1], 1⟩ ((1, [0, 0, 0]), (1, [5, 0, 2])))
+      (.seq (.assign 0 1 ⟨[0, 1], 1⟩ [(1, [1], (1, [5, 0, 2])), (1, [1], (1, [0, 0, 0]))])
         [⟨[-1, 0], [], 0⟩, ⟨[-1, 0], [], -1⟩, ⟨[0, -1], [], 1⟩] (nestP 2)
         (.weaken nestInv (nestP 2) (PExp.negLin ⟨[0, -1], 1⟩ :: nestInv) (nestP 1)
-          [(1, [1, 0, 0]), (1, [0, 0, 1])] ((1, [0, 0, 0]), (1, [5, 0, 2]))
-          [(1, [0, 1, 0]), (1, [0, 0, 1])] ((1, [0, 0, 0]), (1, [0, 5, 2]))
+          [(1, [1, 0, 0]), (1, [0, 0, 1])] [(1, [1], (1, [5, 0, 2])), (1, [1], (1, [0, 0, 0]))]
+          [(1, [0, 1, 0]), (1, [0, 0, 1])] [(1, [1], (1, [0, 5, 2])), (1, [1], (1, [0, 0, 0]))]
           nestInnerCert)))
 
 theorem nestCert_checks :
@@ -273,7 +338,31 @@ theorem nestCert_cost (Φ : ℕ → Cmd ℕ Env) {ρ s : Env} (ha : 0 ≤ s 0) (
     simp only [nestInv, List.mem_cons, List.mem_nil_iff, or_false] at he
     rcases he with rfl | rfl <;> simp [Lin.eval, dot] <;> omega
   have := checkPot_cost_le nestCert_checks hP hn
-  simp [potVal, nestP, Lin.eval, dot] at this
+  simp [potVal, posSum, nestP, Lin.eval, dot] at this
   omega
+
+/-! ### Several terms, and the exit of a conjunctive loop -/
+
+/-- `max(0, x) + max(0, -y)`. -/
+def twoPot : Pot := ⟨0, [⟨[1, 0], [], 0⟩, ⟨[0, -1], [], 0⟩]⟩
+
+/-- `x := x - 1` at cost 1 under `x ≥ 1` pays from the first term, whatever the sign of `y`. -/
+theorem two_terms_checks :
+    potLe [⟨[-1, 0], [], 1⟩] 1 (twoPot.subst 0 ⟨[1], -1⟩) twoPot
+      [(1, [1, 0], (1, [1])), (1, [1, 1], (1, [1])), (1, [1, 0], (1, [0])),
+        (1, [1, 1], (1, [0]))] = true := by decide
+
+/-- A cost of 2 is refused, and so is a certificate without its last sublist. -/
+theorem two_terms_rejected :
+    potLe [⟨[-1, 0], [], 1⟩] 2 (twoPot.subst 0 ⟨[1], -1⟩) twoPot
+      [(1, [1, 0], (1, [1])), (1, [1, 1], (1, [1])), (1, [1, 0], (1, [0])),
+        (1, [1, 1], (1, [0]))] = false ∧
+    potLe [⟨[-1, 0], [], 1⟩] 1 (twoPot.subst 0 ⟨[1], -1⟩) twoPot
+      [(1, [1, 0], (1, [1])), (1, [1, 1], (1, [1])), (1, [1, 0], (1, [0]))] = false := by decide
+
+/-- A conjunctive loop needs an exit certificate for every test. -/
+theorem exitAll_rejected :
+    exitAll [] 1 ⟨0, []⟩ ⟨0, []⟩ [⟨[1], 0⟩] [] = false ∧
+    exitAll [] 1 ⟨0, []⟩ ⟨0, []⟩ [⟨[1], 0⟩] [[(1, [], (1, [0]))]] = false := by decide
 
 end ImperativeOptimization.Checker

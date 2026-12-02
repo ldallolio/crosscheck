@@ -940,14 +940,16 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
 
 /-! ### Certificates with potentials (`PotCheckerCore`, theorem `checkPot_sound`) -/
 
-/-- `{"le": Farkas, "floor": Farkas}`: the two certificates of `potLe`. -/
+/-- `[{"n": scale, "m": weights, "f": Farkas}, ...]`, one per sublist of the terms (`potLe`). -/
 def parsePotCert (j : Json) : Except String PotCert := do
-  pure (← parseFarkas (← field j "le"), ← parseFarkas (← field j "floor"))
+  match j.getArr? with
+  | .error _ => throw "a potential certificate must be an array"
+  | .ok a => a.toList.mapM fun c => do
+      pure (← getNat c "n", ← natList (← field c "m") "m", ← parseFarkas (← field c "f"))
 
-/-- A potential: an affine expression (`sv`, `lv`, `c`), and `k`, the constant outside the
-    maximum (optional, default 0). -/
+/-- A potential `k + Σ max(0, e)`: `{"k": constant, "es": [affine expression, ...]}`. -/
 def parsePot (j : Json) : Except String Pot := do
-  pure ⟨(← optNat j "k").getD 0, ← parseLin j⟩
+  pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩
 
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with
@@ -973,7 +975,7 @@ partial def parsePCmd (j : Json) : Except String PCmd := do
       (← parsePotCert (← field j "cert")))
   | "whileAnd" => pure (.whileAnd (← getNat j "w") (← parseArr j "gs" parsePExp)
       (← parsePot (← field j "Ab")) (← parsePotCert (← field j "certTest"))
-      (← parsePotCert (← field j "certExit")) (← parsePCmd (← field j "body")))
+      (← parseArr j "certsExit" parsePotCert) (← parsePCmd (← field j "body")))
   | "dead" => pure (.dead (← parseFarkas (← field j "cert")) (← parsePCmd (← field j "c")))
   | "weaken" => pure (.weaken (← parseArr j "pre" parseLin) (← parsePot (← field j "pot"))
       (← parseArr j "post" parseLin) (← parsePot (← field j "potAfter"))
@@ -1006,9 +1008,10 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
   let mut status : UInt32 := 0
   for c in certs do
     let ok := checkPot c.pre c.pot c.body c.post c.potAfter
-    let A := showAffine c.vars c.pot.e.sv c.pot.e.lv c.pot.e.c
-    let K := if c.pot.k = 0 then "" else s!"{c.pot.k} + "
-    IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: potential {K}max(0, {A})"
+    let terms := c.pot.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
+    let parts := if c.pot.k = 0 && !terms.isEmpty then terms else toString c.pot.k :: terms
+    let A := " + ".intercalate parts
+    IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}"
     if !ok then status := 1
   return status
 

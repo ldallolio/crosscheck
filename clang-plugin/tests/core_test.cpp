@@ -304,7 +304,7 @@ TEST(PotCert, NestJson) {
   auto L = [](Vec sv, std::int64_t c) { return Lin{std::move(sv), {}, c}; };
   auto E = [](Vec sv, std::int64_t c) { return PExp{std::move(sv), c}; };
   auto F = [](std::uint64_t mu, std::vector<std::uint64_t> lam) { return Farkas{mu, std::move(lam)}; };
-  auto C = [&](Farkas le, Farkas fl) { return PotCert{std::move(le), std::move(fl)}; };
+  auto C = [&](Farkas le, Farkas fl) { return PotCert{{1, {1}, std::move(fl)}, {1, {1}, std::move(le)}}; };
   auto P = [&](std::int64_t c) { return L({5, 2}, c); };
   const Assn inv{L({-1, 0}, 0), L({0, -1}, 0)};
   auto mk = [](PNode n) { return std::make_shared<const PNode>(std::move(n)); };

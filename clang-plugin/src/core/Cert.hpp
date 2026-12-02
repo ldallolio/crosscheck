@@ -276,21 +276,25 @@ std::string fileJson(const std::vector<std::string>& programs);
 // --- Certificates with potentials (Lean `PCmd`, `checkPot`, theorem `checkPot_sound`) -------
 // Format `crosscheck-potential-certificates`, version 1 (docs/certificate-format.md).
 
-/// The two Farkas certificates of `potLe`: for `B + w - A <= 0` and for `w - A <= 0`.
-struct PotCert {
-  Farkas le, floor;
+/// Lean `PotCert`: for each sublist of the terms of the smaller potential (Lean `subs`), a
+/// scale, weights of the terms of the larger one, and a Farkas certificate.
+struct PotCase {
+  std::uint64_t n = 1;
+  std::vector<std::uint64_t> m;
+  Farkas f;
 };
+using PotCert = std::vector<PotCase>;
 
 struct PNode;
 using PNodeP = std::shared_ptr<const PNode>;
 
-/// A potential `k + max(0, e)` (Lean `Pot`).
+/// A potential `k + sum of max(0, e)` (Lean `Pot`).
 struct Pot {
   std::uint64_t k = 0;
-  Lin e;
+  std::vector<Lin> es;
   Pot() = default;
-  Pot(Lin l) : e(std::move(l)) {}  // NOLINT: a Lin is the potential max(0, l)
-  Pot(std::uint64_t k0, Lin l) : k(k0), e(std::move(l)) {}
+  Pot(Lin l) : es{std::move(l)} {}  // NOLINT: a Lin is the potential max(0, l)
+  Pot(std::uint64_t k0, std::vector<Lin> l) : k(k0), es(std::move(l)) {}
 };
 
 /// A node of a certificate with potentials (Lean `PCmd`).
@@ -299,6 +303,7 @@ struct PNode {
   std::uint64_t w = 0;
   std::size_t x = 0;
   PExp a;                ///< Assign
+  std::vector<PotCert> certsExit;  ///< WhileAnd: one per test
   PotCert cert, cert2;   ///< Skip/Assign/Havoc: cert; Ite: cert1, cert2; While: certTest,
                          ///< certExit; Weaken: certPot, certPotAfter
   PNodeP c1, c2;         ///< Seq, Ite: both; While: c1 = body; Weaken: c1 = c
@@ -316,9 +321,11 @@ struct PNode {
 
 std::string potNodeJson(const PNode& n);
 /// `e` as text (`5*a + 2*b + 1`), program variables named by `names`, logical ones `g<i>`.
-std::string linString(const Lin& e, const std::vector<std::string>& names);
-/// `k + max(0, e)` as text.
-std::string potString(const Pot& p, const std::vector<std::string>& names);
+std::string linString(const Lin& e, const std::vector<std::string>& names,
+                      const std::vector<std::string>& ghosts = {});
+/// A potential as text.
+std::string potString(const Pot& p, const std::vector<std::string>& names,
+                      const std::vector<std::string>& ghosts = {});
 /// One function: `{pre; potential} program {post; potential_after}`.
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Pot& potential, const Assn& post,

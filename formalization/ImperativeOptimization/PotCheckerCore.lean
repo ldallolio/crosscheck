@@ -21,40 +21,58 @@ iterations is a product). No mathlib: compiled into the checker program.
 
 namespace ImperativeOptimization.Checker
 
-/-- Two Farkas certificates: for `B + w - A ≤ 0` and for `w - A ≤ 0` (with the constants of
-    the potentials, `potGoal`, `potFloor`). -/
-abbrev PotCert := (Nat × List Nat) × (Nat × List Nat)
-
 /-- The constant `w` as a constraint expression. -/
 def Lin.const (w : Int) : Lin := ⟨[], [], w⟩
 
-/-- A potential `k + max(0, e)`: a constant outside the maximum and an affine expression. A
-    program whose cost is a constant where its loops do not run and grows with an input
-    where they do needs the constant outside (`max(0, e)` alone is `0` for some input). -/
+/-- A potential `k + Σ max(0, e)`: a constant and the positive parts of affine expressions. -/
 structure Pot where
   k : Nat
-  e : Lin
+  es : List Lin
   deriving DecidableEq, Repr
 
-instance : Coe Lin Pot := ⟨fun e => ⟨0, e⟩⟩
+instance : Coe Lin Pot := ⟨fun e => ⟨0, [e]⟩⟩
 
 /-- `p[a/x]`. -/
-def Pot.subst (p : Pot) (x : Nat) (a : PExp) : Pot := ⟨p.k, p.e.subst x a⟩
+def Pot.subst (p : Pot) (x : Nat) (a : PExp) : Pot := ⟨p.k, p.es.map (fun e => e.subst x a)⟩
 
-/-- `B.e + (w + B.k - A.k) - A.e`. -/
-def potGoal (w : Nat) (B A : Pot) : Lin :=
-  (B.e.add (Lin.const ((w : Int) + B.k - A.k))).add (A.e.smul (-1))
+/-- `p` does not mention `x`. -/
+def Pot.free (p : Pot) (x : Nat) : Bool := p.es.all (fun e => decide (coeff e.sv x = 0))
 
-/-- `(w + B.k - A.k) - A.e`. -/
-def potFloor (w : Nat) (B A : Pot) : Lin := (Lin.const ((w : Int) + B.k - A.k)).add (A.e.smul (-1))
+/-- The sublists of a list. -/
+def subs : List Lin → List (List Lin)
+  | [] => [[]]
+  | e :: l => subs l ++ (subs l).map (fun S => e :: S)
 
-/-- Under `P`, `w + B.k + max(0, B.e) ≤ A.k + max(0, A.e)`: either `B.e + w + B.k ≤ A.k + A.e`
-    or `B.e ≤ 0` (the maximum of `B` is `0`), and either `w + B.k ≤ A.k` (then the maximum of
-    `A` may be `0`) or `w + B.k ≤ A.k + A.e`. With `k = 0` and the first forms: `B + w ≤ A`,
-    and `w ≤ A` unless `w = 0`. -/
+/-- `Σ e`. -/
+def linSum : List Lin → Lin
+  | [] => Lin.const 0
+  | e :: l => e.add (linSum l)
+
+/-- `Σ mⱼ · eⱼ` (a missing weight is `0`). -/
+def wSum : List Nat → List Lin → Lin
+  | m :: ms, e :: es => (e.smul m).add (wSum ms es)
+  | _, _ => Lin.const 0
+
+/-- For one sublist of the terms of `B`: a scale `n ≥ 1`, a weight `mⱼ ≤ n` for each term of
+    `A`, and a Farkas certificate. -/
+abbrev PotCert := List (Nat × List Nat × (Nat × List Nat))
+
+/-- `n · (Σ_S e + w + B.k - A.k) - Σ mⱼ · Aⱼ`. -/
+def potGoal (n : Nat) (ms : List Nat) (w kB : Nat) (S : List Lin) (A : Pot) : Lin :=
+  (((linSum S).add (Lin.const ((w : Int) + kB - A.k))).smul n).add ((wSum ms A.es).smul (-1))
+
+def potLeAll (P : List Lin) (w kB : Nat) (A : Pot) : List (List Lin) → PotCert → Bool
+  | [], _ => true
+  | _ :: _, [] => false
+  | S :: Ss, (n, ms, f) :: cs =>
+      decide (0 < n) && ms.all (fun m => decide (m ≤ n)) &&
+        entails1 P (potGoal n ms w kB S A) f && potLeAll P w kB A Ss cs
+
+/-- Under `P`, `w + B ≤ A` for potentials. The sum of the positive parts of the terms of `B`
+    is the largest sum of a sublist `S` of them, and `Σ μⱼ Aⱼ ≤ Σ max(0, Aⱼ)` for weights `μⱼ`
+    in `[0, 1]`: for each `S`, `w + B.k + Σ_S e ≤ A.k + Σ μⱼ Aⱼ` with `μⱼ = mⱼ / n`. -/
 def potLe (P : List Lin) (w : Nat) (B A : Pot) (cert : PotCert) : Bool :=
-  (entails1 P (potGoal w B A) cert.1 || entails1 P B.e cert.1) &&
-    (decide (w + B.k ≤ A.k) || entails1 P (potFloor w B A) cert.2)
+  potLeAll P w B.k A (subs B.es) cert
 
 /-- A program annotated with assertions and potentials. -/
 inductive PCmd where
@@ -75,8 +93,10 @@ inductive PCmd where
   | havocC (w : Nat) (x : Nat) (cs : List PExp) (cert : PotCert) : PCmd
   /-- `assume (cs)` at cost `w`. -/
   | assume (w : Nat) (cs : List PExp) (cert : PotCert) : PCmd
-  /-- `while (gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) body`: as `while`, after the loop only the invariant. -/
-  | whileAnd (w : Nat) (gs : List PExp) (Ab : Pot) (certTest certExit : PotCert) (body : PCmd) :
+  /-- `while (gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) body`: as `while`, after the loop only the
+      invariant; the potential left is checked once per test that may have failed. -/
+  | whileAnd (w : Nat) (gs : List PExp) (Ab : Pot) (certTest : PotCert)
+      (certsExit : List PotCert) (body : PCmd) :
       PCmd
   /-- Dead code: the precondition implies `1 ≤ 0`. -/
   | dead (cert : Nat × List Nat) (c : PCmd) : PCmd
@@ -86,6 +106,12 @@ inductive PCmd where
       (certsP : List (Nat × List Nat)) (certA : PotCert) (certsQ : List (Nat × List Nat))
       (certB : PotCert) (c : PCmd) : PCmd
 
+/-- `potLe` under `P` and the negation of each test. -/
+def exitAll (P : List Lin) (w : Nat) (B A : Pot) : List PExp → List PotCert → Bool
+  | [], _ => true
+  | _ :: _, [] => false
+  | g :: gs, c :: cs => potLe (g.negLin :: P) w B A c && exitAll P w B A gs cs
+
 /-- The checker: `checkPot P A c Q B` accepts the triple `{P; A} c {Q; B}`. -/
 def checkPot (P : List Lin) (A : Pot) : PCmd → List Lin → Pot → Bool
   | .skip cert, Q, B => decide (P = Q) && potLe P 0 B A cert
@@ -93,7 +119,7 @@ def checkPot (P : List Lin) (A : Pot) : PCmd → List Lin → Pot → Bool
       decide (P = Q.map (fun e => e.subst x a)) && potLe P w (B.subst x a) A cert
   | .havoc w x cert, Q, B =>
       decide (P = Q) && Q.all (fun e => decide (coeff e.sv x = 0)) &&
-        decide (coeff B.e.sv x = 0) && potLe P w B A cert
+        B.free x && potLe P w B A cert
   | .seq c₁ mid midPot c₂, Q, B => checkPot P A c₁ mid midPot && checkPot mid midPot c₂ Q B
   | .ite w g A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
       checkPot (g.toLin :: P) A₁ c₁ Q B && checkPot (g.negLin :: P) A₂ c₂ Q B &&
@@ -103,11 +129,11 @@ def checkPot (P : List Lin) (A : Pot) : PCmd → List Lin → Pot → Bool
         potLe (g.toLin :: P) w Ab A certTest && potLe (g.negLin :: P) w B A certExit
   | .havocC w x cs cert, Q, B =>
       decide (Q = P ++ cs.map PExp.toLin) && P.all (fun e => decide (coeff e.sv x = 0)) &&
-        decide (coeff A.e.sv x = 0) && potLe Q w B A cert
+        A.free x && potLe Q w B A cert
   | .assume w cs cert, Q, B => decide (Q = P ++ cs.map PExp.toLin) && potLe Q w B A cert
-  | .whileAnd w gs Ab certTest certExit body, Q, B =>
+  | .whileAnd w gs Ab certTest certsExit body, Q, B =>
       decide (Q = P) && checkPot (gs.map PExp.toLin ++ P) Ab body P A &&
-        potLe (gs.map PExp.toLin ++ P) w Ab A certTest && potLe P w B A certExit
+        potLe (gs.map PExp.toLin ++ P) w Ab A certTest && exitAll P w B A gs certsExit
   | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>
       entailsAll P P' certsP && potLe P 0 A' A certA && checkPot P' A' c Q' B' &&

@@ -14,9 +14,10 @@ import copy, json, pathlib, subprocess, sys
 def lin(sv, c, lv=()): return {"sv": list(sv), "lv": list(lv), "c": c}
 def pexp(sv, c): return {"sv": list(sv), "c": c}
 def fk(mu, lam): return {"mu": mu, "lam": list(lam)}
-def pc(le, fl): return {"le": fk(*le), "floor": fk(*fl)}
+def pc(le, fl): return [{"n": 1, "m": [1], "f": fk(*fl)}, {"n": 1, "m": [1], "f": fk(*le)}]
 INV = [lin([-1, 0], 0), lin([0, -1], 0)]
-def P(c): return lin([5, 2], c)
+def pot(e): return {"k": 0, "es": [e]}
+def P(c): return pot(lin([5, 2], c))
 
 inner = {"node": "while", "w": 1, "g": pexp([0, -1], 1), "Ab": P(1),
          "certTest": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
@@ -49,18 +50,21 @@ outer = {"node": "while", "w": 1, "g": pexp([-1, 0], 1), "Ab": P(0),
                                 "certPotAfter": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
                                 "c": inner}}}}
 cert = {"function": "nest", "variables": ["a", "b"], "pre": INV, "potential": P(1),
-        "post": [lin([1, 0], 0)] + INV, "potential_after": lin([], 0), "program": outer}
+        "post": [lin([1, 0], 0)] + INV, "potential_after": {"k": 0, "es": []}, "program": outer}
 
 def file(c): return {"format": "crosscheck-potential-certificates", "version": 1, "certificates": [c]}
 
 def main():
     out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
     out.mkdir(parents=True, exist_ok=True)
-    small = copy.deepcopy(cert); small["potential"] = lin([4, 2], 1)
+    small = copy.deepcopy(cert); small["potential"] = pot(lin([4, 2], 1))
     leak = copy.deepcopy(cert)
     leak["program"]["body"]["c2"]["c2"]["c"]["certExit"] = pc((1, [0, 0, 0]), (1, [0, 5, 2]))
     leak["program"]["body"]["c2"]["c2"]["potAfter"] = P(3)
-    cases = {"pot_nest_ok.json": (cert, 0), "pot_nest_small.json": (small, 1),
+    weight = copy.deepcopy(cert); weight["program"]["certTest"][1]["m"] = [2]
+    missing = copy.deepcopy(cert); missing["program"]["certTest"].pop()
+    cases = {"pot_nest_weight.json": (weight, 1), "pot_nest_missing.json": (missing, 1),
+             "pot_nest_ok.json": (cert, 0), "pot_nest_small.json": (small, 1),
              "pot_nest_leak.json": (leak, 1)}
     for name, (c, _) in cases.items():
         (out / name).write_text(json.dumps(file(c), indent=1) + "\n")

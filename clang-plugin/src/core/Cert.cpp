@@ -1016,17 +1016,31 @@ std::string pexps(const std::vector<PExp>& v) {
   for (std::size_t i = 0; i < v.size(); ++i) s += (i ? "," : "") + pexp(v[i]);
   return s + "]";
 }
-std::string pc(const PotCert& c) { return "{\"le\":" + fk(c.le) + ",\"floor\":" + fk(c.floor) + "}"; }
+std::string pc(const PotCert& c);
+std::string pcs(const std::vector<PotCert>& v) {
+  std::string s = "[";
+  for (std::size_t i = 0; i < v.size(); ++i) s += (i ? "," : "") + pc(v[i]);
+  return s + "]";
+}
+std::string pc(const PotCert& c) {
+  std::string s = "[";
+  for (std::size_t i = 0; i < c.size(); ++i) {
+    s += std::string(i ? "," : "") + "{\"n\":" + std::to_string(c[i].n) + ",\"m\":[";
+    for (std::size_t j = 0; j < c[i].m.size(); ++j) s += (j ? "," : "") + std::to_string(c[i].m[j]);
+    s += "],\"f\":" + fk(c[i].f) + "}";
+  }
+  return s + "]";
+}
 }  // namespace
 
 static std::string potj(const Pot& p) {
-  std::string l = lin(p.e);
-  if (p.k == 0) return l;
-  l.pop_back();  // the closing brace
-  return l + ",\"k\":" + std::to_string(p.k) + "}";
+  std::string s = "{\"k\":" + std::to_string(p.k) + ",\"es\":[";
+  for (std::size_t i = 0; i < p.es.size(); ++i) s += (i ? "," : "") + lin(p.es[i]);
+  return s + "]}";
 }
 
-std::string linString(const Lin& e, const std::vector<std::string>& names) {
+std::string linString(const Lin& e, const std::vector<std::string>& names,
+                      const std::vector<std::string>& ghosts) {
   std::string out;
   auto term = [&](std::int64_t c, const std::string& v) {
     if (c == 0) return;
@@ -1036,7 +1050,7 @@ std::string linString(const Lin& e, const std::vector<std::string>& names) {
     out += (a == 1 ? std::string() : std::to_string(a) + "*") + v;
   };
   for (std::size_t i = 0; i < e.sv.size(); ++i) term(e.sv[i], i < names.size() ? names[i] : "x" + std::to_string(i));
-  for (std::size_t i = 0; i < e.lv.size(); ++i) term(e.lv[i], "g" + std::to_string(i));
+  for (std::size_t i = 0; i < e.lv.size(); ++i) term(e.lv[i], i < ghosts.size() ? ghosts[i] : "g" + std::to_string(i));
   if (e.c != 0 || out.empty()) {
     if (out.empty()) out = std::to_string(e.c);
     else out += (e.c < 0 ? " - " : " + ") + std::to_string(e.c < 0 ? -e.c : e.c);
@@ -1044,9 +1058,11 @@ std::string linString(const Lin& e, const std::vector<std::string>& names) {
   return out;
 }
 
-std::string potString(const Pot& p, const std::vector<std::string>& names) {
-  std::string m = "max(0, " + linString(p.e, names) + ")";
-  return p.k ? std::to_string(p.k) + " + " + m : m;
+std::string potString(const Pot& p, const std::vector<std::string>& names,
+                      const std::vector<std::string>& ghosts) {
+  std::string s = p.k || p.es.empty() ? std::to_string(p.k) : std::string();
+  for (const Lin& e : p.es) s += (s.empty() ? "max(0, " : " + max(0, ") + linString(e, names, ghosts) + ")";
+  return s;
 }
 
 std::string potNodeJson(const PNode& n) {
@@ -1065,7 +1081,7 @@ std::string potNodeJson(const PNode& n) {
       return "{\"node\":\"assume\",\"w\":" + u(n.w) + ",\"cs\":" + pexps(n.gs) + ",\"cert\":" + pc(n.cert) + "}";
     case PNode::WhileAnd:
       return "{\"node\":\"whileAnd\",\"w\":" + u(n.w) + ",\"gs\":" + pexps(n.gs) + ",\"Ab\":" + potj(n.Ab) +
-             ",\"certTest\":" + pc(n.cert) + ",\"certExit\":" + pc(n.cert2) + ",\"body\":" + sub(n.c1) + "}";
+             ",\"certTest\":" + pc(n.cert) + ",\"certsExit\":" + pcs(n.certsExit) + ",\"body\":" + sub(n.c1) + "}";
     case PNode::Dead:
       return "{\"node\":\"dead\",\"cert\":" + fk(n.deadCert) + ",\"c\":" + sub(n.c1) + "}";
     case PNode::Seq:
