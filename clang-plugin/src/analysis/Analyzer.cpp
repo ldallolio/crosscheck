@@ -5639,6 +5639,24 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     };
     tiers = {tier(false, 12, 4)};
   }
+  // In the potential mode, also the sums of two entry facts that cancel a variable (`x >= t`
+  // from `x >= y`, `t = y`); kept like the others only if the body keeps them.
+  if (cc.potMode) {
+    const Assn base = cert::normalize(entry);
+    std::size_t added = 0;
+    for (std::size_t i = 0; i < base.size() && added < 40; ++i)
+      for (std::size_t k = i + 1; k < base.size() && added < 40; ++k) {
+        bool cancels = false;
+        for (std::size_t x = 0; x < base[i].sv.size(); ++x)
+          cancels = cancels || (base[i].sv[x] != 0 && base[i].sv[x] == -cert::coeff(base[k].sv, x));
+        if (!cancels) continue;
+        Lin e{cert::vadd(base[i].sv, base[k].sv), cert::vadd(base[i].lv, base[k].lv), base[i].c + base[k].c};
+        if (std::any_of(e.lv.begin(), e.lv.end(), [](std::int64_t v) { return v != 0; })) continue;
+        if (std::all_of(e.sv.begin(), e.sv.end(), [](std::int64_t v) { return v == 0; })) continue;
+        cands.push_back(std::move(e));
+        ++added;
+      }
+  }
   // The invariants of the analysis, as further candidates.
   for (const auto& [ws, c0] : lp.invs) {
     Lin e;
