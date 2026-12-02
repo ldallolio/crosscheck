@@ -50,3 +50,10 @@ json.dump(d, open(sys.argv[2], "w"))
 PY
   if "$checker" "$out/w.json" >/dev/null; then echo "a changed source was accepted"; exit 1; fi
 done
+# Functions that may run forever get none.
+"$tool" --all --opt=symbolic --opt=pot-certificates="$out/none.json" --report="$out/none.r" "$(dirname "$0")/pot_rejected.cpp" \
+  -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || true
+for f in skips_zero grows refills both_ways; do
+  grep -q "\"$f\"" "$out/none.r" || { echo "$f was not analysed"; exit 1; }
+done
+if grep -q '"function"' "$out/none.json"; then echo "a bound for a function that may run forever"; exit 1; fi

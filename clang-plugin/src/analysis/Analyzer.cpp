@@ -5789,6 +5789,10 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // The potential mode: the loop with its invariant, no potential (core/PotSynth).
   if (cc.potMode) {
     if (twoBodies) return cc.failed("loop form not in certificates with potentials"), std::nullopt;
+    // `a != 0` is lowered to `a >= 1` only if the invariant keeps `a >= 0` (Lean `whileNe`,
+    // `sgnCert`): else the loop goes on with `a < 0`, which this program would not.
+    if (neGuard && !cert::farkas(inv, Lin{cert::vsmul(-1, neGuard->sv), {}, -neGuard->c}))
+      return cc.failed("a disequality whose sign the loop does not keep"), std::nullopt;
     Assn bodyPre = testLins();
     bodyPre.insert(bodyPre.end(), inv.begin(), inv.end());
     std::optional<CertPiece> b = runBody(bodyPre, inv);
@@ -7315,6 +7319,10 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   fj.mods = cert::writes(*top, mods);
   fj.body = top;
   if (opts_.minic) exportSource(fj);
+  for (const ParmVarDecl* q : info.ghostParams)
+    potGhosts_[def->getQualifiedNameAsString()].push_back(q->getNameAsString());
+  for (const std::string& q : info.extraNames)
+    potGhosts_[def->getQualifiedNameAsString()].push_back("(" + q + ")");
   info.index = certFuns_.size();
   info.vars = cc.var;
   info.flags = cc.flagIdx;
