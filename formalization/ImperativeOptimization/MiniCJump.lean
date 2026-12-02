@@ -2875,6 +2875,58 @@ end
 
 /-! ### Validated certificates of functions with early exits and `switch` -/
 
+/-- What holds of the executions of a program `b` holds of those of a source with jumps that
+    it validates against: a bound `K` of every execution prefix from `I`, and a property `O`
+    of the final states (up to the ghost variables). -/
+theorem validateJ_transfer {bs : List (Option ACmd)}
+    (hbs : ∀ f bf, bs[f]? = some (some bf) → Φ f = bf.toCmd) {i : ℕ} {b : ACmd} {r : ℕ}
+    {j : JStmt} (hv : validateJ bs i b r j = true)
+    (hΦ : ∀ p, p < i → Quiet i (costVar :: ghostSet r j) (ghostSet r j) (Φ p))
+    {I O : Env → Prop} {K : Env → ℕ}
+    (hc : ∀ σ, I σ → (∀ n, Pre Φ b.toCmd σ n → n ≤ K σ) ∧
+      (∀ t n, Exec Φ b.toCmd σ t n → O t)) :
+    ∀ σ, I σ →
+      (∀ τ n, JExecD Φ j σ τ .stop n → n ≤ K σ) ∧
+      (∀ τ o n, JExecD Φ j σ τ o n → o ≠ .stop →
+        ∃ τ', Agree (costVar :: ghostSet r j) τ τ' ∧ O τ') := by
+  simp only [validateJ, Bool.and_eq_true, Bool.not_eq_true'] at hv
+  obtain ⟨⟨h0, h1⟩, hv⟩ := hv
+  split at hv
+  · next s hs =>
+    obtain ⟨d, hd, heq⟩ := validate_lower hbs hv
+    have hsound : ∀ σ, I σ → (∀ n, Pre Φ d.toCmd σ n → n ≤ K σ) ∧
+        (∀ t n, Exec Φ d.toCmd σ t n → O t) := fun σ hσ =>
+      ⟨fun n hn => (hc σ hσ).1 n (heq.2.2 σ n hn), fun t n hn => (hc σ hσ).2 t n (heq.2.1 σ t n hn)⟩
+    have h0' : choiceVar ∉ ghostSet r j := by simpa using h0
+    have h1' : costVar ∉ ghostSet r j := by simpa using h1
+    have hr : r ∈ ghostSet r j := List.mem_cons_self
+    have hgj : ∀ x ∈ j.desugar.ghosts, x ∈ ghostSet r j := fun x hx =>
+      List.mem_cons_of_mem _ (desugar_ghosts j x hx)
+    have hok := tr_okDo r i (ghostSet r j) j [] .skip s hs
+    have hs' : tr r i (ghostSet r j) [] j.desugar .skip = some s := by
+      rw [tr_desugar r i (ghostSet r j) j [] .skip hok]; exact hs
+    have hw : WF (ghostSet r j) [] := fun _ h => by simp at h
+    intro σ hpre
+    obtain ⟨hbound, hpost⟩ := hsound σ hpre
+    have main : ∀ τ o n, JExecD Φ j σ τ o n →
+        Res Φ (costVar :: ghostSet r j) r [] .skip d σ τ o n := fun τ o n hx =>
+      (sim hΦ hr h0' h1' (desugar_exec hx hok)).1 [] .skip s d hw hgj hs' hd σ (Agree.refl _ _)
+        (by simp [FlagsOK, okFlags])
+    refine ⟨fun τ n hx => ?_, fun τ o n hx ho => ?_⟩
+    · obtain ⟨n', hn, hp⟩ := main τ .stop n hx
+      exact hn.trans (hbound n' hp)
+    · have hres := main τ o n hx
+      cases o with
+      | stop => exact absurd rfl ho
+      | normal =>
+        obtain ⟨τ', n', _, ha, _, cs, hcs, hrun, _⟩ := hres
+        simp [lower] at hcs; subst hcs
+        exact ⟨τ', ha, hpost τ' _ (hrun τ' 0 (Exec.skip _))⟩
+      | brk => obtain ⟨τ', n', _, ha, _, e⟩ := hres; exact ⟨τ', ha, hpost τ' n' e⟩
+      | cont => obtain ⟨τ', n', _, ha, _, e⟩ := hres; exact ⟨τ', ha, hpost τ' n' e⟩
+      | ret => obtain ⟨τ', n', _, ha, _, e⟩ := hres; exact ⟨τ', ha, hpost τ' n' e⟩
+  · cases hv
+
 /-- **Validated certificates, with jumps.** If the program certificate `fs` is accepted,
     the bodies of its functions are the procedures of `Φ` and its contracts hold, the body
     `b` of function `i` is validated against the statement `j` of mini-C with jumps
@@ -2895,41 +2947,11 @@ theorem validatedJ_sound (fs : List FunCert) (h : checkProgram fs = true)
     ∀ ρ σ, holds F.pre ρ σ →
       (∀ τ n, JExecD Φ j σ τ .stop n → n ≤ F.bound.eval ρ) ∧
       (∀ τ o n, JExecD Φ j σ τ o n → o ≠ .stop →
-        ∃ τ', Agree (costVar :: ghostSet r j) τ τ' ∧ holds F.post ρ τ') := by
-  simp only [validateJ, Bool.and_eq_true, Bool.not_eq_true'] at hv
-  obtain ⟨⟨h0, h1⟩, hv⟩ := hv
-  split at hv
-  · next s hs =>
-    obtain ⟨d, hd, hsound⟩ := validated_sound fs h hbody hcontract hF hb hv
-    have h0' : choiceVar ∉ ghostSet r j := by simpa using h0
-    have h1' : costVar ∉ ghostSet r j := by simpa using h1
-    have hr : r ∈ ghostSet r j := List.mem_cons_self
-    have hgj : ∀ x ∈ j.desugar.ghosts, x ∈ ghostSet r j := fun x hx =>
-      List.mem_cons_of_mem _ (desugar_ghosts j x hx)
-    have hok := tr_okDo r i (ghostSet r j) j [] .skip s hs
-    have hs' : tr r i (ghostSet r j) [] j.desugar .skip = some s := by
-      rw [tr_desugar r i (ghostSet r j) j [] .skip hok]; exact hs
-    have hw : WF (ghostSet r j) [] := fun _ h => by simp at h
-    intro ρ σ hpre
-    obtain ⟨hbound, hpost⟩ := hsound ρ σ hpre
-    have main : ∀ τ o n, JExecD Φ j σ τ o n →
-        Res Φ (costVar :: ghostSet r j) r [] .skip d σ τ o n := fun τ o n hx =>
-      (sim hΦ hr h0' h1' (desugar_exec hx hok)).1 [] .skip s d hw hgj hs' hd σ (Agree.refl _ _)
-        (by simp [FlagsOK, okFlags])
-    refine ⟨fun τ n hx => ?_, fun τ o n hx ho => ?_⟩
-    · obtain ⟨n', hn, hp⟩ := main τ .stop n hx
-      exact hn.trans (hbound n' hp)
-    · have hres := main τ o n hx
-      cases o with
-      | stop => exact absurd rfl ho
-      | normal =>
-        obtain ⟨τ', n', _, ha, _, cs, hcs, hrun, _⟩ := hres
-        simp [lower] at hcs; subst hcs
-        exact ⟨τ', ha, hpost τ' _ (hrun τ' 0 (Exec.skip _))⟩
-      | brk => obtain ⟨τ', n', _, ha, _, e⟩ := hres; exact ⟨τ', ha, hpost τ' n' e⟩
-      | cont => obtain ⟨τ', n', _, ha, _, e⟩ := hres; exact ⟨τ', ha, hpost τ' n' e⟩
-      | ret => obtain ⟨τ', n', _, ha, _, e⟩ := hres; exact ⟨τ', ha, hpost τ' n' e⟩
-  · cases hv
+        ∃ τ', Agree (costVar :: ghostSet r j) τ τ' ∧ holds F.post ρ τ') :=
+  fun ρ => validateJ_transfer (bodies_of fs hbody) hv hΦ (fun σ hσ => by
+    have hspec := (program_sound fs h Φ hbody hcontract i F hF).1 ρ
+    rw [hbody i F b hF hb] at hspec
+    exact ⟨(hspec σ hσ).1, (hspec σ hσ).2⟩)
 
 /-! ### Examples -/
 

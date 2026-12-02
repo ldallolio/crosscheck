@@ -292,7 +292,7 @@ term of `A`, and a Farkas certificate `f` of
 | `weaken` | `pre`, `pot`, `post`, `potAfter`, `certsPre`, `certPot`, `certsPost`, `certPotAfter`, `c` | `certsPre`: `P` gives each constraint of `pre`; `certPot`: `pot <= A` under `P`; `{pre; pot} c {post; potAfter}`; `certsPost`: `post` gives `Q`; `certPotAfter`: `B <= potAfter` under `post` |
 
 The checker prints `ACCEPTED f: potential max(0, A)` or `REJECTED`, exit status 1 on a
-rejection. Not yet: calls, the other loop forms, validation against the source. Example and
+rejection. Not yet: calls, the other loop forms. Example and
 must-be-rejected mutations: `formalization/test/pot_nest.py` (Lean CI); the plugin's structures
 (`cert::PNode`, `potFileJson` in `clang-plugin/src/core/Cert.hpp`) write the same certificate
 (ctest `pot_certificates_accepted`).
@@ -304,7 +304,10 @@ constant cost become steps of that cost; the report's `pot_certificate` lists th
 `clang-plugin/src/core/PotSynth.cpp` finds the potentials as in Carbonneaux, Hoffmann and Shao's
 analysis: straight-line code is computed backwards, the potentials at branches and loops are
 unknowns of a mixed integer program over the Farkas conditions of every `potLe` (one term, then
-two). Not supported: calls of other functions, the other loop forms, `iteEq`. The ctest
+two). With `minic`, a certificate carries its
+function's source (`jsource`), which the checker compares with the program without its
+assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`; not for functions that call
+a contract). Not supported: calls of other functions, the other loop forms, `iteEq`. The ctest
 `certificates_accepted_by_lean_checker` writes and checks those of every example.
 
 ## Cycle certificates (`"format": "crosscheck-cycles"`)

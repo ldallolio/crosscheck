@@ -408,7 +408,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
       }
       opt.add(z3::mk_or(any));
     }
-  // One objective, the coefficients of the entry potential first: W * size + k + max(0, c).
+  // The coefficients of the entry potential first, then its constants `k + max(0, c)`.
   z3::expr size = I(0), cons = sl[A0].k;
   for (std::size_t q = 0; q < T; ++q) {
     const TermV& t = sl[A0].t[q];
@@ -422,29 +422,31 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
     opt.add(cp >= 0 && cp >= t.c);
     cons = cons + cp;
   }
-  const z3::expr obj = size * I(std::int64_t(1) << 24) + cons;
   auto num = [](const z3::model& md, const z3::expr& e) -> std::optional<std::int64_t> {
     int64_t k;
     if (!md.eval(e, true).is_numeral_i64(k)) return std::nullopt;
     return k;
   };
-  // A feasible solution, then a binary search on the objective (each call within the solver's
+  // A feasible solution, then a binary search on each goal (each call within the solver's
   // work limit; the best model found is kept).
   if (z3limits::check(opt) != z3::sat) return std::nullopt;
   z3::model md = opt.get_model();
-  std::optional<std::int64_t> hi = num(md, obj);
-  std::int64_t lo = 0;
-  for (int it = 0; hi && lo < *hi && it < 40; ++it) {
-    const std::int64_t mid = lo + (*hi - lo) / 2;
-    opt.push();
-    opt.add(obj <= I(mid));
-    if (z3limits::check(opt) == z3::sat) {
-      md = opt.get_model();
-      hi = num(md, obj);
-    } else {
-      lo = mid + 1;  // unsat, or the solver gave up below `mid`: search above it
+  for (const z3::expr& goal : {size, cons}) {
+    std::optional<std::int64_t> hi = num(md, goal);
+    std::int64_t lo = 0;
+    for (int it = 0; hi && lo < *hi && it < 40; ++it) {
+      const std::int64_t mid = lo + (*hi - lo) / 2;
+      opt.push();
+      opt.add(goal <= I(mid));
+      const bool sat = z3limits::check(opt) == z3::sat;
+      if (sat) {
+        md = opt.get_model();
+        hi = num(md, goal);
+      }
+      opt.pop();
+      if (!sat) lo = mid + 1;  // none, or the solver gave up below `mid`: search above it
     }
-    opt.pop();
+    if (hi) opt.add(goal <= I(*hi));
   }
   std::vector<Pot> val(b.slots);
   for (int s = 0; s < b.slots; ++s) {

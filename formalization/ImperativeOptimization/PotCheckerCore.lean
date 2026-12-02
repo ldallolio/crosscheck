@@ -106,6 +106,22 @@ inductive PCmd where
       (certsP : List (Nat × List Nat)) (certA : PotCert) (certsQ : List (Nat × List Nat))
       (certB : PotCert) (c : PCmd) : PCmd
 
+/-- The program of a certificate with potentials, as a certificate program without
+    annotations: what the validation against the source compares. -/
+def PCmd.erase : PCmd → ACmd
+  | .skip _ => .skip
+  | .assign w x a _ => .assign w x a
+  | .havoc w x _ => .havoc w x
+  | .seq c₁ _ _ c₂ => .seq c₁.erase [] (SB.const 0) (SB.const 0) c₂.erase
+  | .ite w g _ _ _ _ c₁ c₂ => .ite w g (SB.const 0) (SB.const 0) c₁.erase c₂.erase
+  | .while w g _ _ _ body => .while w g [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (SB.const 0) body.erase
+  | .havocC w x cs _ => .havocC w x cs
+  | .assume w cs _ => .assume w cs
+  | .whileAnd w gs _ _ _ body =>
+      .whileAnd w gs [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (SB.const 0) body.erase
+  | .dead _ c => c.erase
+  | .weaken _ _ _ _ _ _ _ _ c => c.erase
+
 /-- `potLe` under `P` and the negation of each test. -/
 def exitAll (P : List Lin) (w : Nat) (B A : Pot) : List PExp → List PotCert → Bool
   | [], _ => true

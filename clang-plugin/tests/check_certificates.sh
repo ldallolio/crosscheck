@@ -29,3 +29,24 @@ if grep -q '^REJECTED\|^PROGRAM.*REJECTED' "$out/result.txt"; then echo "a certi
 if [ "$accepted" -lt "${MIN_CERTIFICATES:-15}" ]; then echo "only $accepted certificates"; exit 1; fi
 # The amortised nest: at most 1604 for a, b <= 100, below the product bound (41204).
 grep -qF 'ACCEPTED nest: potential max(0, 12*nest::a + 4*nest::b + 4)' "$out/result.txt" || { grep nest "$out/result.txt"; echo "amortised nest not certified"; exit 1; }
+# With `minic`, the checker compares it with its source (Lean `potValidated_sound`), and
+# refuses a source with another weight.
+for d in $(printf '%s' "$dirs" | tr ':' ' '); do
+  [ -f "$d/amortised.cpp" ] || continue
+  "$tool" --opt=minic --opt=pot-certificates="$out/v.json" "$d/amortised.cpp" -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1
+  "$checker" "$out/v.json" | grep -q '^VALIDATED nest' || { echo "amortised nest not validated"; exit 1; }
+  python3 - "$out/v.json" "$out/w.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+def bump(o):
+    if isinstance(o, dict):
+        if isinstance(o.get("w"), int):
+            o["w"] += 1
+            return True
+        return any(bump(v) for v in o.values())
+    return isinstance(o, list) and any(bump(v) for v in o)
+assert bump(d["certificates"][0]["jsource"]["body"])
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  if "$checker" "$out/w.json" >/dev/null; then echo "a changed source was accepted"; exit 1; fi
+done

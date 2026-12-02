@@ -993,6 +993,7 @@ structure PotCertificate where
   post : List Lin
   potAfter : Pot
   body : PCmd
+  source : Option Source
 
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   let ver ← getNat j "version"
@@ -1000,7 +1001,8 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   parseArr j "certificates" fun c => do
     pure ⟨nameOf c "function", strList c "variables", ← parseArr c "pre" parseLin,
       ← parsePot (← field c "potential"), ← parseArr c "post" parseLin,
-      ← parsePot (← field c "potential_after"), ← parsePCmd (← field c "program")⟩
+      ← parsePot (← field c "potential_after"), ← parsePCmd (← field c "program"),
+      ← parseSource c⟩
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
     execution from `pre` costs at most `max(0, potential)`. -/
@@ -1013,6 +1015,16 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let A := " + ".intercalate parts
     IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}"
     if !ok then status := 1
+    -- the verified `validateJ`, no callee (theorem `MiniC.potValidated_sound`)
+    match c.source with
+    | none => pure ()
+    | some src =>
+      let okV := match src with
+        | .plain _ => false
+        | .jumps r j => validateJ [] 0 c.body.erase r j
+      IO.println (if okV then s!"VALIDATED {c.name}: the certificate's program is the lowering of its source"
+        else s!"NOT VALIDATED {c.name}: the certificate's program is not the lowering of its source")
+      if !okV then status := 1
   return status
 
 end CheckerMain

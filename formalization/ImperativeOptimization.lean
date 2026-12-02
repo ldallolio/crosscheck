@@ -20,6 +20,7 @@ import ImperativeOptimization.CheckerCore
 import ImperativeOptimization.Checker
 import ImperativeOptimization.PotCheckerCore
 import ImperativeOptimization.PotChecker
+import ImperativeOptimization.PotValidate
 import ImperativeOptimization.MiniCCore
 import ImperativeOptimization.MiniC
 import ImperativeOptimization.MiniCJumpCore

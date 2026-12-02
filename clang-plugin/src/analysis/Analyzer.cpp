@@ -7256,27 +7256,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       return false;
     }
   }
-  if (potMode) {
-    cert::FunJson pj;
-    pj.name = def->getQualifiedNameAsString();
-    pj.pre = pre;
-    pj.body = top;
-    potFuns_.push_back(std::move(pj));
-    potAssumed_[def->getQualifiedNameAsString()] = cc.potAssumed;
-    for (const ParmVarDecl* q : info.ghostParams)
-      potGhosts_[def->getQualifiedNameAsString()].push_back(q->getNameAsString());
-    return true;
-  }
-  bound = p->bound;
-  std::vector<std::vector<std::size_t>> mods;
-  for (const cert::FunJson& f : certFuns_) mods.push_back(f.mods);
-  cert::FunJson fj;
-  fj.name = def->getQualifiedNameAsString();
-  fj.pre = pre;
-  fj.bound = bound;
-  fj.mods = cert::writes(*top, mods);
-  fj.body = top;
-  if (opts_.minic) {
+  auto exportSource = [&](cert::FunJson& fj) {
     // The C function as mini-C, from its syntax alone (not from the certificate).
     minic::Inputs in;
     in.vars = &cc.var;
@@ -7311,7 +7291,30 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     minic::Result r = minic::exportFunction(def, ctx_, in);
     fj.source = r.json;
     fj.sourceRefused = r.reason;
+  };
+  if (potMode) {
+    cert::FunJson pj;
+    pj.name = def->getQualifiedNameAsString();
+    pj.pre = pre;
+    pj.body = top;
+    // (a contract lowered to its cost is a call in the source: not compared)
+    if (opts_.minic && cc.potAssumed.empty()) exportSource(pj);
+    potFuns_.push_back(std::move(pj));
+    potAssumed_[def->getQualifiedNameAsString()] = cc.potAssumed;
+    for (const ParmVarDecl* q : info.ghostParams)
+      potGhosts_[def->getQualifiedNameAsString()].push_back(q->getNameAsString());
+    return true;
   }
+  bound = p->bound;
+  std::vector<std::vector<std::size_t>> mods;
+  for (const cert::FunJson& f : certFuns_) mods.push_back(f.mods);
+  cert::FunJson fj;
+  fj.name = def->getQualifiedNameAsString();
+  fj.pre = pre;
+  fj.bound = bound;
+  fj.mods = cert::writes(*top, mods);
+  fj.body = top;
+  if (opts_.minic) exportSource(fj);
   info.index = certFuns_.size();
   info.vars = cc.var;
   info.flags = cc.flagIdx;
@@ -7502,7 +7505,7 @@ Report Analyzer::run() {
       std::string text;
       if (r) {
         report.potCertificates.push_back(cert::potCertificateJson(
-            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program));
+            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source));
         text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name]);
         if (auto pa = potAssumed_.find(f.name); pa != potAssumed_.end() && !pa->second.empty()) {
           text += ", assuming the contracts";

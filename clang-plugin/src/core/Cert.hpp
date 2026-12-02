@@ -329,7 +329,8 @@ std::string potString(const Pot& p, const std::vector<std::string>& names,
 /// One function: `{pre; potential} program {post; potential_after}`.
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Pot& potential, const Assn& post,
-                               const Pot& potentialAfter, const PNode& program);
+                               const Pot& potentialAfter, const PNode& program,
+                               const std::optional<std::string>& source = std::nullopt);
 std::string potFileJson(const std::vector<std::string>& certificates);
 
 }  // namespace crosscheck::cert

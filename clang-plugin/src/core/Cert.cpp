@@ -1105,13 +1105,15 @@ std::string potNodeJson(const PNode& n) {
 
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Pot& potential, const Assn& post,
-                               const Pot& potentialAfter, const PNode& program) {
+                               const Pot& potentialAfter, const PNode& program,
+                               const std::optional<std::string>& source) {
   std::string vs = "[";
   for (std::size_t i = 0; i < variables.size(); ++i) vs += (i ? "," : "") + str(variables[i]);
   vs += "]";
   return "{\"function\":" + str(function) + ",\"variables\":" + vs + ",\"pre\":" + assn(pre) +
          ",\"potential\":" + potj(potential) + ",\"post\":" + assn(post) +
-         ",\"potential_after\":" + potj(potentialAfter) + ",\"program\":" + potNodeJson(program) + "}";
+         ",\"potential_after\":" + potj(potentialAfter) + ",\"program\":" + potNodeJson(program) +
+         (source ? ",\"jsource\":" + *source : std::string()) + "}";
 }
 
 std::string potFileJson(const std::vector<std::string>& certificates) {
