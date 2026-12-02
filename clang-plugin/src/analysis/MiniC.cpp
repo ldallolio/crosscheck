@@ -7,6 +7,7 @@
 
 #include "analysis/MiniC.hpp"
 
+#include <functional>
 #include <clang/AST/ExprCXX.h>
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <llvm/Support/JSON.h>
@@ -391,7 +392,8 @@ class Exporter {
 
   /// A loop test as a conjunction (`&&`); a constant conjunct is dropped if true and is
   /// `1 <= 0` if false.
-  void conjuncts(const Expr* e, std::vector<std::string>& out) const {
+  void conjuncts(const Expr* e, std::vector<std::string>& out, const Expr* skip = nullptr) const {
+    if (skip && e->IgnoreParenImpCasts() == skip) return;
     if (std::optional<std::int64_t> k = constant(e)) {
       if (*k == 0)
         out.push_back("{\"c\":\"cmp\",\"op\":\"<=\",\"a\":{\"e\":\"lit\",\"k\":1},\"b\":{\"e\":\"lit\",\"k\":0}}");
@@ -399,8 +401,8 @@ class Exporter {
     }
     const Expr* x = e->IgnoreParenImpCasts();
     if (const auto* b = dyn_cast<BinaryOperator>(x); b && b->getOpcode() == BO_LAnd) {
-      conjuncts(b->getLHS(), out);
-      conjuncts(b->getRHS(), out);
+      conjuncts(b->getLHS(), out, skip);
+      conjuncts(b->getRHS(), out, skip);
       return;
     }
     out.push_back(cond(e));
@@ -623,7 +625,12 @@ class Exporter {
       throw;
     }
     --loopDepth_;
-    std::string lt = loopTest(test);
+    const Expr* ne = in_.neAsBreak && test ? neConjunct(test) : nullptr;
+    if (ne) {
+      if (!fb) throw Refused{"a loop with a disequality test and no break flag"};
+      bd = "{\"j\":\"if\",\"w\":0,\"c\":" + ifCond(ne) + ",\"a\":" + bd + ",\"b\":{\"j\":\"break\",\"w\":0}}";
+    }
+    std::string lt = loopTest(test, ne);
     // The checker eliminates the flags of a loop without a test only if nothing leaves it
     // (Lean `tr`: no exit flag when the test has no conjunct): refuse a loop without a test
     // that a `break` of its own or a `return` leaves.
@@ -943,9 +950,11 @@ class Exporter {
   }
 
   /// The weight and the conjuncts of a loop test (a constant false conjunct is `1 <= 0`).
-  std::string loopTest(const Expr* c) const {
+  /// With `ne`, that conjunct is left out (`Inputs::neAsBreak`).
+  std::string loopTest(const Expr* c, const Expr* ne = nullptr) const {
     std::vector<std::string> cs;
-    if (c) conjuncts(c, cs);
+    if (ne) cs.push_back("{\"c\":\"cmp\",\"op\":\"<=\",\"a\":{\"e\":\"lit\",\"k\":0},\"b\":{\"e\":\"lit\",\"k\":0}}");
+    if (c) conjuncts(c, cs, ne);
     // Mini-C gives no meaning to a loop whose test has an unknown part (Lean `lower`
     // returns none): refuse, so that no source is written for the function.
     for (const std::string& x : cs)
@@ -968,6 +977,24 @@ Result exportFunction(const FunctionDecl* def, ASTContext& ctx, const Inputs& in
     r.reason = e.why;
   }
   return r;
+}
+
+const clang::Expr* neConjunct(const clang::Expr* test) {
+  using namespace clang;
+  std::vector<const Expr*> found;
+  std::function<void(const Expr*)> go = [&](const Expr* e) {
+    e = e->IgnoreParenImpCasts();
+    if (const auto* b = dyn_cast<BinaryOperator>(e)) {
+      if (b->getOpcode() == BO_LAnd) {
+        go(b->getLHS());
+        go(b->getRHS());
+      } else if (b->getOpcode() == BO_NE) {
+        found.push_back(e);
+      }
+    }
+  };
+  if (test) go(test);
+  return found.size() == 1 ? found[0] : nullptr;
 }
 
 bool integerTest(const clang::Expr* x) {

@@ -3813,7 +3813,9 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
       }
     }
     // Without an ordinary certificate, the program for a certificate with potentials.
-    if (!opts_.potCertificatesPath.empty() && rep.certificate != "emitted") {
+    // Also when its source cannot be written for the ordinary program (a disequality loop).
+    if (!opts_.potCertificatesPath.empty() &&
+        (rep.certificate != "emitted" || !certFuns_.back().source)) {
       std::string reason, summary;
       cert::SB cb;
       std::optional<std::uint64_t> numeric;
@@ -5362,6 +5364,15 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   } else {
     inFragment = certTestList(cc, cond, gs, nondet, &neDiff);
   }
+  // The potential mode: the test `a != b` becomes `if (a != b) body else break` in the body,
+  // as the exporter writes it (`minic::Inputs::neAsBreak`).
+  const Expr* neBreak = cc.potMode && neDiff ? minic::neConjunct(cond) : nullptr;
+  std::optional<PExp> neBreakDiff;
+  if (neBreak) {
+    neBreakDiff = neDiff;
+    neDiff.reset();
+    gs.insert(gs.begin(), PExp{{}, 0});
+  }
   cc.incAsVar = nullptr;
   if (!inFragment) return cc.failed("loop test not in the fragment"), std::nullopt;
   // A disequality `a != 0` of the test (Lean `whileNe`): with the sign that the loop's
@@ -5433,7 +5444,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // Named by the nesting depth of the loop (0: in no other loop), which the mini-C
   // exporter computes from the syntax.
   const std::string nest = std::to_string(cc.loopNest);
-  if (js.brk || doTest) ex.brk = cc.flagVar(cc.prefix + "?break" + nest);
+  if (js.brk || doTest || neBreak) ex.brk = cc.flagVar(cc.prefix + "?break" + nest);
   if (js.cnt) ex.cnt = cc.flagVar(cc.prefix + "?continue" + nest);
   if (rets && cc.ret == CertCtx::none) cc.ret = cc.flagVar(cc.prefix + "?return");
   std::size_t choiceVar = nondet ? cc.freshVar(cc.prefix + "?test" + std::to_string(j)) : CertCtx::none;
@@ -5482,7 +5493,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     };
     if (incAfter) add(certExpr(cc, testInc, acc.post));
     if (ok && ex.cnt != CertCtx::none) add(certAssign(cc, 0, ex.cnt, PExp{{}, 0}, acc.post));
-    if (ok) add(certList(cc, stmts, 0, acc.post));
+    if (ok && neBreak)
+      add(certCond(
+          cc, neBreak, 0, [&](const Assn& q) { return certList(cc, stmts, 0, q); },
+          [&](const Assn& q) { return certAssign(cc, 0, ex.brk, PExp{{}, 1}, q); }, acc.post));
+    else if (ok)
+      add(certList(cc, stmts, 0, acc.post));
     if (ok && doTest) {
       // `if (!test) break;` at the end of the body, unless the body left the loop: the
       // test's cost, and the break flag set when it fails.
@@ -5640,6 +5656,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     };
     tiers = {tier(false, 12, 4)};
   }
+  // The sign of the difference of a disequality test, if the entry gives it.
+  if (neBreakDiff)
+    for (std::int64_t sg : {-1, 1}) {
+      Lin e{cert::vsmul(sg, neBreakDiff->sv), {}, sg * neBreakDiff->c};
+      if (cert::farkas(entry, e)) cands.push_back(std::move(e));
+    }
   // In the potential mode, also the sums of two entry facts that cancel a variable (`x >= t`
   // from `x >= y`, `t = y`); kept like the others only if the body keeps them.
   if (cc.potMode) {
@@ -7265,6 +7287,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     minic::Inputs in;
     in.vars = &cc.var;
     in.costOf = [this](const Expr* e) { return costOf(e); };
+    in.neAsBreak = cc.potMode;
     in.assign = w_.assign;
     in.branch = w_.branch;
     in.ret = w_.ret;
@@ -7509,6 +7532,9 @@ Report Analyzer::run() {
     for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
     for (const cert::FunJson& f : *fs) {
       if (!f.body) continue;
+      if (fs == &certFuns_ && !f.source &&
+          std::any_of(potFuns_.begin(), potFuns_.end(), [&](const cert::FunJson& q) { return q.name == f.name; }))
+        continue;  // the other program, below
       std::string why;
       std::optional<cert::PotResult> r;
       // Without its source the checker has nothing to compare the program with, and refuses it:

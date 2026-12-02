@@ -61,7 +61,15 @@ struct Inputs {
   /// `CROSSCHECK_ASSUME` / `CROSSCHECK_LOOP_BOUND`: trusted annotations, which mini-C does not
   /// model (the certificate's `assume` node has no source counterpart): refused.
   std::function<bool(const clang::Stmt*)> isTrusted;
+  /// A loop whose test has the conjunct `a != b` (exactly one) is written as the loop of the
+  /// other conjuncts and `0 <= 0`, of the same weight, whose body is `if (a != b) body else
+  /// break` (the conditional and the `break` of weight 0): the same executions, tests having no
+  /// side effect. For certificates with potentials, whose generator builds that program.
+  bool neAsBreak = false;
 };
+
+/// The conjunct `a != b` of a loop test, if there is exactly one (through `&&` only).
+const clang::Expr* neConjunct(const clang::Expr* test);
 
 /// The mini-C program of `def` (JSON `{"ret": r, "body": ...}`: the fragment `MiniC.JStmt`
 /// of the Lean formalization, statements with `break`, `continue`, `return` and `switch`,
