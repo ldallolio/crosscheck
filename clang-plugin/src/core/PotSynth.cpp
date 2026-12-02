@@ -3,6 +3,7 @@
 
 #include <z3++.h>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <set>
@@ -291,17 +292,44 @@ Lin goalOf(const Pot& B, unsigned S, std::uint64_t w, const Pot& A, unsigned M) 
   return g;
 }
 
+/// Solver work (Z3 resource units) of one query and of one function: a query this long takes
+/// about 5 s on the development machine when idle. The clock is only an emergency stop, far
+/// above, so that a slow or busy machine gives the same answer.
+constexpr unsigned kClockMs = 120000;
+std::uint64_t& clockStops() {
+  static thread_local std::uint64_t n = 0;
+  return n;
+}
+
+constexpr std::uint64_t kQueryWork = 4000000, kFunctionWork = 12000000;
+
 /// The potentials with `T` terms each, by one mixed linear program over the Farkas conditions
 /// of every `potLe`; `fixed`: each sublist matched with the same terms (a linear program),
 /// else the solver chooses the terms.
 std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::size_t n, std::size_t m,
-                                      std::size_t T, bool fixed, std::string* why) {
+                                      std::size_t T, bool fixed, std::uint64_t& work, std::string* why) {
   const unsigned all = (1u << T) - 1;
   z3::context ctx;
   z3::solver opt(ctx);
   z3::params prm(ctx);
   z3limits::apply(prm);
   opt.set(prm);
+  // The work of each query, in the solver's own units (the same on every machine): at most
+  // what is left of the function's budget.
+  auto check = [&]() -> z3::check_result {
+    const unsigned lim = static_cast<unsigned>(std::min<std::uint64_t>(work, kQueryWork));
+    if (lim == 0) return z3::unknown;
+    z3::params p(ctx);
+    p.set("rlimit", lim);
+    p.set("timeout", kClockMs);
+    opt.set(p);
+    const std::uint64_t before = z3limits::used(opt);
+    const z3::check_result r = z3limits::check(opt);
+    if (r == z3::unknown && z3limits::used(opt) - before < lim) clockStops() += 1;
+    const std::uint64_t used = z3limits::used(opt) - before;
+    work -= std::min(work, std::max<std::uint64_t>(used, 1));
+    return r;
+  };
   struct TermV { std::vector<z3::expr> sv, lv; z3::expr c; };
   struct SlotV { std::vector<TermV> t; z3::expr k; };
   std::vector<SlotV> sl;
@@ -376,6 +404,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
   for (int s = 0; s < b.slots; ++s) expand(s);
   for (const auto& [s, x] : b.zeroSv)
     for (std::size_t q = 0; q < T; ++q) opt.add(sl[s].t[q].sv[x] == 0);
+  std::vector<z3::expr> choices;  // which terms of the larger potential each sublist uses
   unsigned fresh = 0;
   auto farkasCons = [&](const Ob& o, unsigned S, unsigned M, const z3::expr& on) {
     std::vector<z3::expr> lam;
@@ -415,6 +444,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
       }
       if (T == 1) {
         z3::expr on = ctx.bool_const(("u" + std::to_string(k) + "_" + std::to_string(S)).c_str());
+        choices.push_back(on);
         farkasCons(o, S, 1, on);
         farkasCons(o, S, 0, !on);
         continue;
@@ -423,6 +453,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
       for (unsigned M = 0; M <= all; ++M) {
         z3::expr on = ctx.bool_const(("u" + std::to_string(k) + "_" + std::to_string(S) + "_" + std::to_string(M)).c_str());
         any.push_back(on);
+        choices.push_back(on);
         farkasCons(o, S, M, on);
       }
       opt.add(z3::mk_or(any));
@@ -448,8 +479,21 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
   };
   // A feasible solution, then a binary search on each goal (each call within the solver's
   // work limit; the best model found is kept).
-  if (z3limits::check(opt) != z3::sat) return std::nullopt;
+  if (check() != z3::sat) return std::nullopt;
   z3::model md = opt.get_model();
+  // Smaller coefficients with other choices, while the budget allows; then the choices of the
+  // best solution are kept: what is left is linear, and quick to improve.
+  if (!choices.empty())
+    for (std::optional<std::int64_t> hi = num(md, size); hi && *hi > 1;) {
+      opt.push();
+      opt.add(size <= I(*hi * 3 / 4));
+      const bool sat = check() == z3::sat;
+      if (sat) md = opt.get_model();
+      opt.pop();
+      if (!sat) break;
+      hi = num(md, size);
+    }
+  for (const z3::expr& c : choices) opt.add(md.eval(c, true).is_true() ? c : !c);
   for (const z3::expr& goal : {size, cons}) {
     std::optional<std::int64_t> hi = num(md, goal);
     std::int64_t lo = 0;
@@ -457,7 +501,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
       const std::int64_t mid = lo + (*hi - lo) / 2;
       opt.push();
       opt.add(goal <= I(mid));
-      const bool sat = z3limits::check(opt) == z3::sat;
+      const bool sat = check() == z3::sat;
       if (sat) {
         md = opt.get_model();
         hi = num(md, goal);
@@ -493,6 +537,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
 
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
                                               std::string* why) {
+  const std::uint64_t stopsBefore = clockStops();
   Builder b;
   b.collectGhosts(body);
   const int A0 = b.slot(), Bz = b.slot();
@@ -513,9 +558,10 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
   // One term and a linear program first, then one term with choices, then two terms.
   std::vector<Pot> val;
+  std::uint64_t work = kFunctionWork;
   try {
     for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}})
-      if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, T, fixed, why)) {
+      if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, T, fixed, work, why)) {
         val = std::move(*r);
         break;
       }
@@ -524,7 +570,10 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     return std::nullopt;
   }
   if (val.empty()) {
-    if (why) *why = "no potentials satisfy the rules (or the solver gave up)";
+    if (why) {
+      *why = work == 0 ? "the search reached its work limit" : "no potentials satisfy the rules (or the solver gave up)";
+      if (clockStops() != stopsBefore) *why += "; a query was stopped by the clock: another machine may differ";
+    }
     return std::nullopt;
   }
 

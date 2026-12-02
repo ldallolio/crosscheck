@@ -305,7 +305,7 @@ constant cost become steps of that cost; the report's `pot_certificate` lists th
 `clang-plugin/src/core/PotSynth.cpp` finds the potentials as in Carbonneaux, Hoffmann and Shao's
 analysis: straight-line code is computed backwards, the potentials at branches and loops are
 unknowns of a mixed integer program over the Farkas conditions of every `potLe` (one term, then
-two). With `minic`, a certificate carries its
+two). The search is limited by solver work per query and per function, not by time. With `minic`, a certificate carries its
 function's source (`jsource`), which the checker compares with the program without its
 assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`; not for functions that call
 a contract). Not supported: calls of other functions, the other loop forms. The ctest
