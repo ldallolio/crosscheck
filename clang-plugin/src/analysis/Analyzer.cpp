@@ -7302,7 +7302,8 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     pj.pre = pre;
     pj.body = top;
     // (a contract lowered to its cost is a call in the source: not compared)
-    if (opts_.minic && cc.potAssumed.empty()) exportSource(pj);
+    if (!cc.potAssumed.empty()) pj.sourceRefused = "calls of assumed contracts";
+    else if (opts_.minic) exportSource(pj);
     potFuns_.push_back(std::move(pj));
     potAssumed_[def->getQualifiedNameAsString()] = cc.potAssumed;
     for (const ParmVarDecl* q : info.ghostParams)
@@ -7509,7 +7510,13 @@ Report Analyzer::run() {
     for (const cert::FunJson& f : *fs) {
       if (!f.body) continue;
       std::string why;
-      std::optional<cert::PotResult> r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why);
+      std::optional<cert::PotResult> r;
+      // Without its source the checker has nothing to compare the program with, and refuses it:
+      // no search.
+      if (f.source)
+        r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why);
+      else
+        why = "no source to compare it with" + (f.sourceRefused.empty() ? std::string() : " (" + f.sourceRefused + ")");
       std::string text;
       if (r) {
         report.potCertificates.push_back(cert::potCertificateJson(

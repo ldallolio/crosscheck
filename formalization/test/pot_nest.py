@@ -11,13 +11,22 @@ certificate when the inner loop's exit potential is raised (it would leave more 
 """
 import copy, json, pathlib, subprocess, sys
 
-def lin(sv, c, lv=()): return {"sv": list(sv), "lv": list(lv), "c": c}
-def pexp(sv, c): return {"sv": list(sv), "c": c}
+# (variables 0 and 1 are reserved by the comparison with the source: a = x2, b = x3)
+def lin(sv, c, lv=()): return {"sv": [0, 0, *sv] if sv else [], "lv": list(lv), "c": c}
+def pexp(sv, c): return {"sv": [0, 0, *sv], "c": c}
 def fk(mu, lam): return {"mu": mu, "lam": list(lam)}
 def pc(le, fl): return [{"n": 1, "m": [1], "f": fk(*fl)}, {"n": 1, "m": [1], "f": fk(*le)}]
 INV = [lin([-1, 0], 0), lin([0, -1], 0)]
 def pot(e): return {"k": 0, "es": [e]}
 def P(c): return pot(lin([5, 2], c))
+
+def var(x): return {"e": "var", "x": x}
+def lit(k): return {"e": "lit", "k": k}
+def assign(w, x, op): return {"j": "basic", "s": {"s": "assign", "w": w, "x": x, "e": {"e": op, "a": var(x), "b": lit(1)}}}
+def loop(x, js): return {"j": "loop", "w": 1, "cs": [{"c": "cmp", "op": ">", "a": var(x), "b": lit(0)}],
+                         "body": {"j": "seq", "js": js}}
+SOURCE = {"ret": 9, "body": {"j": "seq", "js": [
+    loop(2, [assign(1, 2, "sub"), assign(0, 3, "add"), loop(3, [assign(1, 3, "sub")])])]}}
 
 inner = {"node": "while", "w": 1, "g": pexp([0, -1], 1), "Ab": P(1),
          "certTest": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
@@ -28,17 +37,17 @@ inner = {"node": "while", "w": 1, "g": pexp([0, -1], 1), "Ab": P(1),
                   "certPot": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
                   "certsPost": [fk(1, [1, 0]), fk(1, [0, 1])],
                   "certPotAfter": pc((1, [0, 0]), (1, [5, 2])),
-                  "c": {"node": "assign", "w": 1, "x": 1, "a": pexp([0, 1], -1),
+                  "c": {"node": "assign", "w": 1, "x": 3, "a": pexp([0, 1], -1),
                         "cert": pc((1, [0, 0]), (1, [5, 2]))}}}
 outer = {"node": "while", "w": 1, "g": pexp([-1, 0], 1), "Ab": P(0),
          "certTest": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
          "certExit": pc((1, [0, 5, 2]), (1, [0, 5, 2])),
          "body": {"node": "seq",
-                  "c1": {"node": "assign", "w": 1, "x": 0, "a": pexp([1], -1),
+                  "c1": {"node": "assign", "w": 1, "x": 2, "a": pexp([1], -1),
                          "cert": pc((1, [0, 0, 0]), (1, [5, 0, 2]))},
                   "mid": [lin([-1, 0], 0), lin([-1, 0], -1), lin([0, -1], 0)], "midPot": P(4),
                   "c2": {"node": "seq",
-                         "c1": {"node": "assign", "w": 0, "x": 1, "a": pexp([0, 1], 1),
+                         "c1": {"node": "assign", "w": 0, "x": 3, "a": pexp([0, 1], 1),
                                 "cert": pc((1, [0, 0, 0]), (1, [5, 0, 2]))},
                          "mid": [lin([-1, 0], 0), lin([-1, 0], -1), lin([0, -1], 1)],
                          "midPot": P(2),
@@ -49,8 +58,9 @@ outer = {"node": "while", "w": 1, "g": pexp([-1, 0], 1), "Ab": P(0),
                                 "certsPost": [fk(1, [0, 1, 0]), fk(1, [0, 0, 1])],
                                 "certPotAfter": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
                                 "c": inner}}}}
-cert = {"function": "nest", "variables": ["a", "b"], "pre": INV, "potential": P(1),
-        "post": [lin([1, 0], 0)] + INV, "potential_after": {"k": 0, "es": []}, "program": outer}
+cert = {"function": "nest", "variables": ["?choice", "?cost", "a", "b"], "pre": INV, "potential": P(1),
+        "post": [lin([1, 0], 0)] + INV, "potential_after": {"k": 0, "es": []}, "program": outer,
+        "jsource": SOURCE}
 
 def file(c): return {"format": "crosscheck-potential-certificates", "version": 1, "certificates": [c]}
 
@@ -63,7 +73,10 @@ def main():
     leak["program"]["body"]["c2"]["c2"]["potAfter"] = P(3)
     weight = copy.deepcopy(cert); weight["program"]["certTest"][1]["m"] = [2]
     missing = copy.deepcopy(cert); missing["program"]["certTest"].pop()
-    cases = {"pot_nest_weight.json": (weight, 1), "pot_nest_missing.json": (missing, 1),
+    nosource = copy.deepcopy(cert); del nosource["jsource"]
+    other = copy.deepcopy(cert); other["jsource"]["body"]["js"][0]["cs"][0]["op"] = ">="
+    cases = {"pot_nest_nosource.json": (nosource, 1), "pot_nest_other.json": (other, 1),
+             "pot_nest_weight.json": (weight, 1), "pot_nest_missing.json": (missing, 1),
              "pot_nest_ok.json": (cert, 0), "pot_nest_small.json": (small, 1),
              "pot_nest_leak.json": (leak, 1)}
     for name, (c, _) in cases.items():

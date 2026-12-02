@@ -292,8 +292,8 @@ term of `A`, and a Farkas certificate `f` of
 | `dead` | `cert` (Farkas), `c` | `cert`: `1 <= 0` under `P` |
 | `weaken` | `pre`, `pot`, `post`, `potAfter`, `certsPre`, `certPot`, `certsPost`, `certPotAfter`, `c` | `certsPre`: `P` gives each constraint of `pre`; `certPot`: `pot <= A` under `P`; `{pre; pot} c {post; potAfter}`; `certsPost`: `post` gives `Q`; `certPotAfter`: `B <= potAfter` under `post` |
 
-The checker prints `ACCEPTED f: potential max(0, A)` or `REJECTED`, exit status 1 on a
-rejection. Not yet: calls, the other loop forms. Example and
+The checker prints `ACCEPTED f: potential A` only if the certificate is accepted and its program
+is the lowering of its source, else `REJECTED` (exit status 1). Not yet: calls, the other loop forms. Example and
 must-be-rejected mutations: `formalization/test/pot_nest.py` (Lean CI); the plugin's structures
 (`cert::PNode`, `potFileJson` in `clang-plugin/src/core/Cert.hpp`) write the same certificate
 (ctest `pot_certificates_accepted`).
@@ -305,10 +305,11 @@ constant cost become steps of that cost; the report's `pot_certificate` lists th
 `clang-plugin/src/core/PotSynth.cpp` finds the potentials as in Carbonneaux, Hoffmann and Shao's
 analysis: straight-line code is computed backwards, the potentials at branches and loops are
 unknowns of a mixed integer program over the Farkas conditions of every `potLe` (one term, then
-two). The search is limited by solver work per query and per function, not by time. With `minic`, a certificate carries its
+two). The search is limited by solver work per query and per function, not by time. Every certificate carries its
 function's source (`jsource`), which the checker compares with the program without its
-assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`; not for functions that call
-a contract). Not supported: calls of other functions, the other loop forms. The ctest
+assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`); a certificate without a
+source, or whose program is another, is refused (exit status 1). Functions without an exported
+source (disequality loops, calls of contracts) therefore get none. Not supported: calls of other functions, the other loop forms. The ctest
 `certificates_accepted_by_lean_checker` writes and checks those of every example.
 
 ## Cycle certificates (`"format": "crosscheck-cycles"`)

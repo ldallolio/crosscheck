@@ -301,8 +301,10 @@ TEST(Cert, Tightened) {
 // `pot_certificates_accepted` then runs the Lean checker on it).
 TEST(PotCert, NestJson) {
   using namespace crosscheck::cert;
-  auto L = [](Vec sv, std::int64_t c) { return Lin{std::move(sv), {}, c}; };
-  auto E = [](Vec sv, std::int64_t c) { return PExp{std::move(sv), c}; };
+  // (variables 0 and 1 are reserved by the comparison with the source: a = x2, b = x3)
+  auto sh = [](Vec sv) { if (!sv.empty()) sv.insert(sv.begin(), {0, 0}); return sv; };
+  auto L = [&](Vec sv, std::int64_t c) { return Lin{sh(std::move(sv)), {}, c}; };
+  auto E = [&](Vec sv, std::int64_t c) { return PExp{sh(std::move(sv)), c}; };
   auto F = [](std::uint64_t mu, std::vector<std::uint64_t> lam) { return Farkas{mu, std::move(lam)}; };
   auto C = [&](Farkas le, Farkas fl) { return PotCert{{1, {1}, std::move(fl)}, {1, {1}, std::move(le)}}; };
   auto P = [&](std::int64_t c) { return L({5, 2}, c); };
@@ -310,7 +312,7 @@ TEST(PotCert, NestJson) {
   auto mk = [](PNode n) { return std::make_shared<const PNode>(std::move(n)); };
 
   PNode innerAssign{PNode::Assign};
-  innerAssign.w = 1; innerAssign.x = 1; innerAssign.a = E({0, 1}, -1);
+  innerAssign.w = 1; innerAssign.x = 3; innerAssign.a = E({0, 1}, -1);
   innerAssign.cert = C(F(1, {0, 0}), F(1, {5, 2}));
   PNode innerBody{PNode::Weaken};
   innerBody.pre = {L({-1, 0}, 0), L({0, -1}, 1)}; innerBody.pot = P(1);
@@ -334,9 +336,9 @@ TEST(PotCert, NestJson) {
   innerW.cert2 = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
   innerW.c1 = mk(inner);
   PNode decA{PNode::Assign};
-  decA.w = 1; decA.x = 0; decA.a = E({1}, -1); decA.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
+  decA.w = 1; decA.x = 2; decA.a = E({1}, -1); decA.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
   PNode incB{PNode::Assign};
-  incB.w = 0; incB.x = 1; incB.a = E({0, 1}, 1); incB.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
+  incB.w = 0; incB.x = 3; incB.a = E({0, 1}, 1); incB.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
   PNode seq2{PNode::Seq};
   seq2.c1 = mk(incB); seq2.mid = {L({-1, 0}, 0), L({-1, 0}, -1), L({0, -1}, 1)}; seq2.midPot = P(2);
   seq2.c2 = mk(innerW);
@@ -350,7 +352,8 @@ TEST(PotCert, NestJson) {
   outer.c1 = mk(seq1);
 
   const std::string json = potFileJson({potCertificateJson(
-      "nest", {"a", "b"}, inv, P(1), {L({1, 0}, 0), L({-1, 0}, 0), L({0, -1}, 0)}, L({}, 0), outer)});
+      "nest", {"?choice", "?cost", "a", "b"}, inv, P(1), {L({1, 0}, 0), L({-1, 0}, 0), L({0, -1}, 0)}, L({}, 0), outer,
+      R"({"ret": 9, "body": {"j": "seq", "js": [{"j": "loop", "w": 1, "cs": [{"c": "cmp", "op": ">", "a": {"e": "var", "x": 2}, "b": {"e": "lit", "k": 0}}], "body": {"j": "seq", "js": [{"j": "basic", "s": {"s": "assign", "w": 1, "x": 2, "e": {"e": "sub", "a": {"e": "var", "x": 2}, "b": {"e": "lit", "k": 1}}}}, {"j": "basic", "s": {"s": "assign", "w": 0, "x": 3, "e": {"e": "add", "a": {"e": "var", "x": 3}, "b": {"e": "lit", "k": 1}}}}, {"j": "loop", "w": 1, "cs": [{"c": "cmp", "op": ">", "a": {"e": "var", "x": 3}, "b": {"e": "lit", "k": 0}}], "body": {"j": "seq", "js": [{"j": "basic", "s": {"s": "assign", "w": 1, "x": 3, "e": {"e": "sub", "a": {"e": "var", "x": 3}, "b": {"e": "lit", "k": 1}}}}]}}]}}]}})")});
   EXPECT_NE(json.find("\"format\":\"crosscheck-potential-certificates\""), std::string::npos);
   EXPECT_NE(json.find("\"node\":\"weaken\""), std::string::npos);
   if (const char* out = std::getenv("CROSSCHECK_POT_OUT")) {

@@ -144,6 +144,7 @@ struct Options {
     if (key == "sarif-base") { sarifBase = value; return !value.empty(); }
     if (key == "pot-certificates") {
       certificates = true;  // the ordinary generator lowers the programs
+      minic = true;         // and each must be compared with its source
       potCertificatesPath = value;
       return !value.empty();
     }

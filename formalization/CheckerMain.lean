@@ -1017,18 +1017,17 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let terms := c.pot.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
     let parts := if c.pot.k = 0 && !terms.isEmpty then terms else toString c.pot.k :: terms
     let A := " + ".intercalate parts
-    IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}"
-    if !ok then status := 1
-    -- the verified `validateJ`, no callee (theorem `MiniC.potValidated_sound`)
-    match c.source with
-    | none => pure ()
-    | some src =>
-      let okV := match src with
-        | .plain _ => false
-        | .jumps r j => validateJ [] 0 c.body.erase r j
-      IO.println (if okV then s!"VALIDATED {c.name}: the certificate's program is the lowering of its source"
-        else s!"NOT VALIDATED {c.name}: the certificate's program is not the lowering of its source")
-      if !okV then status := 1
+    -- the verified `validateJ`, no callee (theorem `MiniC.potValidated_sound`): a bound for a
+    -- program that nothing ties to the C function is not a result, so it is refused
+    let okV := match c.source with
+      | some (.jumps r j) => validateJ [] 0 c.body.erase r j
+      | _ => false
+    IO.println s!"{if ok && okV then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}"
+    IO.println (if okV then s!"VALIDATED {c.name}: the certificate's program is the lowering of its source"
+      else if c.source.isNone then
+        s!"NOT VALIDATED {c.name}: no source to compare the certificate's program with"
+      else s!"NOT VALIDATED {c.name}: the certificate's program is not the lowering of its source")
+    if !(ok && okV) then status := 1
   return status
 
 end CheckerMain
