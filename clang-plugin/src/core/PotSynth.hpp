@@ -27,8 +27,8 @@ struct PotResult {
 };
 
 /// Supported nodes: skip, assignments, unknown values (with constraints), assumptions,
-/// sequences, conditionals, `while`/`whileAnd` loops, weakenings and dead code; anything else
-/// (calls, other loop forms, `iteEq`) gives none, with the reason in `why`.
+/// sequences, conditionals (`ite`, `iteEq`), `while`/`whileAnd` loops, weakenings and dead code; anything else
+/// (calls, other loop forms) gives none, with the reason in `why`.
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
                                               std::string* why = nullptr);
 

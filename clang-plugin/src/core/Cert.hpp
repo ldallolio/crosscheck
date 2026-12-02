@@ -299,7 +299,7 @@ struct Pot {
 
 /// A node of a certificate with potentials (Lean `PCmd`).
 struct PNode {
-  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, While, WhileAnd, Weaken, Dead } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Weaken, Dead } kind = Skip;
   std::uint64_t w = 0;
   std::size_t x = 0;
   PExp a;                ///< Assign
@@ -313,6 +313,8 @@ struct PNode {
   Pot A1, A2;            ///< Ite: the potential of each branch
   Pot Ab;                ///< While: the potential of the body
   std::vector<PExp> gs;  ///< HavocC, Assume: the constraints; WhileAnd: the conjuncts
+  bool hasNe = false, sT = true;  ///< IteEq: the sign of `g` is known, and is >= 0
+  Farkas sgnCert;        ///< IteEq: its proof
   Farkas deadCert;       ///< Dead: the precondition implies `1 <= 0`
   Assn pre, post;        ///< Weaken
   Pot pot, potAfter;     ///< Weaken

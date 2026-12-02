@@ -288,6 +288,7 @@ term of `A`, and a Farkas certificate `f` of
 | `havocC` | `w`, `x`, `cs` (PExps), `cert` | `Q = P ++ cs`; no `x` in `P` nor in `A`; `cert`: `w + B <= A` under `Q` |
 | `assume` | `w`, `cs`, `cert` | `Q = P ++ cs`; `cert`: `w + B <= A` under `Q` |
 | `whileAnd` | `w`, `gs` (PExps), `Ab`, `certTest`, `certsExit`, `body` | as `while` with the conjunction `gs` for `g <= 0`; `Q = P`; `certsExit`: one `PotCert` per test, under its negation and `P` |
+| `iteEq` | `w`, `g`, `sgn`, `sgnCert` (optional), `A1`, `A2`, `cert1`, `cert2`, `c1`, `c2` | `if (g = 0) c1 else c2`: as `ite`, with `-g <= 0, g <= 0` for `c1`; for `c2`, the sign of `g` if `sgn` is given (`sgnCert` proves `g >= 0` or `g <= 0` under `P`), as in ordinary certificates |
 | `dead` | `cert` (Farkas), `c` | `cert`: `1 <= 0` under `P` |
 | `weaken` | `pre`, `pot`, `post`, `potAfter`, `certsPre`, `certPot`, `certsPost`, `certPotAfter`, `c` | `certsPre`: `P` gives each constraint of `pre`; `certPot`: `pot <= A` under `P`; `{pre; pot} c {post; potAfter}`; `certsPost`: `post` gives `Q`; `certPotAfter`: `B <= potAfter` under `post` |
 
@@ -307,7 +308,7 @@ unknowns of a mixed integer program over the Farkas conditions of every `potLe` 
 two). With `minic`, a certificate carries its
 function's source (`jsource`), which the checker compares with the program without its
 assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`; not for functions that call
-a contract). Not supported: calls of other functions, the other loop forms, `iteEq`. The ctest
+a contract). Not supported: calls of other functions, the other loop forms. The ctest
 `certificates_accepted_by_lean_checker` writes and checks those of every example.
 
 ## Cycle certificates (`"format": "crosscheck-cycles"`)

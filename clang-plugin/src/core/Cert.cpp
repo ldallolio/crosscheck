@@ -1091,6 +1091,11 @@ std::string potNodeJson(const PNode& n) {
       return "{\"node\":\"ite\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.g) + ",\"A1\":" + potj(n.A1) +
              ",\"A2\":" + potj(n.A2) + ",\"cert1\":" + pc(n.cert) + ",\"cert2\":" + pc(n.cert2) +
              ",\"c1\":" + sub(n.c1) + ",\"c2\":" + sub(n.c2) + "}";
+    case PNode::IteEq:
+      return "{\"node\":\"iteEq\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.g) +
+             (n.hasNe ? std::string(",\"sgn\":") + (n.sT ? "true" : "false") + ",\"sgnCert\":" + fk(n.sgnCert) : "") +
+             ",\"A1\":" + potj(n.A1) + ",\"A2\":" + potj(n.A2) + ",\"cert1\":" + pc(n.cert) +
+             ",\"cert2\":" + pc(n.cert2) + ",\"c1\":" + sub(n.c1) + ",\"c2\":" + sub(n.c2) + "}";
     case PNode::While:
       return "{\"node\":\"while\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.g) + ",\"Ab\":" + potj(n.Ab) +
              ",\"certTest\":" + pc(n.cert) + ",\"certExit\":" + pc(n.cert2) + ",\"body\":" + sub(n.c1) + "}";

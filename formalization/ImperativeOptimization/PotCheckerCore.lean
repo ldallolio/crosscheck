@@ -98,6 +98,10 @@ inductive PCmd where
   | whileAnd (w : Nat) (gs : List PExp) (Ab : Pot) (certTest : PotCert)
       (certsExit : List PotCert) (body : PCmd) :
       PCmd
+  /-- `if (g = 0) c₁ else c₂` (the two nested tests of `ACmd.iteEq`), the test costing `w`: the
+      else branch written once, given the sign of `g` when it is known. -/
+  | iteEq (w : Nat) (g : PExp) (sgn : Option Bool) (sgnCert : Nat × List Nat) (A₁ A₂ : Pot)
+      (cert₁ cert₂ : PotCert) (c₁ c₂ : PCmd) : PCmd
   /-- Dead code: the precondition implies `1 ≤ 0`. -/
   | dead (cert : Nat × List Nat) (c : PCmd) : PCmd
   /-- Consequence: a stronger precondition with more potential, a weaker postcondition with
@@ -119,6 +123,8 @@ def PCmd.erase : PCmd → ACmd
   | .assume w cs _ => .assume w cs
   | .whileAnd w gs _ _ _ body =>
       .whileAnd w gs [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (SB.const 0) body.erase
+  | .iteEq w g _ _ _ _ _ _ c₁ c₂ =>
+      .iteEq w g none (1, []) (SB.const 0) (SB.const 0) c₁.erase c₂.erase
   | .dead _ c => c.erase
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
@@ -150,6 +156,10 @@ def checkPot (P : List Lin) (A : Pot) : PCmd → List Lin → Pot → Bool
   | .whileAnd w gs Ab certTest certsExit body, Q, B =>
       decide (Q = P) && checkPot (gs.map PExp.toLin ++ P) Ab body P A &&
         potLe (gs.map PExp.toLin ++ P) w Ab A certTest && exitAll P w B A gs certsExit
+  | .iteEq w g sgn sgnCert A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
+      eqSignOk P g sgn sgnCert && checkPot (nonnegLin g :: g.toLin :: P) A₁ c₁ Q B &&
+        checkPot (eqElse g sgn ++ P) A₂ c₂ Q B &&
+        potLe (nonnegLin g :: g.toLin :: P) w A₁ A cert₁ && potLe (eqElse g sgn ++ P) w A₂ A cert₂
   | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>
       entailsAll P P' certsP && potLe P 0 A' A certA && checkPot P' A' c Q' B' &&

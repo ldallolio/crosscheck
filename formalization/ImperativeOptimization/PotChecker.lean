@@ -34,6 +34,8 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
   | .assume w cs _ => Cmd.atom w (fun s t => t = s ∧ cs.all (fun g => decide (g.eval s ≤ 0)))
   | .whileAnd w gs _ _ _ body =>
       Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd
+  | .iteEq w g _ _ _ _ _ _ c₁ c₂ => Cmd.ite w (fun s => decide (g.eval s ≤ 0))
+      (Cmd.ite 0 (fun s => decide (0 ≤ g.eval s)) c₁.toCmd c₂.toCmd) c₂.toCmd
   | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
@@ -138,6 +140,24 @@ theorem exitAll_sound {P : List Lin} {w : ℕ} {B A : Pot} {ρ s : Env} (hP : ho
     · refine exitAll_sound hP gs cs h.2 ?_
       simpa [h0] using hg
     · exact potLe_sound h.1 ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hP⟩)
+
+/-- The else branch of an equality test: the precondition and the sign of `g` it gives. -/
+theorem holds_eqElse {P : List Lin} {g : PExp} {sgn : Option Bool} {cert : ℕ × List ℕ}
+    (hs : eqSignOk P g sgn cert = true) {ρ s : Env} (hP : holds P ρ s) (hne : g.eval s ≠ 0) :
+    holds (eqElse g sgn ++ P) ρ s := by
+  cases sgn with
+  | none => simpa [eqElse] using hP
+  | some pos =>
+    simp only [eqSignOk] at hs
+    have h0 := entails1_sound hs hP
+    cases pos
+    · simp only [Bool.false_eq_true, ↓reduceIte, PExp.toLin_eval] at h0
+      simp only [eqElse, Bool.false_eq_true, ↓reduceIte, List.cons_append, holds_cons,
+        neNegLin_eval, List.nil_append]
+      exact ⟨by omega, hP⟩
+    · simp only [↓reduceIte, nonnegLin_eval] at h0
+      simp only [eqElse, ↓reduceIte, List.cons_append, holds_cons, neLin_eval, List.nil_append]
+      exact ⟨by omega, hP⟩
 
 /-- **Soundness of certificates with potentials.** -/
 theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
@@ -261,6 +281,48 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) (c : PCmd) :
           (fun t h => ⟨h, le_refl _⟩))
         (fun s hs hg => potLe_sound ht (hG s hs hg))
         (fun s hs hg => exitAll_sound hs gs certsExit he hg)) (fun t h => ⟨h.1, le_refl _⟩)
+  | iteEq w g sgn sgnCert A₁ A₂ cert₁ cert₂ c₁ c₂ ih₁ ih₂ =>
+    intro P A Q B h ρ
+    simp only [checkPot, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨hs, h₁⟩, h₂⟩, hl₁⟩, hl₂⟩ := h
+    have pre₁ : ∀ s, holds P ρ s → g.eval s ≤ 0 → 0 ≤ g.eval s →
+        holds (nonnegLin g :: g.toLin :: P) ρ s := by
+      intro s hP hb hb'
+      rw [holds_cons, holds_cons, nonnegLin_eval, PExp.toLin_eval]
+      exact ⟨by linarith, hb, hP⟩
+    refine validPot_ite
+      (A₁ := fun s => if 0 ≤ g.eval s then potVal A₁ ρ s else potVal A₂ ρ s)
+      (A₂ := potVal A₂ ρ)
+      (validPot_ite (A₁ := potVal A₁ ρ) (A₂ := potVal A₂ ρ)
+        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₁ _ _ _ _ h₁ ρ)
+          (fun t ht => ⟨ht, le_refl _⟩))
+        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ)
+          (fun t ht => ⟨ht, le_refl _⟩))
+        (fun s _ => ⟨fun hb => ?_, fun hb => ?_⟩))
+      (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ)
+        (fun t ht => ⟨ht, le_refl _⟩))
+      (fun s hP => ⟨fun hb => ?_, fun hb => ?_⟩)
+    · obtain ⟨⟨hP, hb⟩, hb'⟩ := hs'
+      simp only [decide_eq_true_eq] at hb hb'
+      exact pre₁ s hP hb hb'
+    · obtain ⟨⟨hP, _⟩, hb'⟩ := hs'
+      simp only [decide_eq_false_iff_not] at hb'
+      exact holds_eqElse hs hP (by omega)
+    · simp only [decide_eq_true_eq] at hb
+      simp [hb]
+    · simp only [decide_eq_false_iff_not] at hb
+      simp [hb]
+    · obtain ⟨hP, hb⟩ := hs'
+      simp only [decide_eq_false_iff_not] at hb
+      exact holds_eqElse hs hP (by omega)
+    · simp only [decide_eq_true_eq] at hb
+      by_cases h0 : 0 ≤ g.eval s
+      · simp only [h0, ↓reduceIte]
+        exact potLe_sound hl₁ (pre₁ s hP hb h0)
+      · simp only [h0, ↓reduceIte]
+        exact potLe_sound hl₂ (holds_eqElse hs hP (by omega))
+    · simp only [decide_eq_false_iff_not] at hb
+      exact potLe_sound hl₂ (holds_eqElse hs hP (by omega))
   | dead cert c _ =>
     intro P A Q B h ρ s hs
     simp only [checkPot] at h
@@ -364,5 +426,24 @@ theorem two_terms_rejected :
 theorem exitAll_rejected :
     exitAll [] 1 ⟨0, []⟩ ⟨0, []⟩ [⟨[1], 0⟩] [] = false ∧
     exitAll [] 1 ⟨0, []⟩ ⟨0, []⟩ [⟨[1], 0⟩] [[(1, [], (1, [0]))]] = false := by decide
+
+/-! ### An equality test -/
+
+/-- `if (x = 0) y := 0 else skip`, the test costing 1. -/
+def eqPot : PCmd :=
+  .iteEq 1 ⟨[1], 0⟩ none (1, []) ⟨0, []⟩ ⟨0, []⟩ [(1, [], (1, []))] [(1, [], (1, []))]
+    (.weaken [] ⟨0, []⟩ [] ⟨0, []⟩ [] [(1, [], (1, []))] [] [(1, [], (1, []))]
+      (.assign 0 1 ⟨[], 0⟩ [(1, [], (1, []))]))
+    (.skip [(1, [], (1, []))])
+
+theorem eqPot_checks : checkPot [] ⟨1, []⟩ eqPot [] ⟨0, []⟩ = true := by decide
+
+/-- Refused: without the cost of the test, and claiming `x ≥ 1` in the else branch, which the
+    precondition does not give. -/
+theorem eqPot_rejected :
+    checkPot [] ⟨0, []⟩ eqPot [] ⟨0, []⟩ = false ∧
+    checkPot [] ⟨1, []⟩ (.iteEq 1 ⟨[1], 0⟩ (some true) (1, []) ⟨0, []⟩ ⟨0, []⟩ [(1, [], (1, []))]
+      [(1, [], (1, []))] (.skip [(1, [], (1, []))]) (.skip [(1, [], (1, []))])) [] ⟨0, []⟩ = false := by
+  decide
 
 end ImperativeOptimization.Checker

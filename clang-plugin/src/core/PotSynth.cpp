@@ -42,6 +42,7 @@ struct Skel {
   Assn mid, pre, post;
   int sMid = -1, sA1 = -1, sA2 = -1, sAb = -1, sPot = -1, sPotAfter = -1;
   int ob1 = -1, ob2 = -1;
+  bool hasNe = false, sT = true;  // IteEq
   std::vector<int> obExit;  // WhileAnd: one per test
   Assn entP, entQ;  // Weaken: the assertions that entail `pre` and the postcondition
   Assn postQ;       // Weaken: the postcondition to entail
@@ -91,6 +92,7 @@ struct Builder {
       case Node::HavocC: p.kind = PNode::HavocC; p.w = n.w; p.x = n.x; p.gs = n.gs; break;
       case Node::Assume: p.kind = PNode::Assume; p.w = n.w; p.gs = n.gs; break;
       case Node::Seq: p.kind = PNode::Seq; p.mid = n.mid; break;
+      case Node::IteEq: p.kind = PNode::IteEq; p.w = n.w; p.g = n.a; break;
       case Node::Ite: p.kind = PNode::Ite; p.w = n.w; p.g = n.a; break;
       case Node::While: p.kind = PNode::While; p.w = n.w; p.g = n.a; break;
       case Node::WhileAnd: p.kind = PNode::WhileAnd; p.w = n.w; p.gs = n.gs; break;
@@ -156,6 +158,23 @@ struct Builder {
         Assn p1 = P, p2 = P;
         p1.insert(p1.begin(), toLin(n.a));
         p2.insert(p2.begin(), negLin(n.a));
+        s->c1 = conv(*n.c1, p1, s->sA1, Q, B);
+        if (!s->c1) return nullptr;
+        s->c2 = conv(*n.c2, p2, s->sA2, Q, B);
+        if (!s->c2) return nullptr;
+        s->ob1 = ob(p1, n.w, Term{s->sA1}, Term{A});
+        s->ob2 = ob(p2, n.w, Term{s->sA2}, Term{A});
+        return s;
+      }
+      case Node::IteEq: {
+        if (!n.c1 || !n.c2) return fail("internal: a conditional without its branches");
+        s->kind = PNode::IteEq; s->w = n.w; s->g = n.a;
+        s->hasNe = n.hasNe; s->sT = n.sT; s->entP = P;
+        s->sA1 = slot(); s->sA2 = slot();
+        Assn p1 = P, p2 = P;
+        p1.insert(p1.begin(), toLin(n.a));
+        p1.insert(p1.begin(), nonnegLin(n.a));
+        if (n.hasNe) p2.insert(p2.begin(), n.sT ? neLin(n.a) : neNegLin(n.a));
         s->c1 = conv(*n.c1, p1, s->sA1, Q, B);
         if (!s->c1) return nullptr;
         s->c2 = conv(*n.c2, p2, s->sA2, Q, B);
@@ -545,6 +564,13 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         p.mid = s.mid; p.midPot = val[s.sMid];
         p.c1 = inst(*s.c1); p.c2 = inst(*s.c2);
         break;
+      case PNode::IteEq:
+        p.hasNe = s.hasNe; p.sT = s.sT;
+        if (s.hasNe) {
+          if (auto f = farkas(s.entP, s.sT ? nonnegLin(s.g) : toLin(s.g))) p.sgnCert = *f;
+          else if (err.empty()) err = "the sign of an equality test without a Farkas certificate";
+        }
+        [[fallthrough]];
       case PNode::Ite:
         p.A1 = val[s.sA1]; p.A2 = val[s.sA2];
         p.cert = potCert(s.ob1); p.cert2 = potCert(s.ob2);

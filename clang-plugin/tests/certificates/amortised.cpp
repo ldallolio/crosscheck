@@ -14,3 +14,15 @@ CROSSCHECK_REALTIME int nest(CROSSCHECK_RANGE(0, 100) int a, CROSSCHECK_RANGE(0,
   }
   return a + b;
 }
+
+// The same with an equality test (`iteEq` in both kinds of certificates).
+CROSSCHECK_REALTIME int nest_eq(CROSSCHECK_RANGE(0, 100) int a, CROSSCHECK_RANGE(0, 100) int b,
+                                CROSSCHECK_RANGE(0, 100) int c) {
+  while (a > 0) {
+    a = a - 1;
+    if (a == c) b = b + 2;
+    else b = b + 1;
+    while (b > 0) b = b - 1;
+  }
+  return a + b;
+}
