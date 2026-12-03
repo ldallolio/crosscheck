@@ -321,7 +321,13 @@ std::uint64_t& clockStops() {
 }
 
 constexpr std::uint64_t kQueryWork = 150000000, kFunctionWork = 160000000, kImproveWork = 1000000;
+constexpr std::uint64_t kProductWork = 80000000;  ///< of the search with multipliers (on TPDB successes need at most 72 million)
 constexpr std::size_t kSmall = 60;  ///< obligations up to which these limits hold as they are
+/// Less for a larger program: each unit costs more time there.
+std::uint64_t scaled(std::uint64_t work, std::size_t obligations) {
+  const std::uint64_t n = std::max(kSmall, obligations);
+  return work * kSmall / n * kSmall / n;
+}
 
 /// The potentials with `T` terms each, by one mixed linear program over the Farkas conditions
 /// of every `potLe`; `fixed`: each sublist matched with the same terms (a linear program),
@@ -340,7 +346,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
   // what is left of the function's budget.
   auto check = [&]() -> z3::check_result {
     const unsigned lim = static_cast<unsigned>(
-        std::min<std::uint64_t>(work, kQueryWork * kSmall / std::max(kSmall, b.obs.size())));
+        std::min<std::uint64_t>(work, scaled(kQueryWork, b.obs.size())));
     if (lim == 0) return z3::unknown;
     z3::params p(ctx);
     p.set("rlimit", lim);
@@ -474,6 +480,8 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
       }
       z3::expr_vector any(ctx);
       for (unsigned M = 0; M <= all; ++M) {
+        // Not the other term alone: the same potentials with the two terms exchanged.
+        if (T == 2 && (S == 1 || S == 2) && M == (all ^ S)) continue;
         z3::expr on = ctx.bool_const(("u" + std::to_string(k) + "_" + std::to_string(S) + "_" + std::to_string(M)).c_str());
         any.push_back(on);
         choices.push_back(on);
@@ -577,7 +585,7 @@ std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n,
   opt.set(prm);
   auto check = [&]() -> z3::check_result {
     const unsigned lim = static_cast<unsigned>(
-        std::min<std::uint64_t>(work, kQueryWork * kSmall / std::max(kSmall, b.obs.size())));
+        std::min<std::uint64_t>(work, scaled(kQueryWork, b.obs.size())));
     if (lim == 0) return z3::unknown;
     z3::params p(ctx);
     p.set("rlimit", lim);
@@ -818,8 +826,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   std::vector<Pot> val;
   std::vector<Lin> mults;
   std::vector<std::vector<std::uint64_t>> obD;  // what each comparison's multiplied parts give
-  // Less for a larger program: each unit costs more time there.
-  std::uint64_t work = kFunctionWork * kSmall / std::max(kSmall, b.obs.size());
+  std::uint64_t work = scaled(kFunctionWork, b.obs.size());
   try {
     for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}})
       if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, T, fixed, work, why)) {
@@ -837,7 +844,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         } else {
           break;  // (the parameters' come first)
         }
-      std::uint64_t workQ = kFunctionWork * kSmall / std::max(kSmall, b.obs.size());
+      std::uint64_t workQ = scaled(kProductWork, b.obs.size());
       std::optional<QSolution> r;
       if (!mults.empty()) r = solveQ(b, A0, Bz, n, m, mults.size(), workQ);
       if (r) {
