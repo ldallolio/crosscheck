@@ -55,7 +55,8 @@ struct FunctionReport {
   bool bounded = false;     ///< a finite cost bound was derived
   /// Option `symbolic`: every loop has a ranking potential but some have no numeric
   /// bound; the cost is bounded by a function of the inputs (see `certificateSummary`
-  /// when a certificate was emitted), not by a number.
+  /// when a certificate was emitted), not by a number. Also, with `pot-certificates`, a
+  /// function whose loops have none but for which a certificate with potentials was written.
   bool symbolic = false;
   std::uint64_t wcet = 0;   ///< worst-case cost bound in abstract units (if bounded)
   std::optional<std::uint64_t> deadline;
@@ -75,6 +76,8 @@ struct FunctionReport {
   std::optional<std::uint64_t> certificateBound;  ///< the certified bound at the largest admissible arguments
   std::string certificateSummary;  ///< the certified bound as a function of the parameters
   std::string potCertificate;  ///< `pot-certificates`: the potential found, or why none
+  bool potFound = false;       ///< a certificate with potentials was written
+  bool loopErrorsOnly = true;  ///< every error is a loop without an iteration bound
   /// With interrupt handlers in the translation unit: a bound on the time from the start of
   /// the function to its completion, under their interference (none if not derived).
   std::optional<std::uint64_t> responseTime;

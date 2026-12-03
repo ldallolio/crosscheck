@@ -122,9 +122,9 @@ int main(int argc, const char** argv) {
     for (const auto& f : combined.functions)
       llvm::outs() << (f.ok ? "OK   " : f.symbolic ? "SYMB " : "FAIL ") << f.name << ": "
                    << (f.bounded    ? std::to_string(f.wcet) + " units"
-                       : f.symbolic ? "no numeric bound; " + (f.certificateSummary.empty()
-                                                                  ? std::string("potentials found for every loop")
-                                                                  : "certified " + f.certificateSummary + " units")
+                       : f.symbolic ? "no numeric bound; " + (!f.certificateSummary.empty() ? "certified " + f.certificateSummary + " units"
+                                                                  : f.potFound ? f.potCertificate + " units"
+                                                                               : std::string("potentials found for every loop"))
                                     : std::string("no bound"))
                    << (f.responseTime ? ", response time " + std::to_string(*f.responseTime) +
                                             " under interrupts"

@@ -1262,6 +1262,72 @@ TEST(Symbolic, BoundsInNegatedParametersAndDifferences) {
   EXPECT_EQ(fn(r, "callgap").certificate, "emitted");
 }
 
+// Options `symbolic` and `pot-certificates`: a loop without a ranking potential is not an error
+// if a certificate with potentials was written for the whole function, which then has no
+// numeric bound (it is not accepted as real-time; the bound is the checker's).
+const char* const kSwaps = R"(
+    CROSSCHECK_REALTIME int swaps(int x, int y) {
+      int t = 0; while (x > 0) { x = x - 1; t = x; x = y; y = t; }
+      return 0;
+    }
+)";
+
+Options potentialOptions() {
+  Options o;
+  EXPECT_TRUE(o.parse("certificates=unused.json"));
+  EXPECT_TRUE(o.parse("pot-certificates=unused-pot.json"));
+  EXPECT_TRUE(o.parse("minic"));
+  EXPECT_TRUE(o.parse("symbolic"));
+  o.certificatesPath.clear();
+  return o;
+}
+
+TEST(Symbolic, CertificateWithPotentialsAnswersALoopError) {
+  Report r = check(kSwaps, potentialOptions());
+  const FunctionReport& f = fn(r, "swaps");
+  EXPECT_FALSE(f.ok);
+  EXPECT_FALSE(f.bounded);
+  EXPECT_TRUE(f.symbolic);
+  EXPECT_TRUE(f.errors.empty());
+  EXPECT_TRUE(f.potFound) << f.potCertificate;
+  EXPECT_EQ(r.potCertificates.size(), 1u);
+}
+
+// Must stay errors: without both options; with a deadline (it needs a number); with another
+// kind of error; a function that may run forever, alone or called; two functions of one name.
+TEST(Unsound, OnlyACertificateWithPotentialsAnswersALoopError) {
+  Options no;
+  ASSERT_TRUE(no.parse("symbolic"));
+  EXPECT_FALSE(fn(check(kSwaps, no), "swaps").errors.empty());
+  Options pots = potentialOptions();
+  pots.symbolic = false;
+  EXPECT_FALSE(fn(check(kSwaps, pots), "swaps").errors.empty());
+
+  Report r = check(R"(
+    CROSSCHECK_REALTIME CROSSCHECK_DEADLINE(100) int deadline(int x, int y) {
+      int t = 0; while (x > 0) { x = x - 1; t = x; x = y; y = t; }
+      return 0;
+    }
+    CROSSCHECK_REALTIME int allocates(int x, int y) {
+      int* p = new int;
+      int t = 0; while (x > 0) { x = x - 1; t = x; x = y; y = t; }
+      delete p;
+      return 0;
+    }
+    CROSSCHECK_REALTIME int forever(int n) { int s = 0; while (n != 0) s++; return s; }
+    CROSSCHECK_REALTIME int calls_forever(int n) { return forever(n); }
+    CROSSCHECK_REALTIME int twice(int x, int y) {
+      int t = 0; while (x > 0) { x = x - 1; t = x; x = y; y = t; }
+      return 0;
+    }
+    CROSSCHECK_REALTIME int twice(long n) { int s = 0; while (n != 0) s++; return s; })", potentialOptions());
+  for (const FunctionReport& f : r.functions) {
+    EXPECT_FALSE(f.ok) << f.name;
+    EXPECT_FALSE(f.symbolic) << f.name;
+    EXPECT_FALSE(f.errors.empty()) << f.name;
+  }
+}
+
 // Without the option nothing changes: the loop is an error.
 TEST(Symbolic, OffByDefault) {
   Report r = check(R"(

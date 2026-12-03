@@ -35,6 +35,11 @@ class Consumer : public clang::ASTConsumer {
     if (!options_.potCertificatesPath.empty() && !out_) {
       std::ofstream file(options_.potCertificatesPath);
       file << cert::potFileJson(report.potCertificates);
+      if (!file) {
+        unsigned id = diags.getCustomDiagID(clang::DiagnosticsEngine::Error,
+                                            "crosscheck: cannot write certificates with potentials '%0'");
+        diags.Report(id) << options_.potCertificatesPath;
+      }
     }
     if (!options_.certificatesPath.empty() && !out_) {
       // Plugin: one file per translation unit (the tool combines its inputs itself).

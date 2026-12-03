@@ -53,12 +53,26 @@ json.dump(d, open(sys.argv[2], "w"))
 PY
   if "$checker" "$out/w.json" >/dev/null; then echo "a changed source was accepted"; exit 1; fi
 done
+# Nor are they reported as symbolic; a function with a proof is, with a warning (no error).
 # Functions that may run forever get none.
 "$tool" --all --opt=symbolic --opt=pot-certificates="$out/none.json" --report="$out/none.r" "$(dirname "$0")/pot_rejected.cpp" \
   -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || true
 for f in skips_zero grows refills both_ways asks either past_zero; do
   grep -q "\"$f\"" "$out/none.r" || { echo "$f was not analysed"; exit 1; }
 done
+if grep -q '"symbolic": true' "$out/none.r"; then echo "a function that may run forever is not an error"; exit 1; fi
+cat > "$out/swaps.cpp" <<'CPP'
+#include <crosscheck/attributes.hpp>
+CROSSCHECK_REALTIME int swaps(int x, int y) {
+  int t = 0; while (x > 0) { x = x - 1; t = x; x = y; y = t; }
+  return 0;
+}
+CPP
+"$tool" --summary --opt=symbolic --opt=minic --opt=pot-certificates="$out/swaps.json" "$out/swaps.cpp" \
+  -- -std=c++20 -I"$inc" "$@" >"$out/swaps.txt" 2>&1 || [ $? -eq 1 ]  # 1: no numeric bound
+grep -q '^SYMB swaps: no numeric bound; potential' "$out/swaps.txt" && grep -q 'warning: .*crosscheck-check' "$out/swaps.txt" || { cat "$out/swaps.txt"; exit 1; }
+if grep -q 'error:' "$out/swaps.txt"; then cat "$out/swaps.txt"; exit 1; fi
+"$checker" "$out/swaps.json" | grep -q '^VALIDATED swaps' || { echo "swaps not validated"; exit 1; }
 if grep -q '"function"' "$out/none.json"; then echo "a bound for a function that may run forever"; exit 1; fi
 # The loop tests split in the body.
 for f in call_second call_first either_one after before up; do

@@ -571,6 +571,16 @@ proves for all inputs:
 SYMB count: no numeric bound; certified 5 + 6*max(0,n) units
 ```
 
+A loop without a ranking potential stays an error, except with `--opt=pot-certificates=FILE`
+(and `minic`): if a certificate with potentials was written for the whole function, its loops are
+its only errors, and it has no deadline and is no interrupt handler, the errors become one
+warning, which says that the bound holds only once `crosscheck-check` accepts FILE. **Run the
+checker**: the compiler does not. `ok` stays false and the function is `SYMB`:
+
+```
+SYMB swaps: no numeric bound; potential 4 + max(0, 7*swaps::x) + max(0, 7*swaps::y) units
+```
+
 Nothing new is trusted: the analysis only proposes the potential; the bound is the
 checker's. A product of two parameters (nested loops both bounded by parameters) gets a
 quadratic certified bound (e.g. `5 + 7*max(0,n) + 6*max(0,m)*max(0,n)`, and a call

@@ -417,6 +417,9 @@ struct Summary {
   std::map<std::pair<const ParmVarDecl*, const FieldDecl*>, SymId> fieldSyms;
   /// Why the function is rejected (first violation found), if it is.
   std::string reason;
+  /// Every error is a loop without an iteration bound, here or in a function called: a
+  /// certificate with potentials, which covers the whole function, answers all of them.
+  bool loopErrorsOnly = true;
   FunctionReport report;
 };
 
@@ -495,6 +498,7 @@ class Analyzer {
     DiagnosticsEngine& d = ctx_.getDiagnostics();
     errorId_ = d.getCustomDiagID(DiagnosticsEngine::Error, "crosscheck: %0");
     remarkId_ = d.getCustomDiagID(DiagnosticsEngine::Remark, "crosscheck: %0");
+    warningId_ = d.getCustomDiagID(DiagnosticsEngine::Warning, "crosscheck: %0");
     if (!opts.contractsPath.empty()) loadContracts(opts.contractsPath);
   }
 
@@ -556,11 +560,13 @@ class Analyzer {
   /// Reports a violation. `root` is the underlying reason when `msg` only
   /// relays a violation found in a callee. Violations located in system
   /// headers are not printed there: they surface at the call site in user code.
-  void error(SourceLocation loc, const std::string& msg, const std::string& root = "") {
+  /// `loopError`: an error that a certificate with potentials answers (see `Summary`).
+  void error(SourceLocation loc, const std::string& msg, const std::string& root = "", bool loopError = false) {
     FnCtx& c = cur();
     if (c.speculative) return;
     ++c.errorCount;
     c.summary.ok = false;
+    if (!loopError) c.summary.loopErrorsOnly = c.summary.report.loopErrorsOnly = false;
     if (c.summary.reason.empty()) c.summary.reason = root.empty() ? msg : root;
     if (!c.emitted.insert({loc.getRawEncoding(), msg}).second) return;
     const SourceManager& sm = ctx_.getSourceManager();
@@ -569,8 +575,16 @@ class Analyzer {
     c.summary.report.errorSites.push_back(siteOf("rejected", loc, msg));
     // The same function may be analysed in several calling contexts.
     if (!printed_.insert({loc.getRawEncoding(), msg}).second) return;
+    // Held back until the certificates with potentials are known (`settleLoopErrors`).
+    if (loopError && potentialsAnswer()) {
+      held_.push_back({c.fn->getCanonicalDecl(), loc, msg});
+      return;
+    }
     ctx_.getDiagnostics().Report(loc, errorId_) << msg;
   }
+
+  bool potentialsAnswer() const { return opts_.symbolic && !opts_.potCertificatesPath.empty(); }
+  void settleLoopErrors(Report& report, const std::vector<const FunctionDecl*>& defs);
 
   void assume(const std::string& msg) {
     FnCtx& c = cur();
@@ -1082,12 +1096,19 @@ class Analyzer {
   CostModel w_;
   SymbolTable syms_;
   unsigned errorId_ = 0, remarkId_ = 0;
+  unsigned warningId_ = 0;
   std::vector<std::unique_ptr<FnCtx>> stack_;
   std::map<SummaryKey, Summary> cache_;
   std::map<const FunctionDecl*, Contract> contracts_;
   std::map<const FunctionDecl*, bool> selfRecursive_;
   std::map<const FunctionDecl*, unsigned> specialisations_;
   std::set<std::pair<unsigned, std::string>> printed_;
+  struct HeldError {
+    const FunctionDecl* fn;  ///< the function it was found in (canonical)
+    SourceLocation loc;
+    std::string msg;
+  };
+  std::vector<HeldError> held_;
 };
 
 // ===========================================================================
@@ -1856,12 +1877,13 @@ Cost Analyzer::functionCost(const FunctionDecl* fd, SourceLocation loc, const Ca
     if (sm.symbolic && !stack_.empty() && !cur().speculative) cur().symbolicLoops = true;
     Sat wcet = sm.wcet;
     std::string reason = sm.reason;
+    const bool loopErrorsOnly = sm.loopErrorsOnly;
     std::vector<std::string> assumptions = sm.assumptions;
     for (const std::string& a : assumptions) assume(a);
     if (!ok)
       error(loc, "call to '" + fd->getQualifiedNameAsString() + "' is not real-time safe: " +
                      (reason.empty() ? std::string("no cost bound") : reason),
-            reason);
+            reason, loopErrorsOnly);
     Cost callee;
     callee.units = wcet;
     return seq(unit(w_.call), callee);
@@ -3130,7 +3152,8 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       error(loc, "cannot derive an iteration bound for this loop" + (cause.empty() ? "" : " (" + cause + ")") +
                  "; make the bound provable "
                  "(CROSSCHECK_RANGE / CROSSCHECK_REQUIRE / CROSSCHECK_ASSUME on its inputs) or "
-                 "state it with CROSSCHECK_LOOP_BOUND(n)");
+                 "state it with CROSSCHECK_LOOP_BOUND(n)",
+            "", true);
   }
   // The report counts executions of the body (the convention of flow facts and of the
   // observed counts): for a do-while, the first body plus the k iterations bounded
@@ -7536,7 +7559,7 @@ Report Analyzer::run() {
         diags.Report(fd->getLocation(), errorId_) << msg;
         rep.errors.push_back(msg);
         rep.errorSites.push_back(siteOf("rejected", fd->getLocation(), msg));
-        rep.ok = false;
+        rep.ok = rep.loopErrorsOnly = false;
       } else {
         rep.deadline = static_cast<std::uint64_t>(*n);
         if (rep.bounded && rep.wcet > *rep.deadline) {
@@ -7545,7 +7568,7 @@ Report Analyzer::run() {
           diags.Report(fd->getLocation(), errorId_) << msg;
           rep.errors.push_back(msg);
           rep.errorSites.push_back(siteOf("deadline", fd->getLocation(), msg));
-          rep.ok = false;
+          rep.ok = rep.loopErrorsOnly = false;
         }
       }
     }
@@ -7560,7 +7583,7 @@ Report Analyzer::run() {
         diags.Report(fd->getLocation(), errorId_) << msg;
         rep.errors.push_back(msg);
         rep.errorSites.push_back(siteOf("rejected", fd->getLocation(), msg));
-        rep.ok = false;
+        rep.ok = rep.loopErrorsOnly = false;
       } else {
         *field = static_cast<std::uint64_t>(*n);
       }
@@ -7629,9 +7652,47 @@ Report Analyzer::run() {
         text = "no certificate with potentials: " + why;
       }
       for (FunctionReport& rep : report.functions)
-        if (rep.name == f.name) rep.potCertificate = text;
+        if (rep.name == f.name) {
+          rep.potCertificate = text;
+          rep.potFound = r.has_value();
+        }
     }
+  settleLoopErrors(report, defs);
   return report;
+}
+
+/// Options `symbolic` and `pot-certificates`: a function whose only errors are loops without an
+/// iteration bound, and for which a certificate with potentials was written, is reported like a
+/// symbolic one (no numeric bound, `ok` stays false, no error): its bound is the checker's. Not
+/// if it has a deadline, which needs a number, and not if another function has its name (the
+/// certificates are found by name). The other errors held back are reported.
+void Analyzer::settleLoopErrors(Report& report, const std::vector<const FunctionDecl*>& defs) {
+  DiagnosticsEngine& diags = ctx_.getDiagnostics();
+  std::set<const FunctionDecl*> answered, roots;
+  bool all = true;  // every function analysed for itself is accepted or answered
+  for (std::size_t i = 0; i < defs.size(); ++i) {
+    FunctionReport& f = report.functions[i];
+    roots.insert(defs[i]->getCanonicalDecl());
+    const bool named = std::count_if(report.functions.begin(), report.functions.end(),
+                                     [&](const FunctionReport& g) { return g.name == f.name; }) == 1;
+    if (potentialsAnswer() && !f.ok && !f.errors.empty() && f.loopErrorsOnly && f.potFound && named &&
+        !f.deadline && !f.deadlineCycles && !f.deadlineUs && !f.interruptHandler) {
+      answered.insert(defs[i]->getCanonicalDecl());
+      f.symbolic = true;
+      f.errors.clear();
+      f.errorSites.clear();
+      diags.Report(defs[i]->getLocation(), warningId_)
+          << "'" + f.name + "' has no numeric bound; a certificate with potentials was written: " + f.potCertificate +
+                 " units. It holds only once crosscheck-check accepts '" + opts_.potCertificatesPath + "'";
+    } else if (!f.ok && !f.symbolic) {
+      all = false;
+    }
+  }
+  for (const HeldError& h : held_) {
+    // (a function called only: covered by the certificates of its callers, if all have one)
+    const bool covered = roots.count(h.fn) ? answered.count(h.fn) != 0 : all;
+    if (!covered) diags.Report(h.loc, errorId_) << h.msg;
+  }
 }
 
 /// Interrupt handlers (`CROSSCHECK_INTERRUPT(T)`): every other analysed function gets a
@@ -7658,7 +7719,7 @@ std::vector<std::string> Analyzer::responseTimes(Report& report,
       diags.Report(defs[i]->getLocation(), errorId_) << msg;
       f.errors.push_back(msg);
       f.errorSites.push_back(siteOf("rejected", defs[i]->getLocation(), msg));
-      f.ok = false;
+      f.ok = f.loopErrorsOnly = false;
       continue;
     }
     hs.push_back({i, static_cast<std::uint64_t>(*n)});
@@ -7701,7 +7762,7 @@ std::vector<std::string> Analyzer::responseTimes(Report& report,
       diags.Report(defs[i]->getLocation(), errorId_) << msg;
       f.errors.push_back(msg);
       f.errorSites.push_back(siteOf("deadline", defs[i]->getLocation(), msg));
-      f.ok = false;
+      f.ok = f.loopErrorsOnly = false;
     }
     // The claim for the checker, with the certified bounds.
     if (!opts_.certificates) continue;
