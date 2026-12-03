@@ -313,7 +313,9 @@ analysis: straight-line code is computed backwards, the potentials at branches a
 unknown. First a linear program over fixed terms `max(0, t)`, taken from the program's tests and
 loop invariants (`solveL`; only the coefficients are unknown, each condition linear; also with the
 parameters as multipliers), in a child process with a limit of processor time, then mixed integer
-programs in which the terms are unknown too (one term, two, one per multiplier). The search is limited by solver work per query and per function, not by time. Every certificate carries its
+programs in which the terms are unknown too (one term, two, one per multiplier). The search is limited by
+solver work, by the size of the problem and, as an emergency stop, by time: the report says when a
+search was stopped by time, since another machine may then find another bound. Every certificate carries its
 function's source (`jsource`), which the checker compares with the program without its
 assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`); a certificate without a
 source, or whose program is another, is refused (exit status 1). Functions without an exported
