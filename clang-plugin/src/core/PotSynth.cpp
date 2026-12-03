@@ -350,6 +350,11 @@ std::uint64_t& clockStops() {
 
 constexpr std::uint64_t kQueryWork = 150000000, kFunctionWork = 160000000, kImproveWork = 1000000;
 constexpr std::uint64_t kLinearWork = 20000000;   ///< of each linear search
+/// Of the first step (is there a solution?) of the one with products over more than `kShortTerms`
+/// terms; when it ends without an answer, the search over fewer terms follows. Z3's simplex method
+/// does not look at its limits while its fractions grow: on TPDB's ComplxStruc, the only program of
+/// the 553 where it did not come back, this happens between 2.0 and 2.3 million units (Z3 5.1).
+constexpr std::uint64_t kLinearProductWork = 1950000;
 /// Cases (Farkas systems) of the linear search, without and with multipliers: on the four TPDB
 /// programs above these where Z3 5.1 did not answer, it obeyed no limit either.
 constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an emergency stop (successes: up to 5)
@@ -1017,7 +1022,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
                      z3::tactic(ctx, "smt");
     z3::solver first = pre.mk_solver();
     z3::params fp(ctx);
-    fp.set("rlimit", static_cast<unsigned>(work));
+    fp.set("rlimit", static_cast<unsigned>(R > 0 && base.size() > kShortTerms ? std::min(work, kLinearProductWork) : work));
     fp.set("timeout", kClockMs);
     first.set(fp);
     for (const z3::expr& e : opt.assertions()) first.add(e);

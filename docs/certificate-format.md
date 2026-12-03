@@ -317,7 +317,8 @@ and loop tests), in a child process with a limit of processor time, then mixed i
 programs in which the terms are unknown too (one term, two, one per multiplier). The search is limited by
 solver work (the later searches less when the linear program is shown to have no solution), by the
 size of the problem and, as an emergency stop, by time: the report says when a
-search was stopped by time, since another machine may then find another bound. Every certificate carries its
+search was stopped by time, since another machine may then find another bound (none of the 553
+TPDB programs with Z3 5.1.0). Every certificate carries its
 function's source (`jsource`), which the checker compares with the program without its
 assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`); a certificate without a
 source, or whose program is another, is refused (exit status 1). Functions without an exported
