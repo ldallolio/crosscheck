@@ -35,8 +35,10 @@ def zero_ranges(objdump, obj):
     code (in Clang's matrix1, the set-up of a loop nest got the line of an earlier loop)."""
     import pathlib
     import shutil
-    dd = pathlib.Path(objdump).with_name("llvm-dwarfdump")
-    dd = str(dd) if dd.exists() else shutil.which("llvm-dwarfdump")
+    # Next to objdump under its own name (llvm-objdump-18: llvm-dwarfdump-18), else in the path.
+    o = pathlib.Path(objdump)
+    near = o.with_name(o.name.replace("objdump", "dwarfdump"))
+    dd = str(near) if near != o and near.exists() else shutil.which("llvm-dwarfdump") or shutil.which("llvm-dwarfdump-18")
     if dd is None:
         raise RuntimeError("llvm-dwarfdump not found (needed for the rows with line 0)")
     out = subprocess.run([dd, "--debug-line", obj], capture_output=True, text=True, check=True).stdout
