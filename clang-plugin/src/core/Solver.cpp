@@ -5,6 +5,7 @@
 
 #include "Z3Limits.hpp"
 
+#include <map>
 #include <memory>
 #include <numeric>
 #include <set>
@@ -234,6 +235,26 @@ std::uint64_t solverTimeouts() { return z3limits::timeouts(); }
 
 std::string solverVersion() { return Z3_get_full_version(); }
 
+namespace {
+/// Counterexamples met for some premises: values of their symbols that satisfy them all (checked
+/// here by evaluation, not taken from Z3 on trust). One that also violates another goal answers
+/// it without Z3; the answer is the one Z3 gives, since the values are a countermodel.
+struct Countermodels {
+  std::vector<std::map<SymId, std::int64_t>> models;
+};
+
+bool evalAt(const LinExpr& e, const std::map<SymId, std::int64_t>& m, __int128& out) {
+  out = e.constantTerm();
+  for (const auto& [s, c] : e.terms()) {
+    auto it = m.find(s);
+    if (it == m.end()) return false;
+    out += static_cast<__int128>(c) * it->second;
+  }
+  return true;
+}
+
+}  // namespace
+
 bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
              const Constraint& goal) {
   if (goal.e.poisoned()) return false;
@@ -246,6 +267,20 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
   auto& m = cache<bool>();
   std::string key = keyOf('E', closed, &goal.e);
   if (auto it = m.find(key); it != m.end()) return it->second;
+  // A premise with the goal's linear part, at least as strong.
+  for (const Constraint& c : closed)
+    if (c.e.terms() == goal.e.terms() && c.e.constantTerm() >= goal.e.constantTerm()) {
+      m.emplace(std::move(key), true);
+      return true;
+    }
+  Countermodels& known = cache<Countermodels>()[keyOf('C', closed, nullptr)];
+  for (const auto& model : known.models) {
+    __int128 v = 0;
+    if (evalAt(goal.e, model, v) && v > 0) {
+      m.emplace(std::move(key), false);
+      return false;
+    }
+  }
   bool r = [&] {
   try {
     z3::context& ctx = sharedContext();
@@ -255,7 +290,29 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
     solver.set(p);
     for (const Constraint& c : closed) solver.add(encodeInt(ctx, c.e) <= 0);
     solver.add(encodeInt(ctx, goal.e) > 0);
-    return z3limits::check(solver) == z3::unsat;
+    const z3::check_result res = z3limits::check(solver);
+    if (res == z3::sat && known.models.size() < 8) {
+      std::set<SymId> used;
+      for (const Constraint& c : closed) collectSymbols(c.e, used);
+      collectSymbols(goal.e, used);
+      z3::model md = solver.get_model();
+      std::map<SymId, std::int64_t> values;
+      for (SymId s : used) {
+        std::int64_t v = 0;
+        // (small values only, so that the sums of `evalAt` cannot overflow)
+        if (!md.eval(encodeInt(ctx, LinExpr::symbol(s)), true).is_numeral_i64(v) ||
+            v > (std::int64_t(1) << 40) || v < -(std::int64_t(1) << 40))
+          break;
+        values[s] = v;
+      }
+      bool good = values.size() == used.size();
+      for (const Constraint& c : closed) {
+        __int128 v = 0;
+        good = good && evalAt(c.e, values, v) && v <= 0;
+      }
+      if (good) known.models.push_back(std::move(values));
+    }
+    return res == z3::unsat;
   } catch (const z3::exception&) {
     return false;
   }
