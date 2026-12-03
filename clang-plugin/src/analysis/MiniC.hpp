@@ -61,15 +61,22 @@ struct Inputs {
   /// `CROSSCHECK_ASSUME` / `CROSSCHECK_LOOP_BOUND`: trusted annotations, which mini-C does not
   /// model (the certificate's `assume` node has no source counterpart): refused.
   std::function<bool(const clang::Stmt*)> isTrusted;
-  /// A loop whose test has the conjunct `a != b` (exactly one) is written as the loop of the
-  /// other conjuncts and `0 <= 0`, of the same weight, whose body is `if (a != b) body else
-  /// break` (the conditional and the `break` of weight 0): the same executions, tests having no
-  /// side effect. For certificates with potentials, whose generator builds that program.
-  bool neAsBreak = false;
+  /// A loop test that is not a conjunction of comparisons of affine values is split
+  /// (`splitTest`): the loop keeps `0 <= 0` and the comparisons `top`, with the weight of the
+  /// whole test, and its body becomes, for each conjunct of `nested` in order, its calls and
+  /// `if (conjunct) ... else break` (weight 0), the body innermost. The same executions: the
+  /// conjuncts of `top` have no side effect and none of them moves before a call that C runs
+  /// first. For certificates with potentials, whose generator builds that program.
+  bool splitTests = false;
 };
 
-/// The conjunct `a != b` of a loop test, if there is exactly one (through `&&` only).
-const clang::Expr* neConjunct(const clang::Expr* test);
+/// The two parts of a loop test; `nested` empty: nothing to split.
+struct SplitTest {
+  std::vector<const clang::Expr*> top, nested;
+};
+/// `affine(e)`: the operand of a comparison is an affine value; `calls(e)`: it has a call.
+SplitTest splitTest(const clang::Expr* test, const std::function<bool(const clang::Expr*)>& affine,
+                    const std::function<bool(const clang::Expr*)>& calls);
 
 /// The mini-C program of `def` (JSON `{"ret": r, "body": ...}`: the fragment `MiniC.JStmt`
 /// of the Lean formalization, statements with `break`, `continue`, `return` and `switch`,

@@ -392,8 +392,7 @@ class Exporter {
 
   /// A loop test as a conjunction (`&&`); a constant conjunct is dropped if true and is
   /// `1 <= 0` if false.
-  void conjuncts(const Expr* e, std::vector<std::string>& out, const Expr* skip = nullptr) const {
-    if (skip && e->IgnoreParenImpCasts() == skip) return;
+  void conjuncts(const Expr* e, std::vector<std::string>& out) const {
     if (std::optional<std::int64_t> k = constant(e)) {
       if (*k == 0)
         out.push_back("{\"c\":\"cmp\",\"op\":\"<=\",\"a\":{\"e\":\"lit\",\"k\":1},\"b\":{\"e\":\"lit\",\"k\":0}}");
@@ -401,8 +400,8 @@ class Exporter {
     }
     const Expr* x = e->IgnoreParenImpCasts();
     if (const auto* b = dyn_cast<BinaryOperator>(x); b && b->getOpcode() == BO_LAnd) {
-      conjuncts(b->getLHS(), out, skip);
-      conjuncts(b->getRHS(), out, skip);
+      conjuncts(b->getLHS(), out);
+      conjuncts(b->getRHS(), out);
       return;
     }
     out.push_back(cond(e));
@@ -612,7 +611,10 @@ class Exporter {
   /// A `while` or `for` loop: `init; while (test) { body; inc }`, with the flags of its
   /// jumps if the certificate has them. A loop without a test is `while` with no conjunct.
   std::string loop(const Stmt* init, const Expr* test, const Expr* inc, const Stmt* body) {
-    if (test) pure(test, "a loop test");
+    if (test) {
+      Effects f = effects(test);
+      if (!in_.splitTests || f.writes || f.opaque) pure(test, "a loop test");
+    }
     std::string d = std::to_string(loopDepth_);
     std::optional<std::size_t> fb = optFlag("?break" + d), fc = optFlag("?continue" + d);
     std::string u = inc ? effect(inc, in_.costOf(inc)) : std::string();
@@ -625,12 +627,15 @@ class Exporter {
       throw;
     }
     --loopDepth_;
-    const Expr* ne = in_.neAsBreak && test ? neConjunct(test) : nullptr;
-    if (ne) {
-      if (!fb) throw Refused{"a loop with a disequality test and no break flag"};
-      bd = "{\"j\":\"if\",\"w\":0,\"c\":" + ifCond(ne) + ",\"a\":" + bd + ",\"b\":{\"j\":\"break\",\"w\":0}}";
+    SplitTest sp;
+    if (in_.splitTests && test && !constant(test))
+      sp = splitTest(test, [&](const Expr* e) { return !effects(e).calls && affine(exp(e)); },
+                     [&](const Expr* e) { return effects(e).calls; });
+    if (!sp.nested.empty()) {
+      if (!fb) throw Refused{"a loop test split in the body and no break flag"};
+      for (std::size_t k = sp.nested.size(); k-- > 0;) bd = nestedTest(sp.nested[k], bd);
     }
-    std::string lt = loopTest(test, ne);
+    std::string lt = loopTest(test, sp.nested.empty() ? nullptr : &sp);
     // The checker eliminates the flags of a loop without a test only if nothing leaves it
     // (Lean `tr`: no exit flag when the test has no conjunct): refuse a loop without a test
     // that a `break` of its own or a `return` leaves.
@@ -656,6 +661,29 @@ class Exporter {
     l += "}";
     if (!init) return l;
     return jseq({jbasic(stmt(init)), l});
+  }
+
+  /// `calls of e; if (e) a else break`, of weight 0.
+  std::string nestedTest(const Expr* e, const std::string& a) {
+    std::vector<std::string> js;
+    if (effects(e).calls) {
+      if (!alwaysRun(e)) throw Refused{"a call in a loop test that C may skip"};
+      std::vector<std::string> ss;
+      callStmts(e, ss);
+      for (const std::string& c : ss) js.push_back(jbasic(c));
+    }
+    const bool saved = callsDone_;
+    callsDone_ = true;
+    std::string c;
+    try {
+      c = ifCond(e);
+    } catch (...) {
+      callsDone_ = saved;
+      throw;
+    }
+    callsDone_ = saved;
+    js.push_back("{\"j\":\"if\",\"w\":0,\"c\":" + c + ",\"a\":" + a + ",\"b\":{\"j\":\"break\",\"w\":0}}");
+    return js.size() == 1 ? js[0] : jseq(js);
   }
 
   /// No call of `e` is behind `&&`, `||` or `?:`.
@@ -997,11 +1025,15 @@ class Exporter {
   }
 
   /// The weight and the conjuncts of a loop test (a constant false conjunct is `1 <= 0`).
-  /// With `ne`, that conjunct is left out (`Inputs::neAsBreak`).
-  std::string loopTest(const Expr* c, const Expr* ne = nullptr) const {
+  /// With `sp`, only its comparisons and `0 <= 0` (`Inputs::splitTests`).
+  std::string loopTest(const Expr* c, const SplitTest* sp = nullptr) const {
     std::vector<std::string> cs;
-    if (ne) cs.push_back("{\"c\":\"cmp\",\"op\":\"<=\",\"a\":{\"e\":\"lit\",\"k\":0},\"b\":{\"e\":\"lit\",\"k\":0}}");
-    if (c) conjuncts(c, cs, ne);
+    if (sp) {
+      cs.push_back("{\"c\":\"cmp\",\"op\":\"<=\",\"a\":{\"e\":\"lit\",\"k\":0},\"b\":{\"e\":\"lit\",\"k\":0}}");
+      for (const Expr* e : sp->top) cs.push_back(cond(e));
+    } else if (c) {
+      conjuncts(c, cs);
+    }
     // Mini-C gives no meaning to a loop whose test has an unknown part (Lean `lower`
     // returns none): refuse, so that no source is written for the function.
     for (const std::string& x : cs)
@@ -1026,22 +1058,28 @@ Result exportFunction(const FunctionDecl* def, ASTContext& ctx, const Inputs& in
   return r;
 }
 
-const clang::Expr* neConjunct(const clang::Expr* test) {
+SplitTest splitTest(const clang::Expr* test, const std::function<bool(const clang::Expr*)>& affine,
+                    const std::function<bool(const clang::Expr*)>& calls) {
   using namespace clang;
-  std::vector<const Expr*> found;
+  SplitTest r;
+  bool called = false;  // a conjunct with a call was met: the later ones stay after it
   std::function<void(const Expr*)> go = [&](const Expr* e) {
-    e = e->IgnoreParenImpCasts();
-    if (const auto* b = dyn_cast<BinaryOperator>(e)) {
-      if (b->getOpcode() == BO_LAnd) {
-        go(b->getLHS());
-        go(b->getRHS());
-      } else if (b->getOpcode() == BO_NE) {
-        found.push_back(e);
-      }
+    const Expr* x = e->IgnoreParenImpCasts();
+    if (const auto* b = dyn_cast<BinaryOperator>(x); b && b->getOpcode() == BO_LAnd) {
+      go(b->getLHS());
+      go(b->getRHS());
+      return;
     }
+    const auto* b = dyn_cast<BinaryOperator>(x);
+    const bool c = calls(x);
+    if (!called && !c && b && b->isRelationalOp() && affine(b->getLHS()) && affine(b->getRHS()))
+      r.top.push_back(x);
+    else
+      r.nested.push_back(x);
+    called = called || c;
   };
   if (test) go(test);
-  return found.size() == 1 ? found[0] : nullptr;
+  return r;
 }
 
 bool integerTest(const clang::Expr* x) {

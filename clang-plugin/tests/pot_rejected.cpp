@@ -3,6 +3,8 @@
 // Functions that may run forever: no certificate with potentials may be written for them
 // (check_certificates.sh, options `symbolic` and `pot-certificates`).
 
+#include <crosscheck/attributes.hpp>
+
 int skips_zero(int x) {  // an odd x jumps over 0
   if (x > 0) {
     while (x != 0) x = x - 2;
@@ -32,5 +34,16 @@ int both_ways(int x) {
     if (x > 0) x = -x;
     else x = 1 - x;
   }
+  return 0;
+}
+
+CROSSCHECK_COST(1) int unknown();
+int asks(int x) {  // may ask for ever
+  while (unknown() > 0) x = x + 1;
+  return x;
+}
+
+int either(int x, int y) {  // x never changes
+  while (x > 0 || y > 0) y = y - 1;
   return 0;
 }

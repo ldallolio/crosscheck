@@ -55,7 +55,11 @@ done
 # Functions that may run forever get none.
 "$tool" --all --opt=symbolic --opt=pot-certificates="$out/none.json" --report="$out/none.r" "$(dirname "$0")/pot_rejected.cpp" \
   -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || true
-for f in skips_zero grows refills both_ways; do
+for f in skips_zero grows refills both_ways asks either; do
   grep -q "\"$f\"" "$out/none.r" || { echo "$f was not analysed"; exit 1; }
 done
 if grep -q '"function"' "$out/none.json"; then echo "a bound for a function that may run forever"; exit 1; fi
+# The loop tests split in the body.
+for f in call_second call_first either_one; do
+  grep -q "^VALIDATED $f:" "$out/result.txt" && grep -q "^ACCEPTED $f: potential" "$out/result.txt" || { echo "$f not certified"; exit 1; }
+done

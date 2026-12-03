@@ -5340,7 +5340,14 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // Calls in the test (of functions that write no tracked variable): run before the first
   // test and at the end of every iteration that does not leave the loop, as C evaluates
   // the test (calls behind `&&` are run in every case: more cost, never less).
-  const bool testCalls = sc.calls;
+  // The potential mode: a test that is not a conjunction of comparisons is split, as the
+  // exporter writes it (`minic::Inputs::splitTests`).
+  minic::SplitTest sp;
+  if (cc.potMode && cond && !sc.writes && !constantValue(cond))
+    sp = minic::splitTest(cond, [&](const Expr* e) { return certAffine(cc, e).has_value(); },
+                          [&](const Expr* e) { return scanOf(e, cc.var).calls; });
+  const bool split = !sp.nested.empty();
+  const bool testCalls = sc.calls && !split;
   std::vector<PExp> gs;
   bool nondet = false;
   cc.incAsVar = testInc;
@@ -5360,16 +5367,13 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
                  !na && !nb && !da && !db && !ga.empty() && !gb.empty();
     if (inFragment) alts = std::make_pair(ga, gb);
   } else {
-    inFragment = certTestList(cc, cond, gs, nondet, &neDiff);
-  }
-  // The potential mode: the test `a != b` becomes `if (a != b) body else break` in the body,
-  // as the exporter writes it (`minic::Inputs::neAsBreak`).
-  const Expr* neBreak = cc.potMode && neDiff ? minic::neConjunct(cond) : nullptr;
-  std::optional<PExp> neBreakDiff;
-  if (neBreak) {
-    neBreakDiff = neDiff;
-    neDiff.reset();
-    gs.insert(gs.begin(), PExp{{}, 0});
+    inFragment = split ? std::all_of(sp.top.begin(), sp.top.end(), [&](const Expr* e) {
+                           std::optional<PExp> g = certTest(cc, e);
+                           if (g) gs.push_back(*g);
+                           return g.has_value();
+                         })
+                       : certTestList(cc, cond, gs, nondet, &neDiff);
+    if (split) gs.insert(gs.begin(), PExp{{}, 0});
   }
   cc.incAsVar = nullptr;
   if (!inFragment) return cc.failed("loop test not in the fragment"), std::nullopt;
@@ -5442,7 +5446,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // Named by the nesting depth of the loop (0: in no other loop), which the mini-C
   // exporter computes from the syntax.
   const std::string nest = std::to_string(cc.loopNest);
-  if (js.brk || doTest || neBreak) ex.brk = cc.flagVar(cc.prefix + "?break" + nest);
+  if (js.brk || doTest || split) ex.brk = cc.flagVar(cc.prefix + "?break" + nest);
   if (js.cnt) ex.cnt = cc.flagVar(cc.prefix + "?continue" + nest);
   if (rets && cc.ret == CertCtx::none) cc.ret = cc.flagVar(cc.prefix + "?return");
   std::size_t choiceVar = nondet ? cc.freshVar(cc.prefix + "?test" + std::to_string(j)) : CertCtx::none;
@@ -5491,10 +5495,26 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     };
     if (incAfter) add(certExpr(cc, testInc, acc.post));
     if (ok && ex.cnt != CertCtx::none) add(certAssign(cc, 0, ex.cnt, PExp{{}, 0}, acc.post));
-    if (ok && neBreak)
-      add(certCond(
-          cc, neBreak, 0, [&](const Assn& q) { return certList(cc, stmts, 0, q); },
-          [&](const Assn& q) { return certAssign(cc, 0, ex.brk, PExp{{}, 1}, q); }, acc.post));
+    if (ok && split) {
+      BranchF f = [&](const Assn& q) { return certList(cc, stmts, 0, q); };
+      BranchF out = [&](const Assn& q) { return certAssign(cc, 0, ex.brk, PExp{{}, 1}, q); };
+      for (std::size_t k = sp.nested.size(); k-- > 0;) {
+        const Expr* e = sp.nested[k];
+        f = [&cc, this, e, f, out](const Assn& q) -> std::optional<CertPiece> {
+          CertPiece pre{mk(Node{}), q, 0};
+          const bool calls = scanOf(e, cc.var).calls;
+          if (calls) {
+            std::optional<CertPiece> c = certCallsIn(cc, e, q);
+            if (!c) return std::nullopt;
+            pre = *c;
+          }
+          std::optional<CertPiece> r = certCond(cc, e, 0, f, out, pre.post);
+          if (!r || !calls) return r;
+          return seqPiece(pre, *r);
+        };
+      }
+      add(f(acc.post));
+    }
     else if (ok)
       add(certList(cc, stmts, 0, acc.post));
     if (ok && doTest) {
@@ -5655,11 +5675,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     tiers = {tier(false, 12, 4)};
   }
   // The sign of the difference of a disequality test, if the entry gives it.
-  if (neBreakDiff)
+  for (const Expr* ne : sp.nested) {
+    const auto* b = dyn_cast<BinaryOperator>(ne);
+    if (!b || b->getOpcode() != BO_NE) continue;
+    std::optional<PExp> l = certAffine(cc, b->getLHS()), r = certAffine(cc, b->getRHS());
+    std::optional<PExp> g = l && r ? addP(*l, *r, -1) : std::nullopt;
+    if (!g) continue;
     for (std::int64_t sg : {-1, 1}) {
-      Lin e{cert::vsmul(sg, neBreakDiff->sv), {}, sg * neBreakDiff->c};
+      Lin e{cert::vsmul(sg, g->sv), {}, sg * g->c};
       if (cert::farkas(entry, e)) cands.push_back(std::move(e));
     }
+  }
   // In the potential mode, also the sums of two entry facts that cancel a variable (`x >= t`
   // from `x >= y`, `t = y`); kept like the others only if the body keeps them.
   if (cc.potMode) {
@@ -7283,7 +7309,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     minic::Inputs in;
     in.vars = &cc.var;
     in.costOf = [this](const Expr* e) { return costOf(e); };
-    in.neAsBreak = cc.potMode;
+    in.splitTests = cc.potMode;
     in.assign = w_.assign;
     in.branch = w_.branch;
     in.ret = w_.ret;

@@ -311,9 +311,10 @@ two). The search is limited by solver work per query and per function, not by ti
 function's source (`jsource`), which the checker compares with the program without its
 assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`); a certificate without a
 source, or whose program is another, is refused (exit status 1). Functions without an exported
-source therefore get none. A loop test with one conjunct
-`a != b` is written, in the source and in the program, as a loop of the other conjuncts whose body
-is `if (a != b) body else break` (`minic::Inputs::neAsBreak`). Not supported: calls of other functions, the other loop forms. The ctest
+source therefore get none. A loop test that is not a conjunction of
+comparisons of affine values is split, in the source and in the program: the loop keeps the
+comparisons, the rest becomes `if (...) body else break` in its body, after its calls
+(`minic::Inputs::splitTests`). Not supported: calls of other functions, the other loop forms. The ctest
 `certificates_accepted_by_lean_checker` writes and checks those of every example.
 
 ## Cycle certificates (`"format": "crosscheck-cycles"`)
