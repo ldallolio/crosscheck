@@ -356,6 +356,8 @@ constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an eme
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
 constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
+constexpr std::size_t kShortTerms = 6, kSecondTerms = 10;
+constexpr std::uint64_t kAfterNone = 10;  ///< the share of the limits of the later searches when the linear one has no solution
 constexpr std::uint64_t kProductWork = 80000000;  ///< of the search with multipliers (on TPDB successes need at most 72 million)
 constexpr std::size_t kSmall = 60;  ///< obligations up to which these limits hold as they are
 /// Less for a larger program: each unit costs more time there.
@@ -856,8 +858,9 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
   return v.numerator().is_numeral_i64(num) && v.denominator().is_numeral_i64(den);
 }
 
+/// `none`: set when the linear program is shown to have no solution.
 std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
-                                const std::set<std::size_t>& known, std::uint64_t& work) {
+                                const std::set<std::size_t>& known, std::uint64_t& work, bool& none) {
   const std::size_t C = R + 1;
   struct Coef { Lin t; z3::expr q; };
   struct Comp { std::vector<Coef> cs; z3::expr k; };
@@ -1018,7 +1021,9 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     fp.set("timeout", kClockMs);
     first.set(fp);
     for (const z3::expr& e : opt.assertions()) first.add(e);
-    if (z3limits::check(first) != z3::sat) return std::nullopt;
+    const z3::check_result any = z3limits::check(first);
+    none = any == z3::unsat;
+    if (any != z3::sat) return std::nullopt;
   }
   opt.minimize(goal);
   z3::params p(ctx);
@@ -1192,7 +1197,8 @@ std::optional<LSolution> unpack(const std::string& text) {
 }
 
 std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
-                                       const std::set<std::size_t>& known, std::uint64_t& work) {
+                                       const std::set<std::size_t>& known, std::uint64_t& work, bool& none) {
+  none = false;
   int fd[2];
   if (pipe(fd) != 0) return std::nullopt;
   const pid_t child = fork();
@@ -1209,7 +1215,9 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
     signal(SIGXCPU, SIG_DFL);
     std::string out;
     try {
-      if (std::optional<LSolution> r = solveL(b, A0, Bz, R, base, known, work)) out = pack(*r);
+      bool shown = false;
+      if (std::optional<LSolution> r = solveL(b, A0, Bz, R, base, known, work, shown)) out = pack(*r);
+      else if (shown) out = "none";
     } catch (...) {
       out.clear();
     }
@@ -1235,6 +1243,8 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
   }
   if (WIFSIGNALED(status)) clockStops() += 1;
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
+  none = text == "none";
+  if (none) return std::nullopt;
   return unpack(text);
 }
 
@@ -1265,6 +1275,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
   // One term and a linear program first, then one term with choices, then two terms.
   std::vector<Pot> val;
+  bool undecided = false;  // the linear search could not say that it has no solution
   std::vector<Lin> mults;
   std::map<std::tuple<int, std::size_t, unsigned>, std::pair<std::uint64_t, std::vector<std::uint64_t>>> lweights;
   std::vector<std::vector<std::uint64_t>> obD;  // what each comparison's multiplied parts give
@@ -1299,17 +1310,54 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     params.push_back(e);
   }
   try {
+    // A second set of terms: the tests of the loops and the variables of the terms.
+    std::vector<Lin> second;
+    auto addSecond = [&](const Lin& t0) {
+      const Lin t = linOf(t0.sv, t0.lv, t0.c);
+      if ((t.sv.empty() && t.lv.empty()) || second.size() >= kSecondTerms) return;
+      for (const Lin& q : second)
+        if (q.sv == t.sv && q.lv == t.lv) return;
+      second.push_back(t);
+    };
+    for (std::size_t k = 0; k < b.loopTerms.size() && second.size() < kShortTerms; ++k) addSecond(b.loopTerms[k]);
+    std::set<std::size_t> vars;
+    for (const Lin& t : base)
+      for (std::size_t x = 0; x < t.sv.size(); ++x)
+        if (t.sv[x] != 0) vars.insert(x);
+    for (const auto& [x, a] : b.assigns)
+      if (vars.count(x))
+        for (std::size_t y = 0; y < a.sv.size(); ++y)
+          if (a.sv[y] != 0) vars.insert(y);
+    auto variable = [](std::size_t x, std::int64_t c) {
+      Lin e;
+      e.sv.assign(x + 1, 0);
+      e.sv[x] = c;
+      return e;
+    };
+    for (std::size_t x : vars)
+      if (known.count(x)) addSecond(variable(x, 1)), addSecond(variable(x, -1));
+    for (std::size_t x : vars) addSecond(variable(x, 1));
     for (const std::size_t R : params.empty() ? std::vector<std::size_t>{0} : std::vector<std::size_t>{0, params.size()}) {
-      std::uint64_t workL = kLinearWork;
-      if (!base.empty() && val.empty())
-        if (std::optional<LSolution> r = solveLBounded(b, A0, Bz, R, base, known, workL)) {
-          val = std::move(r->val);
-          lweights = std::move(r->weights);
-          if (R > 0) {
-            mults.assign(params.begin(), params.end());
-            obD = std::move(r->d);
-          }
+      auto linear = [&](const std::vector<Lin>& terms) {
+        std::uint64_t workL = kLinearWork;
+        bool none = false;
+        std::optional<LSolution> r = solveLBounded(b, A0, Bz, R, terms, known, workL, none);
+        if (!r) return none;
+        val = std::move(r->val);
+        lweights = std::move(r->weights);
+        if (R > 0) {
+          mults.assign(params.begin(), params.end());
+          obD = std::move(r->d);
         }
+        return false;
+      };
+      if (base.empty() || !val.empty()) continue;
+      const bool none = linear(base);
+      if (!none) undecided = true;
+      // Too many cases: fewer terms (with no solution over all of them there is none over some).
+      if (!none && val.empty() && base.size() > kShortTerms)
+        linear(std::vector<Lin>(base.begin(), base.begin() + kShortTerms));
+      if (val.empty() && R == 0 && !second.empty()) linear(second);
     }
     // A large coefficient: the one-term search may find a smaller one.
     auto largest = [&](const Pot& p) {
@@ -1330,11 +1378,14 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
           break;
         }
     if (val.empty())
-    for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}})
+    for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}}) {
+      // No potentials over the program's terms: seldom others, and those soon.
+      if (T == 2 && !undecided && !base.empty()) work = std::min(work, scaled(kFunctionWork, b.obs.size()) / kAfterNone);
       if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, T, fixed, work, why)) {
         val = std::move(*r);
         break;
       }
+    }
     // A logical variable (a parameter's value) times a potential.
     if (val.empty()) {
       for (std::size_t i = 0; i < m && mults.size() < 3; ++i)
@@ -1347,6 +1398,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
           break;  // (the parameters' come first)
         }
       std::uint64_t workQ = scaled(kProductWork, b.obs.size());
+      if (!undecided && !base.empty()) workQ /= kAfterNone;
       std::optional<QSolution> r;
       if (!mults.empty()) r = solveQ(b, A0, Bz, n, m, mults.size(), workQ);
       if (r) {
