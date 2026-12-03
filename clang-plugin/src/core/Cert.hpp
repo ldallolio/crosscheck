@@ -285,13 +285,25 @@ struct PotCase {
 };
 using PotCert = std::vector<PotCase>;
 
+/// Lean `QCert`: a comparison of potentials with multipliers; `d`: what each multiplied part of
+/// the larger potential gives to its base (the other way, Lean `e`, is not used).
+struct QCert {
+  std::vector<std::uint64_t> d;
+  PotCert base;
+  std::vector<PotCert> hi;
+  QCert() = default;
+  QCert(PotCert b) : base(std::move(b)) {}  // NOLINT: no multiplier
+};
+
 struct PNode;
 using PNodeP = std::shared_ptr<const PNode>;
 
-/// A potential `k + sum of max(0, e)` (Lean `Pot`).
+/// A potential `k + sum of max(0, e)`, plus `max(0, M_i) * hi[i]` for each multiplier `M_i` of
+/// the certificate (Lean `QPot`).
 struct Pot {
   std::uint64_t k = 0;
   std::vector<Lin> es;
+  std::vector<Pot> hi;
   Pot() = default;
   Pot(Lin l) : es{std::move(l)} {}  // NOLINT: a Lin is the potential max(0, l)
   Pot(std::uint64_t k0, std::vector<Lin> l) : k(k0), es(std::move(l)) {}
@@ -303,8 +315,8 @@ struct PNode {
   std::uint64_t w = 0;
   std::size_t x = 0;
   PExp a;                ///< Assign
-  std::vector<PotCert> certsExit;  ///< WhileAnd: one per test
-  PotCert cert, cert2;   ///< Skip/Assign/Havoc: cert; Ite: cert1, cert2; While: certTest,
+  std::vector<QCert> certsExit;  ///< WhileAnd: one per test
+  QCert cert, cert2;   ///< Skip/Assign/Havoc: cert; Ite: cert1, cert2; While: certTest,
                          ///< certExit; Weaken: certPot, certPotAfter
   PNodeP c1, c2;         ///< Seq, Ite: both; While: c1 = body; Weaken: c1 = c
   Assn mid;              ///< Seq
@@ -328,13 +340,14 @@ std::string linString(const Lin& e, const std::vector<std::string>& names,
                       const std::vector<std::string>& ghosts = {});
 /// A potential as text.
 std::string potString(const Pot& p, const std::vector<std::string>& names,
-                      const std::vector<std::string>& ghosts = {});
+                      const std::vector<std::string>& ghosts = {}, const std::vector<Lin>& mults = {});
 /// One function: `{pre; potential} program {post; potential_after}`.
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Pot& potential, const Assn& post,
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source = std::nullopt,
-                               const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts = {});
+                               const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts = {},
+                               const std::vector<Lin>& mults = {});
 std::string potFileJson(const std::vector<std::string>& certificates);
 
 }  // namespace crosscheck::cert

@@ -941,15 +941,29 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
 /-! ### Certificates with potentials (`PotCheckerCore`, theorem `checkPot_sound`) -/
 
 /-- `[{"n": scale, "m": weights, "f": Farkas}, ...]`, one per sublist of the terms (`potLe`). -/
-def parsePotCert (j : Json) : Except String PotCert := do
+def parsePotCases (j : Json) : Except String PotCert := do
   match j.getArr? with
   | .error _ => throw "a potential certificate must be an array"
   | .ok a => a.toList.mapM fun c => do
       pure (← getNat c "n", ← natList (← field c "m") "m", ← parseFarkas (← field c "f"))
 
-/-- A potential `k + Σ max(0, e)`: `{"k": constant, "es": [affine expression, ...]}`. -/
-def parsePot (j : Json) : Except String Pot := do
+/-- The certificate of a comparison: an array (no multiplier), or
+    `{"d", "e", "base", "hi"}`. -/
+def parsePotCert (j : Json) : Except String QCert := do
+  match j.getArr? with
+  | .ok _ => pure (qc (← parsePotCases j))
+  | .error _ => pure ⟨← natList (← field j "d") "d", ← natList (← field j "e") "e",
+      ← parsePotCases (← field j "base"), ← parseArr j "hi" parsePotCases⟩
+
+def parsePot1 (j : Json) : Except String Pot := do
   pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩
+
+/-- A potential: `{"k", "es"}`, and `"hi"` (optional): one such per multiplier. -/
+def parsePot (j : Json) : Except String QPot := do
+  let hi ← match j.getObjVal? "hi" with
+    | .ok _ => parseArr j "hi" parsePot1
+    | .error _ => pure []
+  pure ⟨← parsePot1 j, hi⟩
 
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with
@@ -994,13 +1008,15 @@ structure PotCertificate where
   name : String
   vars : List String
   pre : List Lin
-  pot : Pot
+  pot : QPot
   post : List Lin
-  potAfter : Pot
+  potAfter : QPot
   body : PCmd
   source : Option Source
   /-- The functions it may call: name and assumed constant cost, or none. -/
   contracts : List (Option (String × Nat))
+  /-- The multipliers: affine expressions over the logical variables. -/
+  mults : List Mult
 
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   let ver ← getNat j "version"
@@ -1014,7 +1030,10 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
         | .error _ => pure []
         | .ok _ => parseArr c "contracts" fun k => match k with
           | .null => pure none
-          | k => do pure (some (nameOf k "name", ← getNat k "bound"))⟩
+          | k => do pure (some (nameOf k "name", ← getNat k "bound")),
+      ← match c.getObjVal? "mults" with
+        | .error _ => pure []
+        | .ok _ => parseArr c "mults" fun k => do pure ⟨← intList (← field k "lv") "lv", ← getInt k "c"⟩⟩
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
     execution from `pre` costs at most `max(0, potential)`. -/
@@ -1024,10 +1043,14 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let Γ := c.contracts.map (·.map (·.2))
     for k in c.contracts do
       if let some (name, b) := k then IO.println s!"ASSUMED  contract {name}: bound {b}"
-    let ok := checkPot Γ c.pre c.pot c.body c.post c.potAfter
-    let terms := c.pot.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
-    let parts := if c.pot.k = 0 && !terms.isEmpty then terms else toString c.pot.k :: terms
-    let A := " + ".intercalate parts
+    let ok := checkPot Γ c.mults c.pre c.pot c.body c.post c.potAfter
+    let show1 (p : Pot) : String :=
+      let terms := p.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
+      " + ".intercalate (if p.k = 0 && !terms.isEmpty then terms else toString p.k :: terms)
+    let his := (c.mults.zip c.pot.hi).filterMap fun (M, h) =>
+      if h.k = 0 && h.es.isEmpty then none
+      else some s!"max(0, {showAffine c.vars [] M.lv M.c}) * ({show1 h})"
+    let A := " + ".intercalate (show1 c.pot.base :: his)
     -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
     -- contracts are assumed not to touch the source's flags): a bound for a
     -- program that nothing ties to the C function is not a result, so it is refused

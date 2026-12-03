@@ -279,8 +279,11 @@ Lin linOf(const std::vector<std::int64_t>& sv, const std::vector<std::int64_t>& 
 
 Pot applyTerm(const std::vector<Pot>& val, const Term& t) {
   Pot b = val[t.slot];
-  if (t.sub)
+  if (t.sub) {
     for (Lin& e : b.es) e = subst(e, t.x, t.a);
+    for (Pot& h : b.hi)
+      for (Lin& e : h.es) e = subst(e, t.x, t.a);
+  }
   return b;
 }
 
@@ -556,6 +559,236 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
   return val;
 }
 
+/// Potentials with multipliers (Lean `QPot`): the logical variables `0 .. R-1`, constant during
+/// a run, each multiply a potential of one term; the base has one term too. At a branch or loop
+/// the multiplied parts may give a constant number of times their multiplier to the base
+/// (`d`, Lean `qLe`), so that an iteration of an outer loop pays for a whole inner loop.
+struct QSolution {
+  std::vector<Pot> val;
+  std::vector<std::vector<std::uint64_t>> d;  // per obligation
+};
+std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n, std::size_t m, std::size_t R,
+                                std::uint64_t& work) {
+  const std::size_t C = R + 1;  // component 0: the base
+  z3::context ctx;
+  z3::solver opt(ctx);
+  z3::params prm(ctx);
+  prm.set("arith.solver", 2u);
+  opt.set(prm);
+  auto check = [&]() -> z3::check_result {
+    const unsigned lim = static_cast<unsigned>(
+        std::min<std::uint64_t>(work, kQueryWork * kSmall / std::max(kSmall, b.obs.size())));
+    if (lim == 0) return z3::unknown;
+    z3::params p(ctx);
+    p.set("rlimit", lim);
+    p.set("timeout", kClockMs);
+    opt.set(p);
+    const std::uint64_t before = z3limits::used(opt);
+    const z3::check_result r = z3limits::check(opt);
+    const std::uint64_t used = z3limits::used(opt) - before;
+    if (r == z3::unknown && used < lim) clockStops() += 1;
+    work -= std::min(work, std::max<std::uint64_t>(used, 1));
+    return r;
+  };
+  struct TermV { std::vector<z3::expr> sv, lv; z3::expr c, k; };
+  std::vector<std::vector<TermV>> sl;  // slot, component
+  auto iv = [&](const std::string& s) { return ctx.int_const(s.c_str()); };
+  auto I = [&](std::int64_t k) { return ctx.int_val(static_cast<int64_t>(k)); };
+  std::vector<int> uses(b.slots, 0), def(b.slots, -1);
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    if (o.A.sub) return std::nullopt;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot ? static_cast<int>(k) : -1;
+  }
+  for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  for (int s = 0; s < b.slots; ++s) {
+    std::set<int> seen;
+    for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
+      if (!seen.insert(t).second) { def[t] = -1; break; }
+  }
+  for (int s = 0; s < b.slots; ++s) {
+    std::vector<TermV> comps;
+    for (std::size_t q = 0; q < C; ++q) {
+      const std::string id = std::to_string(s) + "_" + std::to_string(q);
+      TermV t{{}, {}, iv("c" + id), iv("k" + id)};
+      for (std::size_t i = 0; i < n; ++i) t.sv.push_back(iv("s" + id + "_" + std::to_string(i)));
+      for (std::size_t i = 0; i < m; ++i) {
+        t.lv.push_back(iv("l" + id + "_" + std::to_string(i)));
+        if (def[s] < 0 && b.ghosts.count(i)) opt.add(t.lv.back() == 0);
+      }
+      if (def[s] < 0) opt.add(t.k >= 0);
+      if (s == Bz) {
+        for (const z3::expr& e : t.sv) opt.add(e == 0);
+        for (const z3::expr& e : t.lv) opt.add(e == 0);
+        opt.add(t.c == 0 && t.k == 0);
+      }
+      comps.push_back(std::move(t));
+    }
+    sl.push_back(std::move(comps));
+  }
+  auto coef = [&](const Term& t, std::size_t q, int part, std::size_t i) -> z3::expr {
+    const TermV& v = sl[t.slot][q];
+    z3::expr base = part == 0 ? v.sv[i] : v.lv[i];
+    if (!t.sub || part == 1) return base;
+    const std::int64_t d = at(t.a.sv, i) - (i == t.x ? 1 : 0);
+    return d == 0 ? base : base + v.sv[t.x] * I(d);
+  };
+  auto cst = [&](const Term& t, std::size_t q) -> z3::expr {
+    const TermV& v = sl[t.slot][q];
+    return t.sub && t.a.c != 0 ? v.c + v.sv[t.x] * I(t.a.c) : v.c;
+  };
+  std::vector<bool> done(b.slots, false);
+  std::function<void(int)> expand = [&](int s) {
+    if (def[s] < 0 || done[s]) return;
+    done[s] = true;
+    const Ob& o = b.obs[def[s]];
+    expand(o.B.slot);
+    for (std::size_t q = 0; q < C; ++q) {
+      TermV t = sl[s][q];
+      t.k = q == 0 ? sl[o.B.slot][q].k + I(static_cast<std::int64_t>(o.w)) : sl[o.B.slot][q].k;
+      for (std::size_t i = 0; i < n; ++i) t.sv[i] = coef(o.B, q, 0, i).simplify();
+      for (std::size_t i = 0; i < m; ++i) t.lv[i] = coef(o.B, q, 1, i).simplify();
+      t.c = cst(o.B, q).simplify();
+      sl[s][q] = t;
+    }
+  };
+  for (int s = 0; s < b.slots; ++s) expand(s);
+  for (const auto& [s, x] : b.zeroSv)
+    for (std::size_t q = 0; q < C; ++q) opt.add(sl[s][q].sv[x] == 0);
+  unsigned fresh = 0;
+  std::vector<z3::expr> choices;
+  // `[S] B + w + B.k - A.k - [M] A - [D] sum d_j gamma_j <= 0` in component q, when `on`;
+  // `extra`: the multiplier is at least 1.
+  auto farkasCons = [&](const Ob& o, std::size_t q, bool S, bool M, const z3::expr& w,
+                        const std::vector<z3::expr>* d, const z3::expr& on) {
+    Assn prem = o.prem;
+    if (q > 0) {
+      Lin e;
+      e.lv.assign(q, 0);
+      e.lv[q - 1] = -1;
+      e.c = 1;
+      prem.insert(prem.begin(), e);
+    }
+    std::vector<z3::expr> lam;
+    for (std::size_t k = 0; k < prem.size(); ++k) {
+      lam.push_back(ctx.real_const(("m" + std::to_string(fresh++)).c_str()));
+      opt.add(lam.back() >= 0);
+    }
+    for (int part = 0; part < 2; ++part)
+      for (std::size_t i = 0; i < (part == 0 ? n : m); ++i) {
+        z3::expr g = I(0), sum = ctx.real_val(0);
+        if (S) g = g + coef(o.B, q, part, i);
+        if (M) g = g - coef(o.A, q, part, i);
+        if (d && part == 1 && i < d->size()) g = g - (*d)[i];
+        for (std::size_t k = 0; k < prem.size(); ++k) {
+          const std::int64_t c = at(part == 0 ? prem[k].sv : prem[k].lv, i);
+          if (c != 0) sum = sum + lam[k] * ctx.real_val(static_cast<int64_t>(c));
+        }
+        opt.add(z3::implies(on, z3::to_real(g) == sum));
+      }
+    z3::expr g = w + sl[o.B.slot][q].k - sl[o.A.slot][q].k, r = ctx.real_val(0);
+    if (S) g = g + cst(o.B, q);
+    if (M) g = g - cst(o.A, q);
+    for (std::size_t k = 0; k < prem.size(); ++k)
+      if (prem[k].c != 0) r = r + lam[k] * ctx.real_val(static_cast<int64_t>(prem[k].c));
+    opt.add(z3::implies(on, z3::to_real(g) <= r));
+  };
+  std::vector<std::vector<z3::expr>> ds(b.obs.size());
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    if (def[o.A.slot] == static_cast<int>(k) || (!o.B.sub && o.A.slot == o.B.slot && o.w == 0)) continue;
+    for (std::size_t j = 0; j < R; ++j) {
+      ds[k].push_back(iv("d" + std::to_string(k) + "_" + std::to_string(j)));
+      opt.add(ds[k].back() >= 0);
+    }
+    for (std::size_t q = 0; q < C; ++q)
+      for (const bool S : {false, true}) {
+        const std::string id = std::to_string(k) + "_" + std::to_string(q) + (S ? "t" : "f");
+        const z3::expr w = q == 0 ? I(static_cast<std::int64_t>(o.w)) : ds[k][q - 1];
+        z3::expr u = ctx.bool_const(("u" + id).c_str());
+        choices.push_back(u);
+        if (q > 0) {
+          farkasCons(o, q, S, true, w, nullptr, u);
+          farkasCons(o, q, S, false, w, nullptr, !u);
+        } else {
+          z3::expr v = ctx.bool_const(("v" + id).c_str());
+          choices.push_back(v);
+          farkasCons(o, q, S, true, w, &ds[k], u && v);
+          farkasCons(o, q, S, true, w, nullptr, u && !v);
+          farkasCons(o, q, S, false, w, &ds[k], !u && v);
+          farkasCons(o, q, S, false, w, nullptr, !u && !v);
+        }
+      }
+  }
+  z3::expr size = I(0), cons = I(0);
+  for (std::size_t q = 0; q < C; ++q) {
+    const TermV& t = sl[A0][q];
+    for (std::size_t i = 0; i < n + m; ++i) {
+      const z3::expr& v = i < n ? t.sv[i] : t.lv[i - n];
+      z3::expr a = iv("abs" + std::to_string(q) + "_" + std::to_string(i));
+      opt.add(a >= v && a >= -v);
+      size = size + a * I(q == 0 ? 1 : 1000);  // products only where needed
+    }
+    z3::expr cp = iv("cpos" + std::to_string(q));
+    opt.add(cp >= 0 && cp >= t.c);
+    cons = cons + (cp + t.k) * I(q == 0 ? 1 : 1000);
+  }
+  auto num = [](const z3::model& md, const z3::expr& e) -> std::optional<std::int64_t> {
+    int64_t k;
+    if (!md.eval(e, true).is_numeral_i64(k)) return std::nullopt;
+    return k;
+  };
+  if (check() != z3::sat) return std::nullopt;
+  z3::model md = opt.get_model();
+  work = std::min(work, kImproveWork);
+  for (const z3::expr& c : choices) opt.add(md.eval(c, true).is_true() ? c : !c);
+  for (const z3::expr& goal : {size, cons}) {
+    std::optional<std::int64_t> hi = num(md, goal);
+    std::int64_t lo = 0;
+    for (int it = 0; hi && lo < *hi && it < 40; ++it) {
+      const std::int64_t mid = lo + (*hi - lo) / 2;
+      opt.push();
+      opt.add(goal <= I(mid));
+      const bool sat = check() == z3::sat;
+      if (sat) {
+        md = opt.get_model();
+        hi = num(md, goal);
+      }
+      opt.pop();
+      if (!sat) lo = mid + 1;
+    }
+    if (hi) opt.add(goal <= I(*hi));
+  }
+  QSolution r;
+  bool ok = true;
+  auto get = [&](const z3::expr& e) {
+    std::optional<std::int64_t> v = num(md, e);
+    ok = ok && v;
+    return v.value_or(0);
+  };
+  for (int s = 0; s < b.slots; ++s) {
+    auto potOf = [&](std::size_t q) {
+      const TermV& t = sl[s][q];
+      std::vector<std::int64_t> sv, lv;
+      for (const z3::expr& e : t.sv) sv.push_back(get(e));
+      for (const z3::expr& e : t.lv) lv.push_back(get(e));
+      const std::int64_t k = get(t.k);
+      ok = ok && k >= 0;
+      return Pot{static_cast<std::uint64_t>(std::max<std::int64_t>(0, k)), {linOf(sv, lv, get(t.c))}};
+    };
+    Pot p = potOf(0);
+    for (std::size_t q = 1; q < C; ++q) p.hi.push_back(potOf(q));
+    r.val.push_back(std::move(p));
+  }
+  for (const auto& d : ds) {
+    std::vector<std::uint64_t> v;
+    for (const z3::expr& e : d) v.push_back(static_cast<std::uint64_t>(std::max<std::int64_t>(0, get(e))));
+    r.d.push_back(std::move(v));
+  }
+  if (!ok) return std::nullopt;
+  return r;
+}
+
 }  // namespace
 
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
@@ -583,6 +816,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
   // One term and a linear program first, then one term with choices, then two terms.
   std::vector<Pot> val;
+  std::vector<Lin> mults;
+  std::vector<std::vector<std::uint64_t>> obD;  // what each comparison's multiplied parts give
   // Less for a larger program: each unit costs more time there.
   std::uint64_t work = kFunctionWork * kSmall / std::max(kSmall, b.obs.size());
   try {
@@ -591,6 +826,27 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         val = std::move(*r);
         break;
       }
+    // A logical variable (a parameter's value) times a potential.
+    if (val.empty()) {
+      for (std::size_t i = 0; i < m && mults.size() < 3; ++i)
+        if (!b.ghosts.count(i)) {
+          Lin e;
+          e.lv.assign(i + 1, 0);
+          e.lv[i] = 1;
+          mults.push_back(e);
+        } else {
+          break;  // (the parameters' come first)
+        }
+      std::uint64_t workQ = kFunctionWork * kSmall / std::max(kSmall, b.obs.size());
+      std::optional<QSolution> r;
+      if (!mults.empty()) r = solveQ(b, A0, Bz, n, m, mults.size(), workQ);
+      if (r) {
+        val = std::move(r->val);
+        obD = std::move(r->d);
+      } else {
+        mults.clear();
+      }
+    }
   } catch (const z3::exception& e) {
     if (why) *why = std::string("solver error: ") + e.msg();
     return std::nullopt;
@@ -605,18 +861,15 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
   // The certificate: the potentials found, and the Farkas certificates of every obligation.
   std::string err;
-  auto potCert = [&](int k) -> PotCert {
+  auto compare = [&](const Assn& prem, std::uint64_t w, const Pot& Bv, const Pot& Av) {
     PotCert pc;
-    if (k < 0) return pc;
-    const Ob& o = b.obs[k];
-    const Pot Bv = applyTerm(val, o.B), Av = applyTerm(val, o.A);
     const unsigned all = (1u << Av.es.size()) - 1;
     for (unsigned S : sublists(Bv.es.size())) {
       std::vector<unsigned> tries{S & all, all};
       for (unsigned M = 0; M < all; ++M) tries.push_back(M);
       bool found = false;
       for (unsigned M : tries)
-        if (auto f = farkas(o.prem, goalOf(Bv, S, o.w, Av, M))) {
+        if (auto f = farkas(prem, goalOf(Bv, S, w, Av, M))) {
           PotCase c;
           for (std::size_t i = 0; i < Av.es.size(); ++i) c.m.push_back(M >> i & 1);
           c.f = *f;
@@ -627,6 +880,30 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       if (!found && err.empty()) err = "a potential inequality without a Farkas certificate";
     }
     return pc;
+  };
+  auto potCert = [&](int k) -> QCert {
+    if (k < 0) return {};
+    const Ob& o = b.obs[k];
+    const Pot Bv = applyTerm(val, o.B);
+    Pot Av = applyTerm(val, o.A);
+    if (mults.empty()) return compare(o.prem, o.w, Bv, Av);
+    QCert qc;
+    qc.d = k < static_cast<int>(obD.size()) ? obD[k] : std::vector<std::uint64_t>{};
+    qc.d.resize(mults.size(), 0);
+    for (std::size_t i = 0; i < mults.size(); ++i) {
+      // where the multiplier is at least 1 (Lean `hiLe`)
+      Assn prem = o.prem;
+      prem.insert(prem.begin(), Lin{{}, vsmul(-1, mults[i].lv), 1 - mults[i].c});
+      qc.hi.push_back(compare(prem, qc.d[i], i < Bv.hi.size() ? Bv.hi[i] : Pot{}, i < Av.hi.size() ? Av.hi[i] : Pot{}));
+    }
+    std::vector<Lin> given;  // Lean `mulTerms`
+    for (std::size_t i = 0; i < mults.size(); ++i) {
+      const std::int64_t d = static_cast<std::int64_t>(qc.d[i]);
+      given.push_back(Lin{{}, vsmul(d, mults[i].lv), d * mults[i].c});
+    }
+    Av.es.insert(Av.es.begin(), given.begin(), given.end());
+    qc.base = compare(o.prem, o.w, Bv, Av);
+    return qc;
   };
   std::function<std::shared_ptr<const PNode>(const Skel&)> inst = [&](const Skel& s) -> std::shared_ptr<const PNode> {
     PNode p;
@@ -685,7 +962,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     if (why) *why = err;
     return std::nullopt;
   }
-  return PotResult{*prog, b.calls, val[A0]};
+  return PotResult{*prog, b.calls, mults, val[A0]};
 }
 
 }  // namespace crosscheck::cert

@@ -7621,8 +7621,8 @@ Report Analyzer::run() {
           names += " " + cn;
         }
         report.potCertificates.push_back(cert::potCertificateJson(
-            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source, used));
-        text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name]);
+            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source, used, r->mults));
+        text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name], r->mults);
         if (!names.empty()) text += ", assuming the contracts" + names;
       } else {
         text = "no certificate with potentials: " + why;

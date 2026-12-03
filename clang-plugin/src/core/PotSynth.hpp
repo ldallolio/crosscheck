@@ -27,6 +27,7 @@ inline constexpr std::size_t kNoGhost = static_cast<std::size_t>(-1);
 struct PotResult {
   PNode program;   ///< the certificate with potentials
   std::set<std::size_t> calls;  ///< the functions called
+  std::vector<Lin> mults;       ///< the multipliers (logical variables)
   Pot potential;   ///< the potential at the entry: every execution costs at most it
 };
 
