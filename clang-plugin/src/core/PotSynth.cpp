@@ -308,8 +308,8 @@ Lin goalOf(const Pot& B, unsigned S, std::uint64_t w, const Pot& A, unsigned M) 
   return g;
 }
 
-/// Solver work (Z3 resource units) of one query and of one function: a query this long takes
-/// about 5 s on the development machine when idle. The clock is only an emergency stop, far
+/// Solver work (Z3 resource units) of one query, of one function, and of each of the two stages
+/// that improve a solution found (on TPDB with Z3 5.1: a few seconds for most). The clock is only an emergency stop, far
 /// above, so that a slow or busy machine gives the same answer.
 constexpr unsigned kClockMs = 120000;
 std::uint64_t& clockStops() {
@@ -317,7 +317,8 @@ std::uint64_t& clockStops() {
   return n;
 }
 
-constexpr std::uint64_t kQueryWork = 4000000, kFunctionWork = 12000000;
+constexpr std::uint64_t kQueryWork = 150000000, kFunctionWork = 160000000, kImproveWork = 1000000;
+constexpr std::size_t kSmall = 60;  ///< obligations up to which these limits hold as they are
 
 /// The potentials with `T` terms each, by one mixed linear program over the Farkas conditions
 /// of every `potLe`; `fixed`: each sublist matched with the same terms (a linear program),
@@ -329,11 +330,14 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
   z3::solver opt(ctx);
   z3::params prm(ctx);
   z3limits::apply(prm);
+  // Z3's older simplex: on these programs several times faster than the default.
+  prm.set("arith.solver", 2u);
   opt.set(prm);
   // The work of each query, in the solver's own units (the same on every machine): at most
   // what is left of the function's budget.
   auto check = [&]() -> z3::check_result {
-    const unsigned lim = static_cast<unsigned>(std::min<std::uint64_t>(work, kQueryWork));
+    const unsigned lim = static_cast<unsigned>(
+        std::min<std::uint64_t>(work, kQueryWork * kSmall / std::max(kSmall, b.obs.size())));
     if (lim == 0) return z3::unknown;
     z3::params p(ctx);
     p.set("rlimit", lim);
@@ -499,6 +503,8 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
   z3::model md = opt.get_model();
   // Smaller coefficients with other choices, while the budget allows; then the choices of the
   // best solution are kept: what is left is linear, and quick to improve.
+  const std::uint64_t left = work;
+  work = std::min(work, kImproveWork);
   if (!choices.empty())
     for (std::optional<std::int64_t> hi = num(md, size); hi && *hi > 1;) {
       opt.push();
@@ -509,6 +515,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
       if (!sat) break;
       hi = num(md, size);
     }
+  work = std::max<std::uint64_t>(std::min(left, kImproveWork), 1);
   for (const z3::expr& c : choices) opt.add(md.eval(c, true).is_true() ? c : !c);
   for (const z3::expr& goal : {size, cons}) {
     std::optional<std::int64_t> hi = num(md, goal);
@@ -576,7 +583,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
   // One term and a linear program first, then one term with choices, then two terms.
   std::vector<Pot> val;
-  std::uint64_t work = kFunctionWork;
+  // Less for a larger program: each unit costs more time there.
+  std::uint64_t work = kFunctionWork * kSmall / std::max(kSmall, b.obs.size());
   try {
     for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}})
       if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, T, fixed, work, why)) {

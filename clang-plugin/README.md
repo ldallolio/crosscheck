@@ -46,6 +46,10 @@ More examples, taken from typical embedded code, are in
 
 ## Building
 
+On Ubuntu 24.04, add `-DCROSSCHECK_FETCH_Z3=ON` to the `cmake` command: it downloads Z3 5.1.0 (checked by
+its SHA-256) into the build folder instead of using Ubuntu's 4.8.12, which is several times slower. Off
+by default: nothing is downloaded unless asked.
+
 Requirements: LLVM/Clang 18 (development libraries), Z3 (C++ API), CMake ≥ 3.22,
 Ninja, a C++20 compiler, GoogleTest (for the tests).
 

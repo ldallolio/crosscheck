@@ -13,7 +13,41 @@ endif()
 
 find_package(LLVM REQUIRED CONFIG)
 find_package(Clang REQUIRED CONFIG)
-find_package(Z3 CONFIG QUIET)
+# Z3: the system's, or, only if asked for, a tested version downloaded into the build folder
+# (Ubuntu 24.04's 4.8.12 works but is several times slower).
+option(CROSSCHECK_FETCH_Z3 "Download Z3 5.1.0 (Linux, 64-bit) instead of using an installed one" OFF)
+if(CROSSCHECK_FETCH_Z3)
+  if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    set(_z3_path "34/de/30329041d9a2dda11308576a80b5db17060e4b03a7ba7f550437fb38dd6b/z3_solver-5.1.0.0-py3-none-manylinux_2_27_x86_64.whl")
+    set(_z3_hash dfad9e309d7010b1ff6bdb33f21570a1603ef4727373221c7117a74448f0cfef)
+  elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+    set(_z3_path "49/7db70c39fefde52eb5571ae709fa370260536439082d36b9ed1ab36bd1a0/z3_solver-5.1.0.0-py3-none-manylinux_2_38_aarch64.whl")
+    set(_z3_hash 1dcfcccb4b027951d7adf267b5b236e7a67b8433cc358d802dcb0280151587bf)
+  endif()
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT _z3_hash)
+    message(FATAL_ERROR "CROSSCHECK_FETCH_Z3: no tested Z3 for ${CMAKE_SYSTEM_NAME} ${CMAKE_SYSTEM_PROCESSOR}; install Z3 instead")
+  endif()
+  set(_z3_dir "${CMAKE_BINARY_DIR}/z3-5.1.0")
+  if(NOT EXISTS "${_z3_dir}/z3/include/z3++.h")
+    # A Python wheel is a zip archive; nothing of it is run.
+    file(DOWNLOAD "https://files.pythonhosted.org/packages/${_z3_path}" "${CMAKE_BINARY_DIR}/z3-5.1.0.zip"
+      EXPECTED_HASH SHA256=${_z3_hash} TLS_VERIFY ON STATUS _z3_status)
+    list(GET _z3_status 0 _z3_code)
+    if(NOT _z3_code EQUAL 0)
+      message(FATAL_ERROR "CROSSCHECK_FETCH_Z3: the download failed (${_z3_status})")
+    endif()
+    file(ARCHIVE_EXTRACT INPUT "${CMAKE_BINARY_DIR}/z3-5.1.0.zip" DESTINATION "${_z3_dir}" PATTERNS "z3/lib/*" "z3/include/*")
+  endif()
+  set(Z3_CXX_INCLUDE_DIRS "${_z3_dir}/z3/include")
+  add_library(z3::libz3 SHARED IMPORTED GLOBAL)
+  set_target_properties(z3::libz3 PROPERTIES
+    IMPORTED_LOCATION "${_z3_dir}/z3/lib/libz3.so"
+    INTERFACE_INCLUDE_DIRECTORIES "${Z3_CXX_INCLUDE_DIRS}")
+  set(Z3_VERSION_STRING "5.1.0 (downloaded)")
+  set(Z3_FOUND TRUE)
+else()
+  find_package(Z3 CONFIG QUIET)
+endif()
 if(NOT Z3_FOUND)
   # Some distributions (e.g. Ubuntu's libz3-dev) ship no CMake package file.
   find_path(Z3_CXX_INCLUDE_DIRS z3++.h PATH_SUFFIXES z3 REQUIRED)
@@ -94,6 +128,12 @@ target_link_libraries(crosscheck-tool PRIVATE crosscheck_analysis ${CROSSCHECK_C
 # annotation header include/crosscheck/attributes.hpp, the user documentation.
 install(TARGETS crosscheck-tool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS CrossCheckPlugin LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/crosscheck)
+if(CROSSCHECK_FETCH_Z3)  # the downloaded Z3 goes with the programs that use it
+  install(FILES "${_z3_dir}/z3/lib/libz3.so.5.1" DESTINATION ${CMAKE_INSTALL_LIBDIR}/crosscheck)
+  file(RELATIVE_PATH _z3_rel "/${CMAKE_INSTALL_BINDIR}" "/${CMAKE_INSTALL_LIBDIR}/crosscheck")
+  set_target_properties(crosscheck-tool PROPERTIES INSTALL_RPATH "$ORIGIN/${_z3_rel}")
+  set_target_properties(CrossCheckPlugin PROPERTIES INSTALL_RPATH "$ORIGIN")
+endif()
 install(DIRECTORY include/crosscheck DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(FILES README.md ../LICENSE ../docs/certificate-format.md ../docs/contracts.md
   DESTINATION ${CMAKE_INSTALL_DOCDIR})

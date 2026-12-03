@@ -48,6 +48,15 @@ jobs:
       - name: Test
         run: ctest --test-dir clang-plugin/build --output-on-failure -j4
 
+      # The option that downloads Z3: built, tested and installed with it.
+      - name: Build option CROSSCHECK_FETCH_Z3
+        run: |
+          cmake -S clang-plugin -B build-z3 -G Ninja -DCMAKE_PREFIX_PATH=/usr/lib/llvm-18 -DCROSSCHECK_FETCH_Z3=ON
+          ninja -C build-z3
+          ldd build-z3/crosscheck-tool | grep "z3-5.1.0/z3/lib/libz3.so.5.1"
+          ctest --test-dir build-z3 --output-on-failure -j4
+          rm -rf build-z3
+
       - name: Benchmark summary
         run: |
           for f in benchmarks/*.cpp; do
