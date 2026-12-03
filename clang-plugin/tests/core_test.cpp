@@ -1,11 +1,14 @@
 // Copyright (c) 2026 Luca Dall'Olio. Released under the MIT license.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <random>
 
 #include "core/Cost.hpp"
 #include "core/LinExpr.hpp"
+#include "core/SmallLp.hpp"
 #include "core/Solver.hpp"
 
 using namespace crosscheck;
@@ -42,6 +45,100 @@ TEST(LinExpr, Substitute) {
   SymId x = t.fresh("x"), y = t.fresh("y");
   LinExpr e = sym(x).scaled(3) + num(1);
   EXPECT_EQ(e.substitute({{x, sym(y) + num(2)}}), sym(y).scaled(3) + num(7));
+}
+
+TEST(SmallLp, RandomProblemsAgreeWithTheirDuals) {
+  std::mt19937 rng(7);
+  int kinds[5] = {};
+  for (int round = 0; round < 5000; ++round) {
+    auto pick = [&](int lo, int hi) { return static_cast<std::int64_t>(lo + static_cast<int>(rng() % static_cast<unsigned>(hi - lo + 1))); };
+    const std::size_t m = pick(1, 5), n = pick(1, 8);
+    std::vector<std::vector<std::int64_t>> A(m, std::vector<std::int64_t>(n));
+    std::vector<std::int64_t> b(m), c(n);
+    for (auto& row : A)
+      for (auto& v : row) v = pick(0, 1) ? pick(-4, 4) : 0;
+    for (auto& v : b) v = pick(-6, 6);
+    for (auto& v : c) v = pick(-9, 5);
+    auto valid = [&](const SmallLp& r) {
+      __int128 value = 0;
+      for (std::size_t j = 0; j < n; ++j) {
+        if (r.x[j] < 0) return false;
+        value += static_cast<__int128>(c[j]) * r.x[j];
+      }
+      if (r.den <= 0 || value != r.value) return false;
+      for (std::size_t i = 0; i < m; ++i) {
+        __int128 sum = 0;
+        for (std::size_t j = 0; j < n; ++j) sum += static_cast<__int128>(A[i][j]) * r.x[j];
+        if (sum != static_cast<__int128>(b[i]) * r.den) return false;
+      }
+      return true;
+    };
+    const SmallLp r = maximize(A, b, c, std::nullopt, true);
+    EXPECT_EQ(r.kind, maximize(A, b, c, std::nullopt).kind);
+    if (r.kind == SmallLp::Optimal || r.kind == SmallLp::NoSolution) {
+      const bool opt = r.kind == SmallLp::Optimal;
+      __int128 by = 0;
+      for (std::size_t i = 0; i < m; ++i)
+        if (!r.y.empty()) by += static_cast<__int128>(b[i]) * r.y[i];
+      if (opt) {
+        EXPECT_TRUE(by == r.value);
+      } else if (std::none_of(A.begin(), A.end(), [](const auto& a) { return std::all_of(a.begin(), a.end(), [](auto v) { return v == 0; }); })) {
+        EXPECT_TRUE(by < 0);  // (an equation 0 = b is refused before the search)
+      }
+      for (std::size_t j = 0; j < n; ++j) {
+        __int128 sum = 0;
+        for (std::size_t i = 0; i < m; ++i)
+          if (!r.y.empty()) sum += static_cast<__int128>(A[i][j]) * r.y[i];
+        EXPECT_TRUE(sum >= (opt ? static_cast<__int128>(c[j]) * r.den : 0));
+      }
+    }
+    ASSERT_NE(r.kind, SmallLp::GaveUp);
+    ++kinds[r.kind];
+    // Dual: the smallest b y with A' y >= c, as the largest -b (u - v) with A' (u - v) - s = c.
+    std::vector<std::vector<std::int64_t>> D(n, std::vector<std::int64_t>(2 * m + n));
+    std::vector<std::int64_t> e(2 * m + n);
+    for (std::size_t i = 0; i < m; ++i) {
+      for (std::size_t j = 0; j < n; ++j) D[j][i] = A[i][j], D[j][m + i] = -A[i][j];
+      e[i] = -b[i], e[m + i] = b[i];
+    }
+    for (std::size_t j = 0; j < n; ++j) D[j][2 * m + j] = -1;
+    const SmallLp d = maximize(D, c, e, std::nullopt);
+    ASSERT_NE(d.kind, SmallLp::GaveUp);
+    if (r.kind == SmallLp::Optimal) {
+      EXPECT_TRUE(valid(r));
+      ASSERT_EQ(d.kind, SmallLp::Optimal);
+      EXPECT_EQ(static_cast<__int128>(r.value) * d.den, -static_cast<__int128>(d.value) * r.den);
+    } else if (r.kind == SmallLp::Unbounded) {
+      EXPECT_EQ(d.kind, SmallLp::NoSolution);
+    } else {
+      EXPECT_NE(d.kind, SmallLp::Optimal);
+    }
+    // With a target: reached exactly if the largest value is at least the target.
+    const std::int64_t target = pick(-5, 5);
+    const SmallLp t = maximize(A, b, c, target);
+    ASSERT_NE(t.kind, SmallLp::GaveUp);
+    if (t.kind == SmallLp::Reached) {
+      EXPECT_TRUE(valid(t));
+      EXPECT_GE(t.value, target * t.den);
+      EXPECT_NE(r.kind, SmallLp::NoSolution);
+      if (r.kind == SmallLp::Optimal) {
+        EXPECT_GE(r.value, target * r.den);
+      }
+    } else {
+      EXPECT_NE(r.kind, SmallLp::Unbounded);
+      EXPECT_EQ(t.kind, r.kind);
+      if (r.kind == SmallLp::Optimal) {
+        EXPECT_LT(r.value, target * r.den);
+      }
+    }
+  }
+  EXPECT_GT(kinds[SmallLp::Optimal], 500);
+  EXPECT_GT(kinds[SmallLp::Unbounded], 100);
+  EXPECT_GT(kinds[SmallLp::NoSolution], 500);
+}
+
+TEST(SmallLp, GivesUpOnLargeNumbers) {
+  EXPECT_EQ(maximize({{std::int64_t{1} << 62}}, {1}, {1}, std::nullopt).kind, SmallLp::GaveUp);
 }
 
 TEST(Sat, SaturatingArithmetic) {

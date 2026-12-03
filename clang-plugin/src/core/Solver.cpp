@@ -3,8 +3,10 @@
 
 #include <z3++.h>
 
+#include "SmallLp.hpp"
 #include "Z3Limits.hpp"
 
+#include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -122,6 +124,143 @@ std::uint64_t& callCounter() {
 
 bool feasibleClosedRaw(const std::vector<Constraint>& closed);
 
+bool evalAt(const LinExpr& e, const std::map<SymId, std::int64_t>& m, __int128& out) {
+  out = e.constantTerm();
+  for (const auto& [s, c] : e.terms()) {
+    auto it = m.find(s);
+    if (it == m.end()) return false;
+    out += static_cast<__int128>(c) * it->second;
+  }
+  return true;
+}
+
+/// What a linear program over the rationals (`SmallLp`) says of the largest value of `e` on the
+/// integer points of `closed`. Each part is checked here by evaluation, so that the search for it
+/// is not trusted: `upper` by its multipliers (Lean `farkas_sound`), `contradictory` by
+/// multipliers of a positive constant, `point` by its values in the premises. `noLimit`: from
+/// `point`, a direction along which no premise grows and `e` does.
+struct Largest {
+  bool contradictory = false, noLimit = false;
+  std::optional<std::int64_t> upper;  // e <= upper
+  std::optional<std::map<SymId, std::int64_t>> point;
+};
+
+/// The largest magnitude of a value of a point, so that the sums of `evalAt` cannot overflow.
+constexpr std::int64_t kPoint = std::int64_t(1) << 40;
+
+Largest largest(const std::vector<Constraint>& closed, const LinExpr& e) {
+  Largest out;
+  std::set<SymId> used;
+  for (const Constraint& c : closed) collectSymbols(c.e, used);
+  collectSymbols(e, used);
+  const std::vector<SymId> syms(used.begin(), used.end());
+  std::vector<std::vector<std::int64_t>> A;
+  std::vector<std::int64_t> b, c;
+  for (const Constraint& k : closed) c.push_back(k.e.constantTerm());
+  for (SymId s : syms) {
+    std::vector<std::int64_t> row;
+    for (const Constraint& k : closed) row.push_back(k.e.coefficient(s));
+    A.push_back(std::move(row));
+    b.push_back(e.coefficient(s));
+  }
+  auto inside = [&](const std::map<SymId, std::int64_t>& m) {
+    __int128 v = 0;
+    for (const Constraint& k : closed)
+      if (!evalAt(k.e, m, v) || v > 0) return false;
+    return true;
+  };
+  // The values -y / den, if they are integers that satisfy the premises.
+  auto pointOf = [&](const SmallLp& r) -> std::optional<std::map<SymId, std::int64_t>> {
+    std::map<SymId, std::int64_t> m;
+    for (std::size_t i = 0; i < syms.size(); ++i) {
+      const std::int64_t y = i < r.y.size() ? r.y[i] : 0;
+      if (y % r.den != 0 || y / r.den > kPoint || y / r.den < -kPoint) return std::nullopt;
+      m[syms[i]] = -(y / r.den);
+    }
+    if (!inside(m)) return std::nullopt;
+    return m;
+  };
+  // Multipliers x >= 0 of the premises whose sum has the linear part of `rhs`, and its constant.
+  auto proved = [&](const SmallLp& r, const std::vector<std::int64_t>& rhs) {
+    if (r.den <= 0) return false;
+    for (std::int64_t v : r.x)
+      if (v < 0) return false;
+    __int128 sum = 0, part = 0;
+    auto add = [&](std::int64_t a, std::int64_t v) {
+      return !__builtin_mul_overflow(static_cast<__int128>(a), static_cast<__int128>(v), &part) &&
+             !__builtin_add_overflow(sum, part, &sum);
+    };
+    for (std::size_t i = 0; i < syms.size(); ++i) {
+      sum = 0;
+      for (std::size_t j = 0; j < c.size(); ++j)
+        if (!add(A[i][j], r.x[j])) return false;
+      if (sum != static_cast<__int128>(rhs[i]) * r.den) return false;
+    }
+    sum = 0;
+    for (std::size_t j = 0; j < c.size(); ++j)
+      if (!add(c[j], r.x[j])) return false;
+    return sum == r.value;
+  };
+  const SmallLp r = maximize(A, b, c, std::nullopt, true);
+  if (r.kind == SmallLp::Optimal) {
+    if (proved(r, b)) {
+      // e <= e.c - value / den, rounded down
+      const __int128 num = static_cast<__int128>(e.constantTerm()) * r.den - r.value;
+      __int128 u = num / r.den;
+      if (num % r.den != 0 && num < 0) --u;
+      if (u <= std::numeric_limits<std::int64_t>::max() && u >= std::numeric_limits<std::int64_t>::min())
+        out.upper = static_cast<std::int64_t>(u);
+    }
+    out.point = pointOf(r);
+    return out;
+  }
+  if (r.kind == SmallLp::GaveUp) return out;
+  // No multipliers, or of unlimited value: are the premises contradictory?
+  const std::vector<std::int64_t> zero(syms.size(), 0);
+  if (r.kind == SmallLp::Unbounded) {
+    const SmallLp f = maximize(A, zero, c, 1);
+    out.contradictory = f.kind == SmallLp::Reached && f.value > 0 && proved(f, zero);
+    return out;
+  }
+  const SmallLp f = maximize(A, zero, c, std::nullopt, true);
+  if (f.kind == SmallLp::Unbounded) {
+    const SmallLp t = maximize(A, zero, c, 1);
+    out.contradictory = t.kind == SmallLp::Reached && t.value > 0 && proved(t, zero);
+  }
+  if (f.kind != SmallLp::Optimal) return out;
+  out.point = pointOf(f);
+  if (!out.point || r.y.size() != syms.size()) return out;
+  // The direction -y: no premise grows, `e` does.
+  std::int64_t g = 0;
+  for (std::int64_t v : r.y) g = std::gcd(g, v);
+  if (g == 0) return out;
+  std::map<SymId, std::int64_t> dir;
+  for (std::size_t i = 0; i < syms.size(); ++i) {
+    if (r.y[i] / g > kPoint || r.y[i] / g < -kPoint) return out;
+    dir[syms[i]] = -(r.y[i] / g);
+  }
+  __int128 v = 0;
+  for (const Constraint& k : closed)
+    if (!evalAt(k.e, dir, v) || v - k.e.constantTerm() > 0) return out;
+  if (!evalAt(e, dir, v) || v - e.constantTerm() <= 0) return out;
+  const __int128 slope = v - e.constantTerm();
+  out.noLimit = true;
+  // Far enough along it for `e` to be positive.
+  if (!evalAt(e, *out.point, v)) return out;
+  if (v <= 0) {
+    const __int128 steps = (-v) / slope + 1;
+    std::map<SymId, std::int64_t> far;
+    for (const auto& [s, x] : *out.point) {
+      if (steps > kPoint) return out;
+      const __int128 z = x + steps * dir[s];
+      if (z > kPoint || z < -kPoint) return out;
+      far[s] = static_cast<std::int64_t>(z);
+    }
+    if (inside(far)) out.point = std::move(far);
+  }
+  return out;
+}
+
 /// One Z3 context per thread for the cached queries (each query has its own solver),
 /// renewed now and then so that its tables do not grow without limit; creating a
 /// context per query dominated the time of small queries.
@@ -147,6 +286,7 @@ bool feasibleClosed(const std::vector<Constraint>& closed) {
 }
 
 bool feasibleClosedRaw(const std::vector<Constraint>& closed) {
+  if (const Largest l = largest(closed, LinExpr::constant(0)); l.contradictory || l.point) return !l.contradictory;
   try {
     z3::context& ctx = sharedContext();
     z3::solver solver(ctx);
@@ -288,16 +428,6 @@ struct Countermodels {
   std::vector<std::map<SymId, std::int64_t>> models;
 };
 
-bool evalAt(const LinExpr& e, const std::map<SymId, std::int64_t>& m, __int128& out) {
-  out = e.constantTerm();
-  for (const auto& [s, c] : e.terms()) {
-    auto it = m.find(s);
-    if (it == m.end()) return false;
-    out += static_cast<__int128>(c) * it->second;
-  }
-  return true;
-}
-
 }  // namespace
 
 bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
@@ -330,6 +460,12 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
     }
   }
   bool r = [&] {
+  Largest l = largest(closed, goal.e);
+  if (l.contradictory || (l.upper && *l.upper <= 0)) return true;
+  if (__int128 v = 0; l.point && evalAt(goal.e, *l.point, v) && v > 0) {
+    if (known.models.size() < 8) known.models.push_back(std::move(*l.point));
+    return false;
+  }
   try {
     z3::context& ctx = sharedContext();
     z3::solver solver(ctx);
@@ -393,6 +529,15 @@ std::optional<Interval> boundsOf(const SymbolTable& syms, const std::vector<Cons
   }
   for (bool upper : {true, false}) {
     std::optional<std::int64_t> end;
+    const LinExpr side = upper ? e : -e;
+    const Largest l = side.poisoned() ? Largest{} : largest(closed, side);
+    if (l.contradictory) return std::nullopt;
+    if (l.noLimit) continue;
+    if (__int128 v = 0; l.upper && l.point && evalAt(side, *l.point, v) && v == *l.upper &&
+                        *l.upper != std::numeric_limits<std::int64_t>::min()) {
+      (upper ? out.hi : out.lo) = upper ? *l.upper : -*l.upper;
+      continue;
+    }
     try {
       z3::context& ctx = sharedContext();
       z3::optimize opt(ctx);

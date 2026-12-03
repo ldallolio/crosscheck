@@ -3,6 +3,7 @@
 
 #include <z3++.h>
 
+#include "SmallLp.hpp"
 #include "Z3Limits.hpp"
 
 #include <algorithm>
@@ -22,6 +23,8 @@ constexpr std::size_t kMaxConstraints = 64;
 /// Work charged for each query sent to Z3, besides Z3's own resource count (`charge`): the
 /// building of the query.
 constexpr std::uint64_t kQueryWork = 1000;
+/// Entries of `SmallLp`'s tables for one unit of work.
+constexpr std::uint64_t kCells = 4;
 
 /// One Z3 context per thread for the generator's queries (each query has its own solver),
 /// renewed now and then so that its tables do not grow without limit; a context per query
@@ -463,7 +466,28 @@ static void charge(S& s) {
   lastCount() = now;
 }
 
+/// The multipliers `lam >= 0` with the linear part of `sum lam_i p_i` equal to the one of `g`
+/// (nothing: zero) that make the constant of the sum largest, or at least `target`.
+static SmallLp multipliers(const Assn& p, const Vec& sv, const Vec& lv, std::optional<std::int64_t> target) {
+  const std::size_t nsv = std::max(width(p, false), sv.size()), nlv = std::max(width(p, true), lv.size());
+  std::vector<std::vector<std::int64_t>> A;
+  std::vector<std::int64_t> b, c;
+  for (const Lin& e : p) c.push_back(e.c);
+  for (int part = 0; part < 2; ++part)
+    for (std::size_t v = 0; v < (part == 0 ? nsv : nlv); ++v) {
+      std::vector<std::int64_t> row;
+      for (const Lin& e : p) row.push_back(at(part == 0 ? e.sv : e.lv, v));
+      A.push_back(std::move(row));
+      b.push_back(at(part == 0 ? sv : lv, v));
+    }
+  SmallLp r = maximize(A, b, c, target);
+  certStats().work += r.cells / kCells;
+  return r;
+}
+
 static bool feasibleRaw(const Assn& p) {
+  // Infeasible over the rationals exactly if the premises add up to a positive constant.
+  if (const SmallLp r = multipliers(p, {}, {}, 1); r.kind != SmallLp::GaveUp) return r.kind != SmallLp::Reached;
   try {
     z3::context& ctx = sharedContext();
     z3::solver s(ctx);
@@ -578,6 +602,17 @@ static std::optional<Farkas> farkasRawMode(const Assn& p, const Lin& g, bool rou
 // denominators), the integer rounding only when it fails (a strict bound lets Z3 answer with
 // interior points, whose denominators may overflow once scaled).
 static std::optional<Farkas> farkasRaw(const Assn& p, const Lin& g) {
+  if (const SmallLp r = multipliers(p, g.sv, g.lv, g.c); r.kind != SmallLp::GaveUp) {
+    if (r.kind != SmallLp::Reached && r.kind != SmallLp::Optimal) return std::nullopt;
+    // g.c - value / den < 1
+    if (static_cast<__int128>(g.c) * r.den - r.value > r.den - 1) return std::nullopt;
+    std::int64_t l = r.den;
+    for (std::int64_t v : r.x) l = std::gcd(l, v);
+    Farkas f;
+    f.mu = static_cast<std::uint64_t>(r.den / l);
+    for (std::int64_t v : r.x) f.lam.push_back(static_cast<std::uint64_t>(v / l));
+    return f;
+  }
   if (std::optional<Farkas> f = farkasRawMode(p, g, false)) return f;
   return farkasRawMode(p, g, true);
 }
@@ -648,6 +683,15 @@ std::optional<std::vector<Farkas>> farkasAll(const Assn& p, const Assn& goals) {
 }
 
 static std::optional<std::int64_t> upperBoundRaw(const Assn& p, const PExp& e) {
+  // (no largest value: none if the premises contradict each other, and none without a limit)
+  if (const SmallLp r = multipliers(p, e.sv, {}, std::nullopt); r.kind != SmallLp::GaveUp) {
+    if (r.kind != SmallLp::Optimal) return std::nullopt;
+    const __int128 num = -static_cast<__int128>(r.value) + static_cast<__int128>(e.c) * r.den;
+    __int128 k = num / r.den;
+    if (num % r.den != 0 && num > 0) ++k;  // ceiling
+    if (k < std::numeric_limits<std::int64_t>::min() || k > std::numeric_limits<std::int64_t>::max()) return std::nullopt;
+    return static_cast<std::int64_t>(k);
+  }
   try {
     z3::context& ctx = sharedContext();
     z3::optimize o(ctx);

@@ -76,6 +76,7 @@ add_library(crosscheck_core STATIC
   src/core/LinExpr.cpp
   src/core/Solver.cpp
   src/core/Cert.cpp
+  src/core/SmallLp.cpp
   src/core/PotSynth.cpp)
 target_include_directories(crosscheck_core PUBLIC src)
 target_include_directories(crosscheck_core SYSTEM PRIVATE ${Z3_CXX_INCLUDE_DIRS})
