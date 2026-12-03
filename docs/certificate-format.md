@@ -271,11 +271,15 @@ looser bound.
    "program": PNode}]}
 ```
 
-A potential is `{"k": constant, "es": [Lin, ...]}`, of value `k + sum of max(0, e)`. A
+A potential is `{"k": constant, "es": [Lin, ...], "hi": [...]}`, of value `k + sum of max(0, e)`,
+plus `max(0, M_i)` times the potential `hi[i]` for each multiplier `M_i` (`hi` optional) of the
+certificate's `mults` (`[{"lv", "c"}, ...]`, affine expressions over the logical variables). A
 `PotCert` proves `w + B <= A` (`potLe`): `[{"n", "m", "f"}, ...]`, one entry per sublist `S` of
 the terms of `B` (in the order of Lean `subs`), with a scale `n >= 1`, a weight `m_j <= n` per
 term of `A`, and a Farkas certificate `f` of
-`n (sum_S e + w + B.k - A.k) - sum m_j A_j <= 0` under the assertion.
+`n (sum_S e + w + B.k - A.k) - sum m_j A_j <= 0` under the assertion. With multipliers the certificate
+is `{"d", "e", "base", "hi"}` (Lean `qLe`): `hi[i]` proves `B_i + d_i <= A_i + e_i` where
+`M_i >= 1`, `base` proves `w + B_0 + sum e_i max(0, M_i) <= A_0 + sum d_i max(0, M_i)`.
 
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |
 |---|---|---|
@@ -307,7 +311,7 @@ report's `pot_certificate` and the checker list them as assumed.
 `clang-plugin/src/core/PotSynth.cpp` finds the potentials as in Carbonneaux, Hoffmann and Shao's
 analysis: straight-line code is computed backwards, the potentials at branches and loops are
 unknowns of a mixed integer program over the Farkas conditions of every `potLe` (one term, then
-two). The search is limited by solver work per query and per function, not by time. Every certificate carries its
+two, then one term and one per multiplier, the parameters being the multipliers). The search is limited by solver work per query and per function, not by time. Every certificate carries its
 function's source (`jsource`), which the checker compares with the program without its
 assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`); a certificate without a
 source, or whose program is another, is refused (exit status 1). Functions without an exported

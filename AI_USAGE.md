@@ -57,8 +57,8 @@ measurements and the checks listed in Section 4, and reported what it could not 
   checker's loop forms, of the timing schema and of validation around the general statements. At the author's request it then shortened Paper I from 47 to 39 pages (the checker and
   validation at the level of their schemes, interrupts and stack moved to Paper III, appendices). It also extended the
   checker's Farkas test to the integers (one Chvatal-Gomory rounding, `entails1_sound`), and on
-  2026-12-01 and 2026-12-02 wrote the triples and the certificates with potentials (Paper I
-  `def:pot-triple`, `prop:pot-compare`, `thm:pot-checker`) with their Lean proofs, the checker's
+  2026-12-01 to 2026-12-03 wrote the triples and the certificates with potentials (Paper I
+  `def:pot-triple`, `prop:pot-compare`, `prop:pot-mult`, `thm:pot-checker`) with their Lean proofs, the checker's
   part and the plugin's search for potentials (`core/PotSynth`).
 - **Split into papers.** The single paper was split into Papers I and II on 2026-11-14 and
   the work on binaries became Paper III on 2026-11-18 (the earlier versions are in git).

@@ -86,6 +86,10 @@ statements:
     note: "the potential rule of loops (potential method, Tarjan; invariant potential of Carbonneaux et al.'s Q:Loop): one induction on executions and prefixes, the case B = 0 of validPot_while; valid_whileMono is its instance with the potential F o V"
     module: ImperativeOptimization.Language
     lean: [valid_whilePot]
+  - paper_labels: [prop:pot-mult]
+    note: "comparison of potentials with multipliers (affine expressions over the logical variables, constant during a run)"
+    module: ImperativeOptimization.PotChecker
+    lean: [qLe, hiLe_sound, qLe_sound, mult_checks, mult_rejected]
   - paper_labels: [prop:pot-compare]
     note: "comparison of potentials k + sum of max(0, e), once per sublist of the smaller one's terms, with weights in [0,1] on the larger one's (integer weights and a scale in Lean)"
     module: ImperativeOptimization.PotChecker
