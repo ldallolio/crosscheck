@@ -116,7 +116,7 @@ Options are passed as `-fplugin-arg-crosscheck-<option>`:
 | `pot-certificates=FILE` | write certificates with potentials (amortised bounds; Lean `checkPot_sound`, `potValidated_sound`), only for functions whose mini-C source the checker can compare them with (turns `minic` on), see `docs/certificate-format.md` |
 | `minic` | with `certificates`: also export each certified function as mini-C, which the checker validates against the certificate (see [Validation against the source](#validation-against-the-source-minic)) |
 | `budget=N` | search budget per function, in solver work (constraints sent to the solver; default 500000, `0`: none). Once spent, the optional searches stop (the retry with more candidate invariants, the certificate candidates in the enclosing potentials and the amortised nests) and the refinement of candidate invariants stops after two rounds, dropping a set that is not yet inductive. Never unsound, only less precise; the report says so (`search_budget_exhausted`, with `solver_work`). Counted in work, not seconds, so that results do not depend on the machine; for the same reason each Z3 query is limited by Z3's resource counter (`rlimit`, 50 million units; an exhausted query counts as not proved), with a 10 s timeout only as a backstop (some Z3 versions, such as Ubuntu 24.04's 4.8.12, do not stop every query by the counter): the report's `solver_timeouts` counts the queries it stopped, whose answers may depend on the machine (0 on every function of the TACLeBench kernels with Z3 5.1.0 and with 4.8.12, which give the same bounds); `CROSSCHECK_Z3_DUMP=DIR` writes those queries to DIR |
-| `cert-budget=N` | work budget of the certificate generator per function (Z3's resource count of its queries, `rlimit count`, plus 1000 per query; default 500000000, `0`: none; answers repeated queries from a cache, which costs nothing). Once spent, every further query counts as not proved, so the generator stops with no certificate: `no certificate: certificate search budget spent (...)`, `certificate_budget_spent` in the report, with `certificate_work` and `certificate_queries`. Never unsound (the checker decides). Counted in work, not seconds, so that whether a certificate is emitted does not depend on the machine or its load (for a given Z3 version). On TPDB the most a certified program used was 410 million, most use under 60 million |
+| `cert-budget=N` | work budget of the certificate generator per function (Z3's resource count of its queries, `rlimit count`, plus 1000 per query and one per four table entries of the small linear programs solved without Z3; default 500000000, `0`: none; answers repeated queries from a cache, which costs nothing). Once spent, every further query counts as not proved, so the generator stops with no certificate: `no certificate: certificate search budget spent (...)`, `certificate_budget_spent` in the report, with `certificate_work` and `certificate_queries`. Never unsound (the checker decides). Counted in work, not seconds, so that whether a certificate is emitted does not depend on the machine or its load (for a given Z3 version). On TPDB the most a certified program used was 410 million, most use under 60 million |
 | `cert-max-nodes=N` | largest certificate of a function, in nodes of its tree as written (default 50000, `0`: none). The lowering of tests copies a branch (`a && b` copies the else branch, `a \|\| b` the then branch, as mini-C's `lowerCond` does; an equality `a == b` is one node `iteEq`, its else branch once), so a chain of tests can give a certificate exponential in the source; beyond the limit: `no certificate: certificate too large (...)` |
 | `input-range=LO,HI` | assume every integer input without a declared range in `[LO,HI]` (unsigned) or `[-HI,HI]` (signed); listed as an assumption |
 | `contracts=FILE` | library contracts: trusted costs linear in the arguments (see [`docs/contracts.md`](../docs/contracts.md)) |
@@ -633,6 +633,15 @@ context per thread; the slowest TACLeBench program, `cjpeg_transupp`, went from 
 of analysis to 742 s, and to 376 s with the default search budget, all with the same bounds; the
 whole sequential and application category from 88 to 23 minutes.
 
+Small exact linear programs (2026-12-03, `core/SmallLp`): most questions of the analyser and of
+the certificate generator are decided by multipliers of the premises or by a point, found by a
+simplex method on integers instead of Z3. The analyser checks both by evaluation before it uses
+them (`largest` in core/Solver.cpp); the generator's multipliers are checked by the checker. Z3
+answers the questions that this leaves open. On the 553 TPDB programs (8 at a time, 16-core
+machine) the analysis without certificates went from 202 to 86 s with Z3 5.1.0 and from 614 to
+166 s with Z3 4.8.12, with the same results; with certificates and potentials from 938 to 509 s
+(5.1.0), with the same certificates and bounds.
+
 ## Limitations
 
 - **Cost is not time.** Turning the bound into a time bound needs per-instruction
@@ -676,6 +685,7 @@ whole sequential and application category from 88 to 23 minutes.
 include/crosscheck/attributes.hpp   annotations (the only file user code includes)
 src/core/LinExpr.{hpp,cpp}          affine expressions, linear constraints
 src/core/Cost.hpp                   saturating cost arithmetic, tree-size bound
+src/core/SmallLp.{hpp,cpp}          exact simplex method on integers (questions answered without Z3)
 src/core/Solver.{hpp,cpp}           Z3: entailment, ranking and size potentials (Farkas)
 src/analysis/Analyzer.{hpp,cpp}     the AST walker: profile, cost, symbolic state
 src/analysis/Consumer.{hpp,cpp}     Clang ASTConsumer shared by plugin and tool
