@@ -310,8 +310,10 @@ functions called must have a contract with a constant cost and no effect on the 
 report's `pot_certificate` and the checker list them as assumed.
 `clang-plugin/src/core/PotSynth.cpp` finds the potentials as in Carbonneaux, Hoffmann and Shao's
 analysis: straight-line code is computed backwards, the potentials at branches and loops are
-unknowns of a mixed integer program over the Farkas conditions of every `potLe` (one term, then
-two, then one term and one per multiplier, the parameters being the multipliers). The search is limited by solver work per query and per function, not by time. Every certificate carries its
+unknown. First a linear program over fixed terms `max(0, t)`, taken from the program's tests and
+loop invariants (`solveL`; only the coefficients are unknown, each condition linear; also with the
+parameters as multipliers), in a child process with a limit of processor time, then mixed integer
+programs in which the terms are unknown too (one term, two, one per multiplier). The search is limited by solver work per query and per function, not by time. Every certificate carries its
 function's source (`jsource`), which the checker compares with the program without its
 assertions and potentials (`PCmd.erase`, Lean `potValidated_sound`); a certificate without a
 source, or whose program is another, is refused (exit status 1). Functions without an exported

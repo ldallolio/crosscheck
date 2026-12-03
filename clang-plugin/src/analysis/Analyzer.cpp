@@ -7624,6 +7624,7 @@ Report Analyzer::run() {
             f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source, used, r->mults));
         text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name], r->mults);
         if (!names.empty()) text += ", assuming the contracts" + names;
+        if (r->clockStopped) text += " (a search was stopped by time: another machine may find another bound)";
       } else {
         text = "no certificate with potentials: " + why;
       }

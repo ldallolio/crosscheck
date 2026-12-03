@@ -1,10 +1,20 @@
 // Copyright (c) 2026 Luca Dall'Olio. Released under the MIT license.
 #include "PotSynth.hpp"
 
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <z3++.h>
+
+#include <cerrno>
+#include <sstream>
 
 #include <algorithm>
 #include <functional>
+#include <map>
+#include <numeric>
+#include <tuple>
 #include <memory>
 #include <set>
 #include <vector>
@@ -54,6 +64,12 @@ struct Skel {
 };
 
 struct Builder {
+  /// Candidate terms of the potentials, by kind: tests of loops, tests of conditionals,
+  /// relations kept by loops.
+  std::vector<Lin> loopTerms, testTerms, invTerms;
+  std::vector<std::pair<std::size_t, PExp>> assigns;
+  static Lin gap(const PExp& g) { return Lin{vsmul(-1, g.sv), {}, 1 - g.c}; }  // >= 1 iff `g <= 0`
+  static Lin same(const PExp& g) { return Lin{g.sv, {}, g.c}; }
   std::vector<std::optional<std::uint64_t>> contracts;
   std::set<std::size_t> calls;
   std::set<std::size_t> ghosts;
@@ -133,6 +149,7 @@ struct Builder {
         return s;
       case Node::Assign:
         s->kind = PNode::Assign; s->w = n.w; s->x = n.x; s->a = n.a;
+        assigns.push_back({n.x, n.a});
         s->ob1 = ob(P, n.w, Term{B, true, n.x, n.a}, Term{A});
         return s;
       case Node::Havoc:
@@ -171,6 +188,8 @@ struct Builder {
       case Node::Ite: {
         if (!n.c1 || !n.c2) return fail("internal: a conditional without its branches");
         s->kind = PNode::Ite; s->w = n.w; s->g = n.a;
+        testTerms.push_back(gap(n.a));
+        testTerms.push_back(same(n.a));
         s->sA1 = slot(); s->sA2 = slot();
         Assn p1 = P, p2 = P;
         p1.insert(p1.begin(), toLin(n.a));
@@ -186,6 +205,8 @@ struct Builder {
       case Node::IteEq: {
         if (!n.c1 || !n.c2) return fail("internal: a conditional without its branches");
         s->kind = PNode::IteEq; s->w = n.w; s->g = n.a;
+        testTerms.push_back(same(n.a));
+        testTerms.push_back(Lin{vsmul(-1, n.a.sv), {}, -n.a.c});
         s->hasNe = n.hasNe; s->sT = n.sT; s->entP = P;
         s->sA1 = slot(); s->sA2 = slot();
         Assn p1 = P, p2 = P;
@@ -205,6 +226,13 @@ struct Builder {
         if (!n.c1) return fail("internal: a loop without its body");
         // weaken (P to the invariant) around the loop, whose precondition is its invariant
         const Assn inv = filt(n.inv);
+        if (n.kind == Node::While) loopTerms.push_back(gap(n.a));
+        else
+          for (const PExp& g : n.gs) loopTerms.push_back(gap(g));
+        for (const Lin& e : inv)
+          if (e.lv.empty() || std::all_of(e.lv.begin(), e.lv.end(), [](std::int64_t v) { return v == 0; }))
+            if (std::count_if(e.sv.begin(), e.sv.end(), [](std::int64_t v) { return v != 0; }) >= 2)
+              invTerms.push_back(Lin{vsmul(-1, e.sv), {}, -e.c});
         const int I = slot();
         s->kind = PNode::Weaken;
         s->pre = inv; s->post = Q; s->postQ = Q;
@@ -321,6 +349,13 @@ std::uint64_t& clockStops() {
 }
 
 constexpr std::uint64_t kQueryWork = 150000000, kFunctionWork = 160000000, kImproveWork = 1000000;
+constexpr std::uint64_t kLinearWork = 20000000;   ///< of each linear search
+/// Cases (Farkas systems) of the linear search, without and with multipliers: on the four TPDB
+/// programs above these where Z3 5.1 did not answer, it obeyed no limit either.
+constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an emergency stop (successes: up to 5)
+constexpr std::size_t kPlainCases = 250, kProductCases = 900;
+constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
+constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
 constexpr std::uint64_t kProductWork = 80000000;  ///< of the search with multipliers (on TPDB successes need at most 72 million)
 constexpr std::size_t kSmall = 60;  ///< obligations up to which these limits hold as they are
 /// Less for a larger program: each unit costs more time there.
@@ -797,6 +832,412 @@ std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n,
   return r;
 }
 
+/// The potentials over fixed terms (`Builder::loopTerms`, ...): `k + sum q_j max(0, t_j)`, with
+/// multipliers `gamma_0 .. gamma_{R-1}` each times such a potential. Only `k`, `q_j`, the
+/// weights and the Farkas multipliers are unknown, and every condition is linear: for a set `S`
+/// of terms of `B`, `w + B.k + sum_S q_i b_i <= A.k + sum nu_j a_j` with `0 <= nu_j <= q_j` (the
+/// weight `mu_j` of Lean `potLe` times `q_j`). Terms whose sign the assertion gives need no
+/// case. A rational solution is multiplied by its common denominator `D`: `D A >= w + D B`
+/// follows from `A >= w + B`.
+struct LSolution {
+  std::vector<Pot> val;
+  std::vector<std::vector<std::uint64_t>> d;
+  /// Weights found: per obligation, component and set of terms of `B` (as a mask of its terms
+  /// as listed in `val`), `(n, m_j)` over the terms of `A` (those given by `d` first).
+  std::map<std::tuple<int, std::size_t, unsigned>, std::pair<std::uint64_t, std::vector<std::uint64_t>>> weights;
+};
+
+bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
+  if (!v.is_numeral()) return false;
+  if (v.is_int()) {
+    den = 1;
+    return v.is_numeral_i64(num);
+  }
+  return v.numerator().is_numeral_i64(num) && v.denominator().is_numeral_i64(den);
+}
+
+std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
+                                const std::set<std::size_t>& known, std::uint64_t& work) {
+  const std::size_t C = R + 1;
+  struct Coef { Lin t; z3::expr q; };
+  struct Comp { std::vector<Coef> cs; z3::expr k; };
+  z3::context ctx;
+  z3::optimize opt(ctx);
+  auto rv = [&](const std::string& s) { return ctx.real_const(s.c_str()); };
+  auto R_ = [&](std::int64_t k) { return ctx.real_val(static_cast<int64_t>(k)); };
+  std::vector<int> uses(b.slots, 0), def(b.slots, -1);
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    if (o.A.sub) return std::nullopt;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot ? static_cast<int>(k) : -1;
+  }
+  for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  for (int s = 0; s < b.slots; ++s) {
+    std::set<int> seen;
+    for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
+      if (!seen.insert(t).second) { def[t] = -1; break; }
+  }
+  std::vector<std::vector<Comp>> sl(b.slots);
+  for (int s = 0; s < b.slots; ++s)
+    for (std::size_t c = 0; c < C; ++c) {
+      const std::string id = std::to_string(s) + "_" + std::to_string(c);
+      Comp p{{}, R_(0)};
+      if (def[s] < 0 && s != Bz) {
+        p.k = rv("k" + id);
+        opt.add(p.k >= 0);
+        for (std::size_t j = 0; j < base.size(); ++j) {
+          bool free = true;
+          for (const auto& [z, x] : b.zeroSv) free = free && (z != s || at(base[j].sv, x) == 0);
+          if (s == A0)
+            for (std::size_t x = 0; x < base[j].sv.size(); ++x) free = free && (base[j].sv[x] == 0 || known.count(x));
+          if (!free) continue;
+          p.cs.push_back(Coef{base[j], rv("q" + id + "_" + std::to_string(j))});
+          opt.add(p.cs.back().q >= 0);
+        }
+      }
+      sl[s].push_back(std::move(p));
+    }
+  std::vector<bool> done(b.slots, false);
+  std::function<void(int)> expand = [&](int s) {
+    if (def[s] < 0 || done[s]) return;
+    done[s] = true;
+    const Ob& o = b.obs[def[s]];
+    expand(o.B.slot);
+    for (std::size_t c = 0; c < C; ++c) {
+      sl[s][c] = sl[o.B.slot][c];
+      if (c == 0) sl[s][c].k = sl[s][c].k + R_(static_cast<std::int64_t>(o.w));
+      if (o.B.sub)
+        for (Coef& q : sl[s][c].cs) q.t = subst(q.t, o.B.x, o.B.a);
+    }
+  };
+  for (int s = 0; s < b.slots; ++s) expand(s);
+  for (std::size_t c = 0; c < C; ++c)
+    for (const Coef& q : sl[A0][c].cs)
+      for (std::size_t x = 0; x < q.t.sv.size(); ++x)
+        if (q.t.sv[x] != 0 && !known.count(x)) opt.add(q.q == 0);
+  struct Case { int k; std::size_t c; std::vector<bool> in; std::vector<z3::expr> nu; std::vector<z3::expr> nuD; };
+  std::vector<Case> cases;
+  std::vector<std::vector<z3::expr>> ds(b.obs.size());
+  unsigned fresh = 0;
+  std::size_t systems = 0;
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    if (def[o.A.slot] == static_cast<int>(k) || (!o.B.sub && o.A.slot == o.B.slot && o.w == 0)) continue;
+    for (std::size_t j = 0; j < R; ++j) {
+      ds[k].push_back(rv("d" + std::to_string(k) + "_" + std::to_string(j)));
+      opt.add(ds[k].back() >= 0);
+    }
+    for (std::size_t c = 0; c < C; ++c) {
+      Assn prem = o.prem;
+      if (c > 0) {
+        Lin e;
+        e.lv.assign(c, 0);
+        e.lv[c - 1] = -1;
+        e.c = 1;
+        prem.insert(prem.begin(), e);
+      }
+      Comp Bc = sl[o.B.slot][c];
+      if (o.B.sub)
+        for (Coef& q : Bc.cs) q.t = subst(q.t, o.B.x, o.B.a);
+      const Comp& Ac = sl[o.A.slot][c];
+      // the sign of each term of B under the assertion: 1 (>= 0), -1 (<= 0), 0 unknown
+      std::vector<int> sign;
+      std::size_t open = 0;
+      for (const Coef& q : Bc.cs) {
+        int sg = farkas(prem, q.t) ? -1 : farkas(prem, Lin{vsmul(-1, q.t.sv), vsmul(-1, q.t.lv), -q.t.c}) ? 1 : 0;
+        sign.push_back(sg);
+        open += sg == 0;
+      }
+      if (open > 6) return std::nullopt;
+      for (unsigned mask = 0; mask < (1u << open); ++mask) {
+        if (++systems > (R == 0 ? kPlainCases : kProductCases)) return std::nullopt;
+        Case cs{static_cast<int>(k), c, {}, {}, {}};
+        std::size_t bit = 0;
+        for (int sg : sign) cs.in.push_back(sg > 0 || (sg == 0 && (mask >> bit++ & 1)));
+        std::vector<z3::expr> lam;
+        for (std::size_t p = 0; p < prem.size(); ++p) {
+          lam.push_back(rv("m" + std::to_string(fresh++)));
+          opt.add(lam.back() >= 0);
+        }
+        for (const Coef& q : Ac.cs) {
+          cs.nu.push_back(rv("v" + std::to_string(fresh++)));
+          opt.add(cs.nu.back() >= 0 && cs.nu.back() <= q.q);
+        }
+        if (c == 0)
+          for (const z3::expr& d : ds[k]) {
+            cs.nuD.push_back(rv("v" + std::to_string(fresh++)));
+            opt.add(cs.nuD.back() >= 0 && cs.nuD.back() <= d);
+          }
+        std::size_t N = 0, M = R;
+        auto dims = [&](const Lin& e) { N = std::max(N, e.sv.size()); M = std::max(M, e.lv.size()); };
+        for (const Lin& e : prem) dims(e);
+        for (const Coef& q : Bc.cs) dims(q.t);
+        for (const Coef& q : Ac.cs) dims(q.t);
+        auto row = [&](const std::function<std::int64_t(const Lin&)>& f, bool cst) {
+          z3::expr g = R_(0);
+          for (std::size_t i = 0; i < Bc.cs.size(); ++i)
+            if (cs.in[i] && f(Bc.cs[i].t) != 0) g = g + Bc.cs[i].q * R_(f(Bc.cs[i].t));
+          for (std::size_t i = 0; i < Ac.cs.size(); ++i)
+            if (f(Ac.cs[i].t) != 0) g = g - cs.nu[i] * R_(f(Ac.cs[i].t));
+          z3::expr r = R_(0);
+          for (std::size_t p = 0; p < prem.size(); ++p)
+            if (f(prem[p]) != 0) r = r + lam[p] * R_(f(prem[p]));
+          if (cst) {
+            g = g + Bc.k - Ac.k + (c == 0 ? R_(static_cast<std::int64_t>(o.w)) : ds[k][c - 1]);
+            opt.add(g <= r);
+          }
+          return std::make_pair(g, r);
+        };
+        for (std::size_t i = 0; i < N; ++i) {
+          auto [g, r] = row([&](const Lin& e) { return at(e.sv, i); }, false);
+          opt.add(g == r);
+        }
+        for (std::size_t i = 0; i < M; ++i) {
+          auto [g, r] = row([&](const Lin& e) { return at(e.lv, i); }, false);
+          if (i < cs.nuD.size()) g = g - cs.nuD[i];  // `d_i gamma_i`
+          opt.add(g == r);
+        }
+        row([](const Lin& e) { return e.c; }, true);
+        cases.push_back(std::move(cs));
+      }
+    }
+  }
+  z3::expr goal = R_(0);
+  for (std::size_t c = 0; c < C; ++c) {
+    const std::int64_t wt = c == 0 ? 1 : 1000;  // products only where needed
+    goal = goal + sl[A0][c].k * R_(wt);
+    for (const Coef& q : sl[A0][c].cs) goal = goal + q.q * R_(10 * wt);
+  }
+  // First whether there is a solution at all, the equalities solved beforehand.
+  {
+    z3::tactic pre = z3::tactic(ctx, "simplify") & z3::tactic(ctx, "propagate-values") & z3::tactic(ctx, "solve-eqs") &
+                     z3::tactic(ctx, "smt");
+    z3::solver first = pre.mk_solver();
+    z3::params fp(ctx);
+    fp.set("rlimit", static_cast<unsigned>(work));
+    fp.set("timeout", kClockMs);
+    first.set(fp);
+    for (const z3::expr& e : opt.assertions()) first.add(e);
+    if (z3limits::check(first) != z3::sat) return std::nullopt;
+  }
+  opt.minimize(goal);
+  z3::params p(ctx);
+  p.set("rlimit", static_cast<unsigned>(work));
+  p.set("timeout", kClockMs);
+  opt.set(p);
+  const std::uint64_t before = z3limits::used(opt);
+  const z3::check_result res = z3limits::check(opt);
+  const std::uint64_t used = z3limits::used(opt) - before;
+  if (res == z3::unknown && used < work) clockStops() += 1;
+  work -= std::min(work, std::max<std::uint64_t>(used, 1));
+  if (res != z3::sat) return std::nullopt;
+  z3::model md = opt.get_model();
+  bool ok = true;
+  auto rat = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
+    z3::expr v = md.eval(e, true);
+    std::int64_t n = 0, d = 1;
+    if (!rationalValue(v, n, d)) ok = false;
+    return {n, d};
+  };
+  std::int64_t D = 1;
+  auto denominators = [&](const z3::expr& e) {
+    auto [n, d] = rat(e);
+    D = std::lcm(D, d);
+    if (D > 1000000) ok = false, D = 1;
+  };
+  for (int s = 0; s < b.slots; ++s)
+    for (std::size_t c = 0; c < C; ++c) {
+      denominators(sl[s][c].k);
+      for (const Coef& q : sl[s][c].cs) denominators(q.q);
+    }
+  for (const auto& v : ds)
+    for (const z3::expr& e : v) denominators(e);
+  if (!ok) return std::nullopt;
+  auto scaled = [&](const z3::expr& e) {
+    auto [n, d] = rat(e);
+    return n * (D / d);
+  };
+  LSolution r;
+  std::vector<std::vector<std::vector<std::size_t>>> kept(b.slots);  // slot, component: terms kept
+  for (int s = 0; s < b.slots; ++s) {
+    kept[s].resize(C);
+    auto potOf = [&](std::size_t c) {
+      Pot out;
+      const std::int64_t k = scaled(sl[s][c].k);
+      ok = ok && k >= 0;
+      out.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, k));
+      for (std::size_t j = 0; j < sl[s][c].cs.size(); ++j) {
+        const std::int64_t q = scaled(sl[s][c].cs[j].q);
+        if (q == 0) continue;
+        const Lin& t = sl[s][c].cs[j].t;
+        out.es.push_back(linOf(vsmul(q, t.sv), vsmul(q, t.lv), q * t.c));
+        kept[s][c].push_back(j);
+      }
+      return out;
+    };
+    Pot pt = potOf(0);
+    for (std::size_t c = 1; c < C; ++c) pt.hi.push_back(potOf(c));
+    r.val.push_back(std::move(pt));
+  }
+  for (const auto& v : ds) {
+    std::vector<std::uint64_t> o;
+    for (const z3::expr& e : v) o.push_back(static_cast<std::uint64_t>(std::max<std::int64_t>(0, scaled(e))));
+    r.d.push_back(std::move(o));
+  }
+  for (const Case& cs : cases) {
+    const Ob& o = b.obs[cs.k];
+    unsigned mask = 0;
+    const std::vector<std::size_t>&kb = kept[o.B.slot][cs.c], &ka = kept[o.A.slot][cs.c];
+    for (std::size_t i = 0; i < kb.size(); ++i)
+      if (cs.in[kb[i]]) mask |= 1u << i;
+    // weights nu / q over a common denominator
+    std::int64_t n = 1;
+    std::vector<std::pair<std::int64_t, std::int64_t>> mu;
+    auto weight = [&](const z3::expr& nu, const z3::expr& q) {
+      auto [a, ad] = rat(nu);
+      auto [c, cd] = rat(q);
+      std::int64_t num = c == 0 ? 0 : a * cd, den = c == 0 ? 1 : ad * c;
+      const std::int64_t g = std::gcd(num, den);
+      if (g > 1) num /= g, den /= g;
+      mu.push_back({num, den});
+      n = std::lcm(n, den);
+      if (n > 1000000) ok = false, n = 1;
+    };
+    for (std::size_t i = 0; i < cs.nuD.size(); ++i) weight(cs.nuD[i], ds[cs.k][i]);
+    for (std::size_t j : ka) weight(cs.nu[j], sl[o.A.slot][cs.c].cs[j].q);
+    if (!ok) return std::nullopt;
+    std::vector<std::uint64_t> m;
+    for (auto [a, dn] : mu) m.push_back(static_cast<std::uint64_t>(a * (n / dn)));
+    r.weights.emplace(std::make_tuple(cs.k, cs.c, mask), std::make_pair(static_cast<std::uint64_t>(n), std::move(m)));
+  }
+  if (!ok) return std::nullopt;
+  return r;
+}
+
+/// `solveL` in a child process with a limit of processor time: on some programs Z3 obeys neither
+/// its work limit nor its clock. A search stopped this way counts as stopped by the clock.
+std::string pack(const LSolution& r) {
+  std::ostringstream o;
+  std::function<void(const Pot&)> pot = [&](const Pot& p) {
+    o << p.k << ' ' << p.es.size() << ' ';
+    for (const Lin& e : p.es) {
+      o << e.sv.size() << ' ';
+      for (auto v : e.sv) o << v << ' ';
+      o << e.lv.size() << ' ';
+      for (auto v : e.lv) o << v << ' ';
+      o << e.c << ' ';
+    }
+    o << p.hi.size() << ' ';
+    for (const Pot& h : p.hi) pot(h);
+  };
+  o << r.val.size() << ' ';
+  for (const Pot& p : r.val) pot(p);
+  o << r.d.size() << ' ';
+  for (const auto& d : r.d) {
+    o << d.size() << ' ';
+    for (auto v : d) o << v << ' ';
+  }
+  o << r.weights.size() << ' ';
+  for (const auto& [key, nm] : r.weights) {
+    o << std::get<0>(key) << ' ' << std::get<1>(key) << ' ' << std::get<2>(key) << ' ' << nm.first << ' ' << nm.second.size() << ' ';
+    for (auto v : nm.second) o << v << ' ';
+  }
+  o << "end";
+  return o.str();
+}
+
+std::optional<LSolution> unpack(const std::string& text) {
+  std::istringstream in(text);
+  LSolution r;
+  auto size = [&]() -> std::size_t {
+    std::size_t n = 0;
+    in >> n;
+    return in && n < 1000000 ? n : 0;
+  };
+  std::function<Pot()> pot = [&] {
+    Pot p;
+    in >> p.k;
+    for (std::size_t i = size(); i > 0; --i) {
+      Lin e;
+      e.sv.resize(size());
+      for (auto& v : e.sv) in >> v;
+      e.lv.resize(size());
+      for (auto& v : e.lv) in >> v;
+      in >> e.c;
+      p.es.push_back(std::move(e));
+    }
+    for (std::size_t i = size(); i > 0; --i) p.hi.push_back(pot());
+    return p;
+  };
+  for (std::size_t i = size(); i > 0; --i) r.val.push_back(pot());
+  for (std::size_t i = size(); i > 0; --i) {
+    std::vector<std::uint64_t> d(size());
+    for (auto& v : d) in >> v;
+    r.d.push_back(std::move(d));
+  }
+  for (std::size_t i = size(); i > 0; --i) {
+    int k = 0;
+    std::size_t c = 0;
+    unsigned mask = 0;
+    std::uint64_t n = 0;
+    in >> k >> c >> mask >> n;
+    std::vector<std::uint64_t> m(size());
+    for (auto& v : m) in >> v;
+    r.weights.emplace(std::make_tuple(k, c, mask), std::make_pair(n, std::move(m)));
+  }
+  std::string end;
+  in >> end;
+  if (end != "end") return std::nullopt;
+  return r;
+}
+
+std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
+                                       const std::set<std::size_t>& known, std::uint64_t& work) {
+  int fd[2];
+  if (pipe(fd) != 0) return std::nullopt;
+  const pid_t child = fork();
+  if (child < 0) {
+    close(fd[0]);
+    close(fd[1]);
+    return std::nullopt;
+  }
+  if (child == 0) {
+    close(fd[0]);
+    rlimit core{0, 0}, cpu{kLinearSeconds, kLinearSeconds + 1};
+    setrlimit(RLIMIT_CORE, &core);
+    setrlimit(RLIMIT_CPU, &cpu);
+    signal(SIGXCPU, SIG_DFL);
+    std::string out;
+    try {
+      if (std::optional<LSolution> r = solveL(b, A0, Bz, R, base, known, work)) out = pack(*r);
+    } catch (...) {
+      out.clear();
+    }
+    for (std::size_t done = 0; done < out.size();) {
+      const ssize_t n = write(fd[1], out.data() + done, out.size() - done);
+      if (n <= 0) _exit(1);
+      done += static_cast<std::size_t>(n);
+    }
+    _exit(0);
+  }
+  close(fd[1]);
+  std::string text;
+  char buf[65536];
+  for (;;) {
+    const ssize_t n = read(fd[0], buf, sizeof buf);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    text.append(buf, static_cast<std::size_t>(n));
+  }
+  close(fd[0]);
+  int status = 0;
+  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (WIFSIGNALED(status)) clockStops() += 1;
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
+  return unpack(text);
+}
+
 }  // namespace
 
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
@@ -825,9 +1266,70 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   // One term and a linear program first, then one term with choices, then two terms.
   std::vector<Pot> val;
   std::vector<Lin> mults;
+  std::map<std::tuple<int, std::size_t, unsigned>, std::pair<std::uint64_t, std::vector<std::uint64_t>>> lweights;
   std::vector<std::vector<std::uint64_t>> obD;  // what each comparison's multiplied parts give
   std::uint64_t work = scaled(kFunctionWork, b.obs.size());
+  // The candidate terms: the tests of the loops, what they become before the assignments of
+  // the program (`p = r`: the term of `r`), the other tests, the relations kept by loops. A
+  // term with the linear part of an earlier one is left out.
+  std::vector<Lin> base;
+  auto addTerm = [&](const Lin& t0) {
+    const Lin t = linOf(t0.sv, t0.lv, t0.c);
+    if ((t.sv.empty() && t.lv.empty()) || base.size() >= kTerms) return;
+    for (const Lin& q : base)
+      if (q.sv == t.sv && q.lv == t.lv) return;
+    base.push_back(t);
+  };
+  for (const Lin& t : b.loopTerms) addTerm(t);
+  for (std::size_t k = 0, end = base.size(); k < end; ++k)
+    for (const auto& [x, a] : b.assigns)
+      if (at(base[k].sv, x) != 0) addTerm(subst(base[k], x, a));
+  for (const Lin& t : b.invTerms) addTerm(t);
+  for (const Lin& t : b.testTerms) addTerm(t);
+  // At the entry, only variables of which the precondition says something (the parameters).
+  std::set<std::size_t> known;
+  for (const Lin& e : P0)
+    for (std::size_t x = 0; x < e.sv.size(); ++x)
+      if (e.sv[x] != 0) known.insert(x);
+  std::vector<Lin> params;
+  for (std::size_t i = 0; i < m && params.size() < 3 && !b.ghosts.count(i); ++i) {
+    Lin e;
+    e.lv.assign(i + 1, 0);
+    e.lv[i] = 1;
+    params.push_back(e);
+  }
   try {
+    for (const std::size_t R : params.empty() ? std::vector<std::size_t>{0} : std::vector<std::size_t>{0, params.size()}) {
+      std::uint64_t workL = kLinearWork;
+      if (!base.empty() && val.empty())
+        if (std::optional<LSolution> r = solveLBounded(b, A0, Bz, R, base, known, workL)) {
+          val = std::move(r->val);
+          lweights = std::move(r->weights);
+          if (R > 0) {
+            mults.assign(params.begin(), params.end());
+            obD = std::move(r->d);
+          }
+        }
+    }
+    // A large coefficient: the one-term search may find a smaller one.
+    auto largest = [&](const Pot& p) {
+      std::int64_t v = 0;
+      for (const Lin& e : p.es) {
+        for (std::int64_t c : e.sv) v = std::max(v, std::abs(c));
+        for (std::int64_t c : e.lv) v = std::max(v, std::abs(c));
+      }
+      return v;
+    };
+    if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge)
+      for (const bool fixed : {true, false})
+        if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, 1, fixed, work, why)) {
+          if (largest((*r)[A0]) < largest(val[A0])) {
+            val = std::move(*r);
+            lweights.clear();
+          }
+          break;
+        }
+    if (val.empty())
     for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}})
       if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, T, fixed, work, why)) {
         val = std::move(*r);
@@ -868,13 +1370,36 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
   // The certificate: the potentials found, and the Farkas certificates of every obligation.
   std::string err;
-  auto compare = [&](const Assn& prem, std::uint64_t w, const Pot& Bv, const Pot& Av) {
+  auto compare = [&](const Assn& prem, std::uint64_t w, const Pot& Bv, const Pot& Av, int ob, std::size_t comp) {
     PotCert pc;
     const unsigned all = (1u << Av.es.size()) - 1;
     for (unsigned S : sublists(Bv.es.size())) {
       std::vector<unsigned> tries{S & all, all};
-      for (unsigned M = 0; M < all; ++M) tries.push_back(M);
+      if (Av.es.size() <= 6)
+        for (unsigned M = 0; M < all; ++M) tries.push_back(M);
       bool found = false;
+      // the weights that the linear search found, for this set of terms or a larger or smaller
+      // one (terms of known sign)
+      for (const auto& [key, nm] : lweights) {
+        if (found || std::get<0>(key) != ob || std::get<1>(key) != comp || nm.second.size() != Av.es.size()) continue;
+        Lin g = goalOf(Bv, S, w, Av, 0);
+        const std::int64_t nn = static_cast<std::int64_t>(nm.first);
+        g = Lin{vsmul(nn, g.sv), vsmul(nn, g.lv), nn * g.c};
+        for (std::size_t i = 0; i < Av.es.size(); ++i) {
+          const std::int64_t mi = -static_cast<std::int64_t>(nm.second[i]);
+          g = Lin{vadd(g.sv, vsmul(mi, Av.es[i].sv)), vadd(g.lv, vsmul(mi, Av.es[i].lv)), g.c + mi * Av.es[i].c};
+        }
+        if (auto f = farkas(prem, g)) {
+          PotCase c;
+          c.n = nm.first;
+          c.m = nm.second;
+          c.f = *f;
+          pc.push_back(std::move(c));
+          found = true;
+        }
+      }
+      if (found) continue;
+      if (Av.es.size() > 6) { if (err.empty()) err = "a potential inequality without a Farkas certificate"; continue; }
       for (unsigned M : tries)
         if (auto f = farkas(prem, goalOf(Bv, S, w, Av, M))) {
           PotCase c;
@@ -893,7 +1418,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     const Ob& o = b.obs[k];
     const Pot Bv = applyTerm(val, o.B);
     Pot Av = applyTerm(val, o.A);
-    if (mults.empty()) return compare(o.prem, o.w, Bv, Av);
+    if (mults.empty()) return compare(o.prem, o.w, Bv, Av, k, 0);
     QCert qc;
     qc.d = k < static_cast<int>(obD.size()) ? obD[k] : std::vector<std::uint64_t>{};
     qc.d.resize(mults.size(), 0);
@@ -901,7 +1426,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       // where the multiplier is at least 1 (Lean `hiLe`)
       Assn prem = o.prem;
       prem.insert(prem.begin(), Lin{{}, vsmul(-1, mults[i].lv), 1 - mults[i].c});
-      qc.hi.push_back(compare(prem, qc.d[i], i < Bv.hi.size() ? Bv.hi[i] : Pot{}, i < Av.hi.size() ? Av.hi[i] : Pot{}));
+      qc.hi.push_back(compare(prem, qc.d[i], i < Bv.hi.size() ? Bv.hi[i] : Pot{}, i < Av.hi.size() ? Av.hi[i] : Pot{}, k, i + 1));
     }
     std::vector<Lin> given;  // Lean `mulTerms`
     for (std::size_t i = 0; i < mults.size(); ++i) {
@@ -909,7 +1434,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       given.push_back(Lin{{}, vsmul(d, mults[i].lv), d * mults[i].c});
     }
     Av.es.insert(Av.es.begin(), given.begin(), given.end());
-    qc.base = compare(o.prem, o.w, Bv, Av);
+    qc.base = compare(o.prem, o.w, Bv, Av, k, 0);
     return qc;
   };
   std::function<std::shared_ptr<const PNode>(const Skel&)> inst = [&](const Skel& s) -> std::shared_ptr<const PNode> {
@@ -969,7 +1494,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     if (why) *why = err;
     return std::nullopt;
   }
-  return PotResult{*prog, b.calls, mults, val[A0]};
+  return PotResult{*prog, b.calls, clockStops() != stopsBefore, mults, val[A0]};
 }
 
 }  // namespace crosscheck::cert
