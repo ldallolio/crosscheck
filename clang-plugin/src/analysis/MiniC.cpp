@@ -613,7 +613,7 @@ class Exporter {
   std::string loop(const Stmt* init, const Expr* test, const Expr* inc, const Stmt* body) {
     if (test) {
       Effects f = effects(test);
-      if (!in_.splitTests || f.writes || f.opaque) pure(test, "a loop test");
+      if (!in_.splitTests || f.opaque) pure(test, "a loop test");
     }
     std::string d = std::to_string(loopDepth_);
     std::optional<std::size_t> fb = optFlag("?break" + d), fc = optFlag("?continue" + d);
@@ -630,7 +630,7 @@ class Exporter {
     SplitTest sp;
     if (in_.splitTests && test && !constant(test))
       sp = splitTest(test, [&](const Expr* e) { return !effects(e).calls && affine(exp(e)); },
-                     [&](const Expr* e) { return effects(e).calls; });
+                     [&](const Expr* e) { return effects(e).calls || effects(e).writes; });
     if (!sp.nested.empty()) {
       if (!fb) throw Refused{"a loop test split in the body and no break flag"};
       for (std::size_t k = sp.nested.size(); k-- > 0;) bd = nestedTest(sp.nested[k], bd);
@@ -666,6 +666,21 @@ class Exporter {
   /// `calls of e; if (e) a else break`, of weight 0.
   std::string nestedTest(const Expr* e, const std::string& a) {
     std::vector<std::string> js;
+    if (effects(e).writes) {
+      std::optional<IncTest> t = incTest(e, ctx_);
+      std::optional<std::size_t> x = t ? tracked(t->v) : std::nullopt;
+      if (!x || !affine(exp(t->other))) throw Refused{"an assignment in a loop test"};
+      const std::string var = "{\"e\":\"var\",\"x\":" + unum(*x) + "}", one = "{\"e\":\"lit\",\"k\":1}";
+      auto shifted = [&](bool plus) {
+        return std::string("{\"e\":\"") + (plus ? "add" : "sub") + "\",\"a\":" + var + ",\"b\":" + one + "}";
+      };
+      const std::string val = t->prefix ? var : shifted(t->d < 0), oth = exp(t->other);
+      const char* op = t->op == BO_LT ? "<" : t->op == BO_LE ? "<=" : t->op == BO_GT ? ">" : ">=";
+      return jseq({jbasic("{\"s\":\"assign\",\"w\":0,\"x\":" + unum(*x) + ",\"e\":" + shifted(t->d > 0) + "}"),
+                   std::string("{\"j\":\"if\",\"w\":0,\"c\":{\"c\":\"cmp\",\"op\":\"") + op + "\",\"a\":" +
+                       (t->left ? val : oth) + ",\"b\":" + (t->left ? oth : val) + "},\"a\":" + a +
+                       ",\"b\":{\"j\":\"break\",\"w\":0}}"});
+    }
     if (effects(e).calls) {
       if (!alwaysRun(e)) throw Refused{"a call in a loop test that C may skip"};
       std::vector<std::string> ss;
@@ -1056,6 +1071,32 @@ Result exportFunction(const FunctionDecl* def, ASTContext& ctx, const Inputs& in
     r.reason = e.why;
   }
   return r;
+}
+
+std::optional<IncTest> incTest(const clang::Expr* e, const clang::ASTContext& ctx) {
+  using namespace clang;
+  const auto* b = dyn_cast<BinaryOperator>(e->IgnoreParenImpCasts());
+  if (!b || !b->isRelationalOp()) return std::nullopt;
+  for (const bool left : {true, false}) {
+    const auto* u = dyn_cast<UnaryOperator>((left ? b->getLHS() : b->getRHS())->IgnoreParenImpCasts());
+    const auto* d = u && u->isIncrementDecrementOp()
+                        ? dyn_cast<DeclRefExpr>(u->getSubExpr()->IgnoreParenImpCasts()) : nullptr;
+    const auto* v = d ? dyn_cast<VarDecl>(d->getDecl()) : nullptr;
+    if (!v || !v->getType()->isSignedIntegerType() || v->getType()->isBooleanType() ||
+        ctx.getIntWidth(v->getType()) < ctx.getIntWidth(ctx.IntTy))
+      continue;
+    const Expr* other = left ? b->getRHS() : b->getLHS();
+    struct Mentions : RecursiveASTVisitor<Mentions> {
+      const VarDecl* v = nullptr;
+      bool any = false;
+      bool VisitDeclRefExpr(DeclRefExpr* x) { any = any || x->getDecl() == v; return true; }
+    } m;
+    m.v = v;
+    m.TraverseStmt(const_cast<Expr*>(other));
+    if (m.any || other->HasSideEffects(ctx)) continue;
+    return IncTest{v, u->isIncrementOp() ? 1 : -1, u->isPrefix(), left, b->getOpcode(), other};
+  }
+  return std::nullopt;
 }
 
 SplitTest splitTest(const clang::Expr* test, const std::function<bool(const clang::Expr*)>& affine,

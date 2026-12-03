@@ -66,15 +66,29 @@ struct Inputs {
   /// whole test, and its body becomes, for each conjunct of `nested` in order, its calls and
   /// `if (conjunct) ... else break` (weight 0), the body innermost. The same executions: the
   /// conjuncts of `top` have no side effect and none of them moves before a call that C runs
-  /// first. For certificates with potentials, whose generator builds that program.
+  /// first. A conjunct `v-- > e`, `--v > e` (any comparison, `++` too) is written as the update
+  /// of `v` (weight 0: the test's weight has it) and the comparison of its old or new value.
+  /// For certificates with potentials, whose generator builds that program.
   bool splitTests = false;
 };
+
+/// A comparison with `v++`, `v--`, `++v` or `--v` on one side, `v` an int (or wider signed)
+/// variable that the other side does not mention.
+struct IncTest {
+  const clang::VarDecl* v = nullptr;
+  int d = 0;                          ///< the update: +1 or -1
+  bool prefix = false, left = false;  ///< the new value is compared; `v` is on the left
+  clang::BinaryOperatorKind op{};
+  const clang::Expr* other = nullptr;
+};
+std::optional<IncTest> incTest(const clang::Expr* e, const clang::ASTContext& ctx);
 
 /// The two parts of a loop test; `nested` empty: nothing to split.
 struct SplitTest {
   std::vector<const clang::Expr*> top, nested;
 };
-/// `affine(e)`: the operand of a comparison is an affine value; `calls(e)`: it has a call.
+/// `affine(e)`: the operand of a comparison is an affine value; `calls(e)`: it has a call or an
+/// assignment.
 SplitTest splitTest(const clang::Expr* test, const std::function<bool(const clang::Expr*)>& affine,
                     const std::function<bool(const clang::Expr*)>& calls);
 

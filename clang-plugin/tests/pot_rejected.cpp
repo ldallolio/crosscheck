@@ -47,3 +47,8 @@ int either(int x, int y) {  // x never changes
   while (x > 0 || y > 0) y = y - 1;
   return 0;
 }
+
+int past_zero(int n) {  // the body gives back what the test takes
+  while (n-- > 0) n = n + 1;
+  return n;
+}

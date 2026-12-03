@@ -26,3 +26,28 @@ CROSSCHECK_REALTIME int either_one(CROSSCHECK_RANGE(0, 100) int x, CROSSCHECK_RA
   }
   return x + y;
 }
+
+// an update in the test: the old value is compared, and the last test updates too
+CROSSCHECK_REALTIME int after(CROSSCHECK_RANGE(0, 100) int n) {
+  int s = 0;
+  while (n-- > 0) s = s + 1;
+  return n;
+}
+
+// the new value is compared
+CROSSCHECK_REALTIME int before(CROSSCHECK_RANGE(0, 100) int n) {
+  while (--n >= 0) {
+    if (loop_input() > 0) break;
+  }
+  return n;
+}
+
+// an update upwards, and a `continue` in the body
+CROSSCHECK_REALTIME int up(CROSSCHECK_RANGE(0, 100) int n) {
+  int i = 0, s = 0;
+  while (i++ < n) {
+    if (loop_input() > 0) continue;
+    s = s + 1;
+  }
+  return s;
+}
