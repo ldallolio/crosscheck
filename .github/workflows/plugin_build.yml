@@ -38,8 +38,17 @@ jobs:
       - name: SARIF schema
         run: curl -sSfL -o sarif-schema-2.1.0.json https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json
 
+      # The checker, for the tests that compare certificates with their source (with Ubuntu's Z3).
+      - name: Build the checker
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y
+          "$HOME/.elan/bin/lake" build crosscheck-check
+
       - name: Configure
-        run: cmake -S clang-plugin -B clang-plugin/build -G Ninja -DCMAKE_PREFIX_PATH=/usr/lib/llvm-18 -DCROSSCHECK_SARIF_SCHEMA=$PWD/sarif-schema-2.1.0.json
+        run: |
+          cmake -S clang-plugin -B clang-plugin/build -G Ninja -DCMAKE_PREFIX_PATH=/usr/lib/llvm-18 \
+            -DCROSSCHECK_SARIF_SCHEMA=$PWD/sarif-schema-2.1.0.json \
+            -DCROSSCHECK_CHECKER=$PWD/.lake/build/bin/crosscheck-check
 
       - name: Build
         run: ninja -C clang-plugin/build
