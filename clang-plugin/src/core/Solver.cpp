@@ -236,6 +236,51 @@ std::uint64_t solverTimeouts() { return z3limits::timeouts(); }
 std::string solverVersion() { return Z3_get_full_version(); }
 
 namespace {
+/// Splits `closed` into the constraints linked to the symbols of `e` (sharing a symbol, directly
+/// or through others), left in `closed`, and the rest. The two have no symbol in common, so that
+/// the first decide a question about `e`, unless the rest is contradictory.
+std::vector<Constraint> splitUnrelated(std::vector<Constraint>& closed, const LinExpr& e) {
+  std::set<SymId> linked;
+  collectSymbols(e, linked);
+  std::vector<bool> in(closed.size(), false);
+  for (bool more = true; more;) {
+    more = false;
+    for (std::size_t i = 0; i < closed.size(); ++i) {
+      if (in[i]) continue;
+      for (const auto& [s, _c] : closed[i].e.terms())
+        if (linked.count(s)) { in[i] = true; break; }
+      if (!in[i]) continue;
+      more = true;
+      collectSymbols(closed[i].e, linked);
+    }
+  }
+  std::vector<Constraint> near, rest;
+  for (std::size_t i = 0; i < closed.size(); ++i) (in[i] ? near : rest).push_back(std::move(closed[i]));
+  closed = std::move(near);
+  return rest;
+}
+
+/// Whether the facts left out of a question by `splitUnrelated` are satisfiable, one linked group
+/// at a time. Not counted as work of its own: the caller has counted every fact of the question.
+bool restFeasible(std::vector<Constraint> rest) {
+  const std::uint64_t counted = callCounter();
+  bool ok = true;
+  while (ok && !rest.empty()) {
+    const LinExpr seed = rest.front().e;
+    std::vector<Constraint> others;
+    if (seed.isConstant()) {
+      ok = seed.constantTerm() <= 0;
+      others.assign(rest.begin() + 1, rest.end());
+    } else {
+      others = splitUnrelated(rest, seed);
+      ok = feasibleClosed(rest);
+    }
+    rest = std::move(others);
+  }
+  callCounter() = counted;
+  return ok;
+}
+
 /// Counterexamples met for some premises: values of their symbols that satisfy them all (checked
 /// here by evaluation, not taken from Z3 on trust). One that also violates another goal answers
 /// it without Z3; the answer is the one Z3 gives, since the values are a countermodel.
@@ -264,9 +309,12 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
   }
   std::vector<Constraint> closed = closePremises(syms, facts, {goal.e});
   callCounter() += closed.size() + 1;
+  // Facts that have nothing to do with the goal matter only if they are contradictory.
+  std::vector<Constraint> rest = splitUnrelated(closed, goal.e);
+  auto settle = [&](bool r) { return r || !restFeasible(rest); };
   auto& m = cache<bool>();
   std::string key = keyOf('E', closed, &goal.e);
-  if (auto it = m.find(key); it != m.end()) return it->second;
+  if (auto it = m.find(key); it != m.end()) return settle(it->second);
   // A premise with the goal's linear part, at least as strong.
   for (const Constraint& c : closed)
     if (c.e.terms() == goal.e.terms() && c.e.constantTerm() >= goal.e.constantTerm()) {
@@ -278,7 +326,7 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
     __int128 v = 0;
     if (evalAt(goal.e, model, v) && v > 0) {
       m.emplace(std::move(key), false);
-      return false;
+      return settle(false);
     }
   }
   bool r = [&] {
@@ -318,7 +366,7 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
   }
   }();
   m.emplace(std::move(key), r);
-  return r;
+  return settle(r);
 }
 
 std::optional<Interval> boundsOf(const SymbolTable& syms, const std::vector<Constraint>& facts,
@@ -327,6 +375,7 @@ std::optional<Interval> boundsOf(const SymbolTable& syms, const std::vector<Cons
   if (e.isConstant()) return Interval{e.constantTerm(), e.constantTerm()};
   std::vector<Constraint> closed = closePremises(syms, facts, {e});
   callCounter() += closed.size() + 1;
+  if (!restFeasible(splitUnrelated(closed, e))) return std::nullopt;
   auto& m = cache<std::optional<Interval>>();
   std::string key = keyOf('B', closed, &e);
   if (auto it = m.find(key); it != m.end()) return it->second;
