@@ -7644,8 +7644,10 @@ Report Analyzer::run() {
           names += " " + cn;
         }
         report.potCertificates.push_back(cert::potCertificateJson(
-            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source, used, r->mults));
+            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source, used, r->mults,
+            r->numeric));
         text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name], r->mults);
+        if (r->numeric) text += ", at most " + std::to_string(r->numeric->first);
         if (!names.empty()) text += ", assuming the contracts" + names;
         if (r->clockStopped) text += " (a search was stopped by time: another machine may find another bound)";
       } else {
@@ -7655,6 +7657,7 @@ Report Analyzer::run() {
         if (rep.name == f.name) {
           rep.potCertificate = text;
           rep.potFound = r.has_value();
+          if (r && r->numeric) rep.potBound = r->numeric->first;
         }
     }
   settleLoopErrors(report, defs);
@@ -7663,8 +7666,10 @@ Report Analyzer::run() {
 
 /// Options `symbolic` and `pot-certificates`: a function whose only errors are loops without an
 /// iteration bound, and for which a certificate with potentials was written, is reported like a
-/// symbolic one (no numeric bound, `ok` stays false, no error): its bound is the checker's. Not
-/// if it has a deadline, which needs a number, and not if another function has its name (the
+/// symbolic one (no numeric bound, `ok` stays false, no error): its bound is the checker's. With
+/// a deadline (`CROSSCHECK_DEADLINE`), only if the precondition gives the potential a number
+/// within it (the certificate's `numeric`, Lean `checkPot_num_le`); not with a time budget,
+/// checked after linking from loop bounds, and not if another function has its name (the
 /// certificates are found by name). The other errors held back are reported.
 void Analyzer::settleLoopErrors(Report& report, const std::vector<const FunctionDecl*>& defs) {
   DiagnosticsEngine& diags = ctx_.getDiagnostics();
@@ -7675,15 +7680,37 @@ void Analyzer::settleLoopErrors(Report& report, const std::vector<const Function
     roots.insert(defs[i]->getCanonicalDecl());
     const bool named = std::count_if(report.functions.begin(), report.functions.end(),
                                      [&](const FunctionReport& g) { return g.name == f.name; }) == 1;
-    if (potentialsAnswer() && !f.ok && !f.errors.empty() && f.loopErrorsOnly && f.potFound && named &&
-        !f.deadline && !f.deadlineCycles && !f.deadlineUs && !f.interruptHandler) {
+    const bool inTime = !f.deadline || (f.potBound && *f.potBound <= *f.deadline);
+    if (potentialsAnswer() && !f.ok && !f.errors.empty() && f.loopErrorsOnly && f.potFound && named && inTime &&
+        !f.deadlineCycles && !f.deadlineUs && !f.interruptHandler) {
       answered.insert(defs[i]->getCanonicalDecl());
       f.symbolic = true;
       f.errors.clear();
       f.errorSites.clear();
       diags.Report(defs[i]->getLocation(), warningId_)
-          << "'" + f.name + "' has no numeric bound; a certificate with potentials was written: " + f.potCertificate +
-                 " units. It holds only once crosscheck-check accepts '" + opts_.potCertificatesPath + "'";
+          << "'" + f.name + "' has no numeric bound from the analysis; a certificate with potentials was written: " +
+                 f.potCertificate + " units" +
+                 (f.deadline ? " (deadline " + std::to_string(*f.deadline) + ")" : std::string()) +
+                 ". It holds only once crosscheck-check accepts '" + opts_.potCertificatesPath + "'";
+    } else if (f.symbolic && f.deadline && f.errors.empty()) {
+      // Bounded in the parameters only (option `symbolic`): a deadline needs a number, which
+      // only the potential and the precondition can give (Lean `checkPot_num_le`).
+      if (inTime && f.potBound && named) {
+        diags.Report(defs[i]->getLocation(), warningId_)
+            << "'" + f.name + "' has no numeric bound from the analysis; a certificate with potentials was written: " +
+                   f.potCertificate + " units (deadline " + std::to_string(*f.deadline) +
+                   "). It holds only once crosscheck-check accepts '" + opts_.potCertificatesPath + "'";
+      } else {
+        const std::string msg =
+            f.potBound && named
+                ? "the potential of '" + f.name + "' gives at most " + std::to_string(*f.potBound) +
+                      " units, above its deadline " + std::to_string(*f.deadline)
+                : "'" + f.name + "' has a deadline but no numeric bound (its inputs need ranges)";
+        diags.Report(defs[i]->getLocation(), errorId_) << msg;
+        f.errors.push_back(msg);
+        f.errorSites.push_back(siteOf("deadline", defs[i]->getLocation(), msg));
+        all = false;
+      }
     } else if (!f.ok && !f.symbolic) {
       all = false;
     }

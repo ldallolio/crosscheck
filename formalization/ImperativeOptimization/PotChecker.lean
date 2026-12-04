@@ -489,6 +489,26 @@ theorem checkPot_cost_le {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option ℕ)} {Ms
     (hn : Pre Φ c.toCmd s n) : n ≤ qVal Ms A ρ s :=
   (checkPot_sound Φ hΓ c P A Q B h ρ s hP).1 n hn
 
+theorem hiVal_nil (ρ s : Env) : ∀ Ms : List Mult, hiVal ρ s Ms [] = 0
+  | [] => rfl
+  | _ :: Ms => by simp [hiVal, potVal, posSum, hiVal_nil ρ s Ms]
+
+theorem qVal_kq (Ms : List Mult) (N : ℕ) (ρ s : Env) : qVal Ms (kq N) ρ s = N := by
+  simp [qVal, kq, potVal, posSum, hiVal_nil]
+
+/-- A number from a certificate with potentials: when the precondition also shows that the
+    potential at the entry is at most `N` (`qLe Ms P 0 A (kq N)`, Farkas certificates, for
+    example from ranges of the inputs), every execution from the precondition costs at most
+    `N`. -/
+theorem checkPot_num_le {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option ℕ)} {Ms : List Mult} (hΓ : ContractsOk Φ Γ)
+    {P Q : List Lin} {A B : QPot} {c : PCmd}
+    (h : checkPot Γ Ms P A c Q B = true) {N : ℕ} {cN : QCert} (hN : qLe Ms P 0 A (kq N) cN = true)
+    {ρ s : Env} (hP : holds P ρ s) {n : ℕ} (hn : Pre Φ c.toCmd s n) : n ≤ N := by
+  have h1 := checkPot_cost_le hΓ h hP hn
+  have h2 := qLe_sound hN hP
+  rw [qVal_kq] at h2
+  omega
+
 /-! ### Example: the amortised nest as a certificate
 
 `while (a > 0) { a := a - 1; b := b + 1; while (b > 0) b := b - 1; }` from `a, b ≥ 0`
@@ -548,6 +568,19 @@ theorem nestCert_cost (Φ : ℕ → Cmd ℕ Env) {ρ s : Env} (ha : 0 ≤ s 0) (
   have := checkPot_cost_le (contractsOk_nil Φ) nestCert_checks hP hn
   simp [qVal, hiVal, potVal, posSum, nestP, Lin.eval, dot] at this
   omega
+
+/-- `0 ≤ a, b ≤ 10`. -/
+def nestRange : List Lin := [⟨[1, 0], [], -10⟩, ⟨[0, 1], [], -10⟩, ⟨[-1, 0], [], 0⟩, ⟨[0, -1], [], 0⟩]
+
+/-- With `a, b ≤ 10`, the potential `5a + 2b + 1` is at most `71`. -/
+theorem nestNum_checks :
+    qLe [] nestRange 0 (nestP 1 : QPot) (kq 71) (qc [(1, [], (1, [0, 0, 0, 0])), (1, [], (1, [5, 2, 0, 0]))]) = true := by
+  decide
+
+/-- `70` is refused. -/
+theorem nestNum_70_rejected :
+    qLe [] nestRange 0 (nestP 1 : QPot) (kq 70) (qc [(1, [], (1, [0, 0, 0, 0])), (1, [], (1, [5, 2, 0, 0]))]) = false := by
+  decide
 
 /-! ### Several terms, and the exit of a conjunctive loop -/
 

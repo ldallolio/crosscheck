@@ -1017,6 +1017,9 @@ structure PotCertificate where
   contracts : List (Option (String × Nat))
   /-- The multipliers: affine expressions over the logical variables. -/
   mults : List Mult
+  /-- A number: the potential at the entry is at most it under `pre` (theorem
+      `checkPot_num_le`). -/
+  numeric : Option (Nat × QCert)
 
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   let ver ← getNat j "version"
@@ -1033,7 +1036,10 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
           | k => do pure (some (nameOf k "name", ← getNat k "bound")),
       ← match c.getObjVal? "mults" with
         | .error _ => pure []
-        | .ok _ => parseArr c "mults" fun k => do pure ⟨← intList (← field k "lv") "lv", ← getInt k "c"⟩⟩
+        | .ok _ => parseArr c "mults" fun k => do pure ⟨← intList (← field k "lv") "lv", ← getInt k "c"⟩,
+      ← match c.getObjVal? "numeric" with
+        | .error _ => pure none
+        | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert")))⟩
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
     execution from `pre` costs at most `max(0, potential)`. -/
@@ -1058,7 +1064,12 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
       | some (.jumps r j) => validateJ [] Γ.length c.body.erase r j
       | _ => false
     let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
-    IO.println s!"{if ok && okV then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}{rel}"
+    -- theorem `checkPot_num_le`: a number, when the precondition bounds the potential
+    let (okN, num) := match c.numeric with
+      | some (N, cN) => (qLe c.mults c.pre 0 c.pot (kq N) cN, s!", at most {N}")
+      | none => (true, "")
+    let ok := ok && okN
+    IO.println s!"{if ok && okV then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}{num}{rel}"
     IO.println (if okV then s!"VALIDATED {c.name}: the certificate's program is the lowering of its source"
       else if c.source.isNone then
         s!"NOT VALIDATED {c.name}: no source to compare the certificate's program with"

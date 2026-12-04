@@ -122,7 +122,8 @@ int main(int argc, const char** argv) {
     for (const auto& f : combined.functions)
       llvm::outs() << (f.ok ? "OK   " : f.symbolic ? "SYMB " : "FAIL ") << f.name << ": "
                    << (f.bounded    ? std::to_string(f.wcet) + " units"
-                       : f.symbolic ? "no numeric bound; " + (!f.certificateSummary.empty() ? "certified " + f.certificateSummary + " units"
+                       : f.symbolic ? "no numeric bound; " + (!f.certificateSummary.empty() ? "certified " + f.certificateSummary + " units" +
+                                                                         (f.potBound ? ", potential at most " + std::to_string(*f.potBound) + " units" : std::string())
                                                                   : f.potFound ? f.potCertificate + " units"
                                                                                : std::string("potentials found for every loop"))
                                     : std::string("no bound"))

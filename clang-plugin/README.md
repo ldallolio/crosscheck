@@ -573,13 +573,20 @@ SYMB count: no numeric bound; certified 5 + 6*max(0,n) units
 
 A loop without a ranking potential stays an error, except with `--opt=pot-certificates=FILE`
 (and `minic`): if a certificate with potentials was written for the whole function, its loops are
-its only errors, and it has no deadline and is no interrupt handler, the errors become one
+its only errors, it has no time budget (`DEADLINE_CYCLES`/`_US`) and is no interrupt handler, the errors become one
 warning, which says that the bound holds only once `crosscheck-check` accepts FILE. **Run the
 checker**: the compiler does not. `ok` stays false and the function is `SYMB`:
 
 ```
 SYMB swaps: no numeric bound; potential 4 + max(0, 7*swaps::x) + max(0, 7*swaps::y) units
 ```
+
+When the inputs have ranges, the potential also gives a number (`at most N` in the warning
+and the certificate; Lean `checkPot_num_le`). A function with a deadline (`CROSSCHECK_DEADLINE`)
+needs one: in this mode it is an error without a number, or with one above the deadline, and a
+warning (the checker decides) with one within it. On TPDB with input ranges, 31 functions that
+the analysis leaves without a number get one this way, all accepted and validated by the checker
+(2026-12-04).
 
 Nothing new is trusted: the analysis only proposes the potential; the bound is the
 checker's. A product of two parameters (nested loops both bounded by parameters) gets a

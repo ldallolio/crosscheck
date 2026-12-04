@@ -73,6 +73,23 @@ CPP
 grep -q '^SYMB swaps: no numeric bound; potential' "$out/swaps.txt" && grep -q 'warning: .*crosscheck-check' "$out/swaps.txt" || { cat "$out/swaps.txt"; exit 1; }
 if grep -q 'error:' "$out/swaps.txt"; then cat "$out/swaps.txt"; exit 1; fi
 "$checker" "$out/swaps.json" | grep -q '^VALIDATED swaps' || { echo "swaps not validated"; exit 1; }
+# A number from the potential (TPDB Nested: the analysis finds no bound; Lean
+# `checkPot_num_le`): within the deadline 120 a warning, the deadline 119 stays an error.
+cat > "$out/nested.cpp" <<'CPP'
+#include <crosscheck/attributes.hpp>
+#define NESTED(name, d) CROSSCHECK_REALTIME CROSSCHECK_DEADLINE(d) int name(int i, int j) { \
+  i = 0; j = 3; while (i < 10) { while (j < 12) { j = j - 1; j = j + 2; } i = i + 1; } return 0; }
+NESTED(nested, 120)
+NESTED(late, 119)
+CPP
+"$tool" --summary --opt=symbolic --opt=minic --opt=pot-certificates="$out/nested.json" "$out/nested.cpp" \
+  -- -std=c++20 -I"$inc" "$@" >"$out/nested.txt" 2>&1 || [ $? -eq 1 ]
+grep -q "warning: .*'nested' .*at most 120 units (deadline 120)" "$out/nested.txt" || { cat "$out/nested.txt"; exit 1; }
+grep -q "error: .*late" "$out/nested.txt" || { cat "$out/nested.txt"; exit 1; }
+if grep -q "error: .*'nested'" "$out/nested.txt"; then cat "$out/nested.txt"; exit 1; fi
+"$checker" "$out/nested.json" >"$out/nested.chk" || true
+grep -q '^ACCEPTED nested: potential .*, at most 120$' "$out/nested.chk" && grep -q '^VALIDATED nested' "$out/nested.chk" \
+  || { cat "$out/nested.chk"; exit 1; }
 if grep -q '"function"' "$out/none.json"; then echo "a bound for a function that may run forever"; exit 1; fi
 # The loop tests split in the body.
 for f in call_second call_first either_one after before up; do

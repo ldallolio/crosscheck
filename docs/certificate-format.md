@@ -297,7 +297,16 @@ is `{"d", "e", "base", "hi"}` (Lean `qLe`): `hi[i]` proves `B_i + d_i <= A_i + e
 | `dead` | `cert` (Farkas), `c` | `cert`: `1 <= 0` under `P` |
 | `weaken` | `pre`, `pot`, `post`, `potAfter`, `certsPre`, `certPot`, `certsPost`, `certPotAfter`, `c` | `certsPre`: `P` gives each constraint of `pre`; `certPot`: `pot <= A` under `P`; `{pre; pot} c {post; potAfter}`; `certsPost`: `post` gives `Q`; `certPotAfter`: `B <= potAfter` under `post` |
 
-The checker prints `ACCEPTED f: potential A` only if the certificate is accepted and its program
+**A number** (optional, 2026-12-04): `"numeric": {"bound": N, "cert": certificate}` claims that
+the precondition bounds the potential at the entry by `N`: `cert` proves `0 + A <= N` under `pre`
+(the comparison `qLe Ms pre 0 A N` of the nodes; with multipliers, `e[i]` bounds the part `hi[i]`
+where `M_i >= 1`, and the base carries `max(0, e[i] * M_i)`). Every execution from `pre` then costs
+at most `N` (Lean `checkPot_num_le`, example `nestNum_checks`). The plugin computes `N` term by
+term, each `max(0, e)` by the largest value of `e` under `pre`; none if a term has no largest
+value (an input without a range).
+
+The checker prints `ACCEPTED f: potential A` (with `, at most N` when the certificate has a number)
+only if the certificate, its number included, is accepted and its program
 is the lowering of its source, else `REJECTED` (exit status 1). Not yet: calls of functions without a constant contract, the other loop forms. Example and
 must-be-rejected mutations: `formalization/test/pot_nest.py` (Lean CI); the plugin's structures
 (`cert::PNode`, `potFileJson` in `clang-plugin/src/core/Cert.hpp`) write the same certificate

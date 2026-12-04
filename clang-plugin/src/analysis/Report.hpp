@@ -77,6 +77,9 @@ struct FunctionReport {
   std::string certificateSummary;  ///< the certified bound as a function of the parameters
   std::string potCertificate;  ///< `pot-certificates`: the potential found, or why none
   bool potFound = false;       ///< a certificate with potentials was written
+  /// `pot-certificates`: a number that the precondition gives the potential (in the certificate;
+  /// it holds only once crosscheck-check accepts it, Lean `checkPot_num_le`).
+  std::optional<std::uint64_t> potBound;
   bool loopErrorsOnly = true;  ///< every error is a loop without an iteration bound
   /// With interrupt handlers in the translation unit: a bound on the time from the start of
   /// the function to its completion, under their interference (none if not derived).

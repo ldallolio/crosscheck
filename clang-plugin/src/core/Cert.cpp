@@ -1077,11 +1077,12 @@ std::string pc(const PotCert& c) {
   return s + "]";
 }
 std::string pc(const QCert& c) {
-  if (c.d.empty() && c.hi.empty()) return pc(c.base);
-  std::string d, h;
+  if (c.d.empty() && c.e.empty() && c.hi.empty()) return pc(c.base);
+  std::string d, e, h;
   for (std::size_t i = 0; i < c.d.size(); ++i) d += (i ? "," : "") + std::to_string(c.d[i]);
+  for (std::size_t i = 0; i < c.e.size(); ++i) e += (i ? "," : "") + std::to_string(c.e[i]);
   for (std::size_t i = 0; i < c.hi.size(); ++i) h += (i ? "," : "") + pc(c.hi[i]);
-  return "{\"d\":[" + d + "],\"e\":[],\"base\":" + pc(c.base) + ",\"hi\":[" + h + "]}";
+  return "{\"d\":[" + d + "],\"e\":[" + e + "],\"base\":" + pc(c.base) + ",\"hi\":[" + h + "]}";
 }
 }  // namespace
 
@@ -1181,7 +1182,8 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source,
                                const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts,
-                               const std::vector<Lin>& mults) {
+                               const std::vector<Lin>& mults,
+                               const std::optional<std::pair<std::uint64_t, QCert>>& numeric) {
   std::string ms;
   for (std::size_t i = 0; i < mults.size(); ++i) {
     ms += std::string(i ? "," : "") + "{\"lv\":[";
@@ -1201,7 +1203,10 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
          ",\"potential_after\":" + potj(potentialAfter) + ",\"program\":" + potNodeJson(program) +
          (source ? ",\"jsource\":" + *source : std::string()) +
          (contracts.empty() ? std::string() : ",\"contracts\":[" + ks + "]") +
-         (mults.empty() ? std::string() : ",\"mults\":[" + ms + "]") + "}";
+         (mults.empty() ? std::string() : ",\"mults\":[" + ms + "]") +
+         (numeric ? ",\"numeric\":{\"bound\":" + std::to_string(numeric->first) + ",\"cert\":" + pc(numeric->second) + "}"
+                  : std::string()) +
+         "}";
 }
 
 std::string potFileJson(const std::vector<std::string>& certificates) {

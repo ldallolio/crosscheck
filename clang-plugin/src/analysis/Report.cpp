@@ -84,6 +84,7 @@ std::string Report::toJson() const {
            (f.certificateBound ? std::to_string(*f.certificateBound) : std::string("null"));
     out += ",\n      \"certificate_summary\": " + quote(f.certificateSummary);
     if (!f.potCertificate.empty()) out += ",\n      \"pot_certificate\": " + quote(f.potCertificate);
+    if (f.potBound) out += ",\n      \"pot_bound\": " + std::to_string(*f.potBound);
     if (f.deadlineCycles) out += ",\n      \"deadline_cycles\": " + std::to_string(*f.deadlineCycles);
     if (f.deadlineUs) out += ",\n      \"deadline_us\": " + std::to_string(*f.deadlineUs);
     out += ",\n      \"solver_work\": " + std::to_string(f.solverWork);

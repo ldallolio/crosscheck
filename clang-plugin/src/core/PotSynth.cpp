@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <tuple>
@@ -1551,7 +1552,93 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     if (why) *why = err;
     return std::nullopt;
   }
-  return PotResult{*prog, b.calls, clockStops() != stopsBefore, mults, val[A0]};
+  PotResult res{*prog, b.calls, clockStops() != stopsBefore, mults, val[A0], std::nullopt};
+  res.numeric = numericBound(pre, res.potential, mults);
+  return res;
+}
+
+namespace {
+
+/// The least integer `k` with `p |- e <= k`, for `e` over program and logical variables
+/// (the logical variables numbered after the program variables); none if `e` has no largest value.
+std::optional<std::int64_t> supOf(const Assn& p, const Lin& e) {
+  std::size_t n = e.sv.size();
+  for (const Lin& c : p) n = std::max(n, c.sv.size());
+  auto flat = [&](const Lin& l) {
+    Vec v = l.sv;
+    v.resize(n, 0);
+    v.insert(v.end(), l.lv.begin(), l.lv.end());
+    return v;
+  };
+  Assn q;
+  for (const Lin& c : p) q.push_back(Lin{flat(c), {}, c.c});
+  return upperBound(q, PExp{flat(e), e.c});
+}
+
+constexpr std::size_t kNumericTerms = 12;            ///< terms of one potential (2^12 Farkas certificates)
+constexpr std::int64_t kNumericMax = std::int64_t(1) << 60;
+
+/// `k + sum of max(0, largest value of each term)` under `p`, if every term has one.
+std::optional<std::uint64_t> supPot(const Assn& p, const Pot& B) {
+  __int128 t = B.k;
+  for (const Lin& e : B.es) {
+    const std::optional<std::int64_t> u = supOf(p, e);
+    if (!u) return std::nullopt;
+    t += std::max<std::int64_t>(0, *u);
+    if (t > kNumericMax) return std::nullopt;
+  }
+  return static_cast<std::uint64_t>(t);
+}
+
+/// Lean `potLe p 0 B ⟨N, []⟩`: one Farkas certificate per sublist of the terms of `B`.
+std::optional<PotCert> belowConstant(const Assn& p, const Pot& B, std::uint64_t N) {
+  if (B.es.size() > kNumericTerms) return std::nullopt;
+  PotCert pc;
+  const Pot top(N, {});
+  for (unsigned S : sublists(B.es.size())) {
+    std::optional<Farkas> f = farkas(p, goalOf(B, S, 0, top, 0));
+    if (!f) return std::nullopt;
+    PotCase c;
+    c.f = *f;
+    pc.push_back(std::move(c));
+  }
+  return pc;
+}
+
+}  // namespace
+
+std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A, const std::vector<Lin>& mults) {
+  if (!feasible(pre)) return std::nullopt;  // nothing runs: no number worth reporting
+  QCert qc;
+  Pot base(A.k, {});
+  for (std::size_t i = 0; i < mults.size(); ++i) {
+    // Lean `hiLe`: where the multiplier is at least 1, its part `hi` is at most the constant `e`,
+    // which the base then carries as `max(0, e * M)`.
+    const Lin& M = mults[i];
+    Assn hp = pre;
+    hp.insert(hp.begin(), Lin{{}, vsmul(-1, M.lv), 1 - M.c});
+    const Pot hi = i < A.hi.size() ? A.hi[i] : Pot{};
+    std::uint64_t e = 0;
+    if ((hi.k != 0 || !hi.es.empty()) && feasible(hp)) {
+      const std::optional<std::uint64_t> s = supPot(hp, hi);
+      if (!s) return std::nullopt;
+      e = *s;
+    }
+    std::optional<PotCert> c = belowConstant(hp, hi, e);
+    if (!c) return std::nullopt;
+    if (e > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) return std::nullopt;
+    const std::int64_t ei = static_cast<std::int64_t>(e);
+    qc.e.push_back(e);
+    qc.hi.push_back(std::move(*c));
+    base.es.push_back(Lin{{}, vsmul(ei, M.lv), ei * M.c});  // Lean `mulTerms`
+  }
+  base.es.insert(base.es.end(), A.es.begin(), A.es.end());
+  const std::optional<std::uint64_t> N = supPot(pre, base);
+  if (!N) return std::nullopt;
+  std::optional<PotCert> c = belowConstant(pre, base, *N);
+  if (!c) return std::nullopt;
+  qc.base = std::move(*c);
+  return std::make_pair(*N, std::move(qc));
 }
 
 }  // namespace crosscheck::cert

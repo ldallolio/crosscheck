@@ -329,6 +329,7 @@ TEST(Bounds, VariableNoPremiseMentions) {
 // --- certificates (the checker's own operations, src/core/Cert.hpp) -------------
 
 #include "core/Cert.hpp"
+#include "core/PotSynth.hpp"
 
 namespace {
 
@@ -457,4 +458,27 @@ TEST(PotCert, NestJson) {
     std::ofstream f(out);
     f << json;
   }
+}
+
+// A number from a potential (Lean `checkPot_num_le`): with `0 <= a, b <= 10`, the potential
+// `max(0, 5a + 2b + 1)` is at most 71; with a multiplier `g0 <= 3` times `max(0, b)`, 30.
+TEST(PotCert, NumericBound) {
+  using namespace crosscheck::cert;
+  const Assn range{Lin{{1, 0}, {}, -10}, Lin{{0, 1}, {}, -10}, Lin{{-1, 0}, {}, 0}, Lin{{0, -1}, {}, 0}};
+  auto r = numericBound(range, Pot(Lin{{5, 2}, {}, 1}), {});
+  ASSERT_TRUE(r.has_value());
+  EXPECT_EQ(r->first, 71u);
+  EXPECT_EQ(r->second.base.size(), 2u);  // one Farkas certificate per sublist of the terms
+  // without an upper bound on b: no number
+  EXPECT_FALSE(numericBound({range[0], range[2], range[3]}, Pot(Lin{{5, 2}, {}, 1}), {}).has_value());
+  // a multiplier: the base carries 10 * g0, at most 30
+  Assn withG = range;
+  withG.push_back(Lin{{}, {1}, -3});
+  Pot q;
+  q.hi.push_back(Pot(Lin{{0, 1}, {}, 0}));
+  r = numericBound(withG, q, {Lin{{}, {1}, 0}});
+  ASSERT_TRUE(r.has_value());
+  EXPECT_EQ(r->first, 30u);
+  ASSERT_EQ(r->second.e.size(), 1u);
+  EXPECT_EQ(r->second.e[0], 10u);
 }

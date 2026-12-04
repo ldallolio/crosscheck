@@ -30,7 +30,17 @@ struct PotResult {
   bool clockStopped = false;    ///< a search was stopped by time: another machine may differ
   std::vector<Lin> mults;       ///< the multipliers (logical variables)
   Pot potential;   ///< the potential at the entry: every execution costs at most it
+  /// A number: the precondition bounds the potential at the entry by it (Lean
+  /// `checkPot_num_le`), with the certificate of the comparison; none if a term is unbounded.
+  std::optional<std::pair<std::uint64_t, QCert>> numeric;
 };
+
+/// The least `N` with `pre |- potential <= N` that the checker can be shown, term by term
+/// (each `max(0, e)` by the largest value of `e`, each multiplied part by the largest value
+/// of its multiplier times that of its potential), with the certificate of the comparison
+/// (Lean `qLe Ms pre 0 potential (kq N)`); none if a term has no largest value.
+std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& potential,
+                                                            const std::vector<Lin>& mults);
 
 /// Supported nodes: skip, assignments, unknown values (with constraints), assumptions,
 /// sequences, conditionals (`ite`, `iteEq`), `while`/`whileAnd` loops, weakenings and dead code; anything else

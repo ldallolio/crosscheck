@@ -1328,6 +1328,37 @@ TEST(Unsound, OnlyACertificateWithPotentialsAnswersALoopError) {
   }
 }
 
+// A deadline needs a number: bounded in the parameters only, the function is an error,
+// unless the potential and the precondition give a number within the deadline (Lean
+// `checkPot_num_le`, a warning: the checker decides).
+const char* const kNested = R"(
+    #define NESTED(name, d) CROSSCHECK_REALTIME CROSSCHECK_DEADLINE(d) int name(int i, int j) { \
+      i = 0; j = 3; while (i < 10) { while (j < 12) { j = j - 1; j = j + 2; } i = i + 1; } return 0; }
+    NESTED(nested, 120)
+    NESTED(late, 119)
+    CROSSCHECK_REALTIME CROSSCHECK_DEADLINE(1000) int count(int n) { int s = 0; for (int i = 0; i < n; ++i) s++; return s; }
+)";
+
+TEST(Symbolic, PotentialNumberMeetsADeadline) {
+  Report r = check(kNested, potentialOptions());
+  const FunctionReport& f = fn(r, "nested");
+  EXPECT_FALSE(f.ok);
+  EXPECT_TRUE(f.errors.empty()) << f.errors.front();
+  ASSERT_TRUE(f.potBound.has_value()) << f.potCertificate;
+  EXPECT_EQ(*f.potBound, 120u);
+}
+
+TEST(Unsound, DeadlineWithoutANumber) {
+  Options o;
+  ASSERT_TRUE(o.parse("symbolic"));
+  for (const Options& opts : {o, potentialOptions()}) {
+    Report r = check(kNested, opts);
+    EXPECT_FALSE(fn(r, "late").errors.empty());   // 120 > 119, or no number at all
+    EXPECT_FALSE(fn(r, "count").errors.empty());  // n has no range: no number
+  }
+  EXPECT_FALSE(fn(check(kNested, o), "nested").errors.empty());  // no potentials: no number
+}
+
 // Without the option nothing changes: the loop is an error.
 TEST(Symbolic, OffByDefault) {
   Report r = check(R"(

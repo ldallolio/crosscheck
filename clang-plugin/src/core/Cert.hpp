@@ -289,6 +289,7 @@ using PotCert = std::vector<PotCase>;
 /// the larger potential gives to its base (the other way, Lean `e`, is not used).
 struct QCert {
   std::vector<std::uint64_t> d;
+  std::vector<std::uint64_t> e;  ///< what the base gives to each multiplied part (Lean `e`)
   PotCert base;
   std::vector<PotCert> hi;
   QCert() = default;
@@ -347,7 +348,8 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source = std::nullopt,
                                const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts = {},
-                               const std::vector<Lin>& mults = {});
+                               const std::vector<Lin>& mults = {},
+                               const std::optional<std::pair<std::uint64_t, QCert>>& numeric = std::nullopt);
 std::string potFileJson(const std::vector<std::string>& certificates);
 
 }  // namespace crosscheck::cert
