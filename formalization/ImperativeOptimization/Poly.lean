@@ -176,6 +176,220 @@ theorem handelman_sound {facts : List Poly} {f : Poly} {n : ℕ} {cs : List (ℕ
   have hn' : (0 : ℤ) < n := by exact_mod_cast hn
   nlinarith
 
+/-! ### Comparison of polynomial potentials -/
+
+/-- The value of a polynomial potential: `k + Σ q · Π max(0, e)`. -/
+def ppVal (A : PPot) (ρ s : Env) : ℕ :=
+  A.k + (A.ts.map (fun t => t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod)).sum
+
+/-- An assignment of the polynomials' variables: program and logical variables, atoms. -/
+def valOf (ρ s : Env) (atoms : ℕ → ℤ) (c : ℕ) : ℤ :=
+  if c % 3 = 0 then s (c / 3) else if c % 3 = 1 then ρ (c / 3) else atoms (c / 3)
+
+theorem valOf_prog (ρ s : Env) (atoms : ℕ → ℤ) (i : ℕ) : valOf ρ s atoms (progCode i) = s i := by
+  have h1 : 3 * i % 3 = 0 := by omega
+  have h2 : 3 * i / 3 = i := by omega
+  simp [valOf, progCode, h1, h2]
+
+theorem valOf_log (ρ s : Env) (atoms : ℕ → ℤ) (i : ℕ) : valOf ρ s atoms (logCode i) = ρ i := by
+  have h1 : (3 * i + 1) % 3 = 1 := by omega
+  have h2 : (3 * i + 1) / 3 = i := by omega
+  simp [valOf, logCode, h1, h2]
+
+theorem valOf_atom (ρ s : Env) (atoms : ℕ → ℤ) (i : ℕ) : valOf ρ s atoms (atomCode i) = atoms i := by
+  have h1 : (3 * i + 2) % 3 = 2 := by omega
+  have h2 : (3 * i + 2) / 3 = i := by omega
+  simp [valOf, atomCode, h1, h2]
+
+theorem Lin.eval_toPoly' (e : Lin) (ρ s : Env) (atoms : ℕ → ℤ) :
+    (Lin.toPoly e).eval (valOf ρ s atoms) = e.eval ρ s :=
+  Lin.eval_toPoly e ρ s _ (valOf_prog ρ s atoms) (valOf_log ρ s atoms)
+
+theorem eval_prodPolys (v : ℕ → ℤ) (ps : List Poly) : (prodPolys ps).eval v = (ps.map (·.eval v)).prod := by
+  induction ps with
+  | nil => simp [prodPolys, Poly.eval_const]
+  | cons p ps ih => simp only [prodPolys, List.foldr_cons] at ih ⊢; rw [Poly.eval_mul, ih]; simp
+
+/-- The signs decided in a case hold in the state. -/
+def Consistent (dec : List (Lin × Bool)) (ρ s : Env) : Prop :=
+  ∀ d ∈ dec, (d.2 = true → 0 ≤ d.1.eval ρ s) ∧ (d.2 = false → d.1.eval ρ s ≤ 0)
+
+theorem lookup_mem {dec : List (Lin × Bool)} {e : Lin} {b : Bool} (h : dec.lookup e = some b) :
+    (e, b) ∈ dec := by
+  induction dec with
+  | nil => simp at h
+  | cons d dec ih =>
+    obtain ⟨e', b'⟩ := d
+    by_cases he : e = e'
+    · subst he; simp [List.lookup] at h; subst h; simp
+    · have : (e == e') = false := by simpa using he
+      simp only [List.lookup, this] at h
+      exact List.mem_cons_of_mem _ (ih h)
+
+theorem factorPoly_eval {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec ρ s) (atoms : ℕ → ℤ)
+    {e : Lin} {p : Poly} (h : factorPoly dec e = some p) :
+    p.eval (valOf ρ s atoms) = ((e.eval ρ s).toNat : ℤ) := by
+  unfold factorPoly at h
+  cases hl : dec.lookup e with
+  | none => simp [hl] at h
+  | some b =>
+    have hm := hc _ (lookup_mem hl)
+    cases b with
+    | true =>
+      simp only [hl, Option.some.injEq] at h; subst h
+      rw [Lin.eval_toPoly']; have := hm.1 rfl; simp at this; omega
+    | false =>
+      simp only [hl, Option.some.injEq] at h; subst h
+      rw [Poly.eval_const]; have := hm.2 rfl; simp at this; omega
+
+theorem factorsPoly_eval {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec ρ s) (atoms : ℕ → ℤ) :
+    ∀ (l : List Lin) (fs : List Poly), factorsPoly dec l = some fs →
+      (prodPolys fs).eval (valOf ρ s atoms) = ((l.map (fun e => (e.eval ρ s).toNat)).prod : ℕ)
+  | [], fs, h => by simp [factorsPoly] at h; subst h; simp [prodPolys, Poly.eval_const]
+  | e :: l, fs, h => by
+    simp only [factorsPoly] at h
+    cases h1 : factorPoly dec e with
+    | none => simp [h1] at h
+    | some p =>
+      cases h2 : factorsPoly dec l with
+      | none => simp [h1, h2] at h
+      | some ps =>
+        simp only [h1, h2, Option.some.injEq] at h; subst h
+        have := factorsPoly_eval hc atoms l ps h2
+        show (Poly.mul p (prodPolys ps)).eval _ = _
+        rw [Poly.eval_mul, factorPoly_eval hc atoms h1, this]
+        simp
+
+theorem bPolyTs_eval {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec ρ s) (atoms : ℕ → ℤ) :
+    ∀ (ts : List (ℕ × List Lin)) (bp : Poly), bPolyTs dec ts = some bp →
+      bp.eval (valOf ρ s atoms) = ((ts.map (fun t => t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod)).sum : ℕ)
+  | [], bp, h => by simp [bPolyTs] at h; subst h; simp [Poly.eval]
+  | t :: ts, bp, h => by
+    simp only [bPolyTs] at h
+    cases h1 : factorsPoly dec t.2 with
+    | none => simp [h1] at h
+    | some fs =>
+      cases h2 : bPolyTs dec ts with
+      | none => simp [h1, h2] at h
+      | some a =>
+        simp only [h1, h2, Option.some.injEq] at h; subst h
+        rw [Poly.eval_add, Poly.eval_smul, factorsPoly_eval hc atoms t.2 fs h1, bPolyTs_eval hc atoms ts a h2]
+        simp only [List.map_cons, List.sum_cons]; push_cast; ring
+
+theorem bPoly_eval {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec ρ s) (atoms : ℕ → ℤ)
+    (B : PPot) {bp : Poly} (h : bPoly dec B = some bp) : bp.eval (valOf ρ s atoms) = (ppVal B ρ s : ℤ) := by
+  unfold bPoly at h
+  cases h1 : bPolyTs dec B.ts with
+  | none => simp [h1] at h
+  | some a =>
+    simp only [h1, Option.map_some, Option.some.injEq] at h; subst h
+    rw [Poly.eval_add, Poly.eval_const, bPolyTs_eval hc atoms B.ts a h1]
+    simp [ppVal]
+
+theorem getD_append_left' {l l' : List Lin} {i : ℕ} (h : i < l.length) (d : Lin) :
+    (l ++ l').getD i d = l.getD i d := by
+  simp [List.getD_eq_getElem?_getD, List.getElem?_append_left h]
+
+theorem getD_append_right' (l l' : List Lin) (i : ℕ) (d : Lin) :
+    (l ++ l').getD (l.length + i) d = l'.getD i d := by
+  simp [List.getD_eq_getElem?_getD, List.getElem?_append_right]
+
+theorem atomsProd_eval (ρ s : Env) (atoms : ℕ → ℤ) :
+    ∀ (l : List Lin) (j : ℕ), (∀ i < l.length, atoms (j + i) = ((l.getD i ⟨[], [], 0⟩).eval ρ s).toNat) →
+      (atomsProd j l).eval (valOf ρ s atoms) = ((l.map (fun e => (e.eval ρ s).toNat)).prod : ℕ)
+  | [], _, _ => by simp [atomsProd, Poly.eval_const]
+  | e :: l, j, h => by
+    rw [atomsProd, Poly.eval_mul, atomsProd_eval ρ s atoms l (j + 1) (fun i hi => by
+      have := h (i + 1) (by simp; omega)
+      rw [show j + 1 + i = j + (i + 1) by omega, this]; simp)]
+    have h0 := h 0 (by simp)
+    simp only [Nat.add_zero, List.getD_cons_zero] at h0
+    simp [Poly.eval_cons, Poly.eval_nil, monoEval, valOf_atom, h0]
+
+theorem aPolyFrom_eval (ρ s : Env) (atoms : ℕ → ℤ) :
+    ∀ (ts : List (ℕ × List Lin)) (j : ℕ),
+      (∀ i < (ts.flatMap (fun t : ℕ × List Lin => t.2)).length,
+        atoms (j + i) = (((ts.flatMap (fun t : ℕ × List Lin => t.2)).getD i ({ sv := [], lv := [], c := 0 } : Lin)).eval ρ s).toNat) →
+      (aPolyFrom j ts).eval (valOf ρ s atoms) =
+        ((ts.map (fun t => t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod)).sum : ℕ)
+  | [], _, _ => by simp [aPolyFrom, Poly.eval]
+  | t :: ts, j, h => by
+    rw [aPolyFrom, Poly.eval_add, Poly.eval_smul,
+      atomsProd_eval ρ s atoms t.2 j (fun i hi => by
+        have := h i (by simp [List.flatMap_cons]; omega)
+        rw [this, List.flatMap_cons, getD_append_left' hi]),
+      aPolyFrom_eval ρ s atoms ts (j + t.2.length) (fun i hi => by
+        have := h (t.2.length + i) (by simp [List.flatMap_cons] at hi ⊢; omega)
+        rw [show j + t.2.length + i = j + (t.2.length + i) by omega, this, List.flatMap_cons,
+          getD_append_right'])]
+    simp only [List.map_cons, List.sum_cons]; push_cast; ring
+
+/-- The atoms' values: `max(0, aⱼ)`. -/
+def atomVals (A : PPot) (ρ s : Env) (j : ℕ) : ℤ :=
+  (((A.ts.flatMap (fun t : ℕ × List Lin => t.2)).getD j ({ sv := [], lv := [], c := 0 } : Lin)).eval ρ s).toNat
+
+theorem aPoly_eval (A : PPot) (ρ s : Env) :
+    (aPoly A).eval (valOf ρ s (atomVals A ρ s)) = (ppVal A ρ s : ℤ) := by
+  rw [aPoly, Poly.eval_add, Poly.eval_const, aPolyFrom_eval ρ s _ A.ts 0 (fun i _ => by simp [atomVals])]
+  simp [ppVal]
+
+theorem caseFacts_nonneg {P : List Lin} {A : PPot} {dec : List (Lin × Bool)} {ρ s : Env}
+    (hP : holds P ρ s) (hc : Consistent dec ρ s) :
+    ∀ g ∈ caseFacts P A dec, 0 ≤ g.eval (valOf ρ s (atomVals A ρ s)) := by
+  intro g hg
+  simp only [caseFacts, List.mem_append, List.mem_map, decFacts, atomFacts, List.mem_flatMap] at hg
+  rcases hg with (⟨e, he, rfl⟩ | ⟨d, hd, rfl⟩) | ⟨⟨a, j⟩, hj, hg⟩
+  · rw [Lin.eval_toPoly', Lin.smul_eval]; have := hP e he; linarith
+  · have := hc d hd
+    cases hb : d.2 with
+    | true => simp only [ite_true]; rw [Lin.eval_toPoly']; exact this.1 hb
+    | false =>
+      simp only [Bool.false_eq_true, ite_false]; rw [Lin.eval_toPoly', Lin.smul_eval]
+      have := this.2 hb; linarith
+  · have hget : (A.ts.flatMap (fun t : ℕ × List Lin => t.2)).getD j ({ sv := [], lv := [], c := 0 } : Lin) = a := by
+      have := List.mem_zipIdx_iff_getElem?.mp hj
+      simp only at this
+      simp [List.getD_eq_getElem?_getD, this]
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hg
+    rcases hg with rfl | rfl
+    · simp only [Poly.eval_cons, Poly.eval_nil, monoEval, List.map_cons, List.map_nil, List.prod_cons,
+        List.prod_nil, valOf_atom, atomVals]; simp
+    · rw [Poly.eval_sub, Lin.eval_toPoly']
+      simp only [Poly.eval_cons, Poly.eval_nil, monoEval, List.map_cons, List.map_nil, List.prod_cons,
+        List.prod_nil, valOf_atom, atomVals, hget]
+      have := Int.self_le_toNat (a.eval ρ s); linarith
+
+/-- **Soundness of the comparison of polynomial potentials.** -/
+theorem polyCheck_sound {P : List Lin} {w : ℕ} {B A : PPot} {ρ s : Env} (hP : holds P ρ s) :
+    ∀ (tree : CaseTree) (dec : List (Lin × Bool)), Consistent dec ρ s →
+      polyCheck P w B A dec tree = true → w + ppVal B ρ s ≤ ppVal A ρ s
+  | .leaf n cs, dec, hc, h => by
+    simp only [polyCheck] at h
+    cases hb : bPoly dec B with
+    | none => simp [hb] at h
+    | some bp =>
+      rw [hb] at h
+      have := handelman_sound h (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc)
+      rw [Poly.eval_sub, Poly.eval_sub, Poly.eval_const, aPoly_eval, bPoly_eval hc _ B hb] at this
+      omega
+  | .dead n cs, dec, hc, h => by
+    simp only [polyCheck] at h
+    have := handelman_sound h (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc)
+    rw [Poly.eval_const] at this; omega
+  | .split e t f, dec, hc, h => by
+    simp only [polyCheck, Bool.and_eq_true] at h
+    by_cases he : 0 ≤ e.eval ρ s
+    · refine polyCheck_sound hP t _ ?_ h.1
+      intro d hd
+      rcases List.mem_cons.mp hd with rfl | hd
+      · exact ⟨fun _ => he, fun h' => by simp at h'⟩
+      · exact hc d hd
+    · refine polyCheck_sound hP f _ ?_ h.2
+      intro d hd
+      rcases List.mem_cons.mp hd with rfl | hd
+      · exact ⟨fun h' => by simp at h', fun _ => by simp only; omega⟩
+      · exact hc d hd
+
 /-! ### Example
 
 Facts `x ≥ 0` and `y ≥ 0` (program variables `0` and `1`): `x y + x = 1 · (x y) + 1 · x` is
@@ -190,5 +404,25 @@ theorem exPoly_checks :
 theorem exPoly_rejected :
     handelmanOk exFacts [([progCode 0, progCode 1], 1), ([progCode 0], -1)] 1 [(1, [0, 1]), (1, [0])] = false := by
   decide
+
+/-- One iteration of an outer loop under `i ≥ 1` (`i = s 0`, `m = s 1`):
+    `max(0, i) max(0, m) ≥ max(0, i - 1) max(0, m) + max(0, m)`, by cases on the signs of `i - 1`
+    and `m`. -/
+def exI : Lin := ⟨[1], [], 0⟩
+def exM : Lin := ⟨[0, 1], [], 0⟩
+def exI1 : Lin := ⟨[1], [], -1⟩
+
+def exPolyA : PPot := ⟨0, [(1, [exI, exM])]⟩
+def exPolyB (k : ℕ) : PPot := ⟨0, [(1, [exI1, exM]), (k, [exM])]⟩
+
+def exTree : CaseTree :=
+  .split exI1
+    (.split exM (.leaf 1 [(1, [4, 5]), (1, [0, 6]), (1, [6])]) (.leaf 1 [(1, [3, 5])]))
+    (.split exM (.leaf 1 [(1, [4, 5]), (1, [0, 5]), (1, [6])]) (.leaf 1 [(1, [3, 5])]))
+
+theorem exPolyCmp_checks : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 1) exPolyA [] exTree = true := by decide
+
+/-- Refused: passing `2 max(0, m)` for an iteration that frees only `max(0, m)`. -/
+theorem exPolyCmp_rejected : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 2) exPolyA [] exTree = false := by decide
 
 end ImperativeOptimization.Checker
