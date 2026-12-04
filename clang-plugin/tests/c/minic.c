@@ -602,11 +602,28 @@ int no_if_or_call(int m, int n) {
   return i;
 }
 
-/* a call in a conjunction: the exporter refuses the test */
-int no_if_and_call(int m, int n) {
+/* a call in the second part of a conjunction, without an else branch: C runs it only when
+   the first part holds, `if (m > 0) { positive(n); if (?) i = 1; }` */
+int ok_if_and_call(int m, int n) {
   CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
   int i = 0;
   if (m > 0 && positive(n)) i = 1;
+  return i;
+}
+
+/* the same with an else branch, or with the call behind a second `&&`: the exporter refuses
+   the test */
+int no_if_and_call_else(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (m > 0 && positive(n)) i = 1; else i = 2;
+  return i;
+}
+
+int no_if_and_and_call(int m, int n) {
+  CROSSCHECK_REQUIRE(m >= -100 && m <= 100 && n >= -100 && n <= 100);
+  int i = 0;
+  if (m > 0 && (n > 0 && positive(n))) i = 1;
   return i;
 }
 

@@ -21,6 +21,12 @@ namespace crosscheck::minic {
 /// negation: the exporter writes it `!(v == 0)` and the certificate generator lowers it so.
 bool integerTest(const clang::Expr* x);
 
+/// `if (a && b) s` without an else branch, `a` without calls and every call of `b` run
+/// whenever `b` is evaluated (none behind `&&`, `||` or `?:` inside `b`): C runs the calls
+/// of `b` only when `a` holds. The exporter writes it `if (a) { calls of b; if (b) s }` and
+/// the certificate generator lowers it so. Returns the `&&`, else null.
+const clang::BinaryOperator* guardedCalls(const clang::IfStmt* is);
+
 /// Where a function is in the certificate file: its number, and the variables of its
 /// tracked integer parameters (the others are not listed). `plain` is false when its
 /// certificate has logical variables other than those of its parameters (option

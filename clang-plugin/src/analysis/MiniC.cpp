@@ -719,6 +719,33 @@ class Exporter {
     if (isa<BreakStmt>(st)) return "{\"j\":\"break\",\"w\":" + unum(in_.branch) + "}";
     if (isa<ContinueStmt>(st)) return "{\"j\":\"continue\",\"w\":" + unum(in_.branch) + "}";
     if (const auto* rs = dyn_cast<ReturnStmt>(st)) return "{\"j\":\"return\",\"s\":" + ret(rs) + "}";
+    if (const auto* is = dyn_cast<IfStmt>(st); is && !callsDone_ && guardedCalls(is)) {
+      // `if (a && b) s`, the calls of `b` run only when `a` holds: `if (a) { calls of b;
+      // if (b) s }`, the second test of weight 0 (as `lowerCond` weighs the second test of `&&`).
+      const BinaryOperator* bo = guardedCalls(is);
+      if (is->isConsteval() || is->isConstexpr()) throw Refused{"if with constexpr"};
+      if (effects(is->getCond()).writes) throw Refused{"an assignment in a test"};
+      if (effects(bo->getRHS()).opaque) throw Refused{"a call"};
+      pure(bo->getLHS(), "a test");
+      const std::string outer = ifCond(bo->getLHS());
+      std::vector<std::string> ss;
+      callStmts(bo->getRHS(), ss);
+      std::vector<std::string> js;
+      for (const std::string& c : ss) js.push_back(jbasic(c));
+      callsDone_ = true;
+      std::string inner;
+      try {
+        inner = ifCond(bo->getRHS());
+      } catch (...) {
+        callsDone_ = false;
+        throw;
+      }
+      callsDone_ = false;
+      js.push_back("{\"j\":\"if\",\"w\":0,\"c\":" + inner + ",\"a\":" + jlist(is->getThen()) + ",\"b\":" +
+                   jlist(nullptr) + "}");
+      return "{\"j\":\"if\",\"w\":" + unum(in_.costOf(is->getCond()) + in_.branch) + ",\"c\":" + outer +
+             ",\"a\":" + jseq(js) + ",\"b\":" + jlist(nullptr) + "}";
+    }
     if (const auto* is = dyn_cast<IfStmt>(st)) {
       // Calls in the test run before it: written before the conditional, if C always runs them
       // (not behind `&&`, `||` or `?:`).
@@ -1103,6 +1130,41 @@ SplitTest splitTest(const clang::Expr* test, const std::function<bool(const clan
   };
   if (test) go(test);
   return r;
+}
+
+const clang::BinaryOperator* guardedCalls(const clang::IfStmt* is) {
+  using namespace clang;
+  if (is->getElse() || is->getInit() || is->getConditionVariable()) return nullptr;
+  const auto* bo = dyn_cast<BinaryOperator>(is->getCond()->IgnoreParenImpCasts());
+  if (!bo || bo->getOpcode() != BO_LAnd) return nullptr;
+  // Calls (and constructs that run code) in `e`, and whether one is behind `&&`, `||` or `?:`.
+  struct V : RecursiveASTVisitor<V> {
+    int calls = 0, under = 0;
+    bool skipped = false;
+    bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr*) { return true; }
+    bool TraverseBinaryOperator(BinaryOperator* b) {
+      const bool sc = b->isLogicalOp();
+      under += sc;
+      RecursiveASTVisitor::TraverseBinaryOperator(b);
+      under -= sc;
+      return true;
+    }
+    bool TraverseConditionalOperator(ConditionalOperator* c) {
+      ++under;
+      RecursiveASTVisitor::TraverseConditionalOperator(c);
+      --under;
+      return true;
+    }
+    void call() { ++calls; skipped = skipped || under > 0; }
+    bool VisitCallExpr(CallExpr*) { call(); return true; }
+    bool VisitCXXConstructExpr(CXXConstructExpr*) { call(); return true; }
+    bool VisitStmtExpr(StmtExpr*) { call(); return true; }
+  };
+  V a, b;
+  a.TraverseStmt(const_cast<Expr*>(bo->getLHS()));
+  b.TraverseStmt(const_cast<Expr*>(bo->getRHS()));
+  if (a.calls || !b.calls || b.skipped) return nullptr;
+  return bo;
 }
 
 bool integerTest(const clang::Expr* x) {

@@ -5086,6 +5086,20 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
     return cc.failed("if with an initialiser, a condition variable or constexpr"), std::nullopt;
   Scan sc = scanOf(is->getCond(), cc.var);
   if (sc.writes) return cc.failed("test with an assignment"), std::nullopt;
+  auto thenG = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
+  auto elseG = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
+  if (const BinaryOperator* bo = minic::guardedCalls(is); bo && elseList.empty()) {
+    // `if (a && b) s`, the calls of `b` only when `a` holds: `if (a) { calls of b; if (b) s }`,
+    // as the exporter writes it (`minic::guardedCalls`).
+    BranchF inner = [&](const Assn& q) -> std::optional<CertPiece> {
+      std::optional<CertPiece> c = certCallsIn(cc, bo->getRHS(), q);
+      if (!c) return std::nullopt;
+      std::optional<CertPiece> t = certCond(cc, bo->getRHS(), 0, thenG, elseG, c->post);
+      if (!t) return std::nullopt;
+      return seqPiece(*c, *t);
+    };
+    return certCond(cc, bo->getLHS(), costOf(is->getCond()) + w_.branch, inner, elseG, pre);
+  }
   std::optional<CertPiece> calls;
   if (sc.calls) {
     calls = certCallsIn(cc, is->getCond(), pre);
@@ -5729,7 +5743,18 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (!g) continue;
     for (std::int64_t sg : {-1, 1}) {
       Lin e{cert::vsmul(sg, g->sv), {}, sg * g->c};
-      if (cert::farkas(entry, e)) cands.push_back(std::move(e));
+      if (!cert::farkas(entry, e)) continue;
+      cands.push_back(std::move(e));
+      // `g` keeps the sign `-sg` and the loop stops on `g == 0` by setting an exit flag `f`:
+      // `-sg*g <= U*(1 - f)`, `U` its largest value at the entry, so that `g = 0` once the flag is set.
+      const PExp up{cert::vsmul(-sg, g->sv), -sg * g->c};
+      if (std::optional<std::int64_t> U = cert::upperBound(entry, up); U && *U > 0)
+        for (std::size_t f : exitFlags) {
+          Lin l{up.sv, {}, up.c - *U};
+          if (l.sv.size() <= f) l.sv.resize(f + 1, 0);
+          l.sv[f] += *U;
+          if (cert::farkas(entry, l)) cands.push_back(std::move(l));
+        }
     }
   }
   // `v++ < e` in the test: `v <= e` at the head, and one more step once the loop has stopped
