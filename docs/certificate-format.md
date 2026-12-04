@@ -301,6 +301,14 @@ have `"ex": [{"b": base, "e": Lin, "p": {"k", "es"}}, ...]`, each of value
 term counts as its `p` in `A`'s base if `a`; `B`'s term counts as `b^E p_B` in `B`'s base
 when `e_B <= E`, or `p_B` must be `0`). Both fields are optional: older files read as before.
 
+Products of multipliers (2026-12-04, Lean `MonoPot`, Paper I `prop:pot-prod`): a potential may
+have `"mo": [{"ms": [i, j, ...], "p": {"k", "es"}}, ...]`, each of value
+`max(0, M_i) * max(0, M_j) * ... * p` (at least two factors). The certificate then has `"mo"`, one
+entry per position: `{"d": n, "hi": j, "c": PotCert}` or `{"d": n, "mo": t, "c": PotCert}`, where
+its `d` goes (the part `hi[j]` or the product at position `t`, which must be the product without
+its last factor; there it is received as the term `d * M_last`), and `c` proves
+`B_t + d <= A_t + received` where all the factors are at least 1.
+
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |
 |---|---|---|
 | `skip` | `cert` | `P = Q`; `cert`: `0 + B <= A` under `P` |

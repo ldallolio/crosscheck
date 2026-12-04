@@ -104,26 +104,39 @@ def ExpTerm.subst (t : ExpTerm) (x : Nat) (a : PExp) : ExpTerm := ⟨t.b, t.e.su
 
 def ExpTerm.free (t : ExpTerm) (x : Nat) : Bool := decide (coeff t.e.sv x = 0) && t.p.free x
 
-/-- A potential with multipliers `M₁, M₂, …` and exponential terms:
-    `base + Σ max(0, Mᵢ) · hiᵢ + Σ bⱼ ^ max(0, eⱼ) · pⱼ` (a missing `hiᵢ` is `0`). For fixed
-    values of the logical variables and without exponential terms it is a potential like `base`. -/
+/-- A product of multipliers `M_{i₁} ⋯ M_{iₙ}` (their indices; at least two) times a potential:
+    `Π max(0, M_{iₖ}) · p`. -/
+structure MonoPot where
+  ms : List Nat
+  p : Pot
+  deriving DecidableEq, Repr
+
+def MonoPot.subst (m : MonoPot) (x : Nat) (a : PExp) : MonoPot := ⟨m.ms, m.p.subst x a⟩
+
+/-- A potential with multipliers `M₁, M₂, …`, exponential terms and products of multipliers:
+    `base + Σ max(0, Mᵢ) · hiᵢ + Σ bⱼ ^ max(0, eⱼ) · pⱼ + Σ Π max(0, M) · pₜ` (a missing `hiᵢ` is
+    `0`). For fixed values of the logical variables and without exponential terms it is a
+    potential like `base`. -/
 structure QPot where
   base : Pot
   hi : List Pot
   ex : List ExpTerm
+  mo : List MonoPot
   deriving DecidableEq, Repr
 
 /-- The constant potential. -/
-def kq (n : Nat) : QPot := ⟨⟨n, []⟩, [], []⟩
+def kq (n : Nat) : QPot := ⟨⟨n, []⟩, [], [], []⟩
 
-instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], []⟩⟩
-instance : Coe Pot QPot := ⟨fun p => ⟨p, [], []⟩⟩
+instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], [], []⟩⟩
+instance : Coe Pot QPot := ⟨fun p => ⟨p, [], [], []⟩⟩
 
 def QPot.subst (p : QPot) (x : Nat) (a : PExp) : QPot :=
-  ⟨p.base.subst x a, p.hi.map (fun h => h.subst x a), p.ex.map (fun t => t.subst x a)⟩
+  ⟨p.base.subst x a, p.hi.map (fun h => h.subst x a), p.ex.map (fun t => t.subst x a),
+    p.mo.map (fun m => m.subst x a)⟩
 
 def QPot.free (p : QPot) (x : Nat) : Bool :=
-  p.base.free x && p.hi.all (fun h => h.free x) && p.ex.all (fun t => t.free x)
+  p.base.free x && p.hi.all (fun h => h.free x) && p.ex.all (fun t => t.free x) &&
+    p.mo.all (fun m => m.p.free x)
 
 /-- `dᵢ · Mᵢ`, as terms of a potential. -/
 def mulTerms : List Mult → List Nat → List Lin
@@ -142,18 +155,42 @@ inductive ExCert where
   | split (relA : Bool) (relB : Option (Nat × (Nat × List Nat)))
   deriving Repr
 
+/-- Where a product of multipliers passes part of its potential: to the multiplied part
+    `hiⱼ` of `Mⱼ`, or to the product at position `t`. -/
+inductive Parent where
+  | hi (j : Nat)
+  | mo (t : Nat)
+  deriving DecidableEq, Repr
+
+/-- The comparison of the products at one position: `B_t + d ≤ A_t + received` where all the
+    product's multipliers are at least `1`; `d` goes to `up`, the product without its last
+    factor, where it is received as the term `d · M_last`. -/
+structure MonoCert where
+  d : Nat
+  up : Parent
+  c : PotCert
+  deriving Repr
+
+/-- The certificate of a missing position: gives nothing. -/
+def MonoCert.none : MonoCert := ⟨0, .hi 0, []⟩
+
+/-- A product with potential `0`. -/
+def MonoPot.zero (ms : List Nat) : MonoPot := ⟨ms, ⟨0, []⟩⟩
+
 /-- A certificate of `w + B ≤ A`: for each multiplier, what `hiᵢ` of `A` gives to the base
     (`dᵢ`, as `dᵢ · max(0, Mᵢ)`) and what the base gives to it (`eᵢ`); the comparisons of the
-    bases and of the `hiᵢ`; one comparison per exponential term (`ex`). -/
+    bases and of the `hiᵢ`; one comparison per exponential term (`ex`); one per product of
+    multipliers (`mo`). -/
 structure QCert where
   d : List Nat
   e : List Nat
   base : PotCert
   hi : List PotCert
   ex : List ExCert
+  mo : List MonoCert
 
 /-- A certificate that uses no multiplier. -/
-def qc (c : PotCert) : QCert := ⟨[], [], c, [], []⟩
+def qc (c : PotCert) : QCert := ⟨[], [], c, [], [], []⟩
 
 /-- One exponential term of `B` against one of `A`. -/
 def exOne (P : List Lin) (tB tA : ExpTerm) : ExCert → Bool
@@ -198,18 +235,48 @@ def exRelB : List ExpTerm → List ExCert → Pot
   | Bs, c :: cs => Pot.add (c.relB (Bs.headD .zero)) (exRelB Bs.tail cs)
 
 /-- `Bᵢ + dᵢ ≤ Aᵢ + eᵢ` for each multiplier, where it is at least `1`. -/
-def hiLe (P : List Lin) : List Mult → List Nat → List Nat → List Pot → List Pot →
-    List PotCert → Bool
-  | [], _, _, _, _, _ => true
-  | M :: Ms, ds, es, Bs, As, cs =>
+def hiLe (P : List Lin) (rcv : Nat → List Lin) : Nat → List Mult → List Nat → List Nat →
+    List Pot → List Pot → List PotCert → Bool
+  | _, [], _, _, _, _, _ => true
+  | j, M :: Ms, ds, es, Bs, As, cs =>
       potLe ((Lin.const 1).add (M.lin.smul (-1)) :: P) (ds.headD 0) (Bs.headD ⟨0, []⟩)
-          ⟨(As.headD ⟨0, []⟩).k + es.headD 0, (As.headD ⟨0, []⟩).es⟩ (cs.headD []) &&
-        hiLe P Ms ds.tail es.tail Bs.tail As.tail cs.tail
+          ⟨(As.headD ⟨0, []⟩).k + es.headD 0, (As.headD ⟨0, []⟩).es ++ rcv j⟩ (cs.headD []) &&
+        hiLe P rcv (j + 1) Ms ds.tail es.tail Bs.tail As.tail cs.tail
+
+/-- The multiplier at index `i` (`0` beyond the list). -/
+def multAt (Ms : List Mult) (i : Nat) : Mult := Ms.getD i ⟨[], 0⟩
+
+/-- The product at position `t` (none beyond the list: the empty product with potential `0`). -/
+def monoAt (ts : List MonoPot) (t : Nat) : MonoPot := ts.getD t (MonoPot.zero [])
+
+/-- What the products give to `p`: for each product at a position `t < cs.length` whose
+    certificate sends its `d` to `p`, the term `d · M_last` (`M_last` its last factor). -/
+def recvTerms (Ms : List Mult) (As : List MonoPot) (cs : List MonoCert) (p : Parent) : List Lin :=
+  (List.range cs.length).filterMap fun t =>
+    let c := cs.getD t MonoCert.none
+    if c.up = p then some ((multAt Ms ((monoAt As t).ms.getLastD 0)).lin.smul c.d) else none
+
+/-- The products of `B` against those of `A`, position by position: the same multipliers, at
+    least two, the parent the product without its last factor (a part `hiⱼ` or an earlier
+    product), and `B_t + d ≤ A_t + received` where all the multipliers are at least `1`. -/
+def moLe (Ms : List Mult) (P : List Lin) (Bs As : List MonoPot) (cs : List MonoCert) : Bool :=
+  decide (Bs.length ≤ cs.length) &&
+    (List.range cs.length).all fun t =>
+      let c := cs.getD t MonoCert.none
+      let tA := monoAt As t
+      let tB := Bs.getD t (MonoPot.zero tA.ms)
+      decide (tB.ms = tA.ms) && decide (2 ≤ tA.ms.length) &&
+        (match c.up with
+          | .hi j => decide (tA.ms.dropLast = [j])
+          | .mo u => decide (u < As.length) && decide ((monoAt As u).ms = tA.ms.dropLast)) &&
+        potLe (tA.ms.map (fun i => (Lin.const 1).add ((multAt Ms i).lin.smul (-1))) ++ P) c.d tB.p
+          ⟨tA.p.k, tA.p.es ++ recvTerms Ms As cs (.mo t)⟩ c.c
 
 /-- Under `P`, `w + B ≤ A` for potentials with multipliers. -/
 def qLe (Ms : List Mult) (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
   decide (c.d.length ≤ Ms.length) && decide (c.e.length ≤ Ms.length) &&
-    hiLe P Ms c.d c.e B.hi A.hi c.hi && exLe P B.ex A.ex c.ex &&
+    hiLe P (fun j => recvTerms Ms A.mo c.mo (.hi j)) 0 Ms c.d c.e B.hi A.hi c.hi &&
+    moLe Ms P B.mo A.mo c.mo && exLe P B.ex A.ex c.ex &&
     potLe P w ⟨B.base.k + (exRelB B.ex c.ex).k, mulTerms Ms c.e ++ B.base.es ++ (exRelB B.ex c.ex).es⟩
       ⟨A.base.k + (exRelA A.ex c.ex).k, mulTerms Ms c.d ++ A.base.es ++ (exRelA A.ex c.ex).es⟩
       c.base

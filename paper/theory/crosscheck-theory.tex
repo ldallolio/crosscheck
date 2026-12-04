@@ -966,6 +966,17 @@ Multiply the first inequalities by $\max(0, M_i)$ (both sides are $0$ if $M_i \l
 
 With $d_i = 1$ an iteration of an outer loop gives $\max(0, M_i)$ to an inner loop that runs at most $M_i$ times. Polynomial potentials with such a transfer are known: Carbonneaux et al.\ use products of base functions, the potential of an outer loop's counter giving at each iteration a linear potential to the inner loop \cite[Section~7, Fig.~5]{carbonneaux2017automated}. Proposition~\ref{prop:pot-mult} is a special case, in which one factor does not change during the run; it keeps every condition of the checker linear.
 
+A nest of three loops over inputs needs a product of two multipliers, and in general a potential may add terms $\max(0, M_{i_1}) \cdots \max(0, M_{i_n})\, A_t$ with $n \ge 2$. Each such product passes part of its potential to the product without its last factor (a part $A_j$ of Proposition~\ref{prop:pot-mult} when $n = 2$), where it is received as the term $d_t \max(0, M_{i_n})$.
+
+\begin{prop}[Products of multipliers]
+\label{prop:pot-prod}
+Let each product $t$ have the factors $M_{i_1}, \dots, M_{i_n}$, $n \ge 2$, an integer $d_t \ge 0$ and a parent, the product of $M_{i_1}, \dots, M_{i_{n-1}}$, and let $R_u$ be the sum of the terms $d_t \max(0, M_{i_n})$ of the products $t$ whose parent is $u$ (a product, or a part $A_j$). If, on every state satisfying $P$, $B_t + d_t \le A_t + R_t$ for every product with all its factors at least $1$, and the conditions of Proposition~\ref{prop:pot-mult} hold with $R_j$ added to each $A_j$, then $w + B \le A$ on every such state, the products included.
+\end{prop}
+
+\begin{proof}
+Multiply the condition of product $t$ by $\prod_k \max(0, M_{i_k})$ (both sides are $0$ if a factor is at most $0$), and add these to the inequality of Proposition~\ref{prop:pot-mult}. The parent of $t$ receives $\prod_{k < n} \max(0, M_{i_k}) \cdot d_t \max(0, M_{i_n})$, which is what $t$ gave; each product has one parent, so what all parts receive is at most what all products give (\lean{moOne\_\allowbreak sound}, \lean{mo\_\allowbreak gift}, \lean{moLe\_\allowbreak sound}, \lean{qLe\_\allowbreak sound}; examples \lean{prod\_\allowbreak checks}, \lean{prod\_\allowbreak twice\_\allowbreak rejected}).
+\end{proof}
+
 A cost that grows exponentially, such as that of a loop counting down a value that an earlier loop doubled at each of its iterations, needs a third kind of term. An \emph{exponential term} $b^{\max(0, e)}\, p$ has a base $b \ge 1$, an affine expression $e$ and a potential $p$ as above; a potential may add such terms to the parts above.
 
 \begin{prop}[Exponential terms]
@@ -990,7 +1001,7 @@ If the functions with a contract meet it and the checker accepts a certificate w
 \end{thm}
 
 \begin{proof}
-By induction on the certificate, each case being a rule of Proposition~\ref{prop:pot-rules}, its side conditions proved by Propositions~\ref{prop:pot-compare}, \ref{prop:pot-mult} and~\ref{prop:pot-exp} and the Farkas certificates as in Theorem~\ref{thm:checker-soundness} (\lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}).
+By induction on the certificate, each case being a rule of Proposition~\ref{prop:pot-rules}, its side conditions proved by Propositions~\ref{prop:pot-compare}, \ref{prop:pot-mult}, \ref{prop:pot-prod} and~\ref{prop:pot-exp} and the Farkas certificates as in Theorem~\ref{thm:checker-soundness} (\lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}).
 \end{proof}
 
 A number follows when the inputs are bounded. If the checker also accepts the comparison of Proposition~\ref{prop:pot-mult} that $A$ is at most a constant $N$ under $P$ (with $w = 0$ and $B = A$), then every execution from a state satisfying $P$ costs at most $N$ (\lean{checkPot\_\allowbreak num\_\allowbreak le}). For the nest above with $0 \le a, b \le 10$, the potential $5a + 2b + 1$ is at most $71$; the checker accepts $71$ and rejects $70$ (\lean{nestNum\_\allowbreak checks}, \lean{nestNum\_\allowbreak 70\_\allowbreak rejected}).
@@ -1375,6 +1386,7 @@ Thm.~\ref{thm:checker-soundness} & \lean{check\_\allowbreak sound}, \lean{loopV\
 Def.~\ref{def:program-certificate}, Thm.~\ref{thm:program-soundness} & \lean{FunCert}, \lean{FunSpec}, \lean{checkProgram}, \lean{program\_\allowbreak sound}; example \lean{exProgram\_\allowbreak checks}, \lean{exProgram\_\allowbreak 17\_\allowbreak rejected}, \lean{exMain\_\allowbreak cost} & \lean{Checker} \\
 Prop.~\ref{prop:pot-compare} & \lean{potLe}, \lean{posSum\_\allowbreak mem}, \lean{wSum\_\allowbreak le}, \lean{potLe\_\allowbreak sound}; examples \lean{two\_\allowbreak terms\_\allowbreak checks}, \lean{two\_\allowbreak terms\_\allowbreak rejected} & \lean{PotChecker} \\
 Prop.~\ref{prop:pot-mult} & \lean{qLe}, \lean{hiLe\_\allowbreak sound}, \lean{qLe\_\allowbreak sound}; examples \lean{mult\_\allowbreak checks}, \lean{mult\_\allowbreak rejected} & \lean{PotChecker} \\
+Prop.~\ref{prop:pot-prod} & \lean{moLe}, \lean{recvTerms}, \lean{moOne\_\allowbreak sound}, \lean{mo\_\allowbreak gift}, \lean{moLe\_\allowbreak sound}; examples \lean{prod\_\allowbreak checks}, \lean{prod\_\allowbreak twice\_\allowbreak rejected} & \lean{PotChecker} \\
 Prop.~\ref{prop:pot-exp} & \lean{exOne}, \lean{exLe}, \lean{exOne\_\allowbreak sound}, \lean{exLe\_\allowbreak sound}; examples \lean{dbl\_\allowbreak checks}, \lean{dbl\_\allowbreak triple\_\allowbreak rejected}, \lean{dbl\_\allowbreak unguarded\_\allowbreak rejected} & \lean{PotChecker} \\
 Thm.~\ref{thm:pot-checker} & \lean{PCmd}, \lean{checkPot}, \lean{exitAll\_\allowbreak sound}, \lean{potValidated\_\allowbreak sound}, \lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}, \lean{checkPot\_\allowbreak num\_\allowbreak le}; example \lean{nestCert\_\allowbreak checks}, \lean{nestCert\_\allowbreak 4\_\allowbreak rejected}, \lean{nestCert\_\allowbreak cost} & \lean{PotChecker} \\
 Def.~\ref{def:minic}, Lem.~\ref{lem:nf-equiv}, Thm.~\ref{thm:validated} & \lean{lower}, \lean{nf}, \lean{validate}, \lean{vmatch}, \lean{nf\_\allowbreak equiv}, \lean{vmatch\_\allowbreak equiv}, \lean{lowerCond\_\allowbreak and\_\allowbreak toCmd}, \lean{validated\_\allowbreak sound}, \lean{ite\_\allowbreak same}; examples \lean{countCert\_\allowbreak validated}, \lean{caseCmd\_\allowbreak validated}, \lean{inlinedCmd\_\allowbreak validated} & \lean{MiniC} \\

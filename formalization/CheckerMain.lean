@@ -963,6 +963,14 @@ def parseExCert (j : Json) : Except String ExCert := do
         | _ => pure (some (← getNat b "E", ← parseFarkas (← field b "f")))
       pure (.split (← (← field sp "a").getBool?) relB)
 
+/-- The comparison of one product of multipliers: `{"d", "hi": j}` or `{"d", "mo": t}` (where its
+    `d` goes) and `"c"`. -/
+def parseMonoCert (j : Json) : Except String MonoCert := do
+  let up ← match j.getObjVal? "hi" with
+    | .ok _ => pure (Parent.hi (← getNat j "hi"))
+    | .error _ => pure (Parent.mo (← getNat j "mo"))
+  pure ⟨← getNat j "d", up, ← parsePotCases (← field j "c")⟩
+
 /-- The certificate of a comparison: an array (no multiplier), or
     `{"d", "e", "base", "hi"}` and `"ex"` (optional: one per exponential term). -/
 def parsePotCert (j : Json) : Except String QCert := do
@@ -972,11 +980,18 @@ def parsePotCert (j : Json) : Except String QCert := do
       let ex ← match j.getObjVal? "ex" with
         | .ok _ => parseArr j "ex" parseExCert
         | .error _ => pure []
+      let mo ← match j.getObjVal? "mo" with
+        | .ok _ => parseArr j "mo" parseMonoCert
+        | .error _ => pure []
       pure ⟨← natList (← field j "d") "d", ← natList (← field j "e") "e",
-        ← parsePotCases (← field j "base"), ← parseArr j "hi" parsePotCases, ex⟩
+        ← parsePotCases (← field j "base"), ← parseArr j "hi" parsePotCases, ex, mo⟩
 
 def parsePot1 (j : Json) : Except String Pot := do
   pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩
+
+/-- A product of multipliers `{"ms": [indices], "p": {"k", "es"}}`. -/
+def parseMonoPot (j : Json) : Except String MonoPot := do
+  pure ⟨← natList (← field j "ms") "ms", ← parsePot1 (← field j "p")⟩
 
 /-- An exponential term `{"b", "e", "p"}`: `b ^ max(0, e) · p`. -/
 def parseExpTerm (j : Json) : Except String ExpTerm := do
@@ -991,7 +1006,10 @@ def parsePot (j : Json) : Except String QPot := do
   let ex ← match j.getObjVal? "ex" with
     | .ok _ => parseArr j "ex" parseExpTerm
     | .error _ => pure []
-  pure ⟨← parsePot1 j, hi, ex⟩
+  let mo ← match j.getObjVal? "mo" with
+    | .ok _ => parseArr j "mo" parseMonoPot
+    | .error _ => pure []
+  pure ⟨← parsePot1 j, hi, ex, mo⟩
 
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with
@@ -1087,7 +1105,10 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let exs := c.pot.ex.filterMap fun t =>
       if t.p.k = 0 && t.p.es.isEmpty then none
       else some s!"{t.b}^max(0, {showAffine c.vars t.e.sv t.e.lv t.e.c}) * ({show1 t.p})"
-    let A := " + ".intercalate (show1 c.pot.base :: his ++ exs)
+    let mos := c.pot.mo.filterMap fun m =>
+      if m.p.k = 0 && m.p.es.isEmpty then none
+      else some s!"{" * ".intercalate (m.ms.map fun i => s!"max(0, {(c.mults.getD i ⟨[], 0⟩).lv |> fun lv => showAffine c.vars [] lv (c.mults.getD i ⟨[], 0⟩).c})")} * ({show1 m.p})"
+    let A := " + ".intercalate (show1 c.pot.base :: his ++ exs ++ mos)
     -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
     -- contracts are assumed not to touch the source's flags): a bound for a
     -- program that nothing ties to the C function is not a result, so it is refused

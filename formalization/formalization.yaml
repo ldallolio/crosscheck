@@ -90,6 +90,10 @@ statements:
     note: "comparison of potentials with multipliers (affine expressions over the logical variables, constant during a run)"
     module: ImperativeOptimization.PotChecker
     lean: [qLe, hiLe_sound, qLe_sound, mult_checks, mult_rejected]
+  - paper_labels: [prop:pot-prod]
+    note: "products of two or more multipliers times a potential; each passes part of its potential to its parent (the product without its last factor), received there as d * M_last; each product has one parent"
+    module: ImperativeOptimization.PotChecker
+    lean: [MonoPot, moLe, recvTerms, moOne_sound, moOne_shape, mo_gift, moVal_B, moVal_A, moLe_sound, prod_checks, prod_twice_rejected]
   - paper_labels: [prop:pot-exp]
     note: "exponential terms b^max(0, e) * p of potentials, compared one by one (same exponent or one step down with p' <= b p) or moved to the linear part (p on the larger side, b^E p on the smaller when e <= E); after Kahn and Hoffmann's exponential AARA"
     module: ImperativeOptimization.PotChecker
