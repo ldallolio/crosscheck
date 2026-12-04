@@ -292,6 +292,15 @@ term of `A`, and a Farkas certificate `f` of
 is `{"d", "e", "base", "hi"}` (Lean `qLe`): `hi[i]` proves `B_i + d_i <= A_i + e_i` where
 `M_i >= 1`, `base` proves `w + B_0 + sum e_i max(0, M_i) <= A_0 + sum d_i max(0, M_i)`.
 
+Exponential terms (2026-12-04, Lean `ExpTerm`, Paper I `prop:pot-exp`): a potential may also
+have `"ex": [{"b": base, "e": Lin, "p": {"k", "es"}}, ...]`, each of value
+`b^max(0, e) * p`. The certificate then has `"ex"`, one entry per position (a missing term is
+`0`), each either `{"cmp": {"step": bool, "e": f, "one": f, "p": PotCert}}` (same base
+`b >= 1`; `e_B <= e_A`, or with `step` `e_B <= e_A - 1` and `e_A >= 1`; `p_B <= p_A`, or
+`p_B <= b p_A` after a step) or `{"split": {"a": bool, "b": null | {"E": n, "f": f}}}` (`A`'s
+term counts as its `p` in `A`'s base if `a`; `B`'s term counts as `b^E p_B` in `B`'s base
+when `e_B <= E`, or `p_B` must be `0`). Both fields are optional: older files read as before.
+
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |
 |---|---|---|
 | `skip` | `cert` | `P = Q`; `cert`: `0 + B <= A` under `P` |

@@ -947,23 +947,51 @@ def parsePotCases (j : Json) : Except String PotCert := do
   | .ok a => a.toList.mapM fun c => do
       pure (← getNat c "n", ← natList (← field c "m") "m", ← parseFarkas (← field c "f"))
 
+/-- The comparison of one exponential term (`ExCert`):
+    `{"cmp": {"step": bool, "e": Farkas, "one": Farkas, "p": cases}}` or
+    `{"split": {"a": bool, "b": null or {"E": n, "f": Farkas}}}`. -/
+def parseExCert (j : Json) : Except String ExCert := do
+  match j.getObjVal? "cmp" with
+  | .ok c =>
+      pure (.cmp (← (← field c "step").getBool?) (← parseFarkas (← field c "e"))
+        (← parseFarkas (← field c "one")) (← parsePotCases (← field c "p")))
+  | .error _ => do
+      let sp ← field j "split"
+      let b ← field sp "b"
+      let relB ← match b with
+        | .null => pure none
+        | _ => pure (some (← getNat b "E", ← parseFarkas (← field b "f")))
+      pure (.split (← (← field sp "a").getBool?) relB)
+
 /-- The certificate of a comparison: an array (no multiplier), or
-    `{"d", "e", "base", "hi"}`. -/
+    `{"d", "e", "base", "hi"}` and `"ex"` (optional: one per exponential term). -/
 def parsePotCert (j : Json) : Except String QCert := do
   match j.getArr? with
   | .ok _ => pure (qc (← parsePotCases j))
-  | .error _ => pure ⟨← natList (← field j "d") "d", ← natList (← field j "e") "e",
-      ← parsePotCases (← field j "base"), ← parseArr j "hi" parsePotCases⟩
+  | .error _ =>
+      let ex ← match j.getObjVal? "ex" with
+        | .ok _ => parseArr j "ex" parseExCert
+        | .error _ => pure []
+      pure ⟨← natList (← field j "d") "d", ← natList (← field j "e") "e",
+        ← parsePotCases (← field j "base"), ← parseArr j "hi" parsePotCases, ex⟩
 
 def parsePot1 (j : Json) : Except String Pot := do
   pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩
 
-/-- A potential: `{"k", "es"}`, and `"hi"` (optional): one such per multiplier. -/
+/-- An exponential term `{"b", "e", "p"}`: `b ^ max(0, e) · p`. -/
+def parseExpTerm (j : Json) : Except String ExpTerm := do
+  pure ⟨← getNat j "b", ← parseLin (← field j "e"), ← parsePot1 (← field j "p")⟩
+
+/-- A potential: `{"k", "es"}`, and `"hi"` (optional): one such per multiplier, and `"ex"`
+    (optional): its exponential terms. -/
 def parsePot (j : Json) : Except String QPot := do
   let hi ← match j.getObjVal? "hi" with
     | .ok _ => parseArr j "hi" parsePot1
     | .error _ => pure []
-  pure ⟨← parsePot1 j, hi⟩
+  let ex ← match j.getObjVal? "ex" with
+    | .ok _ => parseArr j "ex" parseExpTerm
+    | .error _ => pure []
+  pure ⟨← parsePot1 j, hi, ex⟩
 
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with

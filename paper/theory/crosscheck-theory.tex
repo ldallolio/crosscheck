@@ -966,13 +966,31 @@ Multiply the first inequalities by $\max(0, M_i)$ (both sides are $0$ if $M_i \l
 
 With $d_i = 1$ an iteration of an outer loop gives $\max(0, M_i)$ to an inner loop that runs at most $M_i$ times. Polynomial potentials with such a transfer are known: Carbonneaux et al.\ use products of base functions, the potential of an outer loop's counter giving at each iteration a linear potential to the inner loop \cite[Section~7, Fig.~5]{carbonneaux2017automated}. Proposition~\ref{prop:pot-mult} is a special case, in which one factor does not change during the run; it keeps every condition of the checker linear.
 
+A cost that grows exponentially, such as that of a loop counting down a value that an earlier loop doubled at each of its iterations, needs a third kind of term. An \emph{exponential term} $b^{\max(0, e)}\, p$ has a base $b \ge 1$, an affine expression $e$ and a potential $p$ as above; a potential may add such terms to the parts above.
+
+\begin{prop}[Exponential terms]
+\label{prop:pot-exp}
+Let $b \ge 1$ be an integer, $e, e'$ affine expressions and $p, p'$ potentials, and consider a state.
+\begin{enumerate}
+\item If $e' \le e$ and $p' \le p$, then $b^{\max(0, e')}\, p' \le b^{\max(0, e)}\, p$.
+\item If $e' \le e - 1$, $e \ge 1$ and $p' \le b\, p$, then $b^{\max(0, e')}\, p' \le b^{\max(0, e)}\, p$.
+\item $p \le b^{\max(0, e)}\, p$; and if $e \le E$ for an integer $E \ge 0$, then $b^{\max(0, e)}\, p \le b^E\, p$.
+\end{enumerate}
+\end{prop}
+
+\begin{proof}
+Since $b \ge 1$, $n \mapsto b^n$ is non-decreasing and at least $1$. (1) follows. In (2), $\max(0, e') \le e - 1 = \max(0, e) - 1$, so the left side is at most $b^{\max(0, e) - 1}\, b\, p$. In (3), $\max(0, e) \le E$ (\lean{exOne\_\allowbreak sound}, \lean{exLe\_\allowbreak sound}, \lean{qLe\_\allowbreak sound}; examples \lean{dbl\_\allowbreak checks}, \lean{dbl\_\allowbreak triple\_\allowbreak rejected}, \lean{dbl\_\allowbreak unguarded\_\allowbreak rejected}).
+\end{proof}
+
+The checker compares the exponential terms of two potentials one by one, the term of the smaller side against the term of the same rank on the larger side, by (1) or (2), with the same base, each inequality between affine expressions a Farkas certificate under $P$ and the comparison of $p'$ with $p$ or $b\, p$ by Proposition~\ref{prop:pot-compare}; or it moves a term into the part without such terms by (3): on the larger side as $p$, on the smaller side as $b^E p$. With (2), a loop that decreases $e$ by one and multiplies a value by at most $b$ at each iteration keeps $b^{\max(0, e)}\, p$; once $e \le 0$ the term is $p$, which pays for a later loop that counts the value down. Every condition is again linear. Exponential potentials were introduced in automatic amortized resource analysis by Kahn and Hoffmann \cite{kahn2020exponential}, for programs on lists, with the Stirling numbers of the second kind in the role of the binomial coefficients and bounds inferred by linear programming; the terms here carry the idea to a loop counter and affine values.
+
 \begin{thm}[Soundness of certificates with potentials]
 \label{thm:pot-checker}
 If the functions with a contract meet it and the checker accepts a certificate with potentials with precondition $P$, potential $A$, postcondition $Q$ and potential $B$, then for every valuation $\rho$ of the logical variables the triple $\{P;\, A\}\ c\ \{Q;\, B\}$, each potential read as its value, is valid for its program $c$; every execution from a state satisfying $P$, terminated or not, costs at most the value of $A$ there.
 \end{thm}
 
 \begin{proof}
-By induction on the certificate, each case being a rule of Proposition~\ref{prop:pot-rules}, its side conditions proved by Propositions~\ref{prop:pot-compare} and~\ref{prop:pot-mult} and the Farkas certificates as in Theorem~\ref{thm:checker-soundness} (\lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}).
+By induction on the certificate, each case being a rule of Proposition~\ref{prop:pot-rules}, its side conditions proved by Propositions~\ref{prop:pot-compare}, \ref{prop:pot-mult} and~\ref{prop:pot-exp} and the Farkas certificates as in Theorem~\ref{thm:checker-soundness} (\lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}).
 \end{proof}
 
 A number follows when the inputs are bounded. If the checker also accepts the comparison of Proposition~\ref{prop:pot-mult} that $A$ is at most a constant $N$ under $P$ (with $w = 0$ and $B = A$), then every execution from a state satisfying $P$ costs at most $N$ (\lean{checkPot\_\allowbreak num\_\allowbreak le}). For the nest above with $0 \le a, b \le 10$, the potential $5a + 2b + 1$ is at most $71$; the checker accepts $71$ and rejects $70$ (\lean{nestNum\_\allowbreak checks}, \lean{nestNum\_\allowbreak 70\_\allowbreak rejected}).
@@ -1357,6 +1375,7 @@ Thm.~\ref{thm:checker-soundness} & \lean{check\_\allowbreak sound}, \lean{loopV\
 Def.~\ref{def:program-certificate}, Thm.~\ref{thm:program-soundness} & \lean{FunCert}, \lean{FunSpec}, \lean{checkProgram}, \lean{program\_\allowbreak sound}; example \lean{exProgram\_\allowbreak checks}, \lean{exProgram\_\allowbreak 17\_\allowbreak rejected}, \lean{exMain\_\allowbreak cost} & \lean{Checker} \\
 Prop.~\ref{prop:pot-compare} & \lean{potLe}, \lean{posSum\_\allowbreak mem}, \lean{wSum\_\allowbreak le}, \lean{potLe\_\allowbreak sound}; examples \lean{two\_\allowbreak terms\_\allowbreak checks}, \lean{two\_\allowbreak terms\_\allowbreak rejected} & \lean{PotChecker} \\
 Prop.~\ref{prop:pot-mult} & \lean{qLe}, \lean{hiLe\_\allowbreak sound}, \lean{qLe\_\allowbreak sound}; examples \lean{mult\_\allowbreak checks}, \lean{mult\_\allowbreak rejected} & \lean{PotChecker} \\
+Prop.~\ref{prop:pot-exp} & \lean{exOne}, \lean{exLe}, \lean{exOne\_\allowbreak sound}, \lean{exLe\_\allowbreak sound}; examples \lean{dbl\_\allowbreak checks}, \lean{dbl\_\allowbreak triple\_\allowbreak rejected}, \lean{dbl\_\allowbreak unguarded\_\allowbreak rejected} & \lean{PotChecker} \\
 Thm.~\ref{thm:pot-checker} & \lean{PCmd}, \lean{checkPot}, \lean{exitAll\_\allowbreak sound}, \lean{potValidated\_\allowbreak sound}, \lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}, \lean{checkPot\_\allowbreak num\_\allowbreak le}; example \lean{nestCert\_\allowbreak checks}, \lean{nestCert\_\allowbreak 4\_\allowbreak rejected}, \lean{nestCert\_\allowbreak cost} & \lean{PotChecker} \\
 Def.~\ref{def:minic}, Lem.~\ref{lem:nf-equiv}, Thm.~\ref{thm:validated} & \lean{lower}, \lean{nf}, \lean{validate}, \lean{vmatch}, \lean{nf\_\allowbreak equiv}, \lean{vmatch\_\allowbreak equiv}, \lean{lowerCond\_\allowbreak and\_\allowbreak toCmd}, \lean{validated\_\allowbreak sound}, \lean{ite\_\allowbreak same}; examples \lean{countCert\_\allowbreak validated}, \lean{caseCmd\_\allowbreak validated}, \lean{inlinedCmd\_\allowbreak validated} & \lean{MiniC} \\
 Def.~\ref{def:minic-jumps}, Thm.~\ref{thm:validated-jumps} & \lean{JExecD}, \lean{elim}, \lean{validateJ}, \lean{sim}, \lean{desugar\_\allowbreak exec}, \lean{validatedJ\_\allowbreak sound} & \lean{MiniCJump} \\

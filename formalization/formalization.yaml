@@ -90,6 +90,10 @@ statements:
     note: "comparison of potentials with multipliers (affine expressions over the logical variables, constant during a run)"
     module: ImperativeOptimization.PotChecker
     lean: [qLe, hiLe_sound, qLe_sound, mult_checks, mult_rejected]
+  - paper_labels: [prop:pot-exp]
+    note: "exponential terms b^max(0, e) * p of potentials, compared one by one (same exponent or one step down with p' <= b p) or moved to the linear part (p on the larger side, b^E p on the smaller when e <= E); after Kahn and Hoffmann's exponential AARA"
+    module: ImperativeOptimization.PotChecker
+    lean: [ExpTerm, exOne, exLe, termVal, exOne_sound, exLe_sound, dbl_checks, dbl_triple_rejected, dbl_unguarded_rejected]
   - paper_labels: [prop:pot-compare]
     note: "comparison of potentials k + sum of max(0, e), once per sublist of the smaller one's terms, with weights in [0,1] on the larger one's (integer weights and a scale in Lean)"
     module: ImperativeOptimization.PotChecker

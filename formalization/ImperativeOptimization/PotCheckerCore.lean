@@ -82,40 +82,120 @@ structure Mult where
 
 def Mult.lin (M : Mult) : Lin := ⟨[], M.lv, M.c⟩
 
-/-- A potential with multipliers `M₁, M₂, …`: `base + Σ max(0, Mᵢ) · hiᵢ` (a missing `hiᵢ` is
-    `0`). For fixed values of the logical variables it is a potential like `base`. -/
+/-- `b · p`. -/
+def Pot.smul (b : Nat) (p : Pot) : Pot := ⟨b * p.k, p.es.map (fun e => e.smul b)⟩
+
+/-- `p + q`. -/
+def Pot.add (p q : Pot) : Pot := ⟨p.k + q.k, p.es ++ q.es⟩
+
+/-- An exponential term `b ^ max(0, e) · p`, `p` a potential: a value that may be multiplied by
+    `b` each time `e` decreases by one (a loop counter), the exponential potentials of Kahn and
+    Hoffmann for loops. -/
+structure ExpTerm where
+  b : Nat
+  e : Lin
+  p : Pot
+  deriving DecidableEq, Repr
+
+/-- The term `0`. -/
+def ExpTerm.zero : ExpTerm := ⟨1, Lin.const 0, ⟨0, []⟩⟩
+
+def ExpTerm.subst (t : ExpTerm) (x : Nat) (a : PExp) : ExpTerm := ⟨t.b, t.e.subst x a, t.p.subst x a⟩
+
+def ExpTerm.free (t : ExpTerm) (x : Nat) : Bool := decide (coeff t.e.sv x = 0) && t.p.free x
+
+/-- A potential with multipliers `M₁, M₂, …` and exponential terms:
+    `base + Σ max(0, Mᵢ) · hiᵢ + Σ bⱼ ^ max(0, eⱼ) · pⱼ` (a missing `hiᵢ` is `0`). For fixed
+    values of the logical variables and without exponential terms it is a potential like `base`. -/
 structure QPot where
   base : Pot
   hi : List Pot
+  ex : List ExpTerm
   deriving DecidableEq, Repr
 
 /-- The constant potential. -/
-def kq (n : Nat) : QPot := ⟨⟨n, []⟩, []⟩
+def kq (n : Nat) : QPot := ⟨⟨n, []⟩, [], []⟩
 
-instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, []⟩⟩
-instance : Coe Pot QPot := ⟨fun p => ⟨p, []⟩⟩
+instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], []⟩⟩
+instance : Coe Pot QPot := ⟨fun p => ⟨p, [], []⟩⟩
 
 def QPot.subst (p : QPot) (x : Nat) (a : PExp) : QPot :=
-  ⟨p.base.subst x a, p.hi.map (fun h => h.subst x a)⟩
+  ⟨p.base.subst x a, p.hi.map (fun h => h.subst x a), p.ex.map (fun t => t.subst x a)⟩
 
-def QPot.free (p : QPot) (x : Nat) : Bool := p.base.free x && p.hi.all (fun h => h.free x)
+def QPot.free (p : QPot) (x : Nat) : Bool :=
+  p.base.free x && p.hi.all (fun h => h.free x) && p.ex.all (fun t => t.free x)
 
 /-- `dᵢ · Mᵢ`, as terms of a potential. -/
 def mulTerms : List Mult → List Nat → List Lin
   | M :: Ms, d :: ds => M.lin.smul d :: mulTerms Ms ds
   | _, _ => []
 
+/-- How the `j`-th exponential term of `B` is compared with the `j`-th of `A`.
+    `cmp step ce c1 cp`: the same base `b ≥ 1`; `e_B ≤ e_A` (`step` false) or `e_B ≤ e_A - 1`
+    and `e_A ≥ 1` (`step` true, certificates `ce`, `c1`); `p_B ≤ p_A`, or `p_B ≤ b · p_A` after a
+    step (`cp`): the term of `B` is at most that of `A`.
+    `split relA relB`: `A`'s term counts as its `p` in `A`'s base (`relA`; at least that, as
+    `b ≥ 1`) or not at all; `B`'s term counts as `b ^ E · p_B` in `B`'s base when `e_B ≤ E`
+    (`relB = some (E, ce)`), or is `0` (`p_B = 0`). -/
+inductive ExCert where
+  | cmp (step : Bool) (ce c1 : Nat × List Nat) (cp : PotCert)
+  | split (relA : Bool) (relB : Option (Nat × (Nat × List Nat)))
+  deriving Repr
+
 /-- A certificate of `w + B ≤ A`: for each multiplier, what `hiᵢ` of `A` gives to the base
     (`dᵢ`, as `dᵢ · max(0, Mᵢ)`) and what the base gives to it (`eᵢ`); the comparisons of the
-    bases and of the `hiᵢ`. -/
+    bases and of the `hiᵢ`; one comparison per exponential term (`ex`). -/
 structure QCert where
   d : List Nat
   e : List Nat
   base : PotCert
   hi : List PotCert
+  ex : List ExCert
 
 /-- A certificate that uses no multiplier. -/
-def qc (c : PotCert) : QCert := ⟨[], [], c, []⟩
+def qc (c : PotCert) : QCert := ⟨[], [], c, [], []⟩
+
+/-- One exponential term of `B` against one of `A`. -/
+def exOne (P : List Lin) (tB tA : ExpTerm) : ExCert → Bool
+  | .cmp step ce c1 cp =>
+      decide (tB.b = tA.b) && decide (1 ≤ tA.b) &&
+        entails1 P ((tB.e.add (tA.e.smul (-1))).add (Lin.const (if step then 1 else 0))) ce &&
+        (!step || entails1 P ((Lin.const 1).add (tA.e.smul (-1))) c1) &&
+        potLe P 0 tB.p (if step then tA.p.smul tA.b else tA.p) cp
+  | .split relA relB =>
+      (!relA || decide (1 ≤ tA.b)) &&
+        match relB with
+        | some (E, ce) => decide (1 ≤ tB.b) && entails1 P (tB.e.add (Lin.const (-(E : Int)))) ce
+        | none => decide (tB.p = ⟨0, []⟩)
+
+/-- The exponential terms of `B` against those of `A`, one certificate per position (a missing
+    term is `0`). -/
+def exLe (P : List Lin) : List ExpTerm → List ExpTerm → List ExCert → Bool
+  | Bs, _, [] => decide (Bs = [])
+  | Bs, As, c :: cs => exOne P (Bs.headD .zero) (As.headD .zero) c && exLe P Bs.tail As.tail cs
+
+/-- What `A`'s term `t` gives to `A`'s base under `c`: its `p` (`split true _`), or nothing. -/
+def ExCert.relA (c : ExCert) (t : ExpTerm) : Pot :=
+  match c with
+  | .split true _ => t.p
+  | _ => ⟨0, []⟩
+
+/-- What `B`'s term `t` adds to `B`'s base under `c`: `b ^ E · p` (`split _ (some (E, _))`), or
+    nothing. -/
+def ExCert.relB (c : ExCert) (t : ExpTerm) : Pot :=
+  match c with
+  | .split _ (some (E, _)) => t.p.smul (t.b ^ E)
+  | _ => ⟨0, []⟩
+
+/-- What the exponential terms of `A` give to `A`'s base. -/
+def exRelA : List ExpTerm → List ExCert → Pot
+  | _, [] => ⟨0, []⟩
+  | As, c :: cs => Pot.add (c.relA (As.headD .zero)) (exRelA As.tail cs)
+
+/-- What the exponential terms of `B` add to `B`'s base. -/
+def exRelB : List ExpTerm → List ExCert → Pot
+  | _, [] => ⟨0, []⟩
+  | Bs, c :: cs => Pot.add (c.relB (Bs.headD .zero)) (exRelB Bs.tail cs)
 
 /-- `Bᵢ + dᵢ ≤ Aᵢ + eᵢ` for each multiplier, where it is at least `1`. -/
 def hiLe (P : List Lin) : List Mult → List Nat → List Nat → List Pot → List Pot →
@@ -129,8 +209,9 @@ def hiLe (P : List Lin) : List Mult → List Nat → List Nat → List Pot → L
 /-- Under `P`, `w + B ≤ A` for potentials with multipliers. -/
 def qLe (Ms : List Mult) (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
   decide (c.d.length ≤ Ms.length) && decide (c.e.length ≤ Ms.length) &&
-    hiLe P Ms c.d c.e B.hi A.hi c.hi &&
-    potLe P w ⟨B.base.k, mulTerms Ms c.e ++ B.base.es⟩ ⟨A.base.k, mulTerms Ms c.d ++ A.base.es⟩
+    hiLe P Ms c.d c.e B.hi A.hi c.hi && exLe P B.ex A.ex c.ex &&
+    potLe P w ⟨B.base.k + (exRelB B.ex c.ex).k, mulTerms Ms c.e ++ B.base.es ++ (exRelB B.ex c.ex).es⟩
+      ⟨A.base.k + (exRelA A.ex c.ex).k, mulTerms Ms c.d ++ A.base.es ++ (exRelA A.ex c.ex).es⟩
       c.base
 
 /-- A program annotated with assertions and potentials. -/
