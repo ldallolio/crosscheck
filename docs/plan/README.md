@@ -284,9 +284,14 @@ Faster-growing bounds (2026-12-04, the author's choice): `while (v-- > e)` lower
 `while (v > e) { v--; ... } v--` in the potential mode (amir2, amir3, cBench_inflated_stored),
 and exponential terms `b^max(0, e) * p` (Lean `ExpTerm`, Paper I `prop:pot-exp`, search
 `solveE`: amir1, amir6, amir7, non_linear18). TPDB 277 -> 284 for all inputs (KoAT2 288); the gap
-43 without ranges. Not done: products of three or more factors (jama_ex6, textbook_ex3: Lean
-`QPot` multiplies by one input only), size02/size09/size12. Numbers from exponential terms
-with ranges: done when `b^E` is at most a million (TPDB's ranges, up to 1000, give none).
+43 without ranges. Numbers from exponential terms with ranges: done when `b^E` is at most a
+million (TPDB's ranges, up to 1000, give none). Products of two or more multipliers: Lean
+`MonoPot`, Paper I `prop:pot-prod`, and a last retry of `solveL` with products of the parameters
+(one or two, degree 2 and 3): a triple loop over `m` is certified (a bound of degree 4, looser
+than `m^3`); TPDB unchanged. Open: jama_ex6 needs products of differences of inputs
+(`(d - c + 1) d`), the search tries single parameters only; textbook_ex3 fails for a reason not
+found yet; size02/size09/size12. `speedSingleSingle2`: a third set of 10 terms (the loops' tests,
+the tests inside loops, their values at the entry) was tried and does not help either.
 
 ## Other directions, by expected effect on the comparisons
 
