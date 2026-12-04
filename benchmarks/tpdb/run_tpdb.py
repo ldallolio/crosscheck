@@ -206,23 +206,31 @@ def cached_run(cmd, src, outputs):
     return True
 
 
-def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=False):
+def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=False, pots=False):
     work.mkdir(parents=True, exist_ok=True)
     report = work / f"{stem}.{mode}.json"
     if mode == "as-is":
         src, args = path, ["-x", "c", "-std=gnu11", "-w"]
     else:
         src = work / f"{stem}.{mode}.cpp"
-        src.write_text(harness(path.read_text(errors="replace"), ranges=(mode == "bounded")))
+        src.write_text(harness(path.read_text(errors="replace"), ranges=(mode in ("bounded", "potentials"))))
         args = ["-x", "c++", "-std=c++20", "-w", f"-I{ROOT / 'clang-plugin/include'}"]
     certs = [f"--opt=certificates={certdir / (stem + '.json')}"] if certdir and mode == "bounded" else []
     if mode == "symbolic":  # no ranges: potentials only, and a bound in the parameters for the checker
         certs = ["--opt=symbolic", f"--opt=certificates={certdir / 'symbolic' / (stem + '.json')}"]
     if certs and minic:  # mini-C sources, validated by the checker
         certs.append("--opt=minic")
+    # certificates with potentials (Lean `checkPot_sound`): without ranges a bound in the
+    # parameters; with ranges (mode `potentials`: the ranges of `bounded` with the option
+    # `symbolic`) also a number (Lean `checkPot_num_le`)
+    if pots and mode in ("symbolic", "potentials"):
+        (certdir / f"pot-{mode}").mkdir(parents=True, exist_ok=True)
+        if mode == "potentials":
+            certs = ["--opt=symbolic", "--opt=minic"]
+        certs.append(f"--opt=pot-certificates={certdir / f'pot-{mode}' / (stem + '.json')}")
     cmd = [str(tool), "--all", f"--report={report}", *certs, *TOOL_OPTS, str(src), "--", *args, *extra]
-    outputs = [report] + [pathlib.Path(c[len("--opt=certificates="):]) for c in certs
-                          if c.startswith("--opt=certificates=")]
+    outputs = [report] + [pathlib.Path(c.split("=", 2)[2]) for c in certs
+                          if c.startswith(("--opt=certificates=", "--opt=pot-certificates="))]
     t0 = time.monotonic()
     if not cached_run(cmd, src, outputs):
         return {"__timeout__": True}
@@ -240,6 +248,9 @@ def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=Fals
     # why a function has no certificate (the generator's reason), for the diagnosis
     out["__why__"] = {f["name"]: f.get("certificate") for f in json.loads(report.read_text())["functions"]
                       if f.get("certificate") not in (None, "emitted")}
+    # certificates with potentials: the potential (or why none) and the number from the ranges
+    out["__pot__"] = {f["name"]: [f.get("pot_certificate"), f.get("pot_bound")]
+                      for f in json.loads(report.read_text())["functions"]}
     # work of the whole run (every function): analysis and certificate generator; and the
     # seconds of this run (about 0 for a result taken from the cache)
     fs = json.loads(report.read_text())["functions"]
@@ -249,12 +260,54 @@ def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=Fals
                            seconds=round(elapsed, 1))
     if mode == "symbolic" and "main_" in out:  # renamed by inputs_as_parameters
         out["main"] = out["main_"]
-        for k in ("__certs__", "__degree__"):
+        for k in ("__certs__", "__degree__", "__pot__"):
             if "main_" in out[k]:
                 out[k]["main"] = out[k]["main_"]
         if "main_" in out["__symbolic__"]:
             out["__symbolic__"].add("main")
     return out
+
+
+def pot_degree(text):
+    """Degree in the parameters of a potential as the plugin prints it, `4 + max(0, 7*x) +
+    max(0, n) * (max(0, 8*i) + 3)`: a `max(0, e)` counts 1 if `e` has a variable, a product
+    adds the degrees of its factors."""
+    def terms(t):  # split at the top-level " + "
+        out, depth, cur = [], 0, ""
+        for i, ch in enumerate(t):
+            depth += ch == "("
+            depth -= ch == ")"
+            if depth == 0 and t.startswith(" + ", i):
+                out.append(cur)
+                cur = ""
+                continue
+            if depth == 0 and cur == "" and t.startswith("+ ", i):
+                continue
+            cur += ch
+        return [x.strip() for x in out + [cur] if x.strip()]
+    def deg(t):
+        t = t.strip()
+        if " * (" in t and t.endswith(")"):
+            left, _, right = t.partition(" * (")
+            return deg(left) + max((deg(x) for x in terms(right[:-1])), default=0)
+        if t.startswith("("):
+            return max((deg(x) for x in terms(t[1:-1])), default=0)
+        return 1 if t.startswith("max(") and re.search(r"[A-Za-z_]", t[4:]) else 0
+    return max((deg(x) for x in terms(text)), default=0)
+
+
+def check_pot(checker, path, entry):
+    """The checker's verdict on the certificate with potentials of `entry` in `path`:
+    (accepted and validated, the number it accepted or None)."""
+    if not path.exists():
+        return False, None
+    out = subprocess.run([checker, str(path)], capture_output=True, text=True).stdout
+    names = [entry, "main_"] if entry == "main" else [entry]
+    for n in names:
+        a = re.search(r"^ACCEPTED %s: potential .*?(?:, at most (\d+))?(?: \(relative.*)?$" % re.escape(n), out, re.M)
+        if a and re.search(r"^VALIDATED %s:" % re.escape(n), out, re.M):
+            return True, int(a.group(1)) if a.group(1) else None
+    return False, None
 
 
 def summary_degree(summary):
@@ -322,6 +375,10 @@ def main():
     ap.add_argument("--checker", help="crosscheck-check executable: check them (needs --certificates)")
     ap.add_argument("--minic", action="store_true", help="also export mini-C sources and validate the certificates")
     ap.add_argument("--only-symbolic", action="store_true", help="with --symbolic: skip the two other modes")
+    ap.add_argument("--potentials", action="store_true",
+                    help="also certificates with potentials (needs --certificates and --minic): in the symbolic "
+                         "mode, and in a fourth mode, the ranges of `bounded` with the option `symbolic`, where "
+                         "the potential gives a number; with --checker they are checked")
     ap.add_argument("--symbolic", action="store_true",
                     help="a third mode, without input ranges: option `symbolic` of the tool, and certificates "
                          "with a bound in the parameters (needs --certificates; with --checker they are checked)")
@@ -380,7 +437,8 @@ def main():
                         row["certificate_why"] = r["__why__"][entry]
             if a.symbolic and certdir:
                 (certdir / "symbolic").mkdir(parents=True, exist_ok=True)
-                r = run_crosscheck(a.tool, f, "symbolic", pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir)
+                r = run_crosscheck(a.tool, f, "symbolic", pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir,
+                                   pots=a.potentials)
                 cert = r.get("__certs__", {}).get(entry)
                 row["work_symbolic"] = r.get("__work__")
                 if r.get("__why__", {}).get(entry):
@@ -390,6 +448,13 @@ def main():
                                               "potentials only" if entry in r.get("__symbolic__", ()) else "none")
                 if cert:
                     row["crosscheck_symbolic_degree"] = r.get("__degree__", {}).get(entry)
+                if a.potentials:
+                    row["pot_symbolic"] = (r.get("__pot__", {}).get(entry) or [None])[0]
+            if a.potentials and certdir and not a.only_symbolic:
+                r = run_crosscheck(a.tool, f, "potentials", pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir,
+                                   True, True)
+                row["work_potentials"] = r.get("__work__")
+                row["pot_number"] = (r.get("__pot__", {}).get(entry) or [None, None])[1]
             row["koat"] = koat_answer(res / "koat2" / f"{key}.tsv", entry)
             row["cofloco"] = cofloco_answer(res / "cofloco" / f"{key}.tsv", entry)
             print(f"{rel}\t{entry}\t{row['crosscheck_as-is']}\t{row['crosscheck_bounded']}\t{row['koat']}\t{row['cofloco']}",
@@ -481,6 +546,47 @@ def main():
                 print(f"mini-C: {val} validated, {notval} not validated, {sum(refused.values())} not exported")
                 for why, n in refused.most_common():
                     print(f"  {n:4d} not exported: {why}")
+    if a.potentials and a.certificates and a.checker:
+        cd = pathlib.Path(a.certificates)
+        for r in rows:
+            key = r["file"].replace("/", "__")[:-2]
+            ok, _ = check_pot(a.checker, cd / "pot-symbolic" / f"{key}.json", r["entry"])
+            r["pot_symbolic_checked"] = ok and (r.get("pot_symbolic") or "").startswith("potential")
+            ok, n = check_pot(a.checker, cd / "pot-potentials" / f"{key}.json", r["entry"])
+            r["pot_number_checked"] = ok and n is not None and n == r.get("pot_number")
+        certd = lambda r: r.get("crosscheck_symbolic") in ("symbolic", "constant")
+        potd = lambda r: r.get("pot_symbolic_checked")
+        print(f"\nwith potentials, without input ranges: {sum(map(potd, rows))} entry functions with a certificate "
+              f"with potentials accepted and validated by the checker; {sum(1 for r in rows if potd(r) and not certd(r))} "
+              f"of them without a certificate; certified either way: {sum(1 for r in rows if potd(r) or certd(r))}")
+        def cls(d):
+            return {0: "O(1)", 1: "O(n)", 2: "O(n^2)"}.get(d, "higher")
+        both = collections.Counter()
+        for r in rows:
+            ds = ([r.get("crosscheck_symbolic_degree")] if certd(r) else []) + \
+                 ([pot_degree(re.sub(r"(, at most \d+)?(, assuming the contracts.*)?( \(a search.*\))?$", "",
+                                    r["pot_symbolic"][len("potential "):]))] if potd(r) else [])
+            ds = [d for d in ds if d is not None]
+            if ds:
+                both[cls(min(ds))] += 1
+        print("| Bounds for all inputs | CrossCheck (certificate or potentials) |")
+        print("|---|---:|")
+        for k in ("O(1)", "O(n)", "O(n^2)", "higher"):
+            print(f"| {k} | {both.get(k, 0)} |")
+        print(f"| total | {sum(both.values())} |")
+        other = collections.Counter(((certd(r) or potd(r)),
+                                     r["koat"] not in (None, "none") or r["cofloco"] not in (None, "none")) for r in rows)
+        print("  certified either way vs (KoAT2 or CoFloCo):", dict(other))
+        bnd = lambda r: r["crosscheck_bounded"] == "bound"
+        num = lambda r: r.get("pot_number_checked")
+        print(f"\nwith potentials, inputs in [-{K}, {K}]: {sum(1 for r in rows if num(r) and not bnd(r))} entry "
+              f"functions without a numeric bound from the analysis get a number from the potential, accepted and "
+              f"validated by the checker; bounded either way: {sum(1 for r in rows if num(r) or bnd(r))}")
+        miss = [r["file"] for r in rows if r.get("pot_number") is not None and not num(r)]
+        print(f"  numbers not accepted: {len(miss)}", miss[:10])
+        other = collections.Counter(((bnd(r) or num(r)),
+                                     r["koat"] not in (None, "none") or r["cofloco"] not in (None, "none")) for r in rows)
+        print("  bounded either way vs (KoAT2 or CoFloCo):", dict(other))
     if a.json:
         pathlib.Path(a.json).write_text(json.dumps(rows, indent=2) + "\n")
 

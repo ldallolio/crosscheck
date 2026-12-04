@@ -98,7 +98,7 @@ jobs:
           subset=""
           if [ -n "${{ inputs.subset }}" ]; then subset="--subset ${{ inputs.subset }}"; fi
           python3 benchmarks/tpdb/run_tpdb.py --tool tools/clang-plugin/build/crosscheck-tool --jobs 4 \
-            --symbolic --minic --certificates out/certs --json out/rows-${{ matrix.shard }}.json \
+            --symbolic --potentials --minic --certificates out/certs --json out/rows-${{ matrix.shard }}.json \
             --shard ${{ matrix.shard }}/${{ inputs.shards || '16' }} $subset > out/summary-${{ matrix.shard }}.txt
 
       - uses: actions/upload-artifact@v4
@@ -173,7 +173,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x tools/.lake/build/bin/crosscheck-check
-          python3 benchmarks/tpdb/run_tpdb.py --merge out/rows-*.json --symbolic --minic \
+          python3 benchmarks/tpdb/run_tpdb.py --merge out/rows-*.json --symbolic --potentials --minic \
             --certificates out/certs --checker tools/.lake/build/bin/crosscheck-check \
             --json out/rows.json | tee out/summary.md
           cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
