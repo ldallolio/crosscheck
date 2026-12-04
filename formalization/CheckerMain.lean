@@ -971,6 +971,21 @@ def parseMonoCert (j : Json) : Except String MonoCert := do
     | .error _ => pure (Parent.mo (← getNat j "mo"))
   pure ⟨← getNat j "d", up, ← parsePotCases (← field j "c")⟩
 
+/-- A certificate of nonnegativity: `{"n": scale, "cs": [{"c": weight, "f": [fact indices]}]}`. -/
+def parseHandelman (j : Json) : Except String (Nat × List (Nat × List Nat)) := do
+  pure (← getNat j "n", ← parseArr j "cs" fun c => do pure (← getNat c "c", ← natList (← field c "f") "f"))
+
+/-- A comparison of polynomial potentials (`CaseTree`): `{"split": {"e", "pos", "neg"}}`,
+    `{"leaf": cert}` or `{"dead": cert}`. -/
+partial def parseCaseTree (j : Json) : Except String CaseTree := do
+  match j.getObjVal? "split" with
+  | .ok sp => pure (.split (← parseLin (← field sp "e")) (← parseCaseTree (← field sp "pos"))
+      (← parseCaseTree (← field sp "neg")))
+  | .error _ =>
+    match j.getObjVal? "leaf" with
+    | .ok l => let (n, cs) ← parseHandelman l; pure (.leaf n cs)
+    | .error _ => let (n, cs) ← parseHandelman (← field j "dead"); pure (.dead n cs)
+
 /-- The certificate of a comparison: an array (no multiplier), or
     `{"d", "e", "base", "hi"}` and `"ex"` (optional: one per exponential term). -/
 def parsePotCert (j : Json) : Except String QCert := do
@@ -983,8 +998,14 @@ def parsePotCert (j : Json) : Except String QCert := do
       let mo ← match j.getObjVal? "mo" with
         | .ok _ => parseArr j "mo" parseMonoCert
         | .error _ => pure []
-      pure ⟨← natList (← field j "d") "d", ← natList (← field j "e") "e",
-        ← parsePotCases (← field j "base"), ← parseArr j "hi" parsePotCases, ex, mo⟩
+      let poly ← match j.getObjVal? "poly" with
+        | .ok t => some <$> parseCaseTree t
+        | .error _ => pure none
+      match poly with
+      | some _ => pure ⟨[], [], [], [], [], [], poly⟩
+      | none =>
+        pure ⟨← natList (← field j "d") "d", ← natList (← field j "e") "e",
+          ← parsePotCases (← field j "base"), ← parseArr j "hi" parsePotCases, ex, mo, none⟩
 
 def parsePot1 (j : Json) : Except String Pot := do
   pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩
@@ -1009,7 +1030,10 @@ def parsePot (j : Json) : Except String QPot := do
   let mo ← match j.getObjVal? "mo" with
     | .ok _ => parseArr j "mo" parseMonoPot
     | .error _ => pure []
-  pure ⟨← parsePot1 j, hi, ex, mo⟩
+  let po ← match j.getObjVal? "po" with
+    | .ok _ => parseArr j "po" fun t => do pure (← getNat t "q", ← parseArr t "fs" parseLin)
+    | .error _ => pure []
+  pure ⟨← parsePot1 j, hi, ex, mo, po⟩
 
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with
@@ -1108,7 +1132,9 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let mos := c.pot.mo.filterMap fun m =>
       if m.p.k = 0 && m.p.es.isEmpty then none
       else some s!"{" * ".intercalate (m.ms.map fun i => s!"max(0, {(c.mults.getD i ⟨[], 0⟩).lv |> fun lv => showAffine c.vars [] lv (c.mults.getD i ⟨[], 0⟩).c})")} * ({show1 m.p})"
-    let A := " + ".intercalate (show1 c.pot.base :: his ++ exs ++ mos)
+    let pos := c.pot.po.map fun t =>
+      " * ".intercalate (toString t.1 :: t.2.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})")
+    let A := " + ".intercalate (show1 c.pot.base :: his ++ exs ++ mos ++ pos)
     -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
     -- contracts are assumed not to touch the source's flags): a bound for a
     -- program that nothing ties to the C function is not a result, so it is refused

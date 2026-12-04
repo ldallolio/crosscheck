@@ -6,6 +6,7 @@ Authors: Luca Dall'Olio
 import Mathlib.Tactic
 import ImperativeOptimization.Checker
 import ImperativeOptimization.PotCheckerCore
+import ImperativeOptimization.Poly
 
 /-!
 # Certificates with potentials: soundness
@@ -131,6 +132,10 @@ def hiVal (ρ s : Env) : List Mult → List Pot → ℕ
   | [], _ => 0
   | M :: Ms, hs => M.val ρ * potVal (hs.headD ⟨0, []⟩) ρ s + hiVal ρ s Ms hs.tail
 
+/-- The value of polynomial terms: `Σ q · Π max(0, e)`. -/
+def tsVal (ts : List (ℕ × List Lin)) (ρ s : Env) : ℕ :=
+  (ts.map (fun t => t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod)).sum
+
 /-- The value of a product of multipliers: `Π max(0, M_i)`. -/
 def prodVal (Ms : List Mult) (ρ : Env) (ms : List ℕ) : ℕ := (ms.map (fun i => (multAt Ms i).val ρ)).prod
 
@@ -148,7 +153,7 @@ def exVal (ρ s : Env) (ts : List ExpTerm) : ℕ := (ts.map (fun t => termVal t 
 
 /-- The value of a potential with multipliers. -/
 def qVal (Ms : List Mult) (A : QPot) (ρ s : Env) : ℕ :=
-  potVal A.base ρ s + hiVal ρ s Ms A.hi + exVal ρ s A.ex + moVal Ms ρ s A.mo
+  potVal A.base ρ s + hiVal ρ s Ms A.hi + exVal ρ s A.ex + moVal Ms ρ s A.mo + tsVal A.po ρ s
 
 /-- `Σ dᵢ · max(0, Mᵢ)`. -/
 def mulVal (ρ : Env) : List Mult → List ℕ → ℕ
@@ -487,10 +492,86 @@ theorem exLe_sound {P : List Lin} {ρ s : Env} (hP : holds P ρ s) :
     simp only [exRelA, exRelB, potVal_add]
     omega
 
-theorem qLe_sound {Ms : List Mult} {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
-    (h : qLe Ms P w B A c = true) {ρ s : Env} (hP : holds P ρ s) :
-    w + qVal Ms B ρ s ≤ qVal Ms A ρ s := by
-  simp only [qLe, Bool.and_eq_true, decide_eq_true_eq] at h
+theorem tsVal_append (a b : List (ℕ × List Lin)) (ρ s : Env) : tsVal (a ++ b) ρ s = tsVal a ρ s + tsVal b ρ s := by
+  simp [tsVal]
+
+theorem tsVal_flatMap {α : Type} (l : List α) (f : α → List (ℕ × List Lin)) (ρ s : Env) :
+    tsVal (l.flatMap f) ρ s = (l.map (fun a => tsVal (f a) ρ s)).sum := by
+  induction l with
+  | nil => simp [tsVal]
+  | cons a l ih => rw [List.flatMap_cons, tsVal_append, ih]; simp
+
+theorem tsVal_cons (t : ℕ × List Lin) (ts : List (ℕ × List Lin)) (ρ s : Env) :
+    tsVal (t :: ts) ρ s = t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod + tsVal ts ρ s := by
+  simp [tsVal]
+
+theorem Mult.lin_toNat (M : Mult) (ρ s : Env) : (M.lin.eval ρ s).toNat = M.val ρ := by
+  rw [Mult.val, M.eval]
+
+/-- A potential's parts, one term of `toPP` each: the base. -/
+theorem tsVal_base (es : List Lin) (ρ s : Env) : tsVal (es.map (fun e => (1, [e]))) ρ s = posSum es ρ s := by
+  induction es with
+  | nil => simp [tsVal, posSum]
+  | cons e es ih =>
+    rw [List.map_cons, tsVal_cons, ih]; simp [posSum]
+
+/-- A multiplied part `max(0, M) · h`. -/
+theorem tsVal_hi (fs : List Lin) (h : Pot) (ρ s : Env) :
+    tsVal ((h.k, fs) :: h.es.map (fun e => (1, fs ++ [e]))) ρ s =
+      (fs.map (fun e => (e.eval ρ s).toNat)).prod * potVal h ρ s := by
+  rw [tsVal_cons]
+  have : tsVal (h.es.map (fun e => (1, fs ++ [e]))) ρ s =
+      (fs.map (fun e => (e.eval ρ s).toNat)).prod * posSum h.es ρ s := by
+    generalize h.es = es
+    induction es with
+    | nil => simp [tsVal, posSum]
+    | cons e es ih =>
+      rw [List.map_cons, tsVal_cons, ih]; simp [posSum, List.map_append, List.prod_append]; ring
+  rw [this, potVal]; ring
+
+theorem hiVal_zip (ρ s : Env) : ∀ (Ms : List Mult) (hs : List Pot),
+    hiVal ρ s Ms hs = ((Ms.zip hs).map (fun p => p.1.val ρ * potVal p.2 ρ s)).sum
+  | [], _ => by simp [hiVal]
+  | M :: Ms, [] => by
+    have := hiVal_zip ρ s Ms []
+    simp [hiVal, potVal, posSum] at this ⊢; exact this
+  | M :: Ms, h :: hs => by
+    simp only [hiVal, List.headD_cons, List.tail_cons]
+    rw [hiVal_zip ρ s Ms hs]; simp
+
+theorem ppVal_eq (A : PPot) (ρ s : Env) : ppVal A ρ s = A.k + tsVal A.ts ρ s := rfl
+
+/-- The value of a potential as a polynomial potential (`toPP`), without exponential terms. -/
+theorem ppVal_toPP (Ms : List Mult) (A : QPot) (hA : A.ex = []) (ρ s : Env) :
+    ppVal (A.toPP Ms) ρ s = qVal Ms A ρ s := by
+  rw [ppVal_eq]
+  simp only [QPot.toPP]
+  rw [tsVal_append, tsVal_append, tsVal_append, tsVal_base, tsVal_flatMap, tsVal_flatMap]
+  have hhi : ((Ms.zip A.hi).map (fun p => tsVal ((p.2.k, [p.1.lin]) :: p.2.es.map (fun e => (1, [p.1.lin, e]))) ρ s)).sum =
+      ((Ms.zip A.hi).map (fun p => p.1.val ρ * potVal p.2 ρ s)).sum := by
+    congr 1
+    refine List.map_congr_left (fun p _ => ?_)
+    have := tsVal_hi [p.1.lin] p.2 ρ s
+    simp only [List.singleton_append] at this
+    rw [this]; simp [Mult.lin_toNat]
+  have hmo : (A.mo.map (fun m => tsVal (
+      (m.p.k, m.ms.map (fun i => (multAt Ms i).lin)) ::
+        m.p.es.map (fun e => (1, m.ms.map (fun i => (multAt Ms i).lin) ++ [e]))) ρ s)).sum = moVal Ms ρ s A.mo := by
+    simp only [moVal]
+    congr 1
+    refine List.map_congr_left (fun m _ => ?_)
+    rw [tsVal_hi, monoVal, prodVal, List.map_map]
+    congr 1
+  rw [hhi, hmo]
+  simp only [qVal, hA, hiVal_zip]
+  simp [exVal, potVal]
+  ring
+
+/-- The parts compared one by one (`qLeParts`). -/
+theorem qLeParts_sound {Ms : List Mult} {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
+    (h : qLeParts Ms P w B A c = true) {ρ s : Env} (hP : holds P ρ s) :
+    w + (qVal Ms B ρ s - tsVal B.po ρ s) ≤ qVal Ms A ρ s - tsVal A.po ρ s := by
+  simp only [qLeParts, Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨⟨⟨hd, he⟩, hh⟩, hm⟩, hx⟩, hb⟩ := h
   have h1 := hiLe_sound hP _ _ _ _ _ _ _ hd he hh
   have h4 := moLe_sound hm hP
@@ -499,6 +580,25 @@ theorem qLe_sound {Ms : List Mult} {P : List Lin} {w : ℕ} {B A : QPot} {c : QC
   simp only [potVal, posSum_append, posSum_mulTerms] at h2 h3
   simp only [qVal, potVal]
   omega
+
+theorem qLe_sound {Ms : List Mult} {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
+    (h : qLe Ms P w B A c = true) {ρ s : Env} (hP : holds P ρ s) :
+    w + qVal Ms B ρ s ≤ qVal Ms A ρ s := by
+  unfold qLe at h
+  cases hc : c.poly with
+  | some tree =>
+    simp only [hc, Bool.and_eq_true, List.isEmpty_iff] at h
+    obtain ⟨⟨hB, hA⟩, ht⟩ := h
+    have := polyCheck_sound hP tree [] (fun d hd => by simp at hd) ht
+    rwa [ppVal_toPP Ms B hB, ppVal_toPP Ms A hA] at this
+  | none =>
+    simp only [hc, Bool.and_eq_true, List.isEmpty_iff] at h
+    obtain ⟨hB, hp⟩ := h
+    have := qLeParts_sound hp hP
+    have hB0 : tsVal B.po ρ s = 0 := by simp [hB, tsVal]
+    have hle : tsVal A.po ρ s ≤ qVal Ms A ρ s := by simp only [qVal]; omega
+    have hle' : tsVal B.po ρ s ≤ qVal Ms B ρ s := by simp only [qVal]; omega
+    omega
 
 theorem hiVal_subst (x : ℕ) (a : PExp) (ρ s : Env) : ∀ (Ms : List Mult) (hs : List Pot),
     hiVal ρ s Ms (hs.map (fun h => h.subst x a)) =
@@ -523,9 +623,14 @@ theorem moVal_subst (Ms : List Mult) (x : ℕ) (a : PExp) (ρ s : Env) (ts : Lis
   refine List.map_congr_left (fun m _ => ?_)
   simp [monoVal, MonoPot.subst, potVal_subst]
 
+theorem tsVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List (ℕ × List Lin)) :
+    tsVal (ts.map (fun t => (t.1, t.2.map (fun e => e.subst x a)))) ρ s =
+      tsVal ts ρ (Function.update s x (a.eval s)) := by
+  simp [tsVal, Lin.subst_eval, Function.comp_def]
+
 theorem qVal_subst (Ms : List Mult) (B : QPot) (x : ℕ) (a : PExp) (ρ s : Env) :
     qVal Ms (B.subst x a) ρ s = qVal Ms B ρ (Function.update s x (a.eval s)) := by
-  simp [qVal, QPot.subst, potVal_subst, hiVal_subst, exVal_subst, moVal_subst]
+  simp [qVal, QPot.subst, potVal_subst, hiVal_subst, exVal_subst, moVal_subst, tsVal_subst]
 
 theorem hiVal_update {x : ℕ} (v : ℤ) (ρ s : Env) : ∀ (Ms : List Mult) (hs : List Pot),
     hs.all (fun h => h.free x) = true →
@@ -557,11 +662,22 @@ theorem moVal_update {Ms : List Mult} {x : ℕ} (v : ℤ) (ρ s : Env) (ts : Lis
   refine List.map_congr_left (fun m hm => ?_)
   simp only [monoVal, potVal_update (h m hm)]
 
+theorem tsVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List (ℕ × List Lin))
+    (h : ts.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0))) = true) :
+    tsVal ts ρ (Function.update s x v) = tsVal ts ρ s := by
+  simp only [List.all_eq_true, decide_eq_true_eq] at h
+  simp only [tsVal]
+  congr 1
+  refine List.map_congr_left (fun t ht => ?_)
+  congr 1
+  refine congrArg List.prod (List.map_congr_left (fun e he => ?_))
+  rw [Lin.eval_update, h t ht e he]; simp
+
 theorem qVal_update {Ms : List Mult} {B : QPot} {x : ℕ} (h : B.free x = true) (v : ℤ)
     (ρ s : Env) : qVal Ms B ρ (Function.update s x v) = qVal Ms B ρ s := by
   simp only [QPot.free, Bool.and_eq_true] at h
-  simp [qVal, potVal_update h.1.1.1, hiVal_update v ρ s Ms B.hi h.1.1.2, exVal_update v ρ s B.ex h.1.2,
-    moVal_update v ρ s B.mo h.2]
+  simp [qVal, potVal_update h.1.1.1.1, hiVal_update v ρ s Ms B.hi h.1.1.1.2, exVal_update v ρ s B.ex h.1.1.2,
+    moVal_update v ρ s B.mo h.1.2, tsVal_update v ρ s B.po h.2]
 
 theorem holds_cons_iff (e : Lin) (A : List Lin) (ρ s : Env) :
     holds (e :: A) ρ s ↔ e.eval ρ s ≤ 0 ∧ holds A ρ s := by
@@ -823,7 +939,7 @@ theorem hiVal_nil (ρ s : Env) : ∀ Ms : List Mult, hiVal ρ s Ms [] = 0
   | _ :: Ms => by simp [hiVal, potVal, posSum, hiVal_nil ρ s Ms]
 
 theorem qVal_kq (Ms : List Mult) (N : ℕ) (ρ s : Env) : qVal Ms (kq N) ρ s = N := by
-  simp [qVal, kq, potVal, posSum, hiVal_nil, exVal, moVal]
+  simp [qVal, kq, potVal, posSum, hiVal_nil, exVal, moVal, tsVal]
 
 /-- A number from a certificate with potentials: when the precondition also shows that the
     potential at the entry is at most `N` (`qLe Ms P 0 A (kq N)`, Farkas certificates, for
@@ -895,7 +1011,7 @@ theorem nestCert_cost (Φ : ℕ → Cmd ℕ Env) {ρ s : Env} (ha : 0 ≤ s 0) (
     simp only [nestInv, List.mem_cons, List.mem_nil_iff, or_false] at he
     rcases he with rfl | rfl <;> simp [Lin.eval, dot] <;> omega
   have := checkPot_cost_le (contractsOk_nil Φ) nestCert_checks hP hn
-  simp [qVal, hiVal, exVal, moVal, potVal, posSum, nestP, Lin.eval, dot] at this
+  simp [qVal, hiVal, exVal, moVal, tsVal, potVal, posSum, nestP, Lin.eval, dot] at this
   omega
 
 /-- `0 ≤ a, b ≤ 10`. -/
@@ -941,17 +1057,17 @@ theorem exitAll_rejected :
     iteration owns `n = γ₀`: the part multiplied by `n` goes from `max(0, i)` to
     `max(0, i - 1)`, and gives one `n` to the base, where an inner loop uses it. -/
 theorem mult_checks :
-    qLe [⟨[1], 0⟩] [⟨[-1], [], 1⟩] 0 ⟨⟨0, [⟨[], [1], 0⟩]⟩, [⟨0, [⟨[1], [], -1⟩]⟩], [], []⟩
-      ⟨⟨0, []⟩, [⟨0, [⟨[1], [], 0⟩]⟩], [], []⟩
+    qLe [⟨[1], 0⟩] [⟨[-1], [], 1⟩] 0 ⟨⟨0, [⟨[], [1], 0⟩]⟩, [⟨0, [⟨[1], [], -1⟩]⟩], [], [], []⟩
+      ⟨⟨0, []⟩, [⟨0, [⟨[1], [], 0⟩]⟩], [], [], []⟩
       ⟨[1], [], [(1, [0], (1, [0])), (1, [1], (1, [0]))],
-        [[(1, [1], (1, [0, 1])), (1, [1], (1, [0, 0]))]], [], []⟩ = true := by decide
+        [[(1, [1], (1, [0, 1])), (1, [1], (1, [0, 0]))]], [], [], none⟩ = true := by decide
 
 /-- Refused: giving `n` twice. -/
 theorem mult_rejected :
-    qLe [⟨[1], 0⟩] [⟨[-1], [], 1⟩] 0 ⟨⟨0, [⟨[], [1], 0⟩]⟩, [⟨0, [⟨[1], [], -1⟩]⟩], [], []⟩
-      ⟨⟨0, []⟩, [⟨0, [⟨[1], [], 0⟩]⟩], [], []⟩
+    qLe [⟨[1], 0⟩] [⟨[-1], [], 1⟩] 0 ⟨⟨0, [⟨[], [1], 0⟩]⟩, [⟨0, [⟨[1], [], -1⟩]⟩], [], [], []⟩
+      ⟨⟨0, []⟩, [⟨0, [⟨[1], [], 0⟩]⟩], [], [], []⟩
       ⟨[2], [], [(1, [0], (1, [0])), (1, [1], (1, [0]))],
-        [[(1, [1], (1, [0, 1])), (1, [1], (1, [0, 0]))]], [], []⟩ = false := by decide
+        [[(1, [1], (1, [0, 1])), (1, [1], (1, [0, 0]))]], [], [], none⟩ = false := by decide
 
 /-! ### An exponential term
 
@@ -960,13 +1076,13 @@ theorem mult_rejected :
 `2 ^ max(0, i - 1) · max(0, 2x)`: a step (`i - 1 ≤ i - 1`, `i ≥ 1`) with `max(0, 2x) ≤ 2 · max(0, x)`. -/
 
 /-- `2 ^ max(0, i) · max(0, x)`. -/
-def dblA : QPot := ⟨⟨0, []⟩, [], [⟨2, ⟨[1, 0], [], 0⟩, ⟨0, [⟨[0, 1], [], 0⟩]⟩⟩], []⟩
+def dblA : QPot := ⟨⟨0, []⟩, [], [⟨2, ⟨[1, 0], [], 0⟩, ⟨0, [⟨[0, 1], [], 0⟩]⟩⟩], [], []⟩
 
 /-- `2 ^ max(0, i - 1) · max(0, k · x)`. -/
-def dblB (k : Int) : QPot := ⟨⟨0, []⟩, [], [⟨2, ⟨[1, 0], [], -1⟩, ⟨0, [⟨[0, k], [], 0⟩]⟩⟩], []⟩
+def dblB (k : Int) : QPot := ⟨⟨0, []⟩, [], [⟨2, ⟨[1, 0], [], -1⟩, ⟨0, [⟨[0, k], [], 0⟩]⟩⟩], [], []⟩
 
 def dblCert : QCert :=
-  ⟨[], [], [(1, [], (1, [0]))], [], [.cmp true (1, [0]) (1, [1]) [(1, [0], (1, [0])), (1, [1], (1, [0]))]], []⟩
+  ⟨[], [], [(1, [], (1, [0]))], [], [.cmp true (1, [0]) (1, [1]) [(1, [0], (1, [0])), (1, [1], (1, [0]))]], [], none⟩
 
 theorem dbl_checks : qLe [] [⟨[-1, 0], [], 1⟩] 0 (dblB 2) dblA dblCert = true := by decide
 
@@ -989,14 +1105,14 @@ term `max(0, γ₁)`. -/
 def prodMs : List Mult := [⟨[1, 0], 0⟩, ⟨[0, 1], 0⟩]
 
 /-- Before the step: `γ₀ γ₁ max(0, i)`. -/
-def prodA : QPot := ⟨⟨0, []⟩, [⟨0, []⟩], [], [⟨[0, 1], ⟨0, [⟨[1], [], 0⟩]⟩⟩]⟩
+def prodA : QPot := ⟨⟨0, []⟩, [⟨0, []⟩], [], [⟨[0, 1], ⟨0, [⟨[1], [], 0⟩]⟩⟩], []⟩
 
 /-- After it, written before the assignment: `γ₀ γ₁ max(0, i - 1) + γ₀ max(0, γ₁)`. -/
-def prodB : QPot := ⟨⟨0, []⟩, [⟨0, [⟨[], [0, 1], 0⟩]⟩], [], [⟨[0, 1], ⟨0, [⟨[1], [], -1⟩]⟩⟩]⟩
+def prodB : QPot := ⟨⟨0, []⟩, [⟨0, [⟨[], [0, 1], 0⟩]⟩], [], [⟨[0, 1], ⟨0, [⟨[1], [], -1⟩]⟩⟩], []⟩
 
 def prodCert (d : Nat) : QCert :=
   ⟨[], [], [(1, [], (1, [0]))], [[(1, [0], (1, [0, 0])), (1, [1], (1, [0, 0]))], [(1, [], (1, [0, 0]))]], [],
-    [⟨d, .hi 0, [(1, [1], (1, [0, 0, 1])), (1, [1], (1, [0, 0, 0]))]⟩]⟩
+    [⟨d, .hi 0, [(1, [1], (1, [0, 0, 1])), (1, [1], (1, [0, 0, 0]))]⟩], none⟩
 
 theorem prod_checks : qLe prodMs [⟨[-1], [], 1⟩] 0 prodB prodA (prodCert 1) = true := by decide
 

@@ -4,6 +4,7 @@ Released under the MIT license as described in the file LICENSE.
 Authors: Luca Dall'Olio
 -/
 import ImperativeOptimization.CheckerCore
+import ImperativeOptimization.PolyCore
 
 /-!
 # Certificates with potentials: the executable checker
@@ -122,21 +123,23 @@ structure QPot where
   hi : List Pot
   ex : List ExpTerm
   mo : List MonoPot
+  /-- Polynomial terms `q · Π max(0, e)` (compared only by `polyCheck`). -/
+  po : List (Nat × List Lin)
   deriving DecidableEq, Repr
 
 /-- The constant potential. -/
-def kq (n : Nat) : QPot := ⟨⟨n, []⟩, [], [], []⟩
+def kq (n : Nat) : QPot := ⟨⟨n, []⟩, [], [], [], []⟩
 
-instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], [], []⟩⟩
-instance : Coe Pot QPot := ⟨fun p => ⟨p, [], [], []⟩⟩
+instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], [], [], []⟩⟩
+instance : Coe Pot QPot := ⟨fun p => ⟨p, [], [], [], []⟩⟩
 
 def QPot.subst (p : QPot) (x : Nat) (a : PExp) : QPot :=
   ⟨p.base.subst x a, p.hi.map (fun h => h.subst x a), p.ex.map (fun t => t.subst x a),
-    p.mo.map (fun m => m.subst x a)⟩
+    p.mo.map (fun m => m.subst x a), p.po.map (fun t => (t.1, t.2.map (fun e => e.subst x a)))⟩
 
 def QPot.free (p : QPot) (x : Nat) : Bool :=
   p.base.free x && p.hi.all (fun h => h.free x) && p.ex.all (fun t => t.free x) &&
-    p.mo.all (fun m => m.p.free x)
+    p.mo.all (fun m => m.p.free x) && p.po.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0)))
 
 /-- `dᵢ · Mᵢ`, as terms of a potential. -/
 def mulTerms : List Mult → List Nat → List Lin
@@ -188,9 +191,11 @@ structure QCert where
   hi : List PotCert
   ex : List ExCert
   mo : List MonoCert
+  /-- A comparison of the whole potentials as polynomials (`polyCheck`), instead of the parts. -/
+  poly : Option CaseTree
 
 /-- A certificate that uses no multiplier. -/
-def qc (c : PotCert) : QCert := ⟨[], [], c, [], [], []⟩
+def qc (c : PotCert) : QCert := ⟨[], [], c, [], [], [], none⟩
 
 /-- One exponential term of `B` against one of `A`. -/
 def exOne (P : List Lin) (tB tA : ExpTerm) : ExCert → Bool
@@ -272,14 +277,32 @@ def moLe (Ms : List Mult) (P : List Lin) (Bs As : List MonoPot) (cs : List MonoC
         potLe (tA.ms.map (fun i => (Lin.const 1).add ((multAt Ms i).lin.smul (-1))) ++ P) c.d tB.p
           ⟨tA.p.k, tA.p.es ++ recvTerms Ms As cs (.mo t)⟩ c.c
 
-/-- Under `P`, `w + B ≤ A` for potentials with multipliers. -/
-def qLe (Ms : List Mult) (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
+/-- A potential without exponential terms as a polynomial potential: its base, multiplied parts,
+    products and polynomial terms, each `max(0, ·)` a factor. -/
+def QPot.toPP (Ms : List Mult) (A : QPot) : PPot :=
+  ⟨A.base.k,
+    A.base.es.map (fun e => (1, [e])) ++
+    (Ms.zip A.hi).flatMap (fun p => (p.2.k, [p.1.lin]) :: p.2.es.map (fun e => (1, [p.1.lin, e]))) ++
+    A.mo.flatMap (fun m =>
+      let fs := m.ms.map (fun i => (multAt Ms i).lin)
+      (m.p.k, fs) :: m.p.es.map (fun e => (1, fs ++ [e]))) ++
+    A.po⟩
+
+/-- The parts compared one by one. -/
+def qLeParts (Ms : List Mult) (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
   decide (c.d.length ≤ Ms.length) && decide (c.e.length ≤ Ms.length) &&
     hiLe P (fun j => recvTerms Ms A.mo c.mo (.hi j)) 0 Ms c.d c.e B.hi A.hi c.hi &&
     moLe Ms P B.mo A.mo c.mo && exLe P B.ex A.ex c.ex &&
     potLe P w ⟨B.base.k + (exRelB B.ex c.ex).k, mulTerms Ms c.e ++ B.base.es ++ (exRelB B.ex c.ex).es⟩
       ⟨A.base.k + (exRelA A.ex c.ex).k, mulTerms Ms c.d ++ A.base.es ++ (exRelA A.ex c.ex).es⟩
       c.base
+
+/-- Under `P`, `w + B ≤ A` for potentials with multipliers: the parts compared one by one, or the
+    whole potentials as polynomials (`c.poly`; without exponential terms). -/
+def qLe (Ms : List Mult) (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
+  match c.poly with
+  | some tree => B.ex.isEmpty && A.ex.isEmpty && polyCheck P w (B.toPP Ms) (A.toPP Ms) [] tree
+  | none => B.po.isEmpty && qLeParts Ms P w B A c
 
 /-- A program annotated with assertions and potentials. -/
 inductive PCmd where
