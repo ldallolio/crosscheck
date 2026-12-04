@@ -541,12 +541,24 @@ theorem hiVal_zip (ρ s : Env) : ∀ (Ms : List Mult) (hs : List Pot),
 
 theorem ppVal_eq (A : PPot) (ρ s : Env) : ppVal A ρ s = A.k + tsVal A.ts ρ s := rfl
 
+theorem tsVal_filter (ts : List (ℕ × List Lin)) (ρ s : Env) :
+    tsVal (ts.filter (fun t => t.1 != 0)) ρ s = tsVal ts ρ s := by
+  induction ts with
+  | nil => rfl
+  | cons t ts ih =>
+    by_cases h : t.1 = 0
+    · simp only [List.filter_cons, h, bne_self_eq_false, Bool.false_eq_true, ite_false]
+      rw [ih, tsVal_cons, h]; simp
+    · have : (t.1 != 0) = true := by simpa using h
+      simp only [List.filter_cons, this, ite_true]
+      rw [tsVal_cons, tsVal_cons, ih]
+
 /-- The value of a potential as a polynomial potential (`toPP`), without exponential terms. -/
 theorem ppVal_toPP (Ms : List Mult) (A : QPot) (hA : A.ex = []) (ρ s : Env) :
     ppVal (A.toPP Ms) ρ s = qVal Ms A ρ s := by
   rw [ppVal_eq]
   simp only [QPot.toPP]
-  rw [tsVal_append, tsVal_append, tsVal_append, tsVal_base, tsVal_flatMap, tsVal_flatMap]
+  rw [tsVal_filter, tsVal_append, tsVal_append, tsVal_append, tsVal_base, tsVal_flatMap, tsVal_flatMap]
   have hhi : ((Ms.zip A.hi).map (fun p => tsVal ((p.2.k, [p.1.lin]) :: p.2.es.map (fun e => (1, [p.1.lin, e]))) ρ s)).sum =
       ((Ms.zip A.hi).map (fun p => p.1.val ρ * potVal p.2 ρ s)).sum := by
     congr 1
