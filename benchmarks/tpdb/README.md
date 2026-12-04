@@ -386,17 +386,18 @@ certificate and validates it against the function's mini-C source.
 | Bounds for all inputs | CrossCheck (certificate) | CrossCheck (certificate or potentials) | KoAT2 | CoFloCo |
 |---|---:|---:|---:|---:|
 | O(1) | 16 | 16 | 23 | 22 |
-| O(n) | 123 | 203 | 178 | 183 |
+| O(n) | 123 | 204 | 178 | 183 |
 | O(n^2) | 52 | 55 | 70 | 57 |
 | higher | 0 | 0 | 17 | 2 |
-| total | 191 | 274 | 288 | 264 |
+| total | 191 | 275 | 288 | 264 |
 
-(GitHub Actions run of 2026-12-04; a program counts in the class of the lower of its two
+(GitHub Actions run of 2026-12-04, after loops without a test left by `break` were
+validated; a program counts in the class of the lower of its two
 degrees.)
 
-- Without ranges, 254 entry functions get a certificate with potentials that the checker
-  accepts and validates; 83 of them have no ordinary certificate, so **274 programs are
-  certified for all inputs** (191 before). 252 of them are also bounded by KoAT2 or CoFloCo.
+- Without ranges, 260 entry functions get a certificate with potentials that the checker
+  accepts and validates; 84 of them have no ordinary certificate, so **275 programs are
+  certified for all inputs** (191 before). 253 of them are also bounded by KoAT2 or CoFloCo.
 - 22 are bounded by neither tool (both answer infinity or fail): 14 examples of Chen, Flur and
   Mukhopadhyay (SAS 2012), `BradleyMannaSipma-ICALP2005-Fig1`,
   `HeizmannHoenickeLeikePodelski-ATVA2013-Fig9`, `LeikeHeizmann-TACAS2014-Ex7`, `PlusSwap`,
@@ -405,7 +406,9 @@ degrees.)
   `while (x > 0 && x < y) { x = 2*x; y = y + 1; }`, gets
   `5 + max(0, 8y - 8x) + max(0, 16 - 8x)`, and `PlusSwap`, which swaps `x` and `y - 1`, gets
   `6 + max(0, 8y) + max(0, 8x)`.
-- With the ranges, **31 entry functions that the analysis leaves without a number get one
-  from their potential**, all accepted and validated: 315 programs are bounded either way
-  (284 by the analysis), 273 of them also by KoAT2 or CoFloCo. Among them `Loopus2015_big`,
-  `Loopus2011_ex1`, `Loopus2015_ex1`, `ex_paper3`, `Nested`, `CPU2006_XNU`, `CPU2006_load_mems`.
+- With the ranges, **35 entry functions that the analysis leaves without a number get one
+  from their potential**, all accepted and validated: 319 programs are bounded either way
+  (284 by the analysis), 277 of them also by KoAT2 or CoFloCo. Among them `Loopus2015_big`,
+  `Loopus2011_ex1`, `Loopus2015_ex1`, `ex_paper3`, `Nested`, `CPU2006_XNU`, `CPU2006_load_mems`,
+  `GCD3`, `perfect` (31 before the function was lowered again for the search when its
+  certificate uses loop forms that the search does not read, 2026-12-04).

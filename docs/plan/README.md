@@ -16,7 +16,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 13 as is; 284 with inputs in [-1000, 1000] (279 before the integer rounding, entry facts, disjunctive cases and skipped loops, 276 before the affine-equality candidates and entry-decided cases, 2026-12-01; 249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 265 of them certified (262 and 260 before, 238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 191 certified for all inputs (`symbolic`; 187 and 185 before, 168 before the cases, 147 before); with certificates with potentials (2026-12-04): **274** certified for all inputs (22 bounded by neither KoAT2 nor CoFloCo), and with ranges 315 (31 numbers from potentials) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 13 as is; 284 with inputs in [-1000, 1000] (279 before the integer rounding, entry facts, disjunctive cases and skipped loops, 276 before the affine-equality candidates and entry-decided cases, 2026-12-01; 249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 265 of them certified (262 and 260 before, 238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 191 certified for all inputs (`symbolic`; 187 and 185 before, 168 before the cases, 147 before); with certificates with potentials (2026-12-04): **275** certified for all inputs (22 bounded by neither KoAT2 nor CoFloCo), and with ranges 319 (35 numbers from potentials) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
@@ -262,8 +262,8 @@ Sinn, Zuleger and Veith (J. Autom. Reasoning 2017, open access, read 2026-12-04 
 figures, tables and proofs): a loop's bound from the increments and resets of its counter
 (`TB`, `VB`, `Incr`, reset chains), so that a nest whose inner counter the outer loop refills
 costs a sum, not a product. Our potentials already give some of these bounds
-(`Loopus2015_big`). Next: list the programs that KoAT2 or CoFloCo bound and we do not (53
-without ranges, 32 with), find those of this shape, and see whether their Loopus bound is a
+(`Loopus2015_big`). Next: list the programs that KoAT2 or CoFloCo bound and we do not (52
+without ranges, 28 with), find those of this shape, and see whether their Loopus bound is a
 potential that the checker's comparisons (`qLe`) can prove, before changing the checker.
 
 ## Other directions, by expected effect on the comparisons

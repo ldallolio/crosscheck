@@ -23,8 +23,10 @@ constexpr std::size_t kMaxConstraints = 64;
 /// Work charged for each query sent to Z3, besides Z3's own resource count (`charge`): the
 /// building of the query.
 constexpr std::uint64_t kQueryWork = 1000;
-/// Entries of `SmallLp`'s tables for one unit of work.
-constexpr std::uint64_t kCells = 4;
+/// Entries of `SmallLp`'s tables for one unit of work (16 since 2026-12-04: with 4 the work of a
+/// program was about three times its Z3 count before SmallLp, and `CPU2006_ApplyBndRobin`
+/// exceeded the default `cert-budget`).
+constexpr std::uint64_t kCells = 16;
 
 /// One Z3 context per thread for the generator's queries (each query has its own solver),
 /// renewed now and then so that its tables do not grow without limit; a context per query

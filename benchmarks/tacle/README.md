@@ -120,14 +120,15 @@ python3 benchmarks/tacle/run_tacle.py --extra-arg=--gcc-install-dir=/usr/lib/gcc
 
 The run with certificates and validation takes about two and a half minutes.
 
-Kernels (164 certified, 2026-12-01): **156 certificates validated, none failing** (jumps,
+Kernels (164 certified): **159 certificates validated, none failing** (2026-12-04, GitHub
+Actions run; 156 on 2026-12-01, before calls in tests were exported) (jumps,
 `switch` and `do` are exported as they are and eliminated by the checker, `MiniC.elim`);
-148 are validated together with every function they call; 40 contain loops (79 of the
+on 2026-12-01, 148 were validated together with every function they call; 40 contained loops (79 of the
 98 loops of the certified programs), 11 are entry functions `<kernel>_main`
 (`binarysearch`, `bsort`, `complex_updates`, `countnegative`, `fft`, `iir`, `isqrt`,
 `jfdctint`, `ludcmp`, `matrix1`, `st`; 8 with all their callees, not `isqrt`, `ludcmp`,
 `st`); many of the others are small (initialisations, `*_return`). Refused by the exporter:
-calls of functions without an entry in the certificate file (5), calls in tests (3).
+calls of functions without an entry in the certificate file (5).
 `isqrt_main` and `ludcmp_main` are validated **with calls inlined** (since 2026-12-01; before,
 not validated): the generator inlined a callee while the source has a call (`isqrt_main`,
 whose second call `isqrt_usqrt(isqrt_l, ...)` has an argument, a global, without a bound,
@@ -139,11 +140,13 @@ Sequential and application programs (`--category sequential --category app`, 202
 tables unchanged; 230 of 263 certified, all accepted (228 on 2026-11-30, with the size limit
 and before the equality node below); 206 certified bounds equal to the analyser's, 14 lower,
 among them `susan_median`, a sort of 8 values in a triangular nest, 1,047 → 648 with the
-amortised loop rule, validated against its source; **194 validated, none failing**,
+amortised loop rule, validated against its source; **197 validated, none failing** (2026-12-04;
+194 on 2026-12-01, before calls in tests were exported),
 including `adpcm_dec_main`, `adpcm_enc_main`, `petrinet_main` and
 `powerwindow_controlexclusion_main`; 189 with all their callees. Refused (36): divisions or
 shifts outside the modelled forms (12), calls of functions without an entry in the
-certificate file (11), variables of narrow types (9), calls in tests (3), a table read (1).
+certificate file (11), variables of narrow types (9), a table read (1); 36 on 2026-12-01,
+with calls in tests (3).
 `ndes_ks` was not validated from 2026-11-29 to 2026-11-30: a loop copied by the lowering of
 `n == 1 || n == 2 || ...` into a path that cannot be taken was lowered as `skip` in its dead
 node; such loops now keep their code (`minic.c` `ok_or_equalities`).
@@ -239,7 +242,8 @@ copy in the work directory only:
 
 All 481 certificates of the run are accepted by the checker (all 476 bounded functions;
 DEBIE's `InitData_RAM` since 2026-11-29, when the generator's second attempt learned to fall
-back to size facts when the body does not prove the invariant), and **309 are validated against their source**. **One not validated**:
+back to size facts when the body does not prove the invariant), and **335 are validated against their source** (2026-12-04; 309 on 2026-12-01, before calls
+in tests were exported). **One not validated**:
 `Switch_SU_State`, where the generator tracks `SU_setting->SU_number` (a field read
 through a pointer) as a variable and assigns it to `self_test_SU_number`, while the
 exporter writes that read as an unknown value; the checker refuses the match, as it should
