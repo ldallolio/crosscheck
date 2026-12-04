@@ -319,8 +319,16 @@ polynomial potentials (cases on the signs of the factors, impossible cases close
 larger potential's terms telescoped against the atoms, a linear program for the rest) and checks
 it as an identity before returning it. Test mode `CROSSCHECK_POLY_CERTS=1` re-proves every
 comparison of the potentials found that way: on the 553 TPDB programs, 10,407 comparisons, 270
-certificates accepted, 0 rejected; certificate tests pass with it. Next: the search for polynomial
-potentials themselves, using this certifier.
+certificates accepted, 0 rejected; certificate tests pass with it.
+
+Producer, step 2 (started 2026-12-04, branch `poly-search-wip`, not merged): a last retry of
+`solveL` with multipliers over the inputs (`d - c + 1` for jama_ex6), its comparisons with terms of
+unknown sign guessed positive (`optimistic`), every comparison then proved by `polyCertificate` or
+the result dropped. It now proposes potentials for jama_ex6 and textbook_ex3, but cannot prove
+them yet: jama_ex6 has more than 64 sign cases, textbook_ex3 a case without a certificate; and it
+costs about 30 s on those functions. Kept on main: the checker leaves out terms of coefficient 0
+(Lean `toPP`, `tsVal_filter`), so their factors need no sign. Next: see which terms and cases are
+involved (fewer factors per comparison, signs from the invariants), then the cost.
 
 Design (written in Lean first): each comparison `w + B <= A` is checked once per choice of
 the signs of `B`'s terms (as `potLe` does), `B` then an exact polynomial; `A`'s terms are atoms
