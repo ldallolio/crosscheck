@@ -1348,6 +1348,26 @@ TEST(Symbolic, PotentialNumberMeetsADeadline) {
   EXPECT_EQ(*f.potBound, 120u);
 }
 
+// The ordinary certificate of GCD3 (TPDB) with ranges uses a loop form that the search for
+// potentials does not read (`whileUp`): the function is lowered again in the potential mode.
+TEST(Symbolic, PotentialModeWhenTheCertificateIsNotReadable) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int gcd3(int x CROSSCHECK_RANGE(-1000, 1000), int y CROSSCHECK_RANGE(-1000, 1000),
+                                 int tmp CROSSCHECK_RANGE(-1000, 1000), int xtmp CROSSCHECK_RANGE(-1000, 1000)) {
+      while (y > 0 && x > 0) {
+        tmp = y; xtmp = x;
+        if (y == 0) { y = y; } else { if (y < 0) { xtmp = -xtmp; } }
+        if (xtmp > 0) { while (xtmp >= y) { xtmp = xtmp - y; } y = xtmp; }
+        else { while (xtmp < 0) { xtmp = xtmp - y; } y = xtmp; }
+        x = tmp;
+      }
+      return 0;
+    })", potentialOptions());
+  const FunctionReport& f = fn(r, "gcd3");
+  EXPECT_TRUE(f.errors.empty());
+  EXPECT_TRUE(f.potBound.has_value()) << f.potCertificate;
+}
+
 TEST(Unsound, DeadlineWithoutANumber) {
   Options o;
   ASSERT_TRUE(o.parse("symbolic"));

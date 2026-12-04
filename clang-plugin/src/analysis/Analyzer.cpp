@@ -3835,9 +3835,11 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
       }
     }
     // Without an ordinary certificate, the program for a certificate with potentials.
-    // Also when its source cannot be written for the ordinary program (a disequality loop).
+    // Also when its source cannot be written for the ordinary program (a disequality loop),
+    // and when that program has loop forms that the search for potentials does not read.
     if (!opts_.potCertificatesPath.empty() &&
-        (rep.certificate != "emitted" || !certFuns_.back().source)) {
+        (rep.certificate != "emitted" || !certFuns_.back().source ||
+         (certFuns_.back().body && !cert::potReadable(*certFuns_.back().body)))) {
       std::string reason, summary;
       cert::SB cb;
       std::optional<std::uint64_t> numeric;
@@ -7621,7 +7623,7 @@ Report Analyzer::run() {
     for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
     for (const cert::FunJson& f : *fs) {
       if (!f.body) continue;
-      if (fs == &certFuns_ && !f.source &&
+      if (fs == &certFuns_ &&
           std::any_of(potFuns_.begin(), potFuns_.end(), [&](const cert::FunJson& q) { return q.name == f.name; }))
         continue;  // the other program, below
       std::string why;

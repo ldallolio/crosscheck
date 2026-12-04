@@ -35,6 +35,10 @@ struct PotResult {
   std::optional<std::pair<std::uint64_t, QCert>> numeric;
 };
 
+/// Only nodes that `synthesizePotentials` reads (no `whileLog`, `whileUp`, `whileSz`, ...):
+/// otherwise the potential mode lowers the function again for it.
+bool potReadable(const Node& n);
+
 /// The least `N` with `pre |- potential <= N` that the checker can be shown, term by term
 /// (each `max(0, e)` by the largest value of `e`, each multiplied part by the largest value
 /// of its multiplier times that of its potential), with the certificate of the comparison

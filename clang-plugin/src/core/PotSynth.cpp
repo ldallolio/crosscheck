@@ -1607,6 +1607,17 @@ std::optional<PotCert> belowConstant(const Assn& p, const Pot& B, std::uint64_t 
 
 }  // namespace
 
+bool potReadable(const Node& n) {
+  switch (n.kind) {
+    case Node::Skip: case Node::Assign: case Node::Havoc: case Node::HavocC: case Node::Assume:
+    case Node::Seq: case Node::Ite: case Node::IteEq: case Node::While: case Node::WhileAnd:
+    case Node::Weaken: case Node::Dead: case Node::Call:
+      return (!n.c1 || potReadable(*n.c1)) && (!n.c2 || potReadable(*n.c2));
+    default:
+      return false;
+  }
+}
+
 std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A, const std::vector<Lin>& mults) {
   if (!feasible(pre)) return std::nullopt;  // nothing runs: no number worth reporting
   QCert qc;
