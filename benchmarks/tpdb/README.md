@@ -257,11 +257,12 @@ made in the generator's second attempt at a function whose first certificate fai
 use the node `assume` for the harness's `CROSSCHECK_ASSUME` on a value read from the
 nondeterministic input function (the bound holds for the executions in which the value is
 in the range, as the report's assumptions say); 7 use `whileNe`, 2 `whileNeD`, 7 `whileOr`,
-8 `whileCase` (functions, 2026-12-01). With `--minic`, 165 of the 265 are
-validated against their source, none fails, 100 are not exported (a call in a test 37 or
-in a loop test 10, a trusted annotation 23, a loop test that is not a conjunction of
-comparisons of tracked values 24, an assignment in a loop test 4, a loop without a test
-left by a `break` 1, a `do` loop with a `break` of its own 1), which mini-C does not model:
+8 `whileCase` (functions, 2026-12-01). With `--minic`, 190 of the 265 are
+validated against their source, none fails, 75 are not exported (2026-12-04: a trusted
+annotation 31, a loop test that is not a conjunction of comparisons of tracked values 24, a
+call in a loop test 12, an assignment in a loop test 5, a call in a test 2, a `do` loop with
+a `break` of its own 1; 165 and 100 on 2026-12-01, before calls in tests and loops without
+a test left by a `break` were exported), which mini-C does not model:
 for these the translation from C is trusted. The 19 not certified, by the generator's
 reason: the potential not shown positive by the invariant 6 (`heapsort`: positive after
 the first iteration only; `nd_loop`, `cBench_set_color_ht`, `NoriSharma-FSE2013-Fig7`,
