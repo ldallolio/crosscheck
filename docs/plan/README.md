@@ -266,8 +266,17 @@ costs a sum, not a product. Our potentials already give some of these bounds
 a new checker rule. `Loopus2014_ex1` was blocked by a call behind `&&` in a test (now
 exported, quadratic bound in `n`), `DivMinus2` by the exit of `while (ytmp != 0)` (now a
 candidate invariant, a number with ranges), `CPU2006_SingleLinkCluster` by its `unsigned`
-parameter (`n - 1` may wrap; no range in the harness). Left: 51 programs without ranges, 26
-with, that KoAT2 or CoFloCo bound and we do not.
+parameter (`n - 1` may wrap; no range in the harness).
+
+The rest of the gap (2026-12-04, 50 programs without ranges, 26 with): 13 stop at a code shape,
+25 have no potential that fits, 13 hit the search's work limit. Ten times the work limit
+gains only `DivMinus2` without ranges: the search is not short of effort. Code shapes done
+that day: labels no `goto` names (`speedpldi2` certified), `a = b = e`, `if (v++ > e)`
+(`unperfect`, `noiseTickSize`, `Perl_scan_vstring` then stop at their next construct). Open:
+`speedSingleSingle2` fails when an early `return` precedes the loop (8 candidate terms, the
+test terms of the early `return` take the places of `n - x`, `m - y`; putting the loops'
+tests first lets them in but the search still fails: a second cause, not found); about 15
+need exponential or degree-3+ bounds; `unsigned` arithmetic.
 
 ## Other directions, by expected effect on the comparisons
 

@@ -399,7 +399,7 @@ arithmetic is exact (no overflow, an assumption), tracked globals are ordinary v
 (assumed: nothing else writes them during the function), `break`, `continue`, `return`,
 `switch` and `do` are written as they are (`"jsource"`) and eliminated by the checker
 (`MiniC.elim`, proved by `MiniC.validatedJ_sound`), and it refuses what it cannot model:
-calls that a test may skip (except `if (a && f()) s` without an else branch), `goto`, static locals, narrow unsigned or address-taken tracked variables,
+calls that a test may skip (except `if (a && f()) s` without an else branch), `goto` (a label that no `goto` names is read as its statement), assignments inside expressions other than `a = b = e`, `a = ++b` and `if (v++ > e)`, static locals, narrow unsigned or address-taken tracked variables,
 and table reads. The ctest
 `minic_sources_validated` runs `tests/c/minic.c`: functions `ok_*` must be validated, no
 function `no_*` may be. The list of what is refused is in

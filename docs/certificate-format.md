@@ -252,10 +252,16 @@ Calls in a test run before it when C always runs them; in `if (a && f()) s` with
 else branch, `a` without calls, they run only when `a` holds: `if (a) { f(); if (?) s }`
 (`minic::guardedCalls`, which the generator follows too).
 
+Also written as C runs them (2026-12-04): a label that no `goto` names, as the statement it
+labels (`minic::inertLabel`); `a = b = e`, `a = ++b`, `a = --b` between two variables of the
+same signed type, as the inner store followed by `a = b` (`minic::chainedStore`); and
+`if (v++ > e)` (any comparison, `v` not on the other side), as `v = v + 1; if (v - 1 > e)`
+(the value that C compares).
+
 Refused (no source, reason in `source_refused`): other calls that a test may skip (behind
 `||`, `?:`, a second `&&`, or `&&` with an else branch), indirect calls, calls
-of functions without an entry; loops without a test that are left by a jump; `goto`,
-`do`; tracked variables that are global, static, volatile, of a narrow unsigned
+of functions without an entry; `goto` and the labels it names; `do` loops whose body
+has a `break` or `continue` of its own; other assignments inside expressions; tracked variables that are global, static, volatile, of a narrow unsigned
 type, or whose address is taken; divisions and shifts outside the modelled forms; reads
 of constant tables.
 
