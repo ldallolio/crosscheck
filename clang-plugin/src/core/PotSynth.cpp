@@ -2090,17 +2090,33 @@ bool potReadable(const Node& n) {
 }
 
 std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A, const std::vector<Lin>& mults) {
-  // (an exponential term: no number yet)
-  for (const ExpTerm& t : A.ex)
-    if (t.pk != 0 || !t.pes.empty()) return std::nullopt;
   if (!feasible(pre)) return std::nullopt;  // nothing runs: no number worth reporting
   QCert qc;
-  for (std::size_t i = 0; i < A.ex.size(); ++i) {  // each exponential term is 0 here (above)
-    ExCert z;
-    z.cmp = false;
-    qc.ex.push_back(z);
+  // An exponential term `b^max(0, e) p`: at most `b^E p` where the precondition gives `e <= E`
+  // (Lean `split _ (some (E, _))`), `b^E` at most a million; a term with `p = 0` is `0`.
+  Pot released(0, {});
+  for (const ExpTerm& t : A.ex) {
+    ExCert x;
+    x.cmp = false;
+    if (t.pk != 0 || !t.pes.empty()) {
+      const std::optional<std::int64_t> u = supOf(pre, t.e);
+      if (!u) return std::nullopt;
+      const std::uint64_t E = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *u));
+      std::uint64_t f = 1;
+      for (std::uint64_t i = 0; i < E; ++i) {
+        f *= std::max<std::uint64_t>(t.b, 1);
+        if (f > 1000000) return std::nullopt;
+      }
+      std::optional<Farkas> fe = farkas(pre, Lin{t.e.sv, t.e.lv, t.e.c - static_cast<std::int64_t>(E)});
+      if (!fe) return std::nullopt;
+      x.relB = std::make_pair(E, *fe);
+      const std::int64_t fi = static_cast<std::int64_t>(f);
+      released.k += t.pk * f;
+      for (const Lin& e : t.pes) released.es.push_back(Lin{vsmul(fi, e.sv), vsmul(fi, e.lv), fi * e.c});
+    }
+    qc.ex.push_back(x);
   }
-  Pot base(A.k, {});
+  Pot base(A.k + released.k, {});
   for (std::size_t i = 0; i < mults.size(); ++i) {
     // Lean `hiLe`: where the multiplier is at least 1, its part `hi` is at most the constant `e`,
     // which the base then carries as `max(0, e * M)`.
@@ -2123,6 +2139,7 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
     base.es.push_back(Lin{{}, vsmul(ei, M.lv), ei * M.c});  // Lean `mulTerms`
   }
   base.es.insert(base.es.end(), A.es.begin(), A.es.end());
+  base.es.insert(base.es.end(), released.es.begin(), released.es.end());  // Lean `exRelB`
   const std::optional<std::uint64_t> N = supPot(pre, base);
   if (!N) return std::nullopt;
   std::optional<PotCert> c = belowConstant(pre, base, *N);

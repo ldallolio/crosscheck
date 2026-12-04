@@ -276,15 +276,17 @@ that day: labels no `goto` names (`speedpldi2` certified), `a = b = e`, `if (v++
 `speedSingleSingle2` fails when an early `return` precedes the loop (8 candidate terms, the
 test terms of the early `return` take the places of `n - x`, `m - y`; putting the loops'
 tests first lets them in but the search still fails: a second cause, not found); `unsigned`
-arithmetic (next, the author's choice).
+arithmetic: postponed by the author on 2026-12-04 (what is left is the conversion of an
+unsigned value to a signed one, `int a = n`; it would help only `CPU2006_SingleLinkCluster` in
+TPDB and no TACLeBench loop that the diagnostics point to).
 
 Faster-growing bounds (2026-12-04, the author's choice): `while (v-- > e)` lowered as
 `while (v > e) { v--; ... } v--` in the potential mode (amir2, amir3, cBench_inflated_stored),
 and exponential terms `b^max(0, e) * p` (Lean `ExpTerm`, Paper I `prop:pot-exp`, search
 `solveE`: amir1, amir6, amir7, non_linear18). TPDB 277 -> 284 for all inputs (KoAT2 288); the gap
 43 without ranges. Not done: products of three or more factors (jama_ex6, textbook_ex3: Lean
-`QPot` multiplies by one input only), numbers from exponential terms with ranges (the release
-with `b^E` exists in Lean, the producer gives no number yet), size02/size09/size12.
+`QPot` multiplies by one input only), size02/size09/size12. Numbers from exponential terms
+with ranges: done when `b^E` is at most a million (TPDB's ranges, up to 1000, give none).
 
 ## Other directions, by expected effect on the comparisons
 

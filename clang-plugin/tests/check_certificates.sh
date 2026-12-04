@@ -133,6 +133,10 @@ void doubles(int n, int x) {
   while (n > 0) { n = n - 1; x = 2 * x; }
   while (x > 0) x--;
 }
+void small(CROSSCHECK_RANGE(0, 5) int n, CROSSCHECK_RANGE(0, 10) int x) {
+  while (n > 0) { n = n - 1; x = 2 * x; }
+  while (x > 0) x--;
+}
 void fib(int x4, int x1, int x2, int x3) {
   while (x4-- > 0) { if (nondet()) { x2 = x1 + x2 + x3; } else { x1 = x2; x2 = x3; } }
   while (x2 > 0) x2--;
@@ -145,6 +149,9 @@ for f in doubles fib; do
   grep -q "^ACCEPTED $f: potential .*2^max(0, " "$out/exp.chk" && grep -q "^VALIDATED $f" "$out/exp.chk" \
     || { cat "$out/exp.chk"; echo "$f not certified with an exponential term"; exit 1; }
 done
+# with small ranges, a number (Lean `checkPot_num_le`, the term at most b^E p)
+grep -q "^ACCEPTED small: potential .*2^max(0, .*, at most [0-9]*" "$out/exp.chk" && grep -q "^VALIDATED small" "$out/exp.chk" \
+  || { cat "$out/exp.chk"; echo "small: no number from its exponential term"; exit 1; }
 if grep -q '"function"' "$out/none.json"; then echo "a bound for a function that may run forever"; exit 1; fi
 # The loop tests split in the body.
 for f in call_second call_first either_one after before up; do
