@@ -645,23 +645,30 @@ class Exporter {
     return jseq({jbasic(stmt(init)), l});
   }
 
+  /// A comparison with `v++`, `v--`, `++v` or `--v` on one side (`incTest`): the update (an
+  /// assignment of weight 0) and the comparison of the value that C compares, the old one
+  /// (`v - 1` after `v++`) or the new one; nothing if `e` is not of that form.
+  std::optional<std::pair<std::string, std::string>> incCond(const Expr* e, const char* what) {
+    std::optional<IncTest> t = incTest(e, ctx_);
+    std::optional<std::size_t> x = t ? tracked(t->v) : std::nullopt;
+    if (!x || !affine(exp(t->other))) throw Refused{std::string("an assignment in ") + what};
+    const std::string var = "{\"e\":\"var\",\"x\":" + unum(*x) + "}", one = "{\"e\":\"lit\",\"k\":1}";
+    auto shifted = [&](bool plus) {
+      return std::string("{\"e\":\"") + (plus ? "add" : "sub") + "\",\"a\":" + var + ",\"b\":" + one + "}";
+    };
+    const std::string val = t->prefix ? var : shifted(t->d < 0), oth = exp(t->other);
+    const char* op = t->op == BO_LT ? "<" : t->op == BO_LE ? "<=" : t->op == BO_GT ? ">" : ">=";
+    return std::make_pair(jbasic("{\"s\":\"assign\",\"w\":0,\"x\":" + unum(*x) + ",\"e\":" + shifted(t->d > 0) + "}"),
+                          std::string("{\"c\":\"cmp\",\"op\":\"") + op + "\",\"a\":" + (t->left ? val : oth) +
+                              ",\"b\":" + (t->left ? oth : val) + "}");
+  }
+
   /// `calls of e; if (e) a else break`, of weight 0.
   std::string nestedTest(const Expr* e, const std::string& a) {
     std::vector<std::string> js;
     if (effects(e).writes) {
-      std::optional<IncTest> t = incTest(e, ctx_);
-      std::optional<std::size_t> x = t ? tracked(t->v) : std::nullopt;
-      if (!x || !affine(exp(t->other))) throw Refused{"an assignment in a loop test"};
-      const std::string var = "{\"e\":\"var\",\"x\":" + unum(*x) + "}", one = "{\"e\":\"lit\",\"k\":1}";
-      auto shifted = [&](bool plus) {
-        return std::string("{\"e\":\"") + (plus ? "add" : "sub") + "\",\"a\":" + var + ",\"b\":" + one + "}";
-      };
-      const std::string val = t->prefix ? var : shifted(t->d < 0), oth = exp(t->other);
-      const char* op = t->op == BO_LT ? "<" : t->op == BO_LE ? "<=" : t->op == BO_GT ? ">" : ">=";
-      return jseq({jbasic("{\"s\":\"assign\",\"w\":0,\"x\":" + unum(*x) + ",\"e\":" + shifted(t->d > 0) + "}"),
-                   std::string("{\"j\":\"if\",\"w\":0,\"c\":{\"c\":\"cmp\",\"op\":\"") + op + "\",\"a\":" +
-                       (t->left ? val : oth) + ",\"b\":" + (t->left ? oth : val) + "},\"a\":" + a +
-                       ",\"b\":{\"j\":\"break\",\"w\":0}}"});
+      auto [upd, c] = *incCond(e, "a loop test");
+      return jseq({upd, "{\"j\":\"if\",\"w\":0,\"c\":" + c + ",\"a\":" + a + ",\"b\":{\"j\":\"break\",\"w\":0}}"});
     }
     if (effects(e).calls) {
       if (!alwaysRun(e)) throw Refused{"a call in a loop test that C may skip"};
@@ -719,6 +726,15 @@ class Exporter {
     if (isa<BreakStmt>(st)) return "{\"j\":\"break\",\"w\":" + unum(in_.branch) + "}";
     if (isa<ContinueStmt>(st)) return "{\"j\":\"continue\",\"w\":" + unum(in_.branch) + "}";
     if (const auto* rs = dyn_cast<ReturnStmt>(st)) return "{\"j\":\"return\",\"s\":" + ret(rs) + "}";
+    if (const auto* is = dyn_cast<IfStmt>(st);
+        is && !callsDone_ && !is->getInit() && !is->getConditionVariable() && !is->isConsteval() &&
+        !is->isConstexpr() && effects(is->getCond()).writes && !effects(is->getCond()).calls) {
+      // `if (v++ > e) a else b`: `v = v + 1; if (v - 1 > e) a else b` (Lean `MStmt` has no
+      // update in a test; the comparison reads the value that C compares).
+      auto [upd, c] = *incCond(is->getCond(), "a test");
+      return jseq({upd, "{\"j\":\"if\",\"w\":" + unum(in_.costOf(is->getCond()) + in_.branch) + ",\"c\":" + c +
+                            ",\"a\":" + jlist(is->getThen()) + ",\"b\":" + jlist(is->getElse()) + "}"});
+    }
     if (const auto* is = dyn_cast<IfStmt>(st); is && !callsDone_ && guardedCalls(is)) {
       // `if (a && b) s`, the calls of `b` run only when `a` holds: `if (a) { calls of b;
       // if (b) s }`, the second test of weight 0 (as `lowerCond` weighs the second test of `&&`).

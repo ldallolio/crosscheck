@@ -5104,6 +5104,28 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
   if (is->getInit() || is->getConditionVariable() || is->isConsteval() || is->isConstexpr())
     return cc.failed("if with an initialiser, a condition variable or constexpr"), std::nullopt;
   Scan sc = scanOf(is->getCond(), cc.var);
+  if (sc.writes && !sc.calls) {
+    // `if (v++ > e) a else b`: `v = v + 1; if (v - 1 > e) a else b`, as the exporter writes it.
+    std::optional<minic::IncTest> t = minic::incTest(is->getCond(), ctx_);
+    auto it = t ? cc.var.find(t->v) : cc.var.end();
+    std::optional<PExp> oth = it != cc.var.end() ? certAffine(cc, t->other) : std::nullopt;
+    if (!oth) return cc.failed("test with an assignment"), std::nullopt;
+    const PExp v{cert::unitVec(it->second), 0};
+    std::optional<CertPiece> u = certAssign(cc, 0, it->second, PExp{v.sv, t->d}, pre);
+    if (!u) return std::nullopt;
+    const PExp val{v.sv, t->prefix ? 0 : -t->d};
+    const PExp &l = t->left ? val : *oth, &r = t->left ? *oth : val;
+    const bool lt = t->op == BO_LT || t->op == BO_LE, strict = t->op == BO_LT || t->op == BO_GT;
+    std::optional<PExp> g = lt ? addP(l, r, -1) : addP(r, l, -1);
+    if (!g) return cc.failed("test with an assignment"), std::nullopt;
+    if (strict) g->c += 1;
+    trimP(*g);
+    auto thenI = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
+    auto elseI = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
+    std::optional<CertPiece> i = certIfThen(cc, *g, costOf(is->getCond()) + w_.branch, thenI, elseI, u->post);
+    if (!i) return std::nullopt;
+    return seqPiece(*u, *i);
+  }
   if (sc.writes) return cc.failed("test with an assignment"), std::nullopt;
   auto thenG = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
   auto elseG = [&](const Assn& p) { return certList(cc, elseList, 0, p); };

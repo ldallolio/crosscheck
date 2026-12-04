@@ -703,3 +703,24 @@ int no_chained_types(int n) {
   for (int i = 0; i < b; i++) s++;
   return s + (int)a;
 }
+
+/* an increment in the test of a conditional: the update, then the comparison of the value
+   that C compares (`j++ > 5`: `j = j + 1; if (j - 1 > 5)`; `++k > 3`: `k = k + 1; if (k > 3)`) */
+int ok_if_increment(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
+  int j = 0, k = 0, s = 0;
+  for (int i = 0; i < n; i++) {
+    if (j++ > 5) s++; else s += 2;
+    if (++k > 3) k = 0;
+  }
+  return s;
+}
+
+/* the variable also on the other side of the comparison: refused */
+int no_if_increment_both_sides(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
+  int j = 0, s = 0;
+  for (int i = 0; i < n; i++)
+    if (j++ > j - 2) s++;
+  return s;
+}
