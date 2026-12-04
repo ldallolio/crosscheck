@@ -97,7 +97,7 @@ statements:
   - paper_labels: [thm:pot-checker]
     note: "certificates with potentials (linear instance of the triples with potentials); the example nest certified with 5a + 2b + 1"
     module: ImperativeOptimization.PotChecker
-    lean: [PCmd, checkPot, potLe, potLe_sound, PCmd.toCmd, checkPot_sound, checkPot_cost_le, nestCert, nestCert_checks, nestCert_4_rejected, nestCert_cost]
+    lean: [PCmd, checkPot, potLe, potLe_sound, PCmd.toCmd, checkPot_sound, checkPot_cost_le, nestCert, nestCert_checks, nestCert_4_rejected, nestCert_cost, checkPot_num_le, nestNum_checks, nestNum_70_rejected]
   - paper_labels: [thm:pot-checker]
     note: "validation of a certificate with potentials against the function's mini-C source; calls only of functions with a constant contract (ContractsOk, Quiet)"
     module: ImperativeOptimization.PotValidate

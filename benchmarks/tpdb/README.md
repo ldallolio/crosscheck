@@ -312,8 +312,8 @@ after a loop stay unknown.
 |---|---:|
 | certificate accepted, bound in the parameters | **175** |
 | certificate accepted, constant bound | 16 |
-| potentials for every loop, no certificate | 91 |
-| a loop without a potential, or another error | 271 |
+| potentials for every loop, no certificate | 132 |
+| a loop without a potential, or another error | 230 |
 | timeout | 0 |
 
 By the class of the bound (`run_tpdb.py --symbolic` prints this table; Paper II `tab:tpdb`), the
@@ -365,3 +365,47 @@ largest number of `max(0, ·)` factors in a term of its summary.
   of the required form on entry (36), a loop test with a call or an assignment (28), the
   generator's invariants too weak (16), `do` loops and labels (6), other (2).
 - KoAT2 or CoFloCo bound 305 programs: 121 of them have no certificate here.
+- 2026-12-04: the counts of the first table are those of a run with `--potentials`, where a
+  function whose only errors are loops without a ranking potential, but which gets a
+  certificate with potentials, is reported like a symbolic one (91 and 271 without it).
+
+## Certificates with potentials (`--potentials`, 2026-12-04)
+
+```bash
+python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR --minic --symbolic --potentials \
+    --checker=.lake/build/bin/crosscheck-check
+```
+
+The option `pot-certificates` of the tool writes certificates with potentials (Lean
+`checkPot_sound`; amortised bounds, whose potential an inner loop may pass on to an outer
+one). The script asks for them in the mode without ranges, and in a fourth mode with the
+ranges of the second mode plus the option `symbolic`, where the precondition also gives the
+potential a number (Lean `checkPot_num_le`). A result counts only if the checker accepts the
+certificate and validates it against the function's mini-C source.
+
+| Bounds for all inputs | CrossCheck (certificate) | CrossCheck (certificate or potentials) | KoAT2 | CoFloCo |
+|---|---:|---:|---:|---:|
+| O(1) | 16 | 16 | 23 | 22 |
+| O(n) | 123 | 203 | 178 | 183 |
+| O(n^2) | 52 | 55 | 70 | 57 |
+| higher | 0 | 0 | 17 | 2 |
+| total | 191 | 274 | 288 | 264 |
+
+(GitHub Actions run of 2026-12-04; a program counts in the class of the lower of its two
+degrees.)
+
+- Without ranges, 254 entry functions get a certificate with potentials that the checker
+  accepts and validates; 83 of them have no ordinary certificate, so **274 programs are
+  certified for all inputs** (191 before). 252 of them are also bounded by KoAT2 or CoFloCo.
+- 22 are bounded by neither tool (both answer infinity or fail): 14 examples of Chen, Flur and
+  Mukhopadhyay (SAS 2012), `BradleyMannaSipma-ICALP2005-Fig1`,
+  `HeizmannHoenickeLeikePodelski-ATVA2013-Fig9`, `LeikeHeizmann-TACAS2014-Ex7`, `PlusSwap`,
+  `Thun`, `Copenhagen_disj`, `Singapore`, `C4B_examples/t30`, and `Piecewise` (ordinary
+  certificate, above). For instance `ChenFlurMukhopadhyay-SAS2012-Ex2.07`,
+  `while (x > 0 && x < y) { x = 2*x; y = y + 1; }`, gets
+  `5 + max(0, 8y - 8x) + max(0, 16 - 8x)`, and `PlusSwap`, which swaps `x` and `y - 1`, gets
+  `6 + max(0, 8y) + max(0, 8x)`.
+- With the ranges, **31 entry functions that the analysis leaves without a number get one
+  from their potential**, all accepted and validated: 315 programs are bounded either way
+  (284 by the analysis), 273 of them also by KoAT2 or CoFloCo. Among them `Loopus2015_big`,
+  `Loopus2011_ex1`, `Loopus2015_ex1`, `ex_paper3`, `Nested`, `CPU2006_XNU`, `CPU2006_load_mems`.
