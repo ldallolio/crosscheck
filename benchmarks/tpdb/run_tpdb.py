@@ -292,6 +292,8 @@ def pot_degree(text):
             return deg(left) + max((deg(x) for x in terms(right[:-1])), default=0)
         if t.startswith("("):
             return max((deg(x) for x in terms(t[1:-1])), default=0)
+        if re.match(r"\d+\^max\(", t):  # an exponential term `b^max(0, e)`: above every degree
+            return 99 if re.search(r"[A-Za-z_]", t.partition("^max(")[2]) else 0
         return 1 if t.startswith("max(") and re.search(r"[A-Za-z_]", t[4:]) else 0
     return max((deg(x) for x in terms(text)), default=0)
 

@@ -124,6 +124,27 @@ for f in loopus divminus grows; do
   grep -q "^ACCEPTED $f: potential .*, at most" "$out/gap.chk" && grep -q "^VALIDATED $f" "$out/gap.chk" \
     || { cat "$out/gap.chk"; echo "$f not certified"; exit 1; }
 done
+# An exponential term (Lean `ExpTerm`, Paper I `prop:pot-exp`): a value doubled n times, then
+# counted down, costs 2^n x; TPDB amir6 (a Fibonacci-like recurrence).
+cat > "$out/exp.cpp" <<'CPP'
+#include <crosscheck/attributes.hpp>
+CROSSCHECK_COST(1) int nondet();
+void doubles(int n, int x) {
+  while (n > 0) { n = n - 1; x = 2 * x; }
+  while (x > 0) x--;
+}
+void fib(int x4, int x1, int x2, int x3) {
+  while (x4-- > 0) { if (nondet()) { x2 = x1 + x2 + x3; } else { x1 = x2; x2 = x3; } }
+  while (x2 > 0) x2--;
+}
+CPP
+"$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/exp.json" "$out/exp.cpp" \
+  -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || [ $? -eq 1 ]
+"$checker" "$out/exp.json" >"$out/exp.chk" || true
+for f in doubles fib; do
+  grep -q "^ACCEPTED $f: potential .*2^max(0, " "$out/exp.chk" && grep -q "^VALIDATED $f" "$out/exp.chk" \
+    || { cat "$out/exp.chk"; echo "$f not certified with an exponential term"; exit 1; }
+done
 if grep -q '"function"' "$out/none.json"; then echo "a bound for a function that may run forever"; exit 1; fi
 # The loop tests split in the body.
 for f in call_second call_first either_one after before up; do

@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <limits>
 #include <map>
@@ -312,9 +313,35 @@ Pot applyTerm(const std::vector<Pot>& val, const Term& t) {
     for (Lin& e : b.es) e = subst(e, t.x, t.a);
     for (Pot& h : b.hi)
       for (Lin& e : h.es) e = subst(e, t.x, t.a);
+    for (ExpTerm& x : b.ex) {
+      x.e = subst(x.e, t.x, t.a);
+      for (Lin& e : x.pes) e = subst(e, t.x, t.a);
+    }
   }
   return b;
 }
+
+/// How an exponential term of `B` is compared with that of `A` (Lean `ExCert`), from the
+/// exponents alone, so that the search and the certificate make the same choice: both at most
+/// `0` (`Flat`: both count as their `p` in the bases, `split true (some (0, _))`); one step down
+/// from at least `1` (`Step`); not larger (`Same`); otherwise `A`'s counts as its `p` and `B`'s must
+/// be `0` (`Drop`).
+enum class XMode { Flat, Step, Same, Drop };
+XMode xmode(const Assn& prem, const Lin& eA, const Lin& eB) {
+  const Lin d{vadd(eB.sv, vsmul(-1, eA.sv)), vadd(eB.lv, vsmul(-1, eA.lv)), eB.c - eA.c};
+  if (farkas(prem, eA) && farkas(prem, eB)) return XMode::Flat;
+  if (farkas(prem, Lin{d.sv, d.lv, d.c + 1}) && farkas(prem, Lin{vsmul(-1, eA.sv), vsmul(-1, eA.lv), 1 - eA.c}))
+    return XMode::Step;
+  if (farkas(prem, d)) return XMode::Same;
+  return XMode::Drop;
+}
+
+/// The shape of the exponential terms that `solveE` looks for: `b^max(0, e) * sum q_j max(0, p_j)`.
+struct ExpShape {
+  std::uint64_t b = 2;
+  Lin e;
+  std::vector<Lin> p;
+};
 
 /// The sublists of `T` terms as bit masks, in the order of Lean `subs`.
 std::vector<unsigned> sublists(std::size_t T) {
@@ -1125,6 +1152,302 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   return r;
 }
 
+/// `solveL` without multipliers, each potential with one exponential term of the shape `xs`
+/// (Lean `ExpTerm`), its coefficients `q_j` unknown too. Each obligation compares the exponential
+/// terms as `xmode` decides: in the bases (`Flat`, `Drop`), or `p_B <= p_A` (`Same`) or
+/// `p_B <= b p_A` (`Step`), the weights recorded under component `1`. Every condition is linear.
+std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vector<Lin>& base,
+                                const std::set<std::size_t>& known, const ExpShape& xs, std::uint64_t& work,
+                                bool& none) {
+  struct Coef { Lin t; z3::expr q; int comp; std::size_t j; };
+  struct Comp { std::vector<Coef> cs; z3::expr k; Lin e; };
+  z3::context ctx;
+  z3::optimize opt(ctx);
+  auto rv = [&](const std::string& s) { return ctx.real_const(s.c_str()); };
+  auto R_ = [&](std::int64_t k) { return ctx.real_val(static_cast<int64_t>(k)); };
+  std::vector<int> uses(b.slots, 0), def(b.slots, -1);
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    if (o.A.sub) return std::nullopt;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot ? static_cast<int>(k) : -1;
+  }
+  for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  for (int s = 0; s < b.slots; ++s) {
+    std::set<int> seen;
+    for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
+      if (!seen.insert(t).second) { def[t] = -1; break; }
+  }
+  // component 0: the base; component 1: the exponential term
+  std::vector<std::array<Comp, 2>> sl;
+  for (int s = 0; s < b.slots; ++s) {
+    std::array<Comp, 2> v{Comp{{}, R_(0), Lin{}}, Comp{{}, R_(0), xs.e}};
+    if (def[s] < 0 && s != Bz)
+      for (int c = 0; c < 2; ++c) {
+        const std::string id = std::to_string(s) + "_" + std::to_string(c);
+        if (c == 0) {
+          v[0].k = rv("k" + id);
+          opt.add(v[0].k >= 0);
+        }
+        const std::vector<Lin>& terms = c == 0 ? base : xs.p;
+        for (std::size_t j = 0; j < terms.size(); ++j) {
+          bool free = true;
+          for (const auto& [z, x] : b.zeroSv) free = free && (z != s || at(terms[j].sv, x) == 0);
+          if (s == A0)
+            for (std::size_t x = 0; x < terms[j].sv.size(); ++x) free = free && (terms[j].sv[x] == 0 || known.count(x));
+          if (c == 1 && s == A0)
+            for (std::size_t x = 0; x < xs.e.sv.size(); ++x) free = free && (xs.e.sv[x] == 0 || known.count(x));
+          if (!free) continue;
+          v[c].cs.push_back(Coef{terms[j], rv("q" + id + "_" + std::to_string(j)), c, j});
+          opt.add(v[c].cs.back().q >= 0);
+        }
+      }
+    sl.push_back(std::move(v));
+  }
+  std::vector<bool> done(b.slots, false);
+  std::function<void(int)> expand = [&](int s) {
+    if (def[s] < 0 || done[s]) return;
+    done[s] = true;
+    const Ob& o = b.obs[def[s]];
+    expand(o.B.slot);
+    for (int c = 0; c < 2; ++c) {
+      sl[s][c] = sl[o.B.slot][c];
+      if (c == 0) sl[s][c].k = sl[s][c].k + R_(static_cast<std::int64_t>(o.w));
+      if (o.B.sub) {
+        for (Coef& q : sl[s][c].cs) q.t = subst(q.t, o.B.x, o.B.a);
+        if (c == 1) sl[s][c].e = subst(sl[s][c].e, o.B.x, o.B.a);
+      }
+    }
+  };
+  for (int s = 0; s < b.slots; ++s) expand(s);
+  struct Case { int k; int c; std::vector<bool> in; std::vector<z3::expr> nu; std::vector<std::pair<int, std::size_t>> bs, as; };
+  std::vector<Case> cases;
+  unsigned fresh = 0;
+  std::size_t systems = 0;
+  bool tooMany = false;
+  // `w + sum_B <= sum_A` under `prem`, one linear system per choice of the B terms of unknown sign
+  auto addCases = [&](int k, int c, const Assn& prem, const Comp& Bc, const Comp& Ac, std::int64_t w) {
+    std::vector<int> sign;
+    std::size_t open = 0;
+    for (const Coef& q : Bc.cs) {
+      int sg = farkas(prem, q.t) ? -1 : farkas(prem, Lin{vsmul(-1, q.t.sv), vsmul(-1, q.t.lv), -q.t.c}) ? 1 : 0;
+      sign.push_back(sg);
+      open += sg == 0;
+    }
+    if (open > 12) { tooMany = true; return; }
+    // `max(0, t)` and `max(0, -t)` are not both positive: those choices are skipped (the
+    // certificate's comparison for them is that of the choice without both)
+    auto opposite = [](const Lin& a, const Lin& b) {
+      return linOf(vsmul(-1, a.sv), vsmul(-1, a.lv), -a.c).sv == linOf(b.sv, b.lv, b.c).sv &&
+             linOf(vsmul(-1, a.sv), vsmul(-1, a.lv), -a.c).lv == linOf(b.sv, b.lv, b.c).lv && a.c == -b.c;
+    };
+    for (unsigned mask = 0; mask < (1u << open); ++mask) {
+      Case cs{k, c, {}, {}, {}, {}};
+      std::size_t bit = 0;
+      for (int sg : sign) cs.in.push_back(sg > 0 || (sg == 0 && (mask >> bit++ & 1)));
+      bool both = false;
+      for (std::size_t i = 0; i < Bc.cs.size() && !both; ++i)
+        for (std::size_t j = i + 1; j < Bc.cs.size() && !both; ++j)
+          both = cs.in[i] && cs.in[j] && opposite(Bc.cs[i].t, Bc.cs[j].t);
+      if (both) continue;
+      if (++systems > kProductCases) { tooMany = true; return; }
+      for (const Coef& q : Bc.cs) cs.bs.push_back({q.comp, q.j});
+      for (const Coef& q : Ac.cs) cs.as.push_back({q.comp, q.j});
+      std::vector<z3::expr> lam;
+      for (std::size_t p = 0; p < prem.size(); ++p) {
+        lam.push_back(rv("m" + std::to_string(fresh++)));
+        opt.add(lam.back() >= 0);
+      }
+      for (const Coef& q : Ac.cs) {
+        cs.nu.push_back(rv("v" + std::to_string(fresh++)));
+        opt.add(cs.nu.back() >= 0 && cs.nu.back() <= q.q);
+      }
+      std::size_t N = 0, M = 0;
+      auto dims = [&](const Lin& e) { N = std::max(N, e.sv.size()); M = std::max(M, e.lv.size()); };
+      for (const Lin& e : prem) dims(e);
+      for (const Coef& q : Bc.cs) dims(q.t);
+      for (const Coef& q : Ac.cs) dims(q.t);
+      auto row = [&](const std::function<std::int64_t(const Lin&)>& f, bool cst) {
+        z3::expr g = R_(0);
+        for (std::size_t i = 0; i < Bc.cs.size(); ++i)
+          if (cs.in[i] && f(Bc.cs[i].t) != 0) g = g + Bc.cs[i].q * R_(f(Bc.cs[i].t));
+        for (std::size_t i = 0; i < Ac.cs.size(); ++i)
+          if (f(Ac.cs[i].t) != 0) g = g - cs.nu[i] * R_(f(Ac.cs[i].t));
+        z3::expr r = R_(0);
+        for (std::size_t p = 0; p < prem.size(); ++p)
+          if (f(prem[p]) != 0) r = r + lam[p] * R_(f(prem[p]));
+        if (cst) opt.add(g + Bc.k - Ac.k + R_(w) <= r);
+        else opt.add(g == r);
+      };
+      for (std::size_t i = 0; i < N; ++i) row([&](const Lin& e) { return at(e.sv, i); }, false);
+      for (std::size_t i = 0; i < M; ++i) row([&](const Lin& e) { return at(e.lv, i); }, false);
+      row([](const Lin& e) { return e.c; }, true);
+      cases.push_back(std::move(cs));
+    }
+  };
+  for (std::size_t k = 0; k < b.obs.size() && !tooMany; ++k) {
+    const Ob& o = b.obs[k];
+    if (def[o.A.slot] == static_cast<int>(k) || (!o.B.sub && o.A.slot == o.B.slot && o.w == 0)) continue;
+    std::array<Comp, 2> Bv = sl[o.B.slot];
+    if (o.B.sub) {
+      for (int c = 0; c < 2; ++c)
+        for (Coef& q : Bv[c].cs) q.t = subst(q.t, o.B.x, o.B.a);
+      Bv[1].e = subst(Bv[1].e, o.B.x, o.B.a);
+    }
+    // the potential after the function has no exponential term (its certificate's is written
+    // without one): its exponent is that of the term 0
+    if (o.B.slot == Bz) Bv[1].e = Lin{};
+    const std::array<Comp, 2>& Av = sl[o.A.slot];
+    Comp Bc = Bv[0], Ac = Av[0];
+    Ac.e = Lin{};
+    switch (xmode(o.prem, Av[1].e, Bv[1].e)) {
+      case XMode::Flat:
+        Bc.cs.insert(Bc.cs.end(), Bv[1].cs.begin(), Bv[1].cs.end());
+        Ac.cs.insert(Ac.cs.end(), Av[1].cs.begin(), Av[1].cs.end());
+        addCases(static_cast<int>(k), 0, o.prem, Bc, Ac, static_cast<std::int64_t>(o.w));
+        break;
+      case XMode::Drop:
+        for (const Coef& q : Bv[1].cs) opt.add(q.q == 0);
+        Ac.cs.insert(Ac.cs.end(), Av[1].cs.begin(), Av[1].cs.end());
+        addCases(static_cast<int>(k), 0, o.prem, Bc, Ac, static_cast<std::int64_t>(o.w));
+        break;
+      case XMode::Step: case XMode::Same: {
+        addCases(static_cast<int>(k), 0, o.prem, Bc, Ac, static_cast<std::int64_t>(o.w));
+        Comp Ax = Av[1];
+        if (xmode(o.prem, Av[1].e, Bv[1].e) == XMode::Step)
+          for (Coef& q : Ax.cs) {
+            const std::int64_t m = static_cast<std::int64_t>(xs.b);
+            q.t = Lin{vsmul(m, q.t.sv), vsmul(m, q.t.lv), m * q.t.c};
+          }
+        addCases(static_cast<int>(k), 1, o.prem, Bv[1], Ax, 0);
+        break;
+      }
+    }
+  }
+  if (tooMany) return std::nullopt;
+  z3::expr goal = sl[A0][0].k;
+  for (const Coef& q : sl[A0][0].cs) goal = goal + q.q * R_(10);
+  for (const Coef& q : sl[A0][1].cs) goal = goal + q.q * R_(10);
+  {
+    z3::tactic pre = z3::tactic(ctx, "simplify") & z3::tactic(ctx, "propagate-values") & z3::tactic(ctx, "solve-eqs") &
+                     z3::tactic(ctx, "smt");
+    z3::solver first = pre.mk_solver();
+    z3::params fp(ctx);
+    fp.set("rlimit", static_cast<unsigned>(std::min(work, kLinearProductWork)));
+    fp.set("timeout", kClockMs);
+    first.set(fp);
+    for (const z3::expr& e : opt.assertions()) first.add(e);
+    const z3::check_result any = z3limits::check(first);
+    none = any == z3::unsat;
+    if (any != z3::sat) return std::nullopt;
+  }
+  opt.minimize(goal);
+  z3::params p(ctx);
+  p.set("rlimit", static_cast<unsigned>(work));
+  p.set("timeout", kClockMs);
+  opt.set(p);
+  const std::uint64_t before = z3limits::used(opt);
+  const z3::check_result res = z3limits::check(opt);
+  const std::uint64_t used = z3limits::used(opt) - before;
+  if (res == z3::unknown && used < work) clockStops() += 1;
+  work -= std::min(work, std::max<std::uint64_t>(used, 1));
+  if (res != z3::sat) return std::nullopt;
+  z3::model md = opt.get_model();
+  bool ok = true;
+  auto rat = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
+    z3::expr v = md.eval(e, true);
+    std::int64_t n = 0, d = 1;
+    if (!rationalValue(v, n, d)) ok = false;
+    return {n, d};
+  };
+  std::int64_t D = 1;
+  auto denominators = [&](const z3::expr& e) {
+    auto [n, d] = rat(e);
+    D = std::lcm(D, d);
+    if (D > 1000000) ok = false, D = 1;
+  };
+  for (int s = 0; s < b.slots; ++s)
+    for (int c = 0; c < 2; ++c) {
+      denominators(sl[s][c].k);
+      for (const Coef& q : sl[s][c].cs) denominators(q.q);
+    }
+  if (!ok) return std::nullopt;
+  auto scaledQ = [&](const z3::expr& e) {
+    auto [n, d] = rat(e);
+    return n * (D / d);
+  };
+  LSolution r;
+  // the terms kept in each slot, in the order of its potential: base terms, then the exponential
+  // term's, as (component, index of the term in its list)
+  std::vector<std::vector<std::pair<int, std::size_t>>> kept(b.slots);
+  for (int s = 0; s < b.slots; ++s) {
+    Pot pt;
+    const std::int64_t k = scaledQ(sl[s][0].k);
+    ok = ok && k >= 0;
+    pt.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, k));
+    ExpTerm x;
+    x.b = xs.b;
+    x.e = linOf(sl[s][1].e.sv, sl[s][1].e.lv, sl[s][1].e.c);
+    for (int c = 0; c < 2; ++c)
+      for (const Coef& q : sl[s][c].cs) {
+        const std::int64_t v = scaledQ(q.q);
+        if (v == 0) continue;
+        const Lin t = linOf(vsmul(v, q.t.sv), vsmul(v, q.t.lv), v * q.t.c);
+        (c == 0 ? pt.es : x.pes).push_back(t);
+        kept[s].push_back({c, q.j});
+      }
+    if (s != Bz) pt.ex.push_back(std::move(x));
+    r.val.push_back(std::move(pt));
+  }
+  r.d.assign(b.obs.size(), {});
+  for (const Case& cs : cases) {
+    const Ob& o = b.obs[cs.k];
+    // the order of the terms in the certificate's comparison: base kept then exponential kept
+    // (component 0 with the exponential terms appended; component 1 alone)
+    auto order = [&](int slot, const std::vector<std::pair<int, std::size_t>>& present) {
+      std::vector<std::pair<int, std::size_t>> out;
+      for (int c : {0, 1})
+        for (const auto& kc : kept[slot])
+          if (kc.first == c && std::find(present.begin(), present.end(), kc) != present.end()) out.push_back(kc);
+      return out;
+    };
+    const auto bo = order(o.B.slot, cs.bs), ao = order(o.A.slot, cs.as);
+    unsigned mask = 0;
+    bool fits = true;
+    for (std::size_t i = 0; i < bo.size(); ++i) {
+      auto it = std::find(cs.bs.begin(), cs.bs.end(), bo[i]);
+      if (it == cs.bs.end()) continue;
+      if (cs.in[static_cast<std::size_t>(it - cs.bs.begin())]) mask |= 1u << i;
+    }
+    std::int64_t n = 1;
+    std::vector<std::pair<std::int64_t, std::int64_t>> mu;
+    for (const auto& a : ao) {
+      auto it = std::find(cs.as.begin(), cs.as.end(), a);
+      if (it == cs.as.end()) { fits = false; break; }
+      const std::size_t i = static_cast<std::size_t>(it - cs.as.begin());
+      const Coef* qa = nullptr;
+      for (const Coef& q : sl[o.A.slot][a.first].cs)
+        if (q.j == a.second) qa = &q;
+      if (!qa) { fits = false; break; }
+      auto [na, ad] = rat(cs.nu[i]);
+      auto [nc, cd] = rat(qa->q);
+      std::int64_t num = nc == 0 ? 0 : na * cd, den = nc == 0 ? 1 : ad * nc;
+      const std::int64_t g = std::gcd(num, den);
+      if (g > 1) num /= g, den /= g;
+      mu.push_back({num, den});
+      n = std::lcm(n, den);
+      if (n > 1000000) ok = false, n = 1;
+    }
+    if (!ok) return std::nullopt;
+    if (!fits) continue;
+    std::vector<std::uint64_t> m;
+    for (auto [a, dn] : mu) m.push_back(static_cast<std::uint64_t>(a * (n / dn)));
+    r.weights.emplace(std::make_tuple(cs.k, static_cast<std::size_t>(cs.c), mask),
+                      std::make_pair(static_cast<std::uint64_t>(n), std::move(m)));
+  }
+  if (!ok) return std::nullopt;
+  return r;
+}
+
 /// `solveL` in a child process with a limit of processor time: on some programs Z3 obeys neither
 /// its work limit nor its clock. A search stopped this way counts as stopped by the clock.
 std::string pack(const LSolution& r) {
@@ -1140,6 +1463,25 @@ std::string pack(const LSolution& r) {
     }
     o << p.hi.size() << ' ';
     for (const Pot& h : p.hi) pot(h);
+    o << p.ex.size() << ' ';
+    for (const ExpTerm& x : p.ex) {
+      o << x.b << ' ' << x.pk << ' ';
+      for (const Lin* e : {&x.e}) {
+        o << e->sv.size() << ' ';
+        for (auto v : e->sv) o << v << ' ';
+        o << e->lv.size() << ' ';
+        for (auto v : e->lv) o << v << ' ';
+        o << e->c << ' ';
+      }
+      o << x.pes.size() << ' ';
+      for (const Lin& e : x.pes) {
+        o << e.sv.size() << ' ';
+        for (auto v : e.sv) o << v << ' ';
+        o << e.lv.size() << ' ';
+        for (auto v : e.lv) o << v << ' ';
+        o << e.c << ' ';
+      }
+    }
   };
   o << r.val.size() << ' ';
   for (const Pot& p : r.val) pot(p);
@@ -1165,19 +1507,27 @@ std::optional<LSolution> unpack(const std::string& text) {
     in >> n;
     return in && n < 1000000 ? n : 0;
   };
+  auto lin = [&] {
+    Lin e;
+    e.sv.resize(size());
+    for (auto& v : e.sv) in >> v;
+    e.lv.resize(size());
+    for (auto& v : e.lv) in >> v;
+    in >> e.c;
+    return e;
+  };
   std::function<Pot()> pot = [&] {
     Pot p;
     in >> p.k;
-    for (std::size_t i = size(); i > 0; --i) {
-      Lin e;
-      e.sv.resize(size());
-      for (auto& v : e.sv) in >> v;
-      e.lv.resize(size());
-      for (auto& v : e.lv) in >> v;
-      in >> e.c;
-      p.es.push_back(std::move(e));
-    }
+    for (std::size_t i = size(); i > 0; --i) p.es.push_back(lin());
     for (std::size_t i = size(); i > 0; --i) p.hi.push_back(pot());
+    for (std::size_t i = size(); i > 0; --i) {
+      ExpTerm x;
+      in >> x.b >> x.pk;
+      x.e = lin();
+      for (std::size_t j = size(); j > 0; --j) x.pes.push_back(lin());
+      p.ex.push_back(std::move(x));
+    }
     return p;
   };
   for (std::size_t i = size(); i > 0; --i) r.val.push_back(pot());
@@ -1202,8 +1552,7 @@ std::optional<LSolution> unpack(const std::string& text) {
   return r;
 }
 
-std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
-                                       const std::set<std::size_t>& known, std::uint64_t& work, bool& none) {
+std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>(bool&)>& search, bool& none) {
   none = false;
   int fd[2];
   if (pipe(fd) != 0) return std::nullopt;
@@ -1222,7 +1571,7 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
     std::string out;
     try {
       bool shown = false;
-      if (std::optional<LSolution> r = solveL(b, A0, Bz, R, base, known, work, shown)) out = pack(*r);
+      if (std::optional<LSolution> r = search(shown)) out = pack(*r);
       else if (shown) out = "none";
     } catch (...) {
       out.clear();
@@ -1252,6 +1601,17 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
   none = text == "none";
   if (none) return std::nullopt;
   return unpack(text);
+}
+
+std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
+                                       const std::set<std::size_t>& known, std::uint64_t& work, bool& none) {
+  return runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown); }, none);
+}
+
+std::optional<LSolution> solveEBounded(const Builder& b, int A0, int Bz, const std::vector<Lin>& base,
+                                       const std::set<std::size_t>& known, const ExpShape& xs, std::uint64_t& work,
+                                       bool& none) {
+  return runBounded([&](bool& shown) { return solveE(b, A0, Bz, base, known, xs, work, shown); }, none);
 }
 
 }  // namespace
@@ -1414,6 +1774,63 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         mults.clear();
       }
     }
+    // An exponential term (Lean `ExpTerm`), when an assignment may multiply a value: a loop's
+    // counter as the exponent, `p` over the variables of such assignments (at most three, both
+    // signs), bases 2, 4, 8 in that order.
+    if (val.empty()) {
+      std::vector<std::size_t> vars;
+      auto add = [&](std::size_t y) {
+        if (vars.size() < 4 && !b.ghosts.count(y) && std::find(vars.begin(), vars.end(), y) == vars.end())
+          vars.push_back(y);
+      };
+      auto growing = [](const PExp& a) {
+        std::int64_t norm = 0;
+        for (std::int64_t v : a.sv) norm += v < 0 ? -v : v;
+        return norm >= 2;
+      };
+      for (const auto& [x, a] : b.assigns)
+        if (growing(a)) add(x);
+      for (const auto& [x, a] : b.assigns)
+        if (growing(a))
+          for (std::size_t y = 0; y < a.sv.size(); ++y)
+            if (a.sv[y] != 0) add(y);
+      std::vector<Lin> pts;
+      for (std::size_t x : vars)
+        for (std::int64_t sg : {1, -1}) {
+          Lin e;
+          e.sv.assign(x + 1, 0);
+          e.sv[x] = sg;
+          pts.push_back(e);
+        }
+      std::vector<Lin> exps;
+      for (const Lin& t : b.loopTerms) {
+        const Lin l = linOf(t.sv, t.lv, t.c);
+        if (exps.size() < 3 && !(l.sv.empty() && l.lv.empty()) &&
+            std::none_of(exps.begin(), exps.end(), [&](const Lin& q) { return q.sv == l.sv && q.lv == l.lv; }))
+          exps.push_back(l);
+      }
+      // the base over the loops' tests only: `p` is carried by the exponential term, which
+      // compares as a plain potential once its exponent is at most 0 (`Flat`); fewer terms of
+      // unknown sign, fewer cases
+      std::vector<Lin> terms;
+      for (const Lin& t : b.loopTerms) {
+        const Lin l = linOf(t.sv, t.lv, t.c);
+        if (!(l.sv.empty() && l.lv.empty()) &&
+            std::none_of(terms.begin(), terms.end(), [&](const Lin& q) { return q.sv == l.sv && q.lv == l.lv; }))
+          terms.push_back(l);
+      }
+      for (std::size_t i = 0; i < exps.size() && val.empty() && !pts.empty(); ++i)
+        for (std::uint64_t bs : {2u, 4u, 8u}) {
+          std::uint64_t workE = scaled(kProductWork, b.obs.size()) / kAfterNone;
+          bool none = false;
+          std::optional<LSolution> r = solveEBounded(b, A0, Bz, terms, known, ExpShape{bs, exps[i], pts}, workE, none);
+          if (r) {
+            val = std::move(r->val);
+            lweights = std::move(r->weights);
+            break;
+          }
+        }
+    }
   } catch (const z3::exception& e) {
     if (why) *why = std::string("solver error: ") + e.msg();
     return std::nullopt;
@@ -1476,6 +1893,60 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     const Ob& o = b.obs[k];
     const Pot Bv = applyTerm(val, o.B);
     Pot Av = applyTerm(val, o.A);
+    if (!Av.ex.empty() || !Bv.ex.empty()) {
+      // one exponential term per potential (`solveE`), compared as `xmode` decides
+      const ExpTerm z{1, Lin{}, 0, {}};
+      const ExpTerm& tA = Av.ex.empty() ? z : Av.ex[0];
+      const ExpTerm& tB = Bv.ex.empty() ? z : Bv.ex[0];
+      Pot Bb = Bv, Ab = Av;
+      Bb.ex.clear();
+      Ab.ex.clear();
+      QCert qc;
+      ExCert xc;
+      const XMode md = xmode(o.prem, tA.e, tB.e);
+      if (tB.pk == 0 && tB.pes.empty() && md != XMode::Flat && md != XMode::Drop) {
+        // `B`'s term is 0 (for example the potential after the function, which has none): it is
+        // not compared (Lean `split _ none`); `A`'s stays out of the base, as in the search.
+        xc.cmp = false;
+        xc.relA = false;
+      } else if (md == XMode::Flat || md == XMode::Drop) {
+        xc.cmp = false;
+        xc.relA = true;
+        Ab.k += tA.pk;
+        Ab.es.insert(Ab.es.end(), tA.pes.begin(), tA.pes.end());
+        if (md == XMode::Flat) {
+          std::optional<Farkas> f = farkas(o.prem, tB.e);
+          if (!f && err.empty()) err = "an exponent without a Farkas certificate";
+          xc.relB = std::make_pair(std::uint64_t{0}, f.value_or(Farkas{}));
+          Bb.k += tB.pk;
+          Bb.es.insert(Bb.es.end(), tB.pes.begin(), tB.pes.end());
+        } else if ((tB.pk != 0 || !tB.pes.empty()) && err.empty()) {
+          err = "an exponential term that cannot be compared";
+        }
+      } else {
+        xc.step = md == XMode::Step;
+        const std::int64_t s1 = xc.step ? 1 : 0;
+        std::optional<Farkas> ce =
+            farkas(o.prem, Lin{vadd(tB.e.sv, vsmul(-1, tA.e.sv)), vadd(tB.e.lv, vsmul(-1, tA.e.lv)), tB.e.c - tA.e.c + s1});
+        if (!ce && err.empty()) err = "an exponent without a Farkas certificate";
+        xc.ce = ce.value_or(Farkas{});
+        if (xc.step) {
+          std::optional<Farkas> one = farkas(o.prem, Lin{vsmul(-1, tA.e.sv), vsmul(-1, tA.e.lv), 1 - tA.e.c});
+          if (!one && err.empty()) err = "an exponent without a Farkas certificate";
+          xc.one = one.value_or(Farkas{});
+        }
+        Pot pB(tB.pk, tB.pes), pA(tA.pk, tA.pes);
+        if (xc.step) {
+          const std::int64_t m = static_cast<std::int64_t>(tA.b);
+          pA.k *= tA.b;
+          for (Lin& e : pA.es) e = Lin{vsmul(m, e.sv), vsmul(m, e.lv), m * e.c};
+        }
+        xc.p = compare(o.prem, 0, pB, pA, k, 1);
+      }
+      qc.ex.push_back(std::move(xc));
+      qc.base = compare(o.prem, o.w, Bb, Ab, k, 0);
+      return qc;
+    }
     if (mults.empty()) return compare(o.prem, o.w, Bv, Av, k, 0);
     QCert qc;
     qc.d = k < static_cast<int>(obD.size()) ? obD[k] : std::vector<std::uint64_t>{};
@@ -1619,8 +2090,16 @@ bool potReadable(const Node& n) {
 }
 
 std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A, const std::vector<Lin>& mults) {
+  // (an exponential term: no number yet)
+  for (const ExpTerm& t : A.ex)
+    if (t.pk != 0 || !t.pes.empty()) return std::nullopt;
   if (!feasible(pre)) return std::nullopt;  // nothing runs: no number worth reporting
   QCert qc;
+  for (std::size_t i = 0; i < A.ex.size(); ++i) {  // each exponential term is 0 here (above)
+    ExCert z;
+    z.cmp = false;
+    qc.ex.push_back(z);
+  }
   Pot base(A.k, {});
   for (std::size_t i = 0; i < mults.size(); ++i) {
     // Lean `hiLe`: where the multiplier is at least 1, its part `hi` is at most the constant `e`,

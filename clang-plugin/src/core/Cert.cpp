@@ -1079,12 +1079,25 @@ std::string pc(const PotCert& c) {
   return s + "]";
 }
 std::string pc(const QCert& c) {
-  if (c.d.empty() && c.e.empty() && c.hi.empty()) return pc(c.base);
-  std::string d, e, h;
+  if (c.d.empty() && c.e.empty() && c.hi.empty() && c.ex.empty()) return pc(c.base);
+  std::string d, e, h, x;
   for (std::size_t i = 0; i < c.d.size(); ++i) d += (i ? "," : "") + std::to_string(c.d[i]);
   for (std::size_t i = 0; i < c.e.size(); ++i) e += (i ? "," : "") + std::to_string(c.e[i]);
   for (std::size_t i = 0; i < c.hi.size(); ++i) h += (i ? "," : "") + pc(c.hi[i]);
-  return "{\"d\":[" + d + "],\"e\":[" + e + "],\"base\":" + pc(c.base) + ",\"hi\":[" + h + "]}";
+  for (std::size_t i = 0; i < c.ex.size(); ++i) {
+    const ExCert& t = c.ex[i];
+    x += i ? "," : "";
+    if (t.cmp)
+      x += std::string("{\"cmp\":{\"step\":") + (t.step ? "true" : "false") + ",\"e\":" + fk(t.ce) +
+           ",\"one\":" + fk(t.one) + ",\"p\":" + pc(t.p) + "}}";
+    else
+      x += std::string("{\"split\":{\"a\":") + (t.relA ? "true" : "false") + ",\"b\":" +
+           (t.relB ? "{\"E\":" + std::to_string(t.relB->first) + ",\"f\":" + fk(t.relB->second) + "}" : "null") +
+           "}}";
+  }
+  std::string out = "{\"d\":[" + d + "],\"e\":[" + e + "],\"base\":" + pc(c.base) + ",\"hi\":[" + h + "]";
+  if (!c.ex.empty()) out += ",\"ex\":[" + x + "]";
+  return out + "}";
 }
 }  // namespace
 
@@ -1095,6 +1108,17 @@ static std::string potj(const Pot& p) {
   if (!p.hi.empty()) {
     s += ",\"hi\":[";
     for (std::size_t i = 0; i < p.hi.size(); ++i) s += (i ? "," : "") + potj(p.hi[i]);
+    s += "]";
+  }
+  if (!p.ex.empty()) {
+    s += ",\"ex\":[";
+    for (std::size_t i = 0; i < p.ex.size(); ++i) {
+      const ExpTerm& t = p.ex[i];
+      s += std::string(i ? "," : "") + "{\"b\":" + std::to_string(t.b) + ",\"e\":" + lin(t.e) + ",\"p\":{\"k\":" +
+           std::to_string(t.pk) + ",\"es\":[";
+      for (std::size_t j = 0; j < t.pes.size(); ++j) s += (j ? "," : "") + lin(t.pes[j]);
+      s += "]}}";
+    }
     s += "]";
   }
   return s + "}";
@@ -1131,6 +1155,9 @@ std::string potString(const Pot& p, const std::vector<std::string>& names,
     });
     if (!zero) s += " + max(0, " + linString(mults[i], names, ghosts) + ") * (" + potString(h, names, ghosts) + ")";
   }
+  for (const ExpTerm& t : p.ex)
+    s += " + " + std::to_string(t.b) + "^max(0, " + linString(t.e, names, ghosts) + ") * (" +
+         potString(Pot(t.pk, t.pes), names, ghosts) + ")";
   return s;
 }
 

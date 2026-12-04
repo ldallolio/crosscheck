@@ -1084,7 +1084,10 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let his := (c.mults.zip c.pot.hi).filterMap fun (M, h) =>
       if h.k = 0 && h.es.isEmpty then none
       else some s!"max(0, {showAffine c.vars [] M.lv M.c}) * ({show1 h})"
-    let A := " + ".intercalate (show1 c.pot.base :: his)
+    let exs := c.pot.ex.filterMap fun t =>
+      if t.p.k = 0 && t.p.es.isEmpty then none
+      else some s!"{t.b}^max(0, {showAffine c.vars t.e.sv t.e.lv t.e.c}) * ({show1 t.p})"
+    let A := " + ".intercalate (show1 c.pot.base :: his ++ exs)
     -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
     -- contracts are assumed not to touch the source's flags): a bound for a
     -- program that nothing ties to the C function is not a result, so it is refused

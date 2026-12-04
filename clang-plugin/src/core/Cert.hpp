@@ -285,6 +285,20 @@ struct PotCase {
 };
 using PotCert = std::vector<PotCase>;
 
+/// Lean `ExCert`: how one exponential term of the smaller potential is compared with the one of
+/// the same rank of the larger. `cmp`: the same base, the same exponent or one step down
+/// (`step`: `e_B <= e_A - 1`, certificate `ce`; `e_A >= 1`, certificate `one`), `p_B <= p_A` or
+/// `p_B <= b p_A` (`p`). Otherwise `split`: `A`'s term counts as its `p` in `A`'s base if `relA`;
+/// `B`'s term counts as `b^E p_B` in `B`'s base when `e_B <= E` (`relB`), or is `0`.
+struct ExCert {
+  bool cmp = true;
+  bool step = false;
+  Farkas ce, one;
+  PotCert p;
+  bool relA = false;
+  std::optional<std::pair<std::uint64_t, Farkas>> relB;
+};
+
 /// Lean `QCert`: a comparison of potentials with multipliers; `d`: what each multiplied part of
 /// the larger potential gives to its base (the other way, Lean `e`, is not used).
 struct QCert {
@@ -292,6 +306,7 @@ struct QCert {
   std::vector<std::uint64_t> e;  ///< what the base gives to each multiplied part (Lean `e`)
   PotCert base;
   std::vector<PotCert> hi;
+  std::vector<ExCert> ex;  ///< one per exponential term (Lean `QCert.ex`)
   QCert() = default;
   QCert(PotCert b) : base(std::move(b)) {}  // NOLINT: no multiplier
 };
@@ -299,12 +314,24 @@ struct QCert {
 struct PNode;
 using PNodeP = std::shared_ptr<const PNode>;
 
+struct Pot;
+
+/// An exponential term `b^max(0, e) * p` (Lean `ExpTerm`); `p` has no multiplier nor exponential
+/// term of its own.
+struct ExpTerm {
+  std::uint64_t b = 1;
+  Lin e;
+  std::uint64_t pk = 0;
+  std::vector<Lin> pes;
+};
+
 /// A potential `k + sum of max(0, e)`, plus `max(0, M_i) * hi[i]` for each multiplier `M_i` of
-/// the certificate (Lean `QPot`).
+/// the certificate, plus its exponential terms (Lean `QPot`).
 struct Pot {
   std::uint64_t k = 0;
   std::vector<Lin> es;
   std::vector<Pot> hi;
+  std::vector<ExpTerm> ex;
   Pot() = default;
   Pot(Lin l) : es{std::move(l)} {}  // NOLINT: a Lin is the potential max(0, l)
   Pot(std::uint64_t k0, std::vector<Lin> l) : k(k0), es(std::move(l)) {}
