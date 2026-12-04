@@ -275,8 +275,16 @@ that day: labels no `goto` names (`speedpldi2` certified), `a = b = e`, `if (v++
 (`unperfect`, `noiseTickSize`, `Perl_scan_vstring` then stop at their next construct). Open:
 `speedSingleSingle2` fails when an early `return` precedes the loop (8 candidate terms, the
 test terms of the early `return` take the places of `n - x`, `m - y`; putting the loops'
-tests first lets them in but the search still fails: a second cause, not found); about 15
-need exponential or degree-3+ bounds; `unsigned` arithmetic.
+tests first lets them in but the search still fails: a second cause, not found); `unsigned`
+arithmetic (next, the author's choice).
+
+Faster-growing bounds (2026-12-04, the author's choice): `while (v-- > e)` lowered as
+`while (v > e) { v--; ... } v--` in the potential mode (amir2, amir3, cBench_inflated_stored),
+and exponential terms `b^max(0, e) * p` (Lean `ExpTerm`, Paper I `prop:pot-exp`, search
+`solveE`: amir1, amir6, amir7, non_linear18). TPDB 277 -> 284 for all inputs (KoAT2 288); the gap
+43 without ranges. Not done: products of three or more factors (jama_ex6, textbook_ex3: Lean
+`QPot` multiplies by one input only), numbers from exponential terms with ranges (the release
+with `b^E` exists in Lean, the producer gives no number yet), size02/size09/size12.
 
 ## Other directions, by expected effect on the comparisons
 

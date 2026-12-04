@@ -390,18 +390,21 @@ certificate and validates it against the function's mini-C source.
 |---|---:|---:|---:|---:|
 | O(1) | 16 | 16 | 23 | 22 |
 | O(n) | 124 | 205 | 178 | 183 |
-| O(n^2) | 52 | 56 | 70 | 57 |
-| higher | 0 | 0 | 17 | 2 |
-| total | 192 | 277 | 288 | 264 |
+| O(n^2) | 52 | 59 | 70 | 57 |
+| higher (exponential) | 0 | 4 | 17 | 2 |
+| total | 192 | 284 | 288 | 264 |
 
 (GitHub Actions run of 2026-12-04, after a call behind `&&` in a test was exported and the
 exit of a `!=` loop was given to the search; a program counts in the class of the lower of its two
 degrees.)
 
-- Without ranges, 262 entry functions get a certificate with potentials that the checker
-  accepts and validates; 85 of them have no ordinary certificate, so **277 programs are
-  certified for all inputs** (192 before; 276 before labels that no `goto` names were read, 275 before a call behind `&&` in a test was
-  exported: `Loopus2014_ex1` now gets `4 + max(0, 8n) + max(0, n)*max(0, 10n)`). 255 of them are also bounded by KoAT2 or CoFloCo.
+- Without ranges, 269 entry functions get a certificate with potentials that the checker
+  accepts and validates; 92 of them have no ordinary certificate, so **284 programs are
+  certified for all inputs** (192 before; 277 before `while (v-- > e)` was lowered as
+  `while (v > e) { v--; ... } v--` (amir2, amir3, cBench_inflated_stored) and exponential terms
+  `b^max(0, e) * p` were searched (amir1, amir6, amir7, non_linear18; Paper I `prop:pot-exp`),
+  276 before labels that no `goto` names were read, 275 before a call behind `&&` in a test was
+  exported: `Loopus2014_ex1` now gets `4 + max(0, 8n) + max(0, n)*max(0, 10n)`). 262 of them are also bounded by KoAT2 or CoFloCo.
 - 22 are bounded by neither tool (both answer infinity or fail): 14 examples of Chen, Flur and
   Mukhopadhyay (SAS 2012), `BradleyMannaSipma-ICALP2005-Fig1`,
   `HeizmannHoenickeLeikePodelski-ATVA2013-Fig9`, `LeikeHeizmann-TACAS2014-Ex7`, `PlusSwap`,
