@@ -1078,7 +1078,26 @@ std::string pc(const PotCert& c) {
   }
   return s + "]";
 }
+std::string caseTree(const CaseTreeC& t) {
+  auto hm = [](const CaseTreeC& x) {
+    std::string s = "{\"n\":" + std::to_string(x.n) + ",\"cs\":[";
+    for (std::size_t i = 0; i < x.cs.size(); ++i) {
+      s += std::string(i ? "," : "") + "{\"c\":" + std::to_string(x.cs[i].first) + ",\"f\":[";
+      for (std::size_t j = 0; j < x.cs[i].second.size(); ++j) s += (j ? "," : "") + std::to_string(x.cs[i].second[j]);
+      s += "]}";
+    }
+    return s + "]}";
+  };
+  switch (t.kind) {
+    case CaseTreeC::Leaf: return "{\"leaf\":" + hm(t) + "}";
+    case CaseTreeC::Dead: return "{\"dead\":" + hm(t) + "}";
+    case CaseTreeC::Split:
+      return "{\"split\":{\"e\":" + lin(t.e) + ",\"pos\":" + caseTree(*t.pos) + ",\"neg\":" + caseTree(*t.neg) + "}}";
+  }
+  return "{}";
+}
 std::string pc(const QCert& c) {
+  if (c.poly) return "{\"poly\":" + caseTree(*c.poly) + "}";
   if (c.d.empty() && c.e.empty() && c.hi.empty() && c.ex.empty() && c.mo.empty()) return pc(c.base);
   std::string d, e, h, x;
   for (std::size_t i = 0; i < c.d.size(); ++i) d += (i ? "," : "") + std::to_string(c.d[i]);
@@ -1125,6 +1144,15 @@ static std::string potj(const Pot& p) {
            std::to_string(t.pk) + ",\"es\":[";
       for (std::size_t j = 0; j < t.pes.size(); ++j) s += (j ? "," : "") + lin(t.pes[j]);
       s += "]}}";
+    }
+    s += "]";
+  }
+  if (!p.po.empty()) {
+    s += ",\"po\":[";
+    for (std::size_t i = 0; i < p.po.size(); ++i) {
+      s += std::string(i ? "," : "") + "{\"q\":" + std::to_string(p.po[i].first) + ",\"fs\":[";
+      for (std::size_t j = 0; j < p.po[i].second.size(); ++j) s += (j ? "," : "") + lin(p.po[i].second[j]);
+      s += "]}";
     }
     s += "]";
   }

@@ -314,6 +314,14 @@ that emits `poly` certificates (an LP over the potentials' coefficients and the 
 cases on the signs of the factors), or a sharper case split in `solveL` (signs from the invariants
 of each component's premises).
 
+Producer, step 1 (2026-12-04): `core/PolyCert` builds the certificate of one comparison of
+polynomial potentials (cases on the signs of the factors, impossible cases closed by Farkas, the
+larger potential's terms telescoped against the atoms, a linear program for the rest) and checks
+it as an identity before returning it. Test mode `CROSSCHECK_POLY_CERTS=1` re-proves every
+comparison of the potentials found that way: on the 553 TPDB programs, 10,407 comparisons, 270
+certificates accepted, 0 rejected; certificate tests pass with it. Next: the search for polynomial
+potentials themselves, using this certifier.
+
 Design (written in Lean first): each comparison `w + B <= A` is checked once per choice of
 the signs of `B`'s terms (as `potLe` does), `B` then an exact polynomial; `A`'s terms are atoms
 `t_j` with the facts `t_j >= 0`, `t_j - a_j >= 0` (true for `t_j = max(0, a_j)`; `A` has

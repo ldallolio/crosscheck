@@ -308,6 +308,17 @@ struct MonoCertC {
   PotCert c;
 };
 
+/// Lean `CaseTree`: a comparison of polynomial potentials, by cases on the signs of affine
+/// expressions; at a leaf, a certificate `n (A - w - B) = sum c * product of facts` (Lean
+/// `handelmanOk`), at a dead leaf the same for `-1`.
+struct CaseTreeC {
+  enum Kind { Leaf, Dead, Split } kind = Leaf;
+  Lin e;                                                   ///< Split
+  std::uint64_t n = 1;                                     ///< Leaf, Dead
+  std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>> cs;  ///< Leaf, Dead
+  std::shared_ptr<const CaseTreeC> pos, neg;               ///< Split
+};
+
 /// Lean `QCert`: a comparison of potentials with multipliers; `d`: what each multiplied part of
 /// the larger potential gives to its base (the other way, Lean `e`, is not used).
 struct QCert {
@@ -317,6 +328,8 @@ struct QCert {
   std::vector<PotCert> hi;
   std::vector<ExCert> ex;  ///< one per exponential term (Lean `QCert.ex`)
   std::vector<MonoCertC> mo;  ///< one per product of multipliers (Lean `QCert.mo`)
+  /// The whole potentials compared as polynomials (Lean `QCert.poly`); the other fields then unused.
+  std::shared_ptr<const CaseTreeC> poly;
   QCert() = default;
   QCert(PotCert b) : base(std::move(b)) {}  // NOLINT: no multiplier
 };
@@ -350,6 +363,7 @@ struct Pot {
   std::vector<Pot> hi;
   std::vector<ExpTerm> ex;
   std::vector<MonoPotC> mo;
+  std::vector<std::pair<std::uint64_t, std::vector<Lin>>> po;  ///< polynomial terms (Lean `QPot.po`)
   Pot() = default;
   Pot(Lin l) : es{std::move(l)} {}  // NOLINT: a Lin is the potential max(0, l)
   Pot(std::uint64_t k0, std::vector<Lin> l) : k(k0), es(std::move(l)) {}

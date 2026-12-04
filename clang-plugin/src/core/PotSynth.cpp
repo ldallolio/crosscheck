@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <functional>
 #include <limits>
@@ -21,6 +22,7 @@
 #include <set>
 #include <vector>
 
+#include "PolyCert.hpp"
 #include "Z3Limits.hpp"
 
 namespace crosscheck::cert {
@@ -1978,6 +1980,14 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     const Ob& o = b.obs[k];
     const Pot Bv = applyTerm(val, o.B);
     Pot Av = applyTerm(val, o.A);
+    // A comparison of the whole potentials as polynomials (Lean `QCert.poly`), when asked for (the
+    // environment variable `CROSSCHECK_POLY_CERTS`: a test of that route on the potentials found).
+    if (const char* pe = std::getenv("CROSSCHECK_POLY_CERTS"); pe && *pe == '1' && Av.ex.empty() && Bv.ex.empty())
+      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP(mults, Bv), toPP(mults, Av))) {
+        QCert qc;
+        qc.poly = t;
+        return qc;
+      }
     if (!Av.ex.empty() || !Bv.ex.empty()) {
       // one exponential term per potential (`solveE`), compared as `xmode` decides
       const ExpTerm z{1, Lin{}, 0, {}};
