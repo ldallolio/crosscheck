@@ -9,6 +9,8 @@
 #include <z3++.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <numeric>
 
@@ -370,6 +372,33 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
     for (const Lin& f : t.second) addOrder(f);
   std::shared_ptr<const CaseTreeC> t = build(cx, {}, order, 0);
   if (!t && why) *why = cx.why;
+  // `CROSSCHECK_POLY_DEBUG=1`: what a failed comparison was made of
+  if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); !t && d && *d == '1') {
+    auto show = [](const Lin& e) {
+      std::string o = "[";
+      for (std::size_t i = 0; i < e.sv.size(); ++i)
+        if (e.sv[i]) o += std::to_string(e.sv[i]) + "*x" + std::to_string(i) + " ";
+      for (std::size_t i = 0; i < e.lv.size(); ++i)
+        if (e.lv[i]) o += std::to_string(e.lv[i]) + "*g" + std::to_string(i) + " ";
+      return o + std::to_string(e.c) + "]";
+    };
+    std::fprintf(stderr, "POLYFAIL %s: w=%llu, %zu premises, %zu factors, %zu leaves\n", cx.why.c_str(),
+                 (unsigned long long)w, prem.size(), order.size(), cx.leaves);
+    for (const Lin& e : order) {
+      const bool pos = farkas(prem, Lin{vsmul(-1, e.sv), vsmul(-1, e.lv), 1 - e.c}).has_value();  // e >= 1
+      const bool neg = farkas(prem, Lin{e.sv, e.lv, e.c + 1}).has_value();                       // e <= -1
+      std::fprintf(stderr, "  factor %s %s\n", show(e).c_str(), pos ? ">=1" : neg ? "<=-1" : "unknown");
+    }
+    for (const char* side : {"B", "A"}) {
+      const PPotC& P = *side == 'B' ? B : A;
+      std::fprintf(stderr, "  %s k=%llu:", side, (unsigned long long)P.k);
+      for (const auto& [q, fs] : P.ts) {
+        std::fprintf(stderr, " %llu", (unsigned long long)q);
+        for (const Lin& f : fs) std::fprintf(stderr, "%s", show(f).c_str());
+      }
+      std::fprintf(stderr, "\n");
+    }
+  }
   return t;
 }
 

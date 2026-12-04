@@ -2083,26 +2083,11 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     }
     return pc;
   };
-  auto potCert = [&](int k) -> QCert {
+  auto oldCert = [&](int k) -> QCert {
     if (k < 0) return {};
     const Ob& o = b.obs[k];
     const Pot Bv = applyTerm(val, o.B);
     Pot Av = applyTerm(val, o.A);
-    // A comparison of the whole potentials as polynomials (Lean `QCert.poly`), when asked for (the
-    // environment variable `CROSSCHECK_POLY_CERTS`: a test of that route on the potentials found).
-    const char* pe = std::getenv("CROSSCHECK_POLY_CERTS");
-    if ((polyOnly || (pe && *pe == '1')) && Av.ex.empty() && Bv.ex.empty()) {
-      std::string pwhy;
-      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP(mults, Bv), toPP(mults, Av), &pwhy)) {
-        QCert qc;
-        qc.poly = t;
-        return qc;
-      }
-      if (polyOnly) {
-        if (err.empty()) err = "a polynomial comparison without a certificate (" + pwhy + ")";
-        return {};
-      }
-    }
     if (!Av.ex.empty() || !Bv.ex.empty()) {
       // one exponential term per potential (`solveE`), compared as `xmode` decides
       const ExpTerm z{1, Lin{}, 0, {}};
@@ -2212,6 +2197,35 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     Av.es.insert(Av.es.begin(), given.begin(), given.end());
     qc.base = compare(o.prem, o.w, Bv, Av, k, 0);
     return qc;
+  };
+  // A comparison of the whole potentials as polynomials (Lean `QCert.poly`): for the potentials of
+  // a guess (`polyOnly`) when the parts compared one by one do not prove it, and for every
+  // comparison when asked for (`CROSSCHECK_POLY_CERTS`: a test of that route).
+  auto potCert = [&](int k) -> QCert {
+    if (k < 0) return {};
+    const Ob& o = b.obs[k];
+    const Pot Bv = applyTerm(val, o.B);
+    const Pot Av = applyTerm(val, o.A);
+    const char* pe = std::getenv("CROSSCHECK_POLY_CERTS");
+    const bool test = pe && *pe == '1';
+    if (!(polyOnly || test) || !Av.ex.empty() || !Bv.ex.empty()) return oldCert(k);
+    if (polyOnly) {
+      const std::string saved = err;
+      QCert q = oldCert(k);
+      if (err == saved) return q;
+      err = saved;
+    }
+    std::string pwhy;
+    if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP(mults, Bv), toPP(mults, Av), &pwhy)) {
+      QCert qc;
+      qc.poly = t;
+      return qc;
+    }
+    if (polyOnly) {
+      if (err.empty()) err = "a polynomial comparison without a certificate (" + pwhy + ")";
+      return {};
+    }
+    return oldCert(k);
   };
   std::function<std::shared_ptr<const PNode>(const Skel&)> inst = [&](const Skel& s) -> std::shared_ptr<const PNode> {
     PNode p;
