@@ -293,6 +293,27 @@ than `m^3`); TPDB unchanged. Open: jama_ex6 needs products of differences of inp
 found yet; size02/size09/size12. `speedSingleSingle2`: a third set of 10 terms (the loops' tests,
 the tests inside loops, their values at the entry) was tried and does not help either.
 
+## Polynomial potentials (next, chosen by the author on 2026-12-04)
+
+The multiplier rule (`prop:pot-mult`) and the product rule (`prop:pot-prod`) are special cases
+of polynomial potentials: a bound is a polynomial of bounded degree (about 3) in terms
+`max(0, e)`, `e` affine (loop ranges, inputs, differences of inputs). Read for it (local notes):
+Carbonneaux et al. CAV 2017 (Pastis: monomials over `max(0, P)`, weakening by nonnegative
+"rewrite functions" with LP weights), Handelman 1988 (a polynomial positive on a compact
+polytope is a nonnegative combination of products of its linear facts; the linear case is
+Farkas/Minkowski), Chatterjee, Fu, Goharshady CAV 2016 (Handelman certificates by LP for
+polynomial ranking functions). Only the easy direction is needed by the checker.
+
+Design (to be written in Lean first): each comparison `w + B <= A` is checked once per choice of
+the signs of `B`'s terms (as `potLe` does), `B` then an exact polynomial; `A`'s terms are atoms
+`t_j` with the facts `t_j >= 0`, `t_j - a_j >= 0` (true for `t_j = max(0, a_j)`; `A` has
+nonnegative coefficients); the certificate is a polynomial identity
+`A(t) - w - B = sum c_alpha prod f^alpha`, `c_alpha >= 0`, `f` the premises, the sign facts and the
+atom facts, checked by expanding both sides (a computable polynomial library in the checker core,
+no mathlib). Soundness: evaluate at `t_j = max(0, a_j)`. It would subsume `potLe` (degree 1),
+multipliers and products; exponential terms stay a separate rule. Then the checker's JSON, then
+the producer (an LP over the potentials' coefficients and the weights `c_alpha`, degree capped).
+
 ## Other directions, by expected effect on the comparisons
 
 - **Across calls** (Infer bounds 25 more TACLeBench functions): summaries in the parameters.
