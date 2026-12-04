@@ -901,6 +901,15 @@ class Exporter {
 
   std::string effectOf(const Expr* /*e*/, const Expr* x, const Effects& f, std::uint64_t w) {
     if (!f.writes) return cost(w);  // stores to memory or untracked variables only
+    if (const Expr* inner = chainedStore(dyn_cast<BinaryOperator>(x))) {
+      // `a = b = e`: the inner store, then `a = b` (same type: no conversion).
+      const auto* bo = cast<BinaryOperator>(x);
+      std::optional<std::size_t> t = targetOf(bo->getLHS());
+      if (!t) throw Refused{"an assignment inside an expression"};
+      const std::uint64_t wi = std::min(w, in_.costOf(inner));
+      const std::string first = effectOf(inner, inner, effects(inner), wi);
+      return seq({first, assign(w - wi, *t, exp(chainedTarget(inner)))});
+    }
     if (const auto* b = dyn_cast<BinaryOperator>(x); b && b->isAssignmentOp()) {
       std::optional<std::size_t> t = targetOf(b->getLHS());
       if (!t) throw Refused{"an assignment inside an expression"};
@@ -1132,6 +1141,32 @@ SplitTest splitTest(const clang::Expr* test, const std::function<bool(const clan
   };
   if (test) go(test);
   return r;
+}
+
+const clang::Expr* chainedTarget(const clang::Expr* inner) {
+  using namespace clang;
+  if (const auto* b = dyn_cast<BinaryOperator>(inner); b && b->getOpcode() == BO_Assign) return b->getLHS();
+  if (const auto* u = dyn_cast<UnaryOperator>(inner); u && u->isPrefix() && u->isIncrementDecrementOp())
+    return u->getSubExpr();
+  return nullptr;
+}
+
+const clang::Expr* chainedStore(const clang::BinaryOperator* bo) {
+  using namespace clang;
+  if (!bo || bo->getOpcode() != BO_Assign) return nullptr;
+  const Expr* inner = bo->getRHS()->IgnoreParenImpCasts();
+  const Expr* target = chainedTarget(inner);
+  auto varOf = [](const Expr* e) -> const VarDecl* {
+    const auto* d = e ? dyn_cast<DeclRefExpr>(e->IgnoreParens()) : nullptr;
+    return d ? dyn_cast<VarDecl>(d->getDecl()) : nullptr;
+  };
+  const VarDecl* a = varOf(bo->getLHS());
+  const VarDecl* b = varOf(target);
+  if (!a || !b || a == b) return nullptr;
+  QualType ta = a->getType().getCanonicalType().getUnqualifiedType();
+  QualType tb = b->getType().getCanonicalType().getUnqualifiedType();
+  if (ta != tb || !ta->isSignedIntegerType() || ta->isBooleanType()) return nullptr;
+  return inner;
 }
 
 const clang::BinaryOperator* guardedCalls(const clang::IfStmt* is) {

@@ -32,6 +32,14 @@ const clang::BinaryOperator* guardedCalls(const clang::IfStmt* is);
 /// read such a label as its statement.
 inline bool inertLabel(const clang::LabelStmt* ls) { return ls && !ls->getDecl()->isUsed(); }
 
+/// `a = b = e`, `a = ++b` or `a = --b`, `a` and `b` two different variables of the same signed
+/// integer type: C stores into `b` first, and `a` receives `b`'s new value. Returns the inner
+/// store (`b = e`, `++b`), else null. The exporter writes `inner; a = b`, the inner store with its
+/// own weight and the copy with the rest; the certificate generator lowers it so.
+const clang::Expr* chainedStore(const clang::BinaryOperator* bo);
+/// The variable that the inner store of `chainedStore` writes (`b`).
+const clang::Expr* chainedTarget(const clang::Expr* inner);
+
 /// Where a function is in the certificate file: its number, and the variables of its
 /// tracked integer parameters (the others are not listed). `plain` is false when its
 /// certificate has logical variables other than those of its parameters (option

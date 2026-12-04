@@ -4680,6 +4680,20 @@ std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, con
         if (auto it = cc.var.find(v); it != cc.var.end()) return it->second;
     return std::nullopt;
   };
+  if (const Expr* inner = minic::chainedStore(dyn_cast<BinaryOperator>(x))) {
+    // `a = b = e`: the inner store (its own weight), then `a = b` with the rest, as the exporter
+    // writes it.
+    std::optional<std::size_t> t = targetOf(cast<BinaryOperator>(x)->getLHS());
+    if (!t) return cc.failed("assignment inside an expression"), std::nullopt;
+    const std::uint64_t wi = std::min(w, costOf(inner));
+    std::optional<CertPiece> p1 = certExprAfterCalls(cc, inner, pre);
+    if (!p1) return std::nullopt;
+    std::optional<PExp> v = certValueFor(cc, *t, minic::chainedTarget(inner));
+    if (v) trimP(*v);
+    std::optional<CertPiece> p2 = certStore(cc, w - wi, *t, v, p1->post);
+    if (!p2) return std::nullopt;
+    return seqPiece(*p1, *p2);
+  }
   if (const auto* bo = dyn_cast<BinaryOperator>(x); bo && bo->isAssignmentOp()) {
     std::optional<std::size_t> t = targetOf(bo->getLHS());
     if (!t || scanOf(bo->getRHS(), cc.var).writes)

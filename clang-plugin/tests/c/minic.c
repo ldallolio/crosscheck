@@ -682,3 +682,24 @@ int no_used_label(int n) {
 done:
   return s;
 }
+
+/* chained stores between variables of one signed type: the inner store, then the copy
+   (`b = n; a = b`, `++b; c = b`) */
+int ok_chained(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
+  int a, b, c, s = 0;
+  a = b = n;
+  c = ++b;
+  for (int i = 0; i < a + c; i++) s++;
+  return s;
+}
+
+/* a chain between variables of different types (a conversion): refused */
+int no_chained_types(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
+  long a;
+  int b, s = 0;
+  a = b = n;
+  for (int i = 0; i < b; i++) s++;
+  return s + (int)a;
+}
