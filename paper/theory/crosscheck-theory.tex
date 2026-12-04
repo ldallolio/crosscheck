@@ -977,6 +977,21 @@ Let each product $t$ have the factors $M_{i_1}, \dots, M_{i_n}$, $n \ge 2$, an i
 Multiply the condition of product $t$ by $\prod_k \max(0, M_{i_k})$ (both sides are $0$ if a factor is at most $0$), and add these to the inequality of Proposition~\ref{prop:pot-mult}. The parent of $t$ receives $\prod_{k < n} \max(0, M_{i_k}) \cdot d_t \max(0, M_{i_n})$, which is what $t$ gave; each product has one parent, so what all parts receive is at most what all products give (\lean{moOne\_\allowbreak sound}, \lean{mo\_\allowbreak gift}, \lean{moLe\_\allowbreak sound}, \lean{qLe\_\allowbreak sound}; examples \lean{prod\_\allowbreak checks}, \lean{prod\_\allowbreak twice\_\allowbreak rejected}).
 \end{proof}
 
+Propositions~\ref{prop:pot-mult} and~\ref{prop:pot-prod} are special cases of one comparison of polynomials. A \emph{polynomial potential} is $k + \sum_t q_t \prod_{e \in F_t} \max(0, e)$, with integers $k, q_t \ge 0$ and lists $F_t$ of affine expressions; the base, the multiplied parts and the products of a potential are such terms. To show $w + B \le A$ under $P$, the checker splits into cases on the sign of affine expressions, so that each factor $\max(0, b)$ of $B$ is $b$ (when $b \ge 0$) or $0$ (when $b \le 0$) and $B$ becomes a polynomial; it replaces each factor $\max(0, a)$ of $A$ by a variable $t_a$, of which it knows only $t_a \ge 0$ and $t_a - a \ge 0$. In each case the certificate gives an integer $n \ge 1$ and weights $c_j \ge 0$ such that
+\[ n \cdot (A - w - B) = \sum_j c_j \prod_{g \in G_j} g \]
+holds as an identity of polynomials, where each $g$ is a fact of the case: $-p$ for $p \le 0$ in $P$, the signs chosen, and the facts of the variables $t_a$. A case whose facts are contradictory is closed by such an identity for $-1$.
+
+\begin{prop}[Polynomial potentials]
+\label{prop:pot-poly}
+If the checker accepts such a certificate, then $w + B \le A$ on every state satisfying $P$.
+\end{prop}
+
+\begin{proof}
+At a state, follow the case of the actual signs. Give each $t_a$ the value $\max(0, a)$: then $A$ and $B$ are the values of the potentials, every fact is nonnegative, so is every product of facts, and the identity gives $n (A - w - B) \ge 0$; a closed case would give $-1 \ge 0$, so it is not the actual one (\lean{handelman\_\allowbreak sound}, \lean{polyCheck\_\allowbreak sound}, \lean{ppVal\_\allowbreak toPP}, \lean{qLe\_\allowbreak sound}; examples \lean{exPolyCmp\_\allowbreak checks}, \lean{exPolyCmp\_\allowbreak rejected}).
+\end{proof}
+
+Only the easy direction of Handelman's representation is used: a polynomial positive on a compact polytope $\{g_i \ge 0\}$ with interior is a positive combination of products of the $g_i$ \cite{handelman1988representing}, the linear case being Farkas' lemma; Chatterjee, Fu and Goharshady synthesize polynomial ranking functions with such certificates by linear programming \cite{chatterjee2016termination}, and Carbonneaux et al.\ use products of interval sizes as base functions of polynomial potentials \cite[Section~7]{carbonneaux2017automated}. The comparison of Proposition~\ref{prop:pot-poly} is accepted by the checker; the certificate generator of the plugin produces the forms of Propositions~\ref{prop:pot-mult} and~\ref{prop:pot-prod} only \cite{crosscheckTool}.
+
 A cost that grows exponentially, such as that of a loop counting down a value that an earlier loop doubled at each of its iterations, needs a third kind of term. An \emph{exponential term} $b^{\max(0, e)}\, p$ has a base $b \ge 1$, an affine expression $e$ and a potential $p$ as above; a potential may add such terms to the parts above.
 
 \begin{prop}[Exponential terms]
@@ -1001,7 +1016,7 @@ If the functions with a contract meet it and the checker accepts a certificate w
 \end{thm}
 
 \begin{proof}
-By induction on the certificate, each case being a rule of Proposition~\ref{prop:pot-rules}, its side conditions proved by Propositions~\ref{prop:pot-compare}, \ref{prop:pot-mult}, \ref{prop:pot-prod} and~\ref{prop:pot-exp} and the Farkas certificates as in Theorem~\ref{thm:checker-soundness} (\lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}).
+By induction on the certificate, each case being a rule of Proposition~\ref{prop:pot-rules}, its side conditions proved by Propositions~\ref{prop:pot-compare}, \ref{prop:pot-mult}, \ref{prop:pot-prod}, \ref{prop:pot-poly} and~\ref{prop:pot-exp} and the Farkas certificates as in Theorem~\ref{thm:checker-soundness} (\lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}).
 \end{proof}
 
 A number follows when the inputs are bounded. If the checker also accepts the comparison of Proposition~\ref{prop:pot-mult} that $A$ is at most a constant $N$ under $P$ (with $w = 0$ and $B = A$), then every execution from a state satisfying $P$ costs at most $N$ (\lean{checkPot\_\allowbreak num\_\allowbreak le}). For the nest above with $0 \le a, b \le 10$, the potential $5a + 2b + 1$ is at most $71$; the checker accepts $71$ and rejects $70$ (\lean{nestNum\_\allowbreak checks}, \lean{nestNum\_\allowbreak 70\_\allowbreak rejected}).
@@ -1361,6 +1376,8 @@ Cor.~\ref{cor:unary} & \lean{KRecurrence.\allowbreak unary\_\allowbreak exec\_\a
 Thm.~\ref{thm:lyapunov-bound} & \lean{ranking\_\allowbreak bound}, \lean{ranking\_\allowbreak terminates}, \lean{wcet\_\allowbreak bound} & \lean{Ranking} \\
 Prop.~\ref{prop:tree-envelope} & \lean{exec\_\allowbreak depth\_\allowbreak le}, \lean{exec\_\allowbreak size\_\allowbreak le} & \lean{Recursion} \\
 Def.~\ref{def:tree-algebra}, \ref{def:tree-order}, \ref{def:tree-exponentiation}, Props.~\ref{prop:tree-order-properties}, \ref{prop:tree-power-complexity}, \ref{prop:tree-optimization} for every branching factor $b$ & \lean{KTree}, \lean{KTree.\allowbreak le\_\allowbreak refl/\allowbreak trans/\allowbreak antisymm}, \lean{size\_\allowbreak mono}, \lean{depth\_\allowbreak mono}, \lean{le\_\allowbreak graft}, \lean{le\_\allowbreak full}, \lean{size\_\allowbreak full}, \lean{size\_\allowbreak le\_\allowbreak closed}, \lean{graft\_\allowbreak leaves}, \lean{graft\_\allowbreak size}, \lean{pow\_\allowbreak leaves}, \lean{pow\_\allowbreak size\_\allowbreak closed}, \lean{pow\_\allowbreak size\_\allowbreak rat}, \lean{pow\_\allowbreak step}, \lean{pow\_\allowbreak chain}; \lean{KRecurrence.\allowbreak exec\_\allowbreak least}, \lean{exec\_\allowbreak unique}, \lean{exec\_\allowbreak size\_\allowbreak min}, \lean{exec\_\allowbreak depth\_\allowbreak min}, \lean{bigStep\_\allowbreak iff}; example \lean{tern\_\allowbreak exec} & \lean{Branching} \\
+Def.~\ref{def:valid-triple}, \ref{def:derivable-triple} & \lean{Cmd}, \lean{Exec}, \lean{Pre}, \lean{Valid}, \lean{Specs}, \lean{Derivable} & \lean{Language} \\
+Def.~\ref{def:pot-triple}, Prop.~\ref{prop:pot-rules} & \lean{ValidPot}, \lean{validPot\_\allowbreak iff\_\allowbreak valid}, \lean{validPot\_\allowbreak skip}, \lean{validPot\_\allowbreak atom}, \lean{validPot\_\allowbreak seq}, \lean{validPot\_\allowbreak ite}, \lean{validPot\_\allowbreak while}, \lean{validPot\_\allowbreak conseq}; example \lean{nest\_\allowbreak cost}, \lean{nest\_\allowbreak cost\_\allowbreak le} & \lean{Language} \\
 \bottomrule
 \end{tabular}
 \caption{Correspondence between the paper and the Lean~4 development (continued below).}
@@ -1375,8 +1392,6 @@ Def.~\ref{def:tree-algebra}, \ref{def:tree-order}, \ref{def:tree-exponentiation}
 \toprule
 Paper statement & Lean theorem(s) & Module \\
 \midrule
-Def.~\ref{def:valid-triple}, \ref{def:derivable-triple} & \lean{Cmd}, \lean{Exec}, \lean{Pre}, \lean{Valid}, \lean{Specs}, \lean{Derivable} & \lean{Language} \\
-Def.~\ref{def:pot-triple}, Prop.~\ref{prop:pot-rules} & \lean{ValidPot}, \lean{validPot\_\allowbreak iff\_\allowbreak valid}, \lean{validPot\_\allowbreak skip}, \lean{validPot\_\allowbreak atom}, \lean{validPot\_\allowbreak seq}, \lean{validPot\_\allowbreak ite}, \lean{validPot\_\allowbreak while}, \lean{validPot\_\allowbreak conseq}; example \lean{nest\_\allowbreak cost}, \lean{nest\_\allowbreak cost\_\allowbreak le} & \lean{Language} \\
 Prop.~\ref{prop:loop-potential} & \lean{valid\_\allowbreak whilePot} & \lean{Language} \\
 Prop.~\ref{prop:measured-loop}, Table~\ref{tab:measures} & \lean{valid\_\allowbreak whileMono}; its instances \lean{valid\_\allowbreak while}, \lean{valid\_\allowbreak whileSum}, \lean{valid\_\allowbreak whileSize} & \lean{Language} \\
 Thm.~\ref{thm:cost-logic-soundness} & \lean{soundness}, \lean{valid\_\allowbreak seq}, \lean{valid\_\allowbreak ite}, \lean{valid\_\allowbreak while}, \lean{valid\_\allowbreak call}, \lean{valid\_\allowbreak conseq}, \lean{derivable\_\allowbreak cost\_\allowbreak le}; examples \lean{countLoop\_\allowbreak cost}, \lean{down\_\allowbreak cost} (recursion) & \lean{Language} \\
@@ -1387,6 +1402,7 @@ Def.~\ref{def:program-certificate}, Thm.~\ref{thm:program-soundness} & \lean{Fun
 Prop.~\ref{prop:pot-compare} & \lean{potLe}, \lean{posSum\_\allowbreak mem}, \lean{wSum\_\allowbreak le}, \lean{potLe\_\allowbreak sound}; examples \lean{two\_\allowbreak terms\_\allowbreak checks}, \lean{two\_\allowbreak terms\_\allowbreak rejected} & \lean{PotChecker} \\
 Prop.~\ref{prop:pot-mult} & \lean{qLe}, \lean{hiLe\_\allowbreak sound}, \lean{qLe\_\allowbreak sound}; examples \lean{mult\_\allowbreak checks}, \lean{mult\_\allowbreak rejected} & \lean{PotChecker} \\
 Prop.~\ref{prop:pot-prod} & \lean{moLe}, \lean{recvTerms}, \lean{moOne\_\allowbreak sound}, \lean{mo\_\allowbreak gift}, \lean{moLe\_\allowbreak sound}; examples \lean{prod\_\allowbreak checks}, \lean{prod\_\allowbreak twice\_\allowbreak rejected} & \lean{PotChecker} \\
+Prop.~\ref{prop:pot-poly} & \lean{handelmanOk}, \lean{handelman\_\allowbreak sound}, \lean{polyCheck}, \lean{polyCheck\_\allowbreak sound}, \lean{ppVal\_\allowbreak toPP}; examples \lean{exPoly\_\allowbreak checks}, \lean{exPolyCmp\_\allowbreak checks}, \lean{exPolyCmp\_\allowbreak rejected} & \lean{Poly}, \lean{PotChecker} \\
 Prop.~\ref{prop:pot-exp} & \lean{exOne}, \lean{exLe}, \lean{exOne\_\allowbreak sound}, \lean{exLe\_\allowbreak sound}; examples \lean{dbl\_\allowbreak checks}, \lean{dbl\_\allowbreak triple\_\allowbreak rejected}, \lean{dbl\_\allowbreak unguarded\_\allowbreak rejected} & \lean{PotChecker} \\
 Thm.~\ref{thm:pot-checker} & \lean{PCmd}, \lean{checkPot}, \lean{exitAll\_\allowbreak sound}, \lean{potValidated\_\allowbreak sound}, \lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}, \lean{checkPot\_\allowbreak num\_\allowbreak le}; example \lean{nestCert\_\allowbreak checks}, \lean{nestCert\_\allowbreak 4\_\allowbreak rejected}, \lean{nestCert\_\allowbreak cost} & \lean{PotChecker} \\
 Def.~\ref{def:minic}, Lem.~\ref{lem:nf-equiv}, Thm.~\ref{thm:validated} & \lean{lower}, \lean{nf}, \lean{validate}, \lean{vmatch}, \lean{nf\_\allowbreak equiv}, \lean{vmatch\_\allowbreak equiv}, \lean{lowerCond\_\allowbreak and\_\allowbreak toCmd}, \lean{validated\_\allowbreak sound}, \lean{ite\_\allowbreak same}; examples \lean{countCert\_\allowbreak validated}, \lean{caseCmd\_\allowbreak validated}, \lean{inlinedCmd\_\allowbreak validated} & \lean{MiniC} \\

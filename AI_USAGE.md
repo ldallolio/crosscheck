@@ -58,7 +58,7 @@ measurements and the checks listed in Section 4, and reported what it could not 
   validation at the level of their schemes, interrupts and stack moved to Paper III, appendices). It also extended the
   checker's Farkas test to the integers (one Chvatal-Gomory rounding, `entails1_sound`), and on
   2026-12-01 to 2026-12-04 wrote the triples and the certificates with potentials (Paper I
-  `def:pot-triple`, `prop:pot-compare`, `prop:pot-mult`, `prop:pot-exp`, `thm:pot-checker`) with their Lean proofs, the checker's
+  `def:pot-triple`, `prop:pot-compare`, `prop:pot-mult`, `prop:pot-exp`, `prop:pot-prod`, `prop:pot-poly`, `thm:pot-checker`) with their Lean proofs (polynomials and their nonnegativity certificates in `PolyCore`/`Poly`), the checker's
   part and the plugin's search for potentials (`core/PotSynth`), including exponential terms.
 - **Split into papers.** The single paper was split into Papers I and II on 2026-11-14 and
   the work on binaries became Paper III on 2026-11-18 (the earlier versions are in git).

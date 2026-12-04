@@ -309,6 +309,15 @@ its `d` goes (the part `hi[j]` or the product at position `t`, which must be the
 its last factor; there it is received as the term `d * M_last`), and `c` proves
 `B_t + d <= A_t + received` where all the factors are at least 1.
 
+Polynomial potentials (2026-12-04, Lean `polyCheck`, Paper I `prop:pot-poly`; accepted by the
+checker, not yet produced by the plugin): a potential may have `"po": [{"q": n, "fs": [Lin, ...]}]`,
+terms `q * product of max(0, f)`. A certificate `{"poly": tree}` compares the whole potentials
+(base, multiplied parts, products, `po`; no exponential term) as polynomials: `tree` is
+`{"split": {"e": Lin, "pos": tree, "neg": tree}}` (cases `e >= 0`, `e <= 0`),
+`{"leaf": {"n", "cs": [{"c", "f": [indices]}]}}` (`n (A - w - B) = sum c * product of the facts
+at the indices`, the facts being `-p` for each premise, the signs chosen, then for each factor of
+`A`, in order, `t >= 0` and `t - a >= 0`) or `{"dead": ...}` (the same for `-1`).
+
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |
 |---|---|---|
 | `skip` | `cert` | `P = Q`; `cert`: `0 + B <= A` under `P` |

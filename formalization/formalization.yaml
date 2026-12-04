@@ -94,6 +94,10 @@ statements:
     note: "products of two or more multipliers times a potential; each passes part of its potential to its parent (the product without its last factor), received there as d * M_last; each product has one parent"
     module: ImperativeOptimization.PotChecker
     lean: [MonoPot, moLe, recvTerms, moOne_sound, moOne_shape, mo_gift, moVal_B, moVal_A, moLe_sound, prod_checks, prod_twice_rejected]
+  - paper_labels: [prop:pot-poly]
+    note: "polynomial potentials k + sum q * product of max(0, e): cases on signs, the larger potential's factors as atoms t with t >= 0 and t - a >= 0, a certificate n (A - w - B) = sum c * product of facts per case (the easy direction of Handelman's representation); accepted by the checker, not produced by the plugin"
+    module: ImperativeOptimization.Poly
+    lean: [handelmanOk, handelman_sound, polyCheck, polyCheck_sound, ppVal_toPP, exPoly_checks, exPolyCmp_checks, exPolyCmp_rejected]
   - paper_labels: [prop:pot-exp]
     note: "exponential terms b^max(0, e) * p of potentials, compared one by one (same exponent or one step down with p' <= b p) or moved to the linear part (p on the larger side, b^E p on the smaller when e <= E); after Kahn and Hoffmann's exponential AARA"
     module: ImperativeOptimization.PotChecker
