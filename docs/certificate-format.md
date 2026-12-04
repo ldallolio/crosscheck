@@ -248,7 +248,12 @@ branch); `return` and `continue` use the flags above, and what follows a `switch
 contains one of them runs under a test of the flag. Labels inside nested statements are
 refused.
 
-Refused (no source, reason in `source_refused`): calls in tests, indirect calls, calls
+Calls in a test run before it when C always runs them; in `if (a && f()) s` without an
+else branch, `a` without calls, they run only when `a` holds: `if (a) { f(); if (?) s }`
+(`minic::guardedCalls`, which the generator follows too).
+
+Refused (no source, reason in `source_refused`): other calls that a test may skip (behind
+`||`, `?:`, a second `&&`, or `&&` with an else branch), indirect calls, calls
 of functions without an entry; loops without a test that are left by a jump; `goto`,
 `do`; tracked variables that are global, static, volatile, of a narrow unsigned
 type, or whose address is taken; divisions and shifts outside the modelled forms; reads

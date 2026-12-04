@@ -259,8 +259,8 @@ nondeterministic input function (the bound holds for the executions in which the
 in the range, as the report's assumptions say); 7 use `whileNe`, 2 `whileNeD`, 7 `whileOr`,
 8 `whileCase` (functions, 2026-12-01). With `--minic`, 190 of the 265 are
 validated against their source, none fails, 75 are not exported (2026-12-04: a trusted
-annotation 31, a loop test that is not a conjunction of comparisons of tracked values 24, a
-call in a loop test 12, an assignment in a loop test 5, a call in a test 2, a `do` loop with
+annotation 31, a loop test that is not a conjunction of comparisons of tracked values 25, a
+call in a loop test 12, an assignment in a loop test 5, a call in a test 1, a `do` loop with
 a `break` of its own 1; 165 and 100 on 2026-12-01, before calls in tests and loops without
 a test left by a `break` were exported), which mini-C does not model:
 for these the translation from C is trusted. The 19 not certified, by the generator's
@@ -388,17 +388,18 @@ certificate and validates it against the function's mini-C source.
 |---|---:|---:|---:|---:|
 | O(1) | 16 | 16 | 23 | 22 |
 | O(n) | 123 | 204 | 178 | 183 |
-| O(n^2) | 52 | 55 | 70 | 57 |
+| O(n^2) | 52 | 56 | 70 | 57 |
 | higher | 0 | 0 | 17 | 2 |
-| total | 191 | 275 | 288 | 264 |
+| total | 191 | 276 | 288 | 264 |
 
-(GitHub Actions run of 2026-12-04, after loops without a test left by `break` were
-validated; a program counts in the class of the lower of its two
+(GitHub Actions run of 2026-12-04, after a call behind `&&` in a test was exported and the
+exit of a `!=` loop was given to the search; a program counts in the class of the lower of its two
 degrees.)
 
-- Without ranges, 260 entry functions get a certificate with potentials that the checker
-  accepts and validates; 84 of them have no ordinary certificate, so **275 programs are
-  certified for all inputs** (191 before). 253 of them are also bounded by KoAT2 or CoFloCo.
+- Without ranges, 261 entry functions get a certificate with potentials that the checker
+  accepts and validates; 85 of them have no ordinary certificate, so **276 programs are
+  certified for all inputs** (191 before; 275 before a call behind `&&` in a test was
+  exported: `Loopus2014_ex1` now gets `4 + max(0, 8n) + max(0, n)*max(0, 10n)`). 254 of them are also bounded by KoAT2 or CoFloCo.
 - 22 are bounded by neither tool (both answer infinity or fail): 14 examples of Chen, Flur and
   Mukhopadhyay (SAS 2012), `BradleyMannaSipma-ICALP2005-Fig1`,
   `HeizmannHoenickeLeikePodelski-ATVA2013-Fig9`, `LeikeHeizmann-TACAS2014-Ex7`, `PlusSwap`,
@@ -407,9 +408,11 @@ degrees.)
   `while (x > 0 && x < y) { x = 2*x; y = y + 1; }`, gets
   `5 + max(0, 8y - 8x) + max(0, 16 - 8x)`, and `PlusSwap`, which swaps `x` and `y - 1`, gets
   `6 + max(0, 8y) + max(0, 8x)`.
-- With the ranges, **35 entry functions that the analysis leaves without a number get one
-  from their potential**, all accepted and validated: 319 programs are bounded either way
-  (284 by the analysis), 277 of them also by KoAT2 or CoFloCo. Among them `Loopus2015_big`,
+- With the ranges, **37 entry functions that the analysis leaves without a number get one
+  from their potential**, all accepted and validated: 321 programs are bounded either way
+  (284 by the analysis), 279 of them also by KoAT2 or CoFloCo. Among them `Loopus2015_big`,
   `Loopus2011_ex1`, `Loopus2015_ex1`, `ex_paper3`, `Nested`, `CPU2006_XNU`, `CPU2006_load_mems`,
-  `GCD3`, `perfect` (31 before the function was lowered again for the search when its
+  `GCD3`, `perfect`, `Loopus2014_ex1`, `DivMinus2` (`while (ytmp != 0)` inside a loop: the search
+  is given `ytmp <= U*(1 - f)`, `f` the loop's exit flag, so that `ytmp = 0` after it; 35 before
+  that and the call behind `&&`, 31 before the function was lowered again for the search when its
   certificate uses loop forms that the search does not read, 2026-12-04).

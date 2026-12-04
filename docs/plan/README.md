@@ -262,9 +262,12 @@ Sinn, Zuleger and Veith (J. Autom. Reasoning 2017, open access, read 2026-12-04 
 figures, tables and proofs): a loop's bound from the increments and resets of its counter
 (`TB`, `VB`, `Incr`, reset chains), so that a nest whose inner counter the outer loop refills
 costs a sum, not a product. Our potentials already give some of these bounds
-(`Loopus2015_big`). Next: list the programs that KoAT2 or CoFloCo bound and we do not (52
-without ranges, 28 with), find those of this shape, and see whether their Loopus bound is a
-potential that the checker's comparisons (`qLe`) can prove, before changing the checker.
+(`Loopus2015_big`). Tried by hand on 2026-12-04 on three programs of this shape: none needed
+a new checker rule. `Loopus2014_ex1` was blocked by a call behind `&&` in a test (now
+exported, quadratic bound in `n`), `DivMinus2` by the exit of `while (ytmp != 0)` (now a
+candidate invariant, a number with ranges), `CPU2006_SingleLinkCluster` by its `unsigned`
+parameter (`n - 1` may wrap; no range in the harness). Left: 51 programs without ranges, 26
+with, that KoAT2 or CoFloCo bound and we do not.
 
 ## Other directions, by expected effect on the comparisons
 

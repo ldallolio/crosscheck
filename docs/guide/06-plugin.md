@@ -253,7 +253,8 @@ one table:
 | `x = y / c`, `% c`, `& c`, `>> k`; stores into `unsigned`; calls of functions of the file | `div`, `assignU`, `call` |
 | `break`, `continue`, `return`, `switch`, `do` | written as they are (`JStmt`, key `jsource`); the checker eliminates them (`MiniC.elim`, proved) |
 | tracked globals | ordinary variables of the certificate (assumed: nothing else writes them during the function) |
-| calls in tests, `goto`, static locals, volatile/aliased tracked variables, tables | refused (`source_refused`) |
+| calls in a test | run before it when C always runs them; `if (a && f()) s` without else: `if (a) { f(); if (?) s }` |
+| calls that a test may skip otherwise, `goto`, static locals, volatile/aliased tracked variables, tables | refused (`source_refused`) |
 
 Early exits, on `for (i = 0; i < n; i++) { if (c) break; k++; }` (flag `?break0`,
 found by name; weights in brackets):
