@@ -636,24 +636,6 @@ class Exporter {
       for (std::size_t k = sp.nested.size(); k-- > 0;) bd = nestedTest(sp.nested[k], bd);
     }
     std::string lt = loopTest(test, sp.nested.empty() ? nullptr : &sp);
-    // The checker eliminates the flags of a loop without a test only if nothing leaves it
-    // (Lean `tr`: no exit flag when the test has no conjunct): refuse a loop without a test
-    // that a `break` of its own or a `return` leaves.
-    if (lt.size() >= 7 && lt.compare(lt.size() - 7, 7, "\"cs\":[]") == 0) {
-      struct Exit : RecursiveASTVisitor<Exit> {
-        bool any = false;
-        int nest = 0;  // inside a nested loop or switch, a `break` is not the loop's own
-        bool TraverseLambdaExpr(LambdaExpr*) { return true; }
-        bool TraverseWhileStmt(WhileStmt* x) { ++nest; RecursiveASTVisitor::TraverseWhileStmt(x); --nest; return true; }
-        bool TraverseDoStmt(DoStmt* x) { ++nest; RecursiveASTVisitor::TraverseDoStmt(x); --nest; return true; }
-        bool TraverseForStmt(ForStmt* x) { ++nest; RecursiveASTVisitor::TraverseForStmt(x); --nest; return true; }
-        bool TraverseSwitchStmt(SwitchStmt* x) { ++nest; RecursiveASTVisitor::TraverseSwitchStmt(x); --nest; return true; }
-        bool VisitBreakStmt(BreakStmt*) { if (nest == 0) any = true; return true; }
-        bool VisitReturnStmt(ReturnStmt*) { any = true; return true; }
-      } ex;
-      ex.TraverseStmt(const_cast<Stmt*>(body));
-      if (ex.any) throw Refused{"a loop without a test, left by a break or a return"};
-    }
     std::string l = "{\"j\":\"loop\"," + lt + ",\"body\":" + bd;
     if (inc) l += ",\"inc\":" + u;
     if (fb) l += ",\"fb\":" + unum(*fb);

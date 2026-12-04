@@ -251,8 +251,8 @@ mutual
     `j` in its statement list, already translated), jumps eliminated, in the context
     `ctx`. `r`: the return flag; `G`: every ghost variable of the function. `none`: not
     translatable (a jump without a flag or outside its construct, ghost variables that are
-    not fresh, a source statement that names a ghost variable, a loop left by a jump
-    without a test of its own, `fall`). -/
+    not fresh, a source statement that names a ghost variable, `fall`). A loop without a
+    test that a jump leaves is tested on its exit flags alone (since 2026-12-04). -/
 def tr (r n : Nat) (G : List Nat) : List Frame → JStmt → MStmt → Option MStmt
   | _, .basic s, k => if cleanS n G s then some (.seq s k) else none
   | ctx, .seq a b, k => do
@@ -288,8 +288,7 @@ def tr (r n : Nat) (G : List Nat) : List Frame → JStmt → MStmt → Option MS
       else if !(cs.all (cleanC G)) || !(match inc with | some u => cleanS n G u | none => true) then none
       else
         let exits := fb'.toList ++ (if rets then [r] else [])
-        if !exits.isEmpty && cs.isEmpty then none
-        else do
+        do
           let bd ← tr r n G (⟨false, fb', fc', rets, fb'.toList ++ fc'.toList⟩ :: ctx) body .skip
           pure (.seq (seqs (exits.map (fun f => flagSet 0 f 0)))
             (.seq (whileOf w cs exits fc' bd inc)
@@ -314,8 +313,7 @@ def tr (r n : Nat) (G : List Nat) : List Frame → JStmt → MStmt → Option MS
       else
         let rets := body.hasRet
         let exits := if rets then [r] else []
-        if !exits.isEmpty && cs.isEmpty then none
-        else do
+        do
           let bd ← tr r n G (⟨false, none, none, rets, []⟩ :: ctx) body .skip
           tr r n G ctx body (.seq (seqs (exits.map (fun f => flagSet 0 f 0)))
             (.seq (whileOf w cs exits none bd none)

@@ -1216,7 +1216,7 @@ theorem tr_loop_inv {r : ℕ} {Gh : List ℕ} {ctx : List Frame} {w : ℕ} {cs :
   generalize body.escC = C at h ⊢
   generalize body.hasRet = R at h ⊢
   cases B <;> cases C <;> cases R <;> simp only [ite_true, ite_false, Bool.false_eq_true] at h ⊢ <;>
-    split_ifs at h with h1 h2 h3 h4 <;> simp_all
+    split_ifs at h with h1 h2 h3 <;> simp_all
   all_goals
     obtain ⟨bd, hbd, hm⟩ := Option.bind_eq_some_iff.mp h
     cases hm

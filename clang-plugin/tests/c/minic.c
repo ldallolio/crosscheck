@@ -635,9 +635,9 @@ int no_if_cond_call(int m, int n) {
   return i;
 }
 
-/* a loop without a test, left by a break (TPDB speed_pldi09_fig1): the checker eliminates
-   the flags of such a loop only if nothing leaves it, so the exporter refuses it */
-void no_forever_break(int n) {
+/* a loop without a test, left by a break (TPDB speed_pldi09_fig1): the checker tests the
+   loop on its break flag alone (Lean `tr`, since 2026-12-04) */
+void ok_forever_break(int n) {
   CROSSCHECK_REQUIRE(n >= -100 && n <= 100);
   int x = 0, y = 0;
   for (;;) {

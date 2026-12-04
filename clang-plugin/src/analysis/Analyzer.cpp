@@ -5482,7 +5482,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   for (std::size_t f : exitFlags) gs.push_back(PExp{cert::unitVec(f), 0});
   if (nondet) gs.push_back(PExp{cert::unitVec(choiceVar), 0});
   if (gs.empty() && !neD && !alts && !pwNe) return cc.failed("loop without a test or a break"), std::nullopt;
-  bool single = gs.size() == 1 && exitFlags.empty() && !nondet;
+  // One test (a C conjunct, or the flag of a loop without a test): Lean `while`, as mini-C lowers it.
+  bool single = gs.size() == 1 && !nondet;
 
   // Prologue: flags cleared, the unknown part of the test chosen.
   CertPiece prolog{mk(Node{}), pre, 0};

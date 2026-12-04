@@ -41,8 +41,9 @@ caches results (a rerun redoes only what changed). Remaining:
   shards (`run_tpdb.py --shard K/N`, merged by `--merge`), on a push to the branch
   `run-benchmarks`; a cloud VM stays open (OTAWA, faster builds).
 - found on the way: speed_pldi09_fig1 (a gain of the entry-case split) was exported to mini-C
-  though the checker cannot eliminate the `break` of a loop without a test; the exporter now
-  refuses those loops (`no_forever_break`), so its certificate is accepted and not exported.
+  though the checker could not eliminate the `break` of a loop without a test (it can since
+  2026-12-04: such a loop is tested on its exit flags alone); the exporter then
+  refused those loops; now they are exported and validated (`ok_forever_break`).
 
 ## Loops whose case changes inside the loop (2026-11-30)
 
