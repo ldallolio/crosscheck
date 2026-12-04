@@ -348,6 +348,8 @@ PPotC toPP(const std::vector<Lin>& mults, const Pot& A) {
     }
   }
   for (const auto& t : A.po) r.ts.push_back(t);
+  // the terms of coefficient 0 left out, as Lean's `toPP` does
+  r.ts.erase(std::remove_if(r.ts.begin(), r.ts.end(), [](const auto& t) { return t.first == 0; }), r.ts.end());
   return r;
 }
 

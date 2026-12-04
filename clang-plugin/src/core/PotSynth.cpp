@@ -71,6 +71,8 @@ struct Builder {
   /// Candidate terms of the potentials, by kind: tests of loops, tests of conditionals,
   /// relations kept by loops.
   std::vector<Lin> loopTerms, testTerms, invTerms;
+  std::vector<int> loopTermDepth;  ///< the loops around each loop of `loopTerms`
+  int loopDepth = 0;
   std::vector<std::pair<std::size_t, PExp>> assigns;
   static Lin gap(const PExp& g) { return Lin{vsmul(-1, g.sv), {}, 1 - g.c}; }  // >= 1 iff `g <= 0`
   static Lin same(const PExp& g) { return Lin{g.sv, {}, g.c}; }
@@ -230,9 +232,9 @@ struct Builder {
         if (!n.c1) return fail("internal: a loop without its body");
         // weaken (P to the invariant) around the loop, whose precondition is its invariant
         const Assn inv = filt(n.inv);
-        if (n.kind == Node::While) loopTerms.push_back(gap(n.a));
+        if (n.kind == Node::While) loopTerms.push_back(gap(n.a)), loopTermDepth.push_back(loopDepth);
         else
-          for (const PExp& g : n.gs) loopTerms.push_back(gap(g));
+          for (const PExp& g : n.gs) loopTerms.push_back(gap(g)), loopTermDepth.push_back(loopDepth);
         for (const Lin& e : inv)
           if (e.lv.empty() || std::all_of(e.lv.begin(), e.lv.end(), [](std::int64_t v) { return v == 0; }))
             if (std::count_if(e.sv.begin(), e.sv.end(), [](std::int64_t v) { return v != 0; }) >= 2)
@@ -267,7 +269,9 @@ struct Builder {
             l->obExit.push_back(ob(exitP, n.w, Term{B}, Term{I}));
           }
         }
+        ++loopDepth;
         l->c1 = conv(*n.c1, bodyPre, l->sAb, inv, I);
+        --loopDepth;
         if (!l->c1) return nullptr;
         s->c1 = std::move(l);
         return s;
@@ -898,7 +902,19 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
 /// `none`: set when the linear program is shown to have no solution.
 std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
                                 const std::set<std::size_t>& known, std::uint64_t& work, bool& none,
-                                const std::vector<std::vector<std::size_t>>& prods = {}) {
+                                const std::vector<std::vector<std::size_t>>& prods = {},
+                                const std::vector<Lin>& multLins = {}, bool optimistic = false) {
+  // The multipliers: affine expressions over the logical variables (`multLins`), or the
+  // logical variables `0 .. R-1` themselves. With `optimistic`, a comparison whose smaller side has
+  // terms of unknown sign is written once, those terms taken as positive: a guess, which the
+  // certificates of `polyCertificate` must then confirm (only used with them).
+  auto multLin = [&](std::size_t f) -> Lin {
+    if (f < multLins.size()) return multLins[f];
+    Lin e;
+    e.lv.assign(f + 1, 0);
+    e.lv[f] = 1;
+    return e;
+  };
   // Components: 0 the base, 1..R the multipliers, then the products of multipliers (Lean
   // `MonoPot`), each giving to its parent (the product without its last factor).
   const std::size_t C = R + 1 + prods.size();
@@ -992,11 +1008,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         // its factors at least 1 (Lean: `1 - M :: P` for a multiplier, `ms.map (1 - M) ++ P` for a product)
         Assn fs;
         for (std::size_t fct : factors(c)) {
-          Lin e;
-          e.lv.assign(fct + 1, 0);
-          e.lv[fct] = -1;
-          e.c = 1;
-          fs.push_back(e);
+          const Lin M = multLin(fct);
+          fs.push_back(Lin{{}, vsmul(-1, M.lv), 1 - M.c});
         }
         prem.insert(prem.begin(), fs.begin(), fs.end());
       }
@@ -1012,8 +1025,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         sign.push_back(sg);
         open += sg == 0;
       }
-      if (open > 6) return std::nullopt;
-      for (unsigned mask = 0; mask < (1u << open); ++mask) {
+      if (open > 6 && !optimistic) return std::nullopt;
+      for (unsigned mask = optimistic ? (1u << std::min<std::size_t>(open, 20)) - 1 : 0; mask < (1u << std::min<std::size_t>(open, 20)); ++mask) {
         if (++systems > (R == 0 ? kPlainCases : kProductCases)) return std::nullopt;
         Case cs{static_cast<int>(k), c, {}, {}, {}, {}};
         std::size_t bit = 0;
@@ -1035,6 +1048,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             opt.add(cs.nuD.back() >= 0 && cs.nuD.back() <= ds[k][ch - 1]);
           }
         std::size_t N = 0, M = R;
+        for (std::size_t q = 0; q < R; ++q) M = std::max(M, multLin(q).lv.size());
         auto dims = [&](const Lin& e) { N = std::max(N, e.sv.size()); M = std::max(M, e.lv.size()); };
         for (const Lin& e : prem) dims(e);
         for (const Coef& q : Bc.cs) dims(q.t);
@@ -1050,6 +1064,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             if (f(prem[p]) != 0) r = r + lam[p] * R_(f(prem[p]));
           if (cst) {
             g = g + Bc.k - Ac.k + (c == 0 ? R_(static_cast<std::int64_t>(o.w)) : ds[k][c - 1]);
+            for (std::size_t z = 0; z < cs.nuD.size(); ++z)  // the constant of `d M_last`
+              if (const std::int64_t co = multLin(cs.nuDsrc[z].second).c; co != 0) g = g - cs.nuD[z] * R_(co);
             opt.add(g <= r);
           }
           return std::make_pair(g, r);
@@ -1060,8 +1076,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         }
         for (std::size_t i = 0; i < M; ++i) {
           auto [g, r] = row([&](const Lin& e) { return at(e.lv, i); }, false);
-          for (std::size_t z = 0; z < cs.nuD.size(); ++z)
-            if (cs.nuDsrc[z].second == i) g = g - cs.nuD[z];  // `d M_last`
+          for (std::size_t z = 0; z < cs.nuD.size(); ++z)  // `d M_last`
+            if (const std::int64_t co = at(multLin(cs.nuDsrc[z].second).lv, i); co != 0) g = g - cs.nuD[z] * R_(co);
           opt.add(g == r);
         }
         row([](const Lin& e) { return e.c; }, true);
@@ -1666,8 +1682,11 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
 
 std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
                                        const std::set<std::size_t>& known, std::uint64_t& work, bool& none,
-                                       const std::vector<std::vector<std::size_t>>& prods = {}) {
-  return runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown, prods); }, none);
+                                       const std::vector<std::vector<std::size_t>>& prods = {},
+                                       const std::vector<Lin>& multLins = {}, bool optimistic = false) {
+  return runBounded([&](bool& shown) {
+    return solveL(b, A0, Bz, R, base, known, work, shown, prods, multLins, optimistic);
+  }, none);
 }
 
 std::optional<LSolution> solveEBounded(const Builder& b, int A0, int Bz, const std::vector<Lin>& base,
@@ -1707,6 +1726,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   std::vector<Lin> mults;
   std::map<std::tuple<int, std::size_t, unsigned>, std::pair<std::uint64_t, std::vector<std::uint64_t>>> lweights;
   std::vector<std::vector<std::uint64_t>> obD;  // what each comparison's multiplied parts give
+  bool polyOnly = false;  // the potentials of a guess: every comparison proved by `polyCertificate`
   std::uint64_t work = scaled(kFunctionWork, b.obs.size());
   // The candidate terms: the tests of the loops, what they become before the assignments of
   // the program (`p = r`: the term of `r`), the other tests, the relations kept by loops. A
@@ -1810,6 +1830,94 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         lweights = std::move(r->weights);
         mults.assign(params.begin(), params.end());
         obD = std::move(r->d);
+      }
+    }
+    // Polynomial potentials (Lean `polyCheck`, Paper I `prop:pot-poly`): multipliers over the inputs
+    // (the ranges of the inner loops at their entry, the inputs with a positive coefficient there),
+    // the loops' tests as terms, every ordered product; the comparisons with terms of unknown sign
+    // guessed (`optimistic`), every comparison then proved by `polyCertificate` or none is.
+    if (val.empty() && !base.empty()) {
+      std::map<std::size_t, std::size_t> logOf;  // program variable -> its logical variable
+      for (const Lin& e : P0) {
+        std::size_t nx = 0, ng = 0, x = 0, g = 0;
+        bool ok = e.c == 0;
+        for (std::size_t i = 0; i < e.sv.size(); ++i)
+          if (e.sv[i] != 0) { ++nx; x = i; ok = ok && e.sv[i] == 1; }
+        for (std::size_t i = 0; i < e.lv.size(); ++i)
+          if (e.lv[i] != 0) { ++ng; g = i; ok = ok && e.lv[i] == -1; }
+        if (ok && nx == 1 && ng == 1 && !b.ghosts.count(g)) logOf[x] = g;
+      }
+      std::vector<Lin> cands;
+      auto addCand = [&](const Lin& t0) {
+        const Lin t = linOf(t0.sv, t0.lv, t0.c);
+        if (t.lv.empty() || !t.sv.empty() || cands.size() >= 3) return;
+        for (const Lin& q : cands)
+          if (q.lv == t.lv && q.c == t.c) return;
+        cands.push_back(t);
+      };
+      auto overInputs = [&](const Lin& t) -> std::optional<Lin> {
+        Lin out{{}, t.lv, t.c};
+        for (std::size_t x = 0; x < t.sv.size(); ++x) {
+          if (t.sv[x] == 0) continue;
+          auto it = logOf.find(x);
+          if (it == logOf.end()) return std::nullopt;
+          if (out.lv.size() <= it->second) out.lv.resize(it->second + 1, 0);
+          out.lv[it->second] += t.sv[x];
+        }
+        return out;
+      };
+      for (std::size_t q = 0; q < b.loopTerms.size(); ++q)
+        if (q < b.loopTermDepth.size() && b.loopTermDepth[q] > 0)
+          for (const auto& [x, a] : b.assigns)
+            if (at(b.loopTerms[q].sv, x) != 0)
+              if (std::optional<Lin> l = overInputs(subst(b.loopTerms[q], x, a))) addCand(*l);
+      auto single = [&](std::size_t i) {
+        Lin e;
+        e.lv.assign(i + 1, 0);
+        e.lv[i] = 1;
+        addCand(e);
+      };
+      const std::vector<Lin> forms = cands;
+      for (const Lin& f : forms)
+        for (std::size_t i = 0; i < f.lv.size(); ++i)
+          if (f.lv[i] > 0 && !b.ghosts.count(i)) single(i);
+      for (std::size_t i = 0; i < m && forms.empty(); ++i)
+        if (!b.ghosts.count(i)) single(i);
+      std::vector<Lin> pterms;
+      auto addP = [&](const Lin& t0) {
+        const Lin t = linOf(t0.sv, t0.lv, t0.c);
+        if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= kTerms) return;
+        for (const Lin& q : pterms)
+          if (q.sv == t.sv && q.lv == t.lv) return;
+        pterms.push_back(t);
+      };
+      for (const Lin& t : b.loopTerms) addP(t);
+      for (std::size_t k = 0, end = pterms.size(); k < end; ++k)
+        for (const auto& [x, a] : b.assigns)
+          if (at(pterms[k].sv, x) != 0) addP(subst(pterms[k], x, a));
+      const std::size_t R = cands.size();
+      std::vector<std::vector<std::size_t>> prods;
+      for (std::size_t deg = 2; deg <= (R <= 2 ? 3u : 2u) && R > 0; ++deg) {
+        std::vector<std::size_t> f(deg, 0);
+        for (;;) {
+          prods.push_back(f);
+          std::size_t i = deg;
+          while (i > 0 && f[i - 1] == R - 1) --i;
+          if (i == 0) break;
+          ++f[i - 1];
+          for (std::size_t j = i; j < deg; ++j) f[j] = 0;
+        }
+      }
+      if (R > 0 && !pterms.empty()) {
+        std::uint64_t workL = kLinearWork;
+        bool none = false;
+        if (std::optional<LSolution> r = solveLBounded(b, A0, Bz, R, pterms, known, workL, none, prods, cands, true)) {
+          val = std::move(r->val);
+          lweights.clear();
+          mults = cands;
+          obD = std::move(r->d);
+          polyOnly = true;
+        }
       }
     }
     // A large coefficient: the one-term search may find a smaller one.
@@ -1982,12 +2090,19 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     Pot Av = applyTerm(val, o.A);
     // A comparison of the whole potentials as polynomials (Lean `QCert.poly`), when asked for (the
     // environment variable `CROSSCHECK_POLY_CERTS`: a test of that route on the potentials found).
-    if (const char* pe = std::getenv("CROSSCHECK_POLY_CERTS"); pe && *pe == '1' && Av.ex.empty() && Bv.ex.empty())
-      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP(mults, Bv), toPP(mults, Av))) {
+    const char* pe = std::getenv("CROSSCHECK_POLY_CERTS");
+    if ((polyOnly || (pe && *pe == '1')) && Av.ex.empty() && Bv.ex.empty()) {
+      std::string pwhy;
+      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP(mults, Bv), toPP(mults, Av), &pwhy)) {
         QCert qc;
         qc.poly = t;
         return qc;
       }
+      if (polyOnly) {
+        if (err.empty()) err = "a polynomial comparison without a certificate (" + pwhy + ")";
+        return {};
+      }
+    }
     if (!Av.ex.empty() || !Bv.ex.empty()) {
       // one exponential term per potential (`solveE`), compared as `xmode` decides
       const ExpTerm z{1, Lin{}, 0, {}};

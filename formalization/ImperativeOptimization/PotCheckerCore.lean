@@ -278,15 +278,16 @@ def moLe (Ms : List Mult) (P : List Lin) (Bs As : List MonoPot) (cs : List MonoC
           ⟨tA.p.k, tA.p.es ++ recvTerms Ms As cs (.mo t)⟩ c.c
 
 /-- A potential without exponential terms as a polynomial potential: its base, multiplied parts,
-    products and polynomial terms, each `max(0, ·)` a factor. -/
+    products and polynomial terms, each `max(0, ·)` a factor; the terms of coefficient `0` left out
+    (their factors need no sign). -/
 def QPot.toPP (Ms : List Mult) (A : QPot) : PPot :=
   ⟨A.base.k,
-    A.base.es.map (fun e => (1, [e])) ++
-    (Ms.zip A.hi).flatMap (fun p => (p.2.k, [p.1.lin]) :: p.2.es.map (fun e => (1, [p.1.lin, e]))) ++
-    A.mo.flatMap (fun m =>
+    (A.base.es.map (fun e => (1, [e])) ++
+    (Ms.zip A.hi).flatMap (fun (p : Mult × Pot) => (p.2.k, [p.1.lin]) :: p.2.es.map (fun e => (1, [p.1.lin, e]))) ++
+    A.mo.flatMap (fun (m : MonoPot) =>
       let fs := m.ms.map (fun i => (multAt Ms i).lin)
       (m.p.k, fs) :: m.p.es.map (fun e => (1, fs ++ [e]))) ++
-    A.po⟩
+    A.po).filter (fun t => t.1 != 0)⟩
 
 /-- The parts compared one by one. -/
 def qLeParts (Ms : List Mult) (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
