@@ -4802,6 +4802,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certList(CertCtx& cc, const std::ve
       e.insert(e.end(), rest.begin(), rest.end());
       return certIf(cc, is, t, e, pre);
     }
+    if (const auto* ls = dyn_cast<LabelStmt>(st); minic::inertLabel(ls)) {
+      std::vector<const Stmt*> l{ls->getSubStmt()};
+      l.insert(l.end(), rest.begin(), rest.end());
+      return certList(cc, l, 0, pre);
+    }
     if (const auto* as = dyn_cast<AttributedStmt>(st)) {
       std::vector<const Stmt*> l{as->getSubStmt()};
       l.insert(l.end(), rest.begin(), rest.end());
@@ -7141,6 +7146,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
     return certExpr(cc, e, pre);
   }
   if (const auto* as = dyn_cast<AttributedStmt>(st)) return certStmt(cc, as->getSubStmt(), pre);
+  if (const auto* ls = dyn_cast<LabelStmt>(st); minic::inertLabel(ls)) return certStmt(cc, ls->getSubStmt(), pre);
   return cc.failed(std::string("statement not in the fragment (") + st->getStmtClassName() + ")"),
          std::nullopt;
 }

@@ -27,6 +27,11 @@ bool integerTest(const clang::Expr* x);
 /// the certificate generator lowers it so. Returns the `&&`, else null.
 const clang::BinaryOperator* guardedCalls(const clang::IfStmt* is);
 
+/// A label that no `goto` and no `&&label` names (Clang marks the label used when one does):
+/// the statement it labels runs as if the label were not there. Exporter and generator both
+/// read such a label as its statement.
+inline bool inertLabel(const clang::LabelStmt* ls) { return ls && !ls->getDecl()->isUsed(); }
+
 /// Where a function is in the certificate file: its number, and the variables of its
 /// tracked integer parameters (the others are not listed). `plain` is false when its
 /// certificate has logical variables other than those of its parameters (option

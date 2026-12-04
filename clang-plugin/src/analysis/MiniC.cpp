@@ -815,6 +815,7 @@ class Exporter {
     }
     if (const auto* sw = dyn_cast<SwitchStmt>(st)) return switchStmt(sw);
     if (const auto* as = dyn_cast<AttributedStmt>(st)) return jstmt(as->getSubStmt());
+    if (const auto* ls = dyn_cast<LabelStmt>(st); inertLabel(ls)) return jstmt(ls->getSubStmt());
     return jbasic(stmt(st));
   }
 
@@ -1045,6 +1046,7 @@ class Exporter {
       return effect(e, in_.costOf(e));
     }
     if (const auto* as = dyn_cast<AttributedStmt>(st)) return stmt(as->getSubStmt());
+    if (const auto* ls = dyn_cast<LabelStmt>(st); minic::inertLabel(ls)) return stmt(ls->getSubStmt());
     throw Refused{std::string("statement not in the fragment (") + st->getStmtClassName() + ")"};
   }
 

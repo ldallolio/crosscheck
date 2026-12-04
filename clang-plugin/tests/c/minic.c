@@ -663,3 +663,22 @@ void ok_forever_break(int n) {
     else break;
   }
 }
+
+/* a label that no goto names: the statement it labels, as if it were not there */
+int ok_unused_label(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
+  int s = 0;
+start:
+  for (int i = 0; i < n; i++) s++;
+  return s;
+}
+
+/* a label that a goto names: refused */
+int no_used_label(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
+  int s = 0;
+  if (n > 50) goto done;
+  for (int i = 0; i < n; i++) s++;
+done:
+  return s;
+}
