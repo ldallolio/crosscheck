@@ -299,6 +299,15 @@ struct ExCert {
   std::optional<std::pair<std::uint64_t, Farkas>> relB;
 };
 
+/// Lean `MonoCert`: the comparison of one product of multipliers; its `d` goes to its parent
+/// (the part `hi[up]` if `upHi`, else the product at position `up`).
+struct MonoCertC {
+  std::uint64_t d = 0;
+  bool upHi = true;
+  std::size_t up = 0;
+  PotCert c;
+};
+
 /// Lean `QCert`: a comparison of potentials with multipliers; `d`: what each multiplied part of
 /// the larger potential gives to its base (the other way, Lean `e`, is not used).
 struct QCert {
@@ -307,6 +316,7 @@ struct QCert {
   PotCert base;
   std::vector<PotCert> hi;
   std::vector<ExCert> ex;  ///< one per exponential term (Lean `QCert.ex`)
+  std::vector<MonoCertC> mo;  ///< one per product of multipliers (Lean `QCert.mo`)
   QCert() = default;
   QCert(PotCert b) : base(std::move(b)) {}  // NOLINT: no multiplier
 };
@@ -325,13 +335,21 @@ struct ExpTerm {
   std::vector<Lin> pes;
 };
 
+/// A product of multipliers (their indices, at least two) times a potential (Lean `MonoPot`).
+struct MonoPotC {
+  std::vector<std::size_t> ms;
+  std::uint64_t pk = 0;
+  std::vector<Lin> pes;
+};
+
 /// A potential `k + sum of max(0, e)`, plus `max(0, M_i) * hi[i]` for each multiplier `M_i` of
-/// the certificate, plus its exponential terms (Lean `QPot`).
+/// the certificate, plus its exponential terms and its products of multipliers (Lean `QPot`).
 struct Pot {
   std::uint64_t k = 0;
   std::vector<Lin> es;
   std::vector<Pot> hi;
   std::vector<ExpTerm> ex;
+  std::vector<MonoPotC> mo;
   Pot() = default;
   Pot(Lin l) : es{std::move(l)} {}  // NOLINT: a Lin is the potential max(0, l)
   Pot(std::uint64_t k0, std::vector<Lin> l) : k(k0), es(std::move(l)) {}

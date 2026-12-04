@@ -1079,7 +1079,7 @@ std::string pc(const PotCert& c) {
   return s + "]";
 }
 std::string pc(const QCert& c) {
-  if (c.d.empty() && c.e.empty() && c.hi.empty() && c.ex.empty()) return pc(c.base);
+  if (c.d.empty() && c.e.empty() && c.hi.empty() && c.ex.empty() && c.mo.empty()) return pc(c.base);
   std::string d, e, h, x;
   for (std::size_t i = 0; i < c.d.size(); ++i) d += (i ? "," : "") + std::to_string(c.d[i]);
   for (std::size_t i = 0; i < c.e.size(); ++i) e += (i ? "," : "") + std::to_string(c.e[i]);
@@ -1097,6 +1097,13 @@ std::string pc(const QCert& c) {
   }
   std::string out = "{\"d\":[" + d + "],\"e\":[" + e + "],\"base\":" + pc(c.base) + ",\"hi\":[" + h + "]";
   if (!c.ex.empty()) out += ",\"ex\":[" + x + "]";
+  if (!c.mo.empty()) {
+    out += ",\"mo\":[";
+    for (std::size_t i = 0; i < c.mo.size(); ++i)
+      out += std::string(i ? "," : "") + "{\"d\":" + std::to_string(c.mo[i].d) + ",\"" + (c.mo[i].upHi ? "hi" : "mo") +
+             "\":" + std::to_string(c.mo[i].up) + ",\"c\":" + pc(c.mo[i].c) + "}";
+    out += "]";
+  }
   return out + "}";
 }
 }  // namespace
@@ -1117,6 +1124,18 @@ static std::string potj(const Pot& p) {
       s += std::string(i ? "," : "") + "{\"b\":" + std::to_string(t.b) + ",\"e\":" + lin(t.e) + ",\"p\":{\"k\":" +
            std::to_string(t.pk) + ",\"es\":[";
       for (std::size_t j = 0; j < t.pes.size(); ++j) s += (j ? "," : "") + lin(t.pes[j]);
+      s += "]}}";
+    }
+    s += "]";
+  }
+  if (!p.mo.empty()) {
+    s += ",\"mo\":[";
+    for (std::size_t i = 0; i < p.mo.size(); ++i) {
+      const MonoPotC& m = p.mo[i];
+      s += std::string(i ? "," : "") + "{\"ms\":[";
+      for (std::size_t j = 0; j < m.ms.size(); ++j) s += (j ? "," : "") + std::to_string(m.ms[j]);
+      s += "],\"p\":{\"k\":" + std::to_string(m.pk) + ",\"es\":[";
+      for (std::size_t j = 0; j < m.pes.size(); ++j) s += (j ? "," : "") + lin(m.pes[j]);
       s += "]}}";
     }
     s += "]";
@@ -1158,6 +1177,13 @@ std::string potString(const Pot& p, const std::vector<std::string>& names,
   for (const ExpTerm& t : p.ex)
     s += " + " + std::to_string(t.b) + "^max(0, " + linString(t.e, names, ghosts) + ") * (" +
          potString(Pot(t.pk, t.pes), names, ghosts) + ")";
+  for (const MonoPotC& m : p.mo) {
+    if (m.pk == 0 && m.pes.empty()) continue;
+    s += " + ";
+    for (std::size_t i : m.ms)
+      if (i < mults.size()) s += "max(0, " + linString(mults[i], names, ghosts) + ") * ";
+    s += "(" + potString(Pot(m.pk, m.pes), names, ghosts) + ")";
+  }
   return s;
 }
 

@@ -317,6 +317,8 @@ Pot applyTerm(const std::vector<Pot>& val, const Term& t) {
       x.e = subst(x.e, t.x, t.a);
       for (Lin& e : x.pes) e = subst(e, t.x, t.a);
     }
+    for (MonoPotC& m : b.mo)
+      for (Lin& e : m.pes) e = subst(e, t.x, t.a);
   }
   return b;
 }
@@ -893,8 +895,23 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
 
 /// `none`: set when the linear program is shown to have no solution.
 std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
-                                const std::set<std::size_t>& known, std::uint64_t& work, bool& none) {
-  const std::size_t C = R + 1;
+                                const std::set<std::size_t>& known, std::uint64_t& work, bool& none,
+                                const std::vector<std::vector<std::size_t>>& prods = {}) {
+  // Components: 0 the base, 1..R the multipliers, then the products of multipliers (Lean
+  // `MonoPot`), each giving to its parent (the product without its last factor).
+  const std::size_t C = R + 1 + prods.size();
+  auto factors = [&](std::size_t c) -> std::vector<std::size_t> {
+    if (c == 0) return {};
+    if (c <= R) return {c - 1};
+    return prods[c - R - 1];
+  };
+  auto parent = [&](std::size_t c) -> std::size_t {
+    std::vector<std::size_t> f = factors(c);
+    f.pop_back();
+    for (std::size_t q = 0; q < C; ++q)
+      if (factors(q) == f) return q;
+    return C;  // none: the product is not given (it gives nothing)
+  };
   struct Coef { Lin t; z3::expr q; };
   struct Comp { std::vector<Coef> cs; z3::expr k; };
   z3::context ctx;
@@ -951,7 +968,10 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     for (const Coef& q : sl[A0][c].cs)
       for (std::size_t x = 0; x < q.t.sv.size(); ++x)
         if (q.t.sv[x] != 0 && !known.count(x)) opt.add(q.q == 0);
-  struct Case { int k; std::size_t c; std::vector<bool> in; std::vector<z3::expr> nu; std::vector<z3::expr> nuD; };
+  struct Case {
+    int k; std::size_t c; std::vector<bool> in; std::vector<z3::expr> nu; std::vector<z3::expr> nuD;
+    std::vector<std::pair<std::size_t, std::size_t>> nuDsrc;  // child, its last factor
+  };
   std::vector<Case> cases;
   std::vector<std::vector<z3::expr>> ds(b.obs.size());
   unsigned fresh = 0;
@@ -959,18 +979,24 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (def[o.A.slot] == static_cast<int>(k) || (!o.B.sub && o.A.slot == o.B.slot && o.w == 0)) continue;
-    for (std::size_t j = 0; j < R; ++j) {
+    for (std::size_t j = 0; j + 1 < C; ++j) {
       ds[k].push_back(rv("d" + std::to_string(k) + "_" + std::to_string(j)));
       opt.add(ds[k].back() >= 0);
+      if (parent(j + 1) == C) opt.add(ds[k].back() == 0);
     }
     for (std::size_t c = 0; c < C; ++c) {
       Assn prem = o.prem;
-      if (c > 0) {
-        Lin e;
-        e.lv.assign(c, 0);
-        e.lv[c - 1] = -1;
-        e.c = 1;
-        prem.insert(prem.begin(), e);
+      {
+        // its factors at least 1 (Lean: `1 - M :: P` for a multiplier, `ms.map (1 - M) ++ P` for a product)
+        Assn fs;
+        for (std::size_t fct : factors(c)) {
+          Lin e;
+          e.lv.assign(fct + 1, 0);
+          e.lv[fct] = -1;
+          e.c = 1;
+          fs.push_back(e);
+        }
+        prem.insert(prem.begin(), fs.begin(), fs.end());
       }
       Comp Bc = sl[o.B.slot][c];
       if (o.B.sub)
@@ -987,7 +1013,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       if (open > 6) return std::nullopt;
       for (unsigned mask = 0; mask < (1u << open); ++mask) {
         if (++systems > (R == 0 ? kPlainCases : kProductCases)) return std::nullopt;
-        Case cs{static_cast<int>(k), c, {}, {}, {}};
+        Case cs{static_cast<int>(k), c, {}, {}, {}, {}};
         std::size_t bit = 0;
         for (int sg : sign) cs.in.push_back(sg > 0 || (sg == 0 && (mask >> bit++ & 1)));
         std::vector<z3::expr> lam;
@@ -999,10 +1025,12 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           cs.nu.push_back(rv("v" + std::to_string(fresh++)));
           opt.add(cs.nu.back() >= 0 && cs.nu.back() <= q.q);
         }
-        if (c == 0)
-          for (const z3::expr& d : ds[k]) {
+        // what the children give (`d · M_last` on the larger side)
+        for (std::size_t ch = 1; ch < C; ++ch)
+          if (parent(ch) == c) {
             cs.nuD.push_back(rv("v" + std::to_string(fresh++)));
-            opt.add(cs.nuD.back() >= 0 && cs.nuD.back() <= d);
+            cs.nuDsrc.push_back({ch, factors(ch).back()});
+            opt.add(cs.nuD.back() >= 0 && cs.nuD.back() <= ds[k][ch - 1]);
           }
         std::size_t N = 0, M = R;
         auto dims = [&](const Lin& e) { N = std::max(N, e.sv.size()); M = std::max(M, e.lv.size()); };
@@ -1030,7 +1058,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         }
         for (std::size_t i = 0; i < M; ++i) {
           auto [g, r] = row([&](const Lin& e) { return at(e.lv, i); }, false);
-          if (i < cs.nuD.size()) g = g - cs.nuD[i];  // `d_i gamma_i`
+          for (std::size_t z = 0; z < cs.nuD.size(); ++z)
+            if (cs.nuDsrc[z].second == i) g = g - cs.nuD[z];  // `d M_last`
           opt.add(g == r);
         }
         row([](const Lin& e) { return e.c; }, true);
@@ -1114,7 +1143,11 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       return out;
     };
     Pot pt = potOf(0);
-    for (std::size_t c = 1; c < C; ++c) pt.hi.push_back(potOf(c));
+    for (std::size_t c = 1; c <= R; ++c) pt.hi.push_back(potOf(c));
+    for (std::size_t c = R + 1; c < C; ++c) {
+      Pot q = potOf(c);
+      pt.mo.push_back(MonoPotC{factors(c), q.k, q.es});
+    }
     r.val.push_back(std::move(pt));
   }
   for (const auto& v : ds) {
@@ -1141,8 +1174,13 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       n = std::lcm(n, den);
       if (n > 1000000) ok = false, n = 1;
     };
-    for (std::size_t i = 0; i < cs.nuD.size(); ++i) weight(cs.nuD[i], ds[cs.k][i]);
+    // the order of Lean: what the children give first in the base (`mulTerms ++ es`), after the
+    // terms elsewhere (`es ++ recvTerms`)
+    if (cs.c == 0)
+      for (std::size_t i = 0; i < cs.nuD.size(); ++i) weight(cs.nuD[i], ds[cs.k][cs.nuDsrc[i].first - 1]);
     for (std::size_t j : ka) weight(cs.nu[j], sl[o.A.slot][cs.c].cs[j].q);
+    if (cs.c != 0)
+      for (std::size_t i = 0; i < cs.nuD.size(); ++i) weight(cs.nuD[i], ds[cs.k][cs.nuDsrc[i].first - 1]);
     if (!ok) return std::nullopt;
     std::vector<std::uint64_t> m;
     for (auto [a, dn] : mu) m.push_back(static_cast<std::uint64_t>(a * (n / dn)));
@@ -1463,6 +1501,19 @@ std::string pack(const LSolution& r) {
     }
     o << p.hi.size() << ' ';
     for (const Pot& h : p.hi) pot(h);
+    o << p.mo.size() << ' ';
+    for (const MonoPotC& m : p.mo) {
+      o << m.ms.size() << ' ';
+      for (auto v : m.ms) o << v << ' ';
+      o << m.pk << ' ' << m.pes.size() << ' ';
+      for (const Lin& e : m.pes) {
+        o << e.sv.size() << ' ';
+        for (auto v : e.sv) o << v << ' ';
+        o << e.lv.size() << ' ';
+        for (auto v : e.lv) o << v << ' ';
+        o << e.c << ' ';
+      }
+    }
     o << p.ex.size() << ' ';
     for (const ExpTerm& x : p.ex) {
       o << x.b << ' ' << x.pk << ' ';
@@ -1521,6 +1572,14 @@ std::optional<LSolution> unpack(const std::string& text) {
     in >> p.k;
     for (std::size_t i = size(); i > 0; --i) p.es.push_back(lin());
     for (std::size_t i = size(); i > 0; --i) p.hi.push_back(pot());
+    for (std::size_t i = size(); i > 0; --i) {
+      MonoPotC m;
+      m.ms.resize(size());
+      for (auto& v : m.ms) in >> v;
+      in >> m.pk;
+      for (std::size_t j = size(); j > 0; --j) m.pes.push_back(lin());
+      p.mo.push_back(std::move(m));
+    }
     for (std::size_t i = size(); i > 0; --i) {
       ExpTerm x;
       in >> x.b >> x.pk;
@@ -1604,8 +1663,9 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
 }
 
 std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
-                                       const std::set<std::size_t>& known, std::uint64_t& work, bool& none) {
-  return runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown); }, none);
+                                       const std::set<std::size_t>& known, std::uint64_t& work, bool& none,
+                                       const std::vector<std::vector<std::size_t>>& prods = {}) {
+  return runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown, prods); }, none);
 }
 
 std::optional<LSolution> solveEBounded(const Builder& b, int A0, int Bz, const std::vector<Lin>& base,
@@ -1724,6 +1784,31 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       if (!none && val.empty() && base.size() > kShortTerms)
         linear(std::vector<Lin>(base.begin(), base.begin() + kShortTerms));
       if (val.empty() && R == 0 && !second.empty()) linear(second);
+    }
+    // Products of multipliers (Lean `MonoPot`): with one or two parameters, every product of two
+    // or three of them, each giving to its parent; the base and the multipliers as above.
+    if (val.empty() && !base.empty() && !params.empty() && params.size() <= 2) {
+      std::vector<std::vector<std::size_t>> prods;
+      const std::size_t R = params.size();
+      for (std::size_t deg = 2; deg <= 3; ++deg) {
+        std::vector<std::size_t> f(deg, 0);
+        for (;;) {
+          prods.push_back(f);
+          std::size_t i = deg;
+          while (i > 0 && f[i - 1] == R - 1) --i;
+          if (i == 0) break;
+          ++f[i - 1];
+          for (std::size_t j = i; j < deg; ++j) f[j] = f[i - 1];
+        }
+      }
+      std::uint64_t workL = kLinearWork;
+      bool none = false;
+      if (std::optional<LSolution> r = solveLBounded(b, A0, Bz, R, base, known, workL, none, prods)) {
+        val = std::move(r->val);
+        lweights = std::move(r->weights);
+        mults.assign(params.begin(), params.end());
+        obD = std::move(r->d);
+      }
     }
     // A large coefficient: the one-term search may find a smaller one.
     auto largest = [&](const Pot& p) {
@@ -1949,13 +2034,50 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     }
     if (mults.empty()) return compare(o.prem, o.w, Bv, Av, k, 0);
     QCert qc;
-    qc.d = k < static_cast<int>(obD.size()) ? obD[k] : std::vector<std::uint64_t>{};
+    const std::vector<std::uint64_t> gifts = k < static_cast<int>(obD.size()) ? obD[k] : std::vector<std::uint64_t>{};
+    qc.d = gifts;
     qc.d.resize(mults.size(), 0);
+    // Products of multipliers (Lean `moLe`): each gives its `d` to its parent, the part `hi[j]` or the
+    // product without its last factor, received there as `d * M_last` after its own terms.
+    std::vector<std::vector<Lin>> recvHi(mults.size()), recvMo(Av.mo.size());
+    std::vector<MonoCertC> mcs(Av.mo.size());
+    for (std::size_t t = 0; t < Av.mo.size(); ++t) {
+      const std::vector<std::size_t>& f = Av.mo[t].ms;
+      MonoCertC& mc = mcs[t];
+      mc.d = mults.size() + t < gifts.size() ? gifts[mults.size() + t] : 0;
+      std::vector<std::size_t> up(f.begin(), f.end() - 1);
+      if (up.size() == 1) {
+        mc.upHi = true;
+        mc.up = up[0];
+      } else {
+        mc.upHi = false;
+        mc.up = Av.mo.size();
+        for (std::size_t u = 0; u < Av.mo.size(); ++u)
+          if (Av.mo[u].ms == up) mc.up = u;
+      }
+      const Lin& last = mults[f.back()];
+      const std::int64_t d = static_cast<std::int64_t>(mc.d);
+      const Lin term{{}, vsmul(d, last.lv), d * last.c};
+      if (mc.upHi && mc.up < recvHi.size()) recvHi[mc.up].push_back(term);
+      else if (!mc.upHi && mc.up < recvMo.size()) recvMo[mc.up].push_back(term);
+    }
+    for (std::size_t t = 0; t < Av.mo.size(); ++t) {
+      Assn prem;
+      for (std::size_t i : Av.mo[t].ms) prem.push_back(Lin{{}, vsmul(-1, mults[i].lv), 1 - mults[i].c});
+      prem.insert(prem.end(), o.prem.begin(), o.prem.end());
+      Pot bp = t < Bv.mo.size() ? Pot(Bv.mo[t].pk, Bv.mo[t].pes) : Pot{};
+      Pot ap(Av.mo[t].pk, Av.mo[t].pes);
+      ap.es.insert(ap.es.end(), recvMo[t].begin(), recvMo[t].end());
+      mcs[t].c = compare(prem, mcs[t].d, bp, ap, k, mults.size() + 1 + t);
+    }
+    qc.mo = std::move(mcs);
     for (std::size_t i = 0; i < mults.size(); ++i) {
-      // where the multiplier is at least 1 (Lean `hiLe`)
+      // where the multiplier is at least 1 (Lean `hiLe`), what the products give it after its terms
       Assn prem = o.prem;
       prem.insert(prem.begin(), Lin{{}, vsmul(-1, mults[i].lv), 1 - mults[i].c});
-      qc.hi.push_back(compare(prem, qc.d[i], i < Bv.hi.size() ? Bv.hi[i] : Pot{}, i < Av.hi.size() ? Av.hi[i] : Pot{}, k, i + 1));
+      Pot ah = i < Av.hi.size() ? Av.hi[i] : Pot{};
+      ah.es.insert(ah.es.end(), recvHi[i].begin(), recvHi[i].end());
+      qc.hi.push_back(compare(prem, qc.d[i], i < Bv.hi.size() ? Bv.hi[i] : Pot{}, ah, k, i + 1));
     }
     std::vector<Lin> given;  // Lean `mulTerms`
     for (std::size_t i = 0; i < mults.size(); ++i) {
