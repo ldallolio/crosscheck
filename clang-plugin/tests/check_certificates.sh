@@ -91,7 +91,8 @@ if grep -q "error: .*'nested'" "$out/nested.txt"; then cat "$out/nested.txt"; ex
 grep -q '^ACCEPTED nested: potential .*, at most 120$' "$out/nested.chk" && grep -q '^VALIDATED nested' "$out/nested.chk" \
   || { cat "$out/nested.chk"; exit 1; }
 # TPDB Loopus2014_ex1 (a call behind `&&` in a test, run only when the first part holds) and
-# DivMinus2 (a loop left when `ytmp != 0` fails: `ytmp = 0` once its exit flag is set).
+# DivMinus2 (a loop left when `ytmp != 0` fails: `ytmp = 0` once its exit flag is set), and
+# amir2's `while (x5-- > 0)` (`while (x5 > 0) { x5--; ... } x5--`, a bound x1 + x5*x2).
 cat > "$out/gap.cpp" <<'CPP'
 #include <crosscheck/attributes.hpp>
 CROSSCHECK_COST(1) int nondet();
@@ -110,11 +111,16 @@ int divminus(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) 
   }
   return res;
 }
+void grows(CROSSCHECK_RANGE(-1000, 1000) int x5, CROSSCHECK_RANGE(-1000, 1000) int x1,
+           CROSSCHECK_RANGE(-1000, 1000) int x2) {
+  while (x5-- > 0) x1 = x1 + x2;
+  while (x1 > 0) x1--;
+}
 CPP
 "$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/gap.json" "$out/gap.cpp" \
   -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || [ $? -eq 1 ]
 "$checker" "$out/gap.json" >"$out/gap.chk" || true
-for f in loopus divminus; do
+for f in loopus divminus grows; do
   grep -q "^ACCEPTED $f: potential .*, at most" "$out/gap.chk" && grep -q "^VALIDATED $f" "$out/gap.chk" \
     || { cat "$out/gap.chk"; echo "$f not certified"; exit 1; }
 done

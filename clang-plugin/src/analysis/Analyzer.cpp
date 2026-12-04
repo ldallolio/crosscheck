@@ -5241,6 +5241,15 @@ std::optional<Analyzer::CertPiece> Analyzer::certLeaf(CertCtx& cc, const std::op
 namespace {
 /// The `v++`, `v--`, `++v` or `--v` (v tracked) on one side of a loop test that is one
 /// comparison with no write, call or mention of `v` on its other side; else null.
+/// The tracked variable that `v++`/`v--` updates, if any.
+std::optional<std::size_t> incVar(const UnaryOperator* u, const std::map<const VarDecl*, std::size_t>& vars) {
+  const auto* dr = u ? dyn_cast<DeclRefExpr>(u->getSubExpr()->IgnoreParenImpCasts()) : nullptr;
+  const auto* v = dr ? dyn_cast<VarDecl>(dr->getDecl()) : nullptr;
+  auto it = v ? vars.find(v) : vars.end();
+  if (it == vars.end()) return std::nullopt;
+  return it->second;
+}
+
 const UnaryOperator* testIncOf(const Expr* cond, const std::map<const VarDecl*, std::size_t>& vars) {
   const auto* bo = cond ? dyn_cast<BinaryOperator>(cond->IgnoreParenImpCasts()) : nullptr;
   if (!bo || !bo->isComparisonOp()) return nullptr;
@@ -5368,7 +5377,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
   }
   Scan sc = scanOf(cond, cc.var);
   const UnaryOperator* ti = l && sc.writes && !sc.calls ? testIncOf(cond, cc.var) : nullptr;
-  if (cc.potMode || !ti || !ti->isPostfix()) return l;  // (the potential mode: inside the body)
+  // (the potential mode: inside the body, except for the loops of `minic::postfixLoopTest`)
+  if ((cc.potMode && !minic::postfixLoopTest(cond, body, ctx_)) || !ti || !ti->isPostfix()) return l;
   // `while (v-- > c) b`: the update after the last test, unless the body left the loop
   // (the same flags as in `certLoopCore`, found by name).
   std::vector<std::size_t> exitFlags;
@@ -5376,7 +5386,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
   if (jumpsOf(body).brk) exitFlags.push_back(cc.flagVar(cc.prefix + "?break" + nest));
   if (hasReturn(body) && cc.ret != CertCtx::none) exitFlags.push_back(cc.ret);
   auto skipF = [&](const Assn& p) -> std::optional<CertPiece> { return CertPiece{mk(Node{}), p, 0}; };
-  std::function<std::optional<CertPiece>(const Assn&)> f = [&](const Assn& q) {
+  std::function<std::optional<CertPiece>(const Assn&)> f = [&](const Assn& q) -> std::optional<CertPiece> {
+    // In the potential mode the update costs nothing of its own: the test's weight counts it,
+    // as in the exporter's `v = v - 1` of weight 0 (`minic::postfixLoopTest`).
+    if (cc.potMode)
+      if (std::optional<std::size_t> x = incVar(ti, cc.var))
+        return certAssign(cc, 0, *x, PExp{cert::unitVec(*x), ti->isIncrementOp() ? 1 : -1}, q);
     return certExpr(cc, ti, q);
   };
   for (std::size_t x : exitFlags) {
@@ -5414,7 +5429,10 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // side and no write on the other: `while (--v >= c) b` is `v--; while (v >= c) { b; v--; }`
   // and `while (v-- > c) b` is `while (v > c) { v--; b } v--`, the last `v--` unless the
   // body left the loop.
-  const UnaryOperator* testInc = sc.writes && !sc.calls && !cc.potMode ? testIncOf(cond, cc.var) : nullptr;
+  // In the potential mode, only `while (v-- > e) b` with a body without jumps, as the exporter
+  // writes it (`minic::postfixLoopTest`).
+  const UnaryOperator* testInc =
+      sc.writes && !sc.calls && (!cc.potMode || minic::postfixLoopTest(cond, body, ctx_)) ? testIncOf(cond, cc.var) : nullptr;
   if (sc.writes && !testInc && !cc.potMode) return cc.failed("loop test with an assignment"), std::nullopt;
   const bool incBefore = testInc && testInc->isPrefix(), incAfter = testInc && testInc->isPostfix();
   // Calls in the test (of functions that write no tracked variable): run before the first
@@ -5423,7 +5441,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // The potential mode: a test that is not a conjunction of comparisons is split, as the
   // exporter writes it (`minic::Inputs::splitTests`).
   minic::SplitTest sp;
-  if (cc.potMode && cond && !constantValue(cond))
+  if (cc.potMode && cond && !constantValue(cond) && !testInc)
     sp = minic::splitTest(cond, [&](const Expr* e) { return !scanOf(e, cc.var).writes && certAffine(cc, e).has_value(); },
                           [&](const Expr* e) { Scan s = scanOf(e, cc.var); return s.calls || s.writes; });
   const bool split = !sp.nested.empty();
@@ -5574,7 +5592,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       if (!q) { ok = false; return; }
       acc = seqPiece(acc, *q);
     };
-    if (incAfter) add(certExpr(cc, testInc, acc.post));
+    if (incAfter) {
+      std::optional<std::size_t> x = cc.potMode ? incVar(testInc, cc.var) : std::nullopt;
+      add(x ? certAssign(cc, 0, *x, PExp{cert::unitVec(*x), testInc->isIncrementOp() ? 1 : -1}, acc.post)
+            : certExpr(cc, testInc, acc.post));
+    }
     if (ok && ex.cnt != CertCtx::none) add(certAssign(cc, 0, ex.cnt, PExp{{}, 0}, acc.post));
     if (ok && split) {
       BranchF f = [&](const Assn& q) { return certList(cc, stmts, 0, q); };

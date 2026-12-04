@@ -611,6 +611,39 @@ class Exporter {
   /// A `while` or `for` loop: `init; while (test) { body; inc }`, with the flags of its
   /// jumps if the certificate has them. A loop without a test is `while` with no conjunct.
   std::string loop(const Stmt* init, const Expr* test, const Expr* inc, const Stmt* body) {
+    if (in_.splitTests)
+      if (std::optional<IncTest> t = postfixLoopTest(test, body, ctx_)) {
+        // `while (v-- > e) b`: `while (v > e) { v = v - 1; b } v = v - 1` (`postfixLoopTest`).
+        std::optional<std::size_t> x = tracked(t->v);
+        const std::string oth = exp(t->other);
+        if (!x || !affine(oth)) throw Refused{"an assignment in a loop test"};
+        const std::string var = "{\"e\":\"var\",\"x\":" + unum(*x) + "}";
+        const std::string upd = jbasic("{\"s\":\"assign\",\"w\":0,\"x\":" + unum(*x) + ",\"e\":{\"e\":\"" +
+                                       (t->d > 0 ? "add" : "sub") + "\",\"a\":" + var +
+                                       ",\"b\":{\"e\":\"lit\",\"k\":1}}}");
+        const char* op = t->op == BO_LT ? "<" : t->op == BO_LE ? "<=" : t->op == BO_GT ? ">" : ">=";
+        const std::string c = std::string("{\"c\":\"cmp\",\"op\":\"") + op + "\",\"a\":" + (t->left ? var : oth) +
+                              ",\"b\":" + (t->left ? oth : var) + "}";
+        std::string u = inc ? effect(inc, in_.costOf(inc)) : std::string();
+        ++loopDepth_;
+        std::string bd;
+        try {
+          bd = jlist(body);
+        } catch (...) {
+          --loopDepth_;
+          throw;
+        }
+        --loopDepth_;
+        std::string l = "{\"j\":\"loop\",\"w\":" + unum(in_.costOf(test) + in_.branch) + ",\"cs\":[" + c +
+                        "],\"body\":" + jseq({upd, bd});
+        if (inc) l += ",\"inc\":" + u;
+        l += "}";
+        std::vector<std::string> out;
+        if (init) out.push_back(jbasic(stmt(init)));
+        out.push_back(l);
+        out.push_back(upd);
+        return jseq(out);
+      }
     if (test) {
       Effects f = effects(test);
       if (!in_.splitTests || f.opaque) pure(test, "a loop test");
@@ -1133,6 +1166,26 @@ std::optional<IncTest> incTest(const clang::Expr* e, const clang::ASTContext& ct
     return IncTest{v, u->isIncrementOp() ? 1 : -1, u->isPrefix(), left, b->getOpcode(), other};
   }
   return std::nullopt;
+}
+
+std::optional<IncTest> postfixLoopTest(const clang::Expr* test, const clang::Stmt* body,
+                                       const clang::ASTContext& ctx) {
+  using namespace clang;
+  if (!test || !body) return std::nullopt;
+  std::optional<IncTest> t = incTest(test, ctx);
+  if (!t || t->prefix) return std::nullopt;
+  struct Jumps : RecursiveASTVisitor<Jumps> {
+    bool any = false;
+    bool VisitBreakStmt(BreakStmt*) { any = true; return true; }
+    bool VisitContinueStmt(ContinueStmt*) { any = true; return true; }
+    bool VisitReturnStmt(ReturnStmt*) { any = true; return true; }
+    bool VisitGotoStmt(GotoStmt*) { any = true; return true; }
+    bool VisitIndirectGotoStmt(IndirectGotoStmt*) { any = true; return true; }
+    bool VisitSwitchStmt(SwitchStmt*) { any = true; return true; }
+  } j;
+  j.TraverseStmt(const_cast<Stmt*>(body));
+  if (j.any) return std::nullopt;
+  return t;
 }
 
 SplitTest splitTest(const clang::Expr* test, const std::function<bool(const clang::Expr*)>& affine,

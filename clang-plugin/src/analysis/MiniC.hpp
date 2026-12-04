@@ -102,6 +102,13 @@ struct IncTest {
 };
 std::optional<IncTest> incTest(const clang::Expr* e, const clang::ASTContext& ctx);
 
+/// A loop test `v++ OP e` or `v-- OP e` (postfix, `incTest`) of a loop whose body has no jump
+/// (`break`, `continue`, `return`, `goto`, `switch`): `while (v-- > e) b` runs as
+/// `while (v > e) { v = v - 1; b } v = v - 1` (each test updates `v`, the one that fails too).
+/// The exporter writes it so in the potential mode, and the certificate generator lowers it so.
+std::optional<IncTest> postfixLoopTest(const clang::Expr* test, const clang::Stmt* body,
+                                       const clang::ASTContext& ctx);
+
 /// The two parts of a loop test; `nested` empty: nothing to split.
 struct SplitTest {
   std::vector<const clang::Expr*> top, nested;
