@@ -1,11 +1,11 @@
 {
- "plugin": 1.617,
- "check source certificate": 0.084,
- "compile": 0.072,
- "disassemble": 0.029,
- "binary analysis and cycle certificate (untrusted producer)": 2.598,
- "check cycle certificate": 0.13,
- "emulated runs": 0.028,
- "time budget": 2.503,
- "check tampered certificate": 0.199
+ "plugin": 0.056,
+ "check source certificate": 0.007,
+ "compile": 0.039,
+ "disassemble": 0.018,
+ "binary analysis and cycle certificate (untrusted producer)": 0.714,
+ "check cycle certificate": 0.013,
+ "emulated runs": 0.005,
+ "time budget": 0.28,
+ "check tampered certificate": 0.013
 }

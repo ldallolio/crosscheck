@@ -427,7 +427,8 @@ CrossCheck: its loops have constant bounds.
 | CrossCheck as is (numeric bounds only) | 13 |
 | CrossCheck, inputs in [−1000, 1000] | 284 |
 | KoAT2 / CoFloCo (all inputs) | 288 / 264 |
-| CrossCheck **certified in the parameters**, no range | **191** (175 symbolic, 16 constant), all accepted |
+| CrossCheck **certified in the parameters**, no range | **192** (176 symbolic, 16 constant), all accepted |
+| the same, or with potentials (amortised, products, $2^n$) | **285**, all accepted |
 
 **CMSIS-DSP** (Arm, 786 functions, 1,235 loops, Cortex-M4 target):
 161 functions bounded as is; **616 (78%)** with input ranges, the file's group as context
@@ -460,7 +461,7 @@ zoom: 0.72
 
 # The Lean formalization
 
-- 33 modules, about 16,800 lines, **730 theorems**, no `sorry`, only Lean's three standard axioms
+- 42 modules, about 23,600 lines, **1,027 theorems**, no `sorry`, only Lean's three standard axioms
 - The checker program `crosscheck-check` is compiled from the same Lean definitions (no mathlib)
 - `formalization.yaml`: every paper statement ↔ its Lean theorems
 
@@ -469,6 +470,7 @@ zoom: 0.72
 | traces, trees, minimal exit, ranking bounds, subadditive cost norms | `Trace`, `Tree`, `Ranking`, `Norms` |
 | cost logic with procedures, recursion and contracts | `Language.soundness` |
 | certificate checker, programs, symbolic bounds | `Checker.check_sound`, `program_sound` |
+| certificates with potentials; one rule for products (Handelman) | `checkPot_sound`, `polyCheck_sound` |
 | validation against mini-C, with `break`/`continue`/`return`/`switch` | `validated_sound`, `validatedJ_sound` |
 | response times under interrupts, fork-join (Graham) | `response_time_bound`, `greedy_bound` |
 | cycle bounds of machine code; loop bounds on the code | `Thumb.binary_sound`, `ThumbData.data_sound` |
