@@ -683,7 +683,7 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
   return t;
 }
 
-bool polyConstraints(z3::context& ctx, z3::optimize& opt, const Assn& prem, std::uint64_t w, const SymPot& B,
+bool polyConstraints(z3::context& ctx, const std::function<void(const z3::expr&)>& add, const Assn& prem, std::uint64_t w, const SymPot& B,
                      const SymPot& A, std::size_t& vars, std::string* why) {
   // the factors, as `polyCertificate` orders them, with the potentials' coefficients left out
   PPotC pb, pa;
@@ -702,13 +702,14 @@ bool polyConstraints(z3::context& ctx, z3::optimize& opt, const Assn& prem, std:
     for (const Lin& f : t.second) addOrder(f);
     deg = std::max(deg, t.second.size());
   }
-  const std::size_t split = order.size();
   for (const auto& t : pa.ts) {
     for (const Lin& f : t.second) addOrder(f);
     deg = std::max(deg, t.second.size());
   }
+  // every factor split or proved, as `polyCertificate` does (a term of `A` counts in a case only
+  // if its factors are known nonnegative there)
   std::vector<Dec> leaves;
-  if (!leavesOf(cx, {}, order, split, 0, leaves)) {
+  if (!leavesOf(cx, {}, order, order.size(), 0, leaves)) {
     if (why) *why = cx.why;
     return false;
   }
@@ -754,15 +755,15 @@ bool polyConstraints(z3::context& ctx, z3::optimize& opt, const Assn& prem, std:
       Poly p = constant(1);
       for (std::size_t j : prods[i]) p = mul(p, facts[j]);
       const z3::expr c = ctx.real_const(("h" + std::to_string(vars++)).c_str());
-      opt.add(c >= zero);
+      add(c >= zero);
       for (const auto& [m, v] : p) addSym(rhs, m, c * num(v));
     }
     for (const auto& [m, e] : rest) {
       auto it = rhs.find(m);
-      opt.add(e == (it == rhs.end() ? zero : it->second));
+      add(e == (it == rhs.end() ? zero : it->second));
     }
     for (const auto& [m, e] : rhs)
-      if (!rest.count(m)) opt.add(e == zero);
+      if (!rest.count(m)) add(e == zero);
   }
   return true;
 }

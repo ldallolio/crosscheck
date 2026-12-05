@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -47,12 +48,12 @@ struct SymPot {
   std::vector<SymTerm> ts;
 };
 
-/// Adds to `opt` the conditions under which `w + B <= A` under `prem` has a certificate of the
-/// form `polyCertificate` builds, the potentials' coefficients being unknowns of `opt`: the same
+/// Adds (through `add`) the conditions under which `w + B <= A` under `prem` has a certificate of the
+/// form `polyCertificate` builds, the potentials' coefficients being unknowns: the same
 /// cases, and in each a sum of products of facts with unknown weights equal to `A - w - B` (the
 /// terms of `A` with a factor not known nonnegative left out). Counts the weights in `vars`.
 /// False (with the reason in `why`) when the cases cannot be listed (too many).
-bool polyConstraints(z3::context& ctx, z3::optimize& opt, const Assn& prem, std::uint64_t w, const SymPot& B,
+bool polyConstraints(z3::context& ctx, const std::function<void(const z3::expr&)>& add, const Assn& prem, std::uint64_t w, const SymPot& B,
                      const SymPot& A, std::size_t& vars, std::string* why = nullptr);
 
 }  // namespace crosscheck::cert

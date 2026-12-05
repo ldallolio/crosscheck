@@ -925,8 +925,11 @@ std::pair<std::int64_t, Lin> primitive(const Lin& e) {
 /// (`polyConstraints`), the potential at the entry as small as possible. The slots are those of
 /// `solveL`: a slot defined by one comparison is the next one's potential plus its cost.
 std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
-                                      const std::vector<Pot>& guess, std::uint64_t& work, std::string* why) {
-  // the shapes: lists of factors, from the slots of the guess
+                                      const std::vector<Pot>* guess, const std::vector<Lin>& terms,
+                                      const std::vector<Lin>& mults, std::size_t deg, std::uint64_t& work,
+                                      std::string* why) {
+  // the shapes: lists of factors, from the slots of the guess, or (no guess) every product of at
+  // most `deg` multipliers times at most one term
   std::vector<std::vector<Lin>> shapes;
   auto addShape = [&](std::vector<Lin> fs) {
     for (Lin& f : fs) f = primitive(f).second;
@@ -949,10 +952,42 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
       if (!seen.insert(t).second) { def[t] = -1; break; }
   }
-  // the shapes of each free slot: those of the guess at that slot
+  // the program variables that have a value at each slot: those its assertion constrains (the
+  // premises of the comparisons whose larger potential is that slot's)
+  std::vector<std::set<std::size_t>> defined(b.slots);
+  for (const Ob& o : b.obs)
+    for (const Lin& e : o.prem)
+      for (std::size_t x = 0; x < e.sv.size(); ++x)
+        if (e.sv[x] != 0) defined[o.A.slot].insert(x);
+  auto meaningful = [&](int s, const std::vector<Lin>& fs) {
+    for (const Lin& f : fs)
+      for (std::size_t x = 0; x < f.sv.size(); ++x)
+        if (f.sv[x] != 0 && !defined[s].count(x)) return false;
+    return true;
+  };
+  // the shapes of each free slot: those of the guess at that slot whose variables have a value
+  // there
   std::vector<std::vector<std::size_t>> slotShapes(b.slots);
-  for (int s = 0; s < b.slots && s < static_cast<int>(guess.size()); ++s) {
+  // the products of `p` multipliers (multisets of their indices)
+  auto multisets = [&](std::size_t p) {
+    std::vector<std::vector<Lin>> out;
+    if (mults.empty()) return p == 0 ? std::vector<std::vector<Lin>>{{}} : out;
+    std::vector<std::size_t> ix(p, 0);
+    for (;;) {
+      std::vector<Lin> fs;
+      for (std::size_t i : ix) fs.push_back(mults[i]);
+      out.push_back(std::move(fs));
+      std::size_t i = p;
+      while (i > 0 && ix[i - 1] == mults.size() - 1) --i;
+      if (i == 0) break;
+      ++ix[i - 1];
+      for (std::size_t j = i; j < p; ++j) ix[j] = ix[i - 1];
+    }
+    return out;
+  };
+  for (int s = 0; s < b.slots; ++s) {
     if (def[s] >= 0 || s == Bz) continue;
+    if (guess && s >= static_cast<int>(guess->size())) continue;
     auto note = [&](const std::vector<Lin>& fs) {
       addShape(fs);
       std::vector<Lin> pf;
@@ -965,8 +1000,22 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
           break;
         }
     };
-    for (const Lin& e : guess[s].es) note({e});
-    for (const auto& [q, fs] : guess[s].po) note(fs);
+    if (guess) {
+      for (const Lin& e : (*guess)[s].es)
+        if (meaningful(s, {e})) note({e});
+      for (const auto& [q, fs] : (*guess)[s].po)
+        if (meaningful(s, fs)) note(fs);
+      continue;
+    }
+    for (const Lin& t : terms)
+      if (meaningful(s, {t}))
+        for (std::size_t p = 0; p <= deg; ++p)
+          for (std::vector<Lin> fs : multisets(p)) {
+            fs.push_back(t);
+            note(fs);
+          }
+    for (std::size_t p = 1; p <= deg + 1; ++p)
+      for (const std::vector<Lin>& fs : multisets(p)) note(fs);
   }
   if (shapes.empty()) return std::nullopt;
   z3::context ctx;
@@ -1004,8 +1053,21 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   };
   for (int s = 0; s < b.slots; ++s) expand(s);
   std::size_t vars = 0;
+  // in debug mode, each comparison's conditions also go, guarded, to a solver that names the
+  // comparisons that cannot hold together
+  const char* dbgEnv = std::getenv("CROSSCHECK_POLY_DEBUG");
+  const bool dbg = dbgEnv && *dbgEnv == '1';
+  z3::solver core(ctx);
+  for (const z3::expr& e : opt.assertions()) core.add(e);
+  std::vector<z3::expr> guards;
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
+    guards.push_back(ctx.bool_const(("ob" + std::to_string(k)).c_str()));
+    const z3::expr g = guards.back();
+    auto add = [&](const z3::expr& e) {
+      opt.add(e);
+      if (dbg) core.add(z3::implies(g, e));
+    };
     SymPot B = sl[o.B.slot];
     if (o.B.sub)
       for (SymTerm& t : B.ts)
@@ -1025,16 +1087,16 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       termwise = termwise && found;
     }
     if (termwise) {
-      opt.add(B.k + ctx.real_val(static_cast<int64_t>(o.w)) <= A.k);
+      add(B.k + ctx.real_val(static_cast<int64_t>(o.w)) <= A.k);
       for (const SymTerm& t : B.ts) {
         z3::expr qa = zero;
         for (const SymTerm& u : A.ts)
           if (sameFs(t.fs, u.fs)) qa = qa + u.q;
-        opt.add(t.q <= qa);
+        add(t.q <= qa);
       }
       continue;
     }
-    if (!polyConstraints(ctx, opt, o.prem, o.w, B, A, vars, why)) return std::nullopt;
+    if (!polyConstraints(ctx, add, o.prem, o.w, B, A, vars, why)) return std::nullopt;
     if (vars > kRefitWeights) {
       if (why) *why = "too large";
       return std::nullopt;
@@ -1055,6 +1117,40 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   work -= std::min(work, std::max<std::uint64_t>(z3limits::used(opt) - before, 1));
   if (res != z3::sat) {
     if (why) *why = res == z3::unsat ? "no polynomial potentials of these shapes" : "the search gave up";
+    if (dbg && res == z3::unsat) {
+      z3::expr_vector as(ctx);
+      for (const z3::expr& g : guards) as.push_back(g);
+      if (core.check(as) == z3::unsat) {
+        const z3::expr_vector uc = core.unsat_core();
+        std::fprintf(stderr, "REFIT conflict among %u comparisons:\n", uc.size());
+        auto showLin = [](const Lin& e) {
+          std::string t = "[";
+          for (std::size_t i = 0; i < e.sv.size(); ++i)
+            if (e.sv[i]) t += std::to_string(e.sv[i]) + "*x" + std::to_string(i) + " ";
+          for (std::size_t i = 0; i < e.lv.size(); ++i)
+            if (e.lv[i]) t += std::to_string(e.lv[i]) + "*g" + std::to_string(i) + " ";
+          return t + std::to_string(e.c) + "]";
+        };
+        for (unsigned i = 0; i < uc.size(); ++i) {
+          const std::size_t k = std::stoul(uc[i].to_string().substr(2));
+          const Ob& o = b.obs[k];
+          std::fprintf(stderr, "  ob %zu: w=%llu, B slot %d%s, A slot %d, premises:", k,
+                       static_cast<unsigned long long>(o.w), o.B.slot, o.B.sub ? " (assigned)" : "", o.A.slot);
+          for (const Lin& e : o.prem) std::fprintf(stderr, " %s", showLin(e).c_str());
+          std::fprintf(stderr, "\n    B shapes:");
+          for (const SymTerm& t : sl[o.B.slot].ts) {
+            std::fprintf(stderr, " ");
+            for (const Lin& f : t.fs) std::fprintf(stderr, "%s", showLin(f).c_str());
+          }
+          std::fprintf(stderr, "\n    A shapes:");
+          for (const SymTerm& t : sl[o.A.slot].ts) {
+            std::fprintf(stderr, " ");
+            for (const Lin& f : t.fs) std::fprintf(stderr, "%s", showLin(f).c_str());
+          }
+          std::fprintf(stderr, "\n");
+        }
+      }
+    }
     return std::nullopt;
   }
   z3::model md = opt.get_model();
@@ -2149,54 +2245,17 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         std::fprintf(stderr, "; %zu terms, %zu products\n", pterms.size(), prods.size());
       }
       if (R > 0 && !pterms.empty()) {
-        // Rounds: a guess (terms of unknown sign taken as positive), each comparison with products
-        // then checked by `polyCertificate`; one that fails is written for every sign of its terms
-        // in the next round. At most `kPolyRounds` rounds, within the work of one linear search.
+        // Shapes at each program point from the loops' terms and the multipliers, every
+        // coefficient chosen with the certificates' conditions of every comparison (`refit`).
         std::uint64_t workL = kLinearWork;
-        std::set<int> exact;
-        for (int round = 0; round < kPolyRounds; ++round) {
-          bool none = false;
-          std::optional<LSolution> r = solveLBounded(b, A0, Bz, R, pterms, known, workL, none, prods, cands, true, exact);
-          if (const char* dbg = std::getenv("CROSSCHECK_POLY_DEBUG"); dbg && *dbg == '1')
-            std::fprintf(stderr, "POLYSEARCH guess: %s\n", r ? "found" : none ? "none exists" : "gave up");
-          if (!r) break;
-          // every comparison checked (those without products too): a guess is kept only if all
-          // of them have a certificate, so that a later search still runs otherwise
-          auto failing = [&](const std::vector<Pot>& v, const std::vector<Lin>& ms) {
-            std::set<int> out;
-            for (std::size_t k = 0; k < b.obs.size(); ++k) {
-              const Ob& o = b.obs[k];
-              Pot Bv = flatten(ms, v[o.B.slot]);
-              if (o.B.sub) {
-                for (Lin& e : Bv.es) e = subst(e, o.B.x, o.B.a);
-                for (auto& t : Bv.po)
-                  for (Lin& e : t.second) e = subst(e, o.B.x, o.B.a);
-              }
-              const Pot Av = flatten(ms, applyTerm(v, o.A));
-              if (!Bv.ex.empty() || !Av.ex.empty() || !polyCertificate(o.prem, o.w, toPP({}, Bv), toPP({}, Av)))
-                out.insert(static_cast<int>(k));
-            }
-            return out;
-          };
-          std::set<int> failed = failing(r->val, cands);
-          if (failed.empty()) {
-            val = std::move(r->val);
-            lweights.clear();
-            mults = cands;
-            break;
-          }
-          // the shapes of the guess, new coefficients chosen with the certificates' conditions
-          std::vector<Pot> flat;
-          for (const Pot& q : r->val) flat.push_back(flatten(cands, q));
-          std::string rwhy;
-          if (std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, flat, workL, &rwhy); v && failing(*v, {}).empty()) {
-            val = std::move(*v);
-            lweights.clear();
-            mults.clear();
-          } else if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
-            std::fprintf(stderr, "REFIT failed: %s (%zu comparisons failed the guess)\n", rwhy.c_str(), failed.size());
-          }
-          break;
+        const std::size_t deg = R == 1 ? 3 : R == 2 ? 2 : 1;
+        std::string rwhy;
+        if (std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, nullptr, pterms, cands, deg, workL, &rwhy)) {
+          val = std::move(*v);
+          lweights.clear();
+          mults.clear();
+        } else if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
+          std::fprintf(stderr, "REFIT failed: %s\n", rwhy.c_str());
         }
       }
     }
