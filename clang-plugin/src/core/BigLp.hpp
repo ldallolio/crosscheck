@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
+// Released under the MIT license as described in the file LICENSE.
+//
+// Large linear programs in floating point, solved by HiGHS when the build has it (option
+// CROSSCHECK_WITH_HIGHS). Untrusted: used only to propose potentials, which are rounded to
+// rationals and proved again, exactly, by the certificates that the checker reads.
+#pragma once
+
+#include <cstddef>
+#include <limits>
+#include <map>
+#include <utility>
+#include <vector>
+
+namespace crosscheck::cert {
+
+/// A linear expression `sum c[v] * v + k` over the variables of a `BigLp`.
+struct LinX {
+  std::map<int, double> c;
+  double k = 0;
+  LinX() = default;
+  explicit LinX(double k0) : k(k0) {}
+  static LinX var(int v) {
+    LinX e;
+    e.c[v] = 1;
+    return e;
+  }
+  LinX& add(const LinX& o, double m = 1) {
+    for (const auto& [v, x] : o.c) c[v] += m * x;
+    k += m * o.k;
+    return *this;
+  }
+};
+
+/// A linear program: variables with bounds and costs, rows `lo <= sum a x <= hi`, cost minimized.
+class BigLp {
+ public:
+  static constexpr double kInf = std::numeric_limits<double>::infinity();
+  /// Whether the build has a solver (HiGHS).
+  static bool available();
+  int var(double lo = 0, double hi = kInf, double cost = 0);
+  void setCost(int v, double cost) { cost_[static_cast<std::size_t>(v)] = cost; }
+  /// `lo <= e <= hi` (the constant of `e` moved to the bounds).
+  void row(const LinX& e, double lo, double hi);
+  void eq(const LinX& e) { row(e, 0, 0); }   ///< `e = 0`
+  void geq(const LinX& e) { row(e, 0, kInf); }  ///< `e >= 0`
+  std::size_t vars() const { return lo_.size(); }
+  std::size_t rows() const { return rowLo_.size(); }
+  enum class Result { Optimal, Infeasible, Unknown };
+  /// Solves by the simplex method, on one thread, within `iterations` (the limit that decides, so
+  /// that the answer does not depend on the machine) and `seconds` (a backstop only; `*stopped`
+  /// set when it stopped the solver); the values of the variables in `x` when Optimal, the
+  /// iterations used in `used`.
+  Result solve(long iterations, double seconds, std::vector<double>* x, long* used = nullptr,
+               bool* stopped = nullptr) const;
+
+ private:
+  std::vector<double> lo_, hi_, cost_;
+  std::vector<double> rowLo_, rowHi_;
+  std::vector<int> start_{0}, index_;
+  std::vector<double> value_;
+};
+
+}  // namespace crosscheck::cert

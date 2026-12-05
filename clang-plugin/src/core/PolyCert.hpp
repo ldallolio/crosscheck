@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "BigLp.hpp"
 #include "Cert.hpp"
 
 namespace crosscheck::cert {
@@ -33,5 +34,24 @@ Pot flatten(const std::vector<Lin>& mults, const Pot& A);
 /// when there are too many cases, or when a number does not fit.
 std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
                                                  std::string* why = nullptr);
+
+/// A term of a potential in the search: an unknown coefficient times a product of `max(0, f)`.
+struct SymTerm {
+  LinX q;
+  std::vector<Lin> fs;
+};
+/// A potential in the search: an unknown constant and terms.
+struct SymPot {
+  LinX k;
+  std::vector<SymTerm> ts;
+};
+
+/// Adds to `lp` the conditions under which `w + B <= A` under `prem` has a certificate of the
+/// form `polyCertificate` builds, the potentials' coefficients being linear in unknowns of `lp`:
+/// the same cases, and in each a sum, with unknown nonnegative weights, of products of one fact
+/// and a piece of a term, equal to `A - w - B` (the terms of `A` with a factor not known
+/// nonnegative left out). False (with the reason in `why`) when the cases cannot be listed.
+bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A,
+                     std::string* why = nullptr);
 
 }  // namespace crosscheck::cert

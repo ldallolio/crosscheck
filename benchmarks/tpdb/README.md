@@ -389,34 +389,37 @@ certificate and validates it against the function's mini-C source.
 | Bounds for all inputs | CrossCheck (certificate) | CrossCheck (certificate or potentials) | KoAT2 | CoFloCo |
 |---|---:|---:|---:|---:|
 | O(1) | 16 | 16 | 23 | 22 |
-| O(n) | 124 | 205 | 178 | 183 |
-| O(n^2) | 52 | 60 | 70 | 57 |
-| higher (exponential) | 0 | 4 | 17 | 2 |
-| total | 192 | 285 | 288 | 264 |
+| O(n) | 124 | 204 | 178 | 183 |
+| O(n^2) | 52 | 61 | 70 | 57 |
+| higher | 0 | 7 | 17 | 2 |
+| total | 192 | 288 | 288 | 264 |
 
-(GitHub Actions run of 2026-12-04, after a call behind `&&` in a test was exported and the
-exit of a `!=` loop was given to the search; a program counts in the class of the lower of its two
-degrees.)
+(GitHub Actions run of 2026-12-05, with the search for products of inputs, which needs the build
+option `CROSSCHECK_WITH_HIGHS`; a program counts in the class of the lower of its two degrees.
+"Higher": 4 exponential bounds and 3 polynomials of degree 3 or 4 for CrossCheck.)
 
-- Without ranges, 270 entry functions get a certificate with potentials that the checker
-  accepts and validates; 93 of them have no ordinary certificate, so **285 programs are
-  certified for all inputs** (192 before; 284 before every comparison with products was proved
+- Without ranges, 274 entry functions get a certificate with potentials that the checker
+  accepts and validates; 96 of them have no ordinary certificate, so **288 programs are
+  certified for all inputs**, as many as KoAT2 (192 before; 285 before the search for products
+  of inputs with HiGHS, 2026-12-05, which certifies `textbook_ex3` (`10 + 8 max(0, m+1)^4`, where
+  KoAT2 reports O(n^6) and CoFloCo O(n^4)), `jama_ex6` (degree 3), `jama_ex4` and
+  `CPU2006_xdr3dfcoord` (degree 2); 284 before every comparison with products was proved
   by polynomial certificates, 2026-12-05, which certifies
   `AliasDarteFeautrierGonnord-SAS2010-Fig1`; 277 before `while (v-- > e)` was lowered as
   `while (v > e) { v--; ... } v--` (amir2, amir3, cBench_inflated_stored) and exponential terms
   `b^max(0, e) * p` were searched (amir1, amir6, amir7, non_linear18; Paper I `prop:pot-exp`),
   276 before labels that no `goto` names were read, 275 before a call behind `&&` in a test was
-  exported: `Loopus2014_ex1` now gets `4 + max(0, 8n) + max(0, n)*max(0, 10n)`). 262 of them are also bounded by KoAT2 or CoFloCo.
-- 22 are bounded by neither tool (both answer infinity or fail): 14 examples of Chen, Flur and
-  Mukhopadhyay (SAS 2012), `BradleyMannaSipma-ICALP2005-Fig1`,
+  exported: `Loopus2014_ex1` now gets `4 + max(0, 8n) + max(0, n)*max(0, 10n)`). 265 of them are also bounded by KoAT2 or CoFloCo.
+- 23 are bounded by neither tool (both answer infinity or fail): 14 examples of Chen, Flur and
+  Mukhopadhyay (SAS 2012), `CPU2006_xdr3dfcoord`, `BradleyMannaSipma-ICALP2005-Fig1`,
   `HeizmannHoenickeLeikePodelski-ATVA2013-Fig9`, `LeikeHeizmann-TACAS2014-Ex7`, `PlusSwap`,
   `Thun`, `Copenhagen_disj`, `Singapore`, `C4B_examples/t30`, and `Piecewise` (ordinary
   certificate, above). For instance `ChenFlurMukhopadhyay-SAS2012-Ex2.07`,
   `while (x > 0 && x < y) { x = 2*x; y = y + 1; }`, gets
   `5 + max(0, 8y - 8x) + max(0, 16 - 8x)`, and `PlusSwap`, which swaps `x` and `y - 1`, gets
   `6 + max(0, 8y) + max(0, 8x)`.
-- With the ranges, **38 entry functions that the analysis leaves without a number get one
-  from their potential**, all accepted and validated: 322 programs are bounded either way
+- With the ranges, **39 entry functions that the analysis leaves without a number get one
+  from their potential**, all accepted and validated: 323 programs are bounded either way
   (284 by the analysis), 279 of them also by KoAT2 or CoFloCo. Among them `Loopus2015_big`,
   `Loopus2011_ex1`, `Loopus2015_ex1`, `ex_paper3`, `Nested`, `CPU2006_XNU`, `CPU2006_load_mems`,
   `GCD3`, `perfect`, `Loopus2014_ex1`, `DivMinus2` (`while (ytmp != 0)` inside a loop: the search

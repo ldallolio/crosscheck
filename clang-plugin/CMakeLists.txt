@@ -71,6 +71,35 @@ include(GNUInstallDirs)
 # environment, a private LLVM); for system libraries none is added.
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 
+# HiGHS (MIT), a linear-programming solver for the search of polynomial potentials (large linear
+# programs that Z3 solves too slowly): only if asked, downloaded at a pinned release (checked by its
+# SHA-256), built as a static library. Without it, that search is skipped; nothing else changes.
+option(CROSSCHECK_WITH_HIGHS "Download and build HiGHS 1.16.1 for the search of polynomial potentials" OFF)
+if(CROSSCHECK_WITH_HIGHS)
+  include(FetchContent)
+  FetchContent_Declare(highs
+    URL https://github.com/ERGO-Code/HiGHS/archive/refs/tags/v1.16.1.tar.gz
+    URL_HASH SHA256=91c2c1ff3e062590f37fbc3e8f37d4107bae6e663fab63e1093bb3d209266a3b)
+  # only the library: no tests, examples, executable or compression; position-independent, for the
+  # plugin module (normal variables, so that CrossCheck's own BUILD_TESTING is not touched)
+  set(BUILD_TESTING OFF)
+  set(BUILD_SHARED_LIBS OFF)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  # HiGHS's own options (no name shared with CrossCheck's), set in the cache, which HiGHS reads
+  set(BUILD_EXAMPLES OFF CACHE BOOL "HiGHS: examples" FORCE)
+  set(BUILD_CXX_EXE OFF CACHE BOOL "HiGHS: executable" FORCE)
+  set(BUILD_SHARED_EXTRAS_LIB OFF CACHE BOOL "HiGHS: shared extras" FORCE)
+  set(ZLIB OFF CACHE BOOL "HiGHS: compressed model files" FORCE)
+  # LLVM's package has already looked for zlib; HiGHS would take its answer for its own
+  set(_crosscheck_zlib_found "${ZLIB_FOUND}")
+  set(ZLIB_FOUND OFF)
+  FetchContent_MakeAvailable(highs)
+  set(ZLIB_FOUND "${_crosscheck_zlib_found}")
+  unset(BUILD_TESTING)
+  unset(BUILD_SHARED_LIBS)
+  message(STATUS "HiGHS 1.16.1 (downloaded)")
+endif()
+
 # --- core: affine expressions and the SMT back-end (no Clang dependency) -----
 add_library(crosscheck_core STATIC
   src/core/LinExpr.cpp
@@ -78,10 +107,15 @@ add_library(crosscheck_core STATIC
   src/core/Cert.cpp
   src/core/SmallLp.cpp
   src/core/PotSynth.cpp
-  src/core/PolyCert.cpp)
+  src/core/PolyCert.cpp
+  src/core/BigLp.cpp)
 target_include_directories(crosscheck_core PUBLIC src)
 target_include_directories(crosscheck_core SYSTEM PRIVATE ${Z3_CXX_INCLUDE_DIRS})
 target_link_libraries(crosscheck_core PUBLIC z3::libz3)
+if(CROSSCHECK_WITH_HIGHS)
+  target_link_libraries(crosscheck_core PRIVATE highs)
+  target_compile_definitions(crosscheck_core PRIVATE CROSSCHECK_HAVE_HIGHS)
+endif()
 
 # --- analysis: the Clang AST walker -----------------------------------------
 add_library(crosscheck_analysis STATIC

@@ -11,6 +11,8 @@
 #include <sstream>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <array>
@@ -23,6 +25,7 @@
 #include <set>
 #include <vector>
 
+#include "BigLp.hpp"
 #include "PolyCert.hpp"
 #include "Z3Limits.hpp"
 
@@ -72,6 +75,8 @@ struct Builder {
   /// Candidate terms of the potentials, by kind: tests of loops, tests of conditionals,
   /// relations kept by loops.
   std::vector<Lin> loopTerms, testTerms, invTerms;
+  std::vector<int> loopTermDepth;  ///< the loops around each loop of `loopTerms`
+  int loopDepth = 0;
   std::vector<std::pair<std::size_t, PExp>> assigns;
   static Lin gap(const PExp& g) { return Lin{vsmul(-1, g.sv), {}, 1 - g.c}; }  // >= 1 iff `g <= 0`
   static Lin same(const PExp& g) { return Lin{g.sv, {}, g.c}; }
@@ -231,9 +236,9 @@ struct Builder {
         if (!n.c1) return fail("internal: a loop without its body");
         // weaken (P to the invariant) around the loop, whose precondition is its invariant
         const Assn inv = filt(n.inv);
-        if (n.kind == Node::While) loopTerms.push_back(gap(n.a));
+        if (n.kind == Node::While) loopTerms.push_back(gap(n.a)), loopTermDepth.push_back(loopDepth);
         else
-          for (const PExp& g : n.gs) loopTerms.push_back(gap(g));
+          for (const PExp& g : n.gs) loopTerms.push_back(gap(g)), loopTermDepth.push_back(loopDepth);
         for (const Lin& e : inv)
           if (e.lv.empty() || std::all_of(e.lv.begin(), e.lv.end(), [](std::int64_t v) { return v == 0; }))
             if (std::count_if(e.sv.begin(), e.sv.end(), [](std::int64_t v) { return v != 0; }) >= 2)
@@ -268,7 +273,9 @@ struct Builder {
             l->obExit.push_back(ob(exitP, n.w, Term{B}, Term{I}));
           }
         }
+        ++loopDepth;
         l->c1 = conv(*n.c1, bodyPre, l->sAb, inv, I);
+        --loopDepth;
         if (!l->c1) return nullptr;
         s->c1 = std::move(l);
         return s;
@@ -894,6 +901,258 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
     return v.is_numeral_i64(num);
   }
   return v.numerator().is_numeral_i64(num) && v.denominator().is_numeral_i64(den);
+}
+
+/// The search for polynomial potentials (`refit`): the largest linear program (unknowns), the time
+/// of its solver, the multipliers tried.
+constexpr std::size_t kRefitWeights = 400000;
+constexpr long kRefitIterations = 200000;
+constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
+constexpr std::size_t kPolyMults = 2;
+
+/// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
+/// its content going to the term's coefficient.
+std::pair<std::int64_t, Lin> primitive(const Lin& e) {
+  std::int64_t g = 0;
+  for (std::int64_t v : e.sv) g = std::gcd(g, v < 0 ? -v : v);
+  for (std::int64_t v : e.lv) g = std::gcd(g, v < 0 ? -v : v);
+  g = std::gcd(g, e.c < 0 ? -e.c : e.c);
+  if (g <= 1) return {1, e};
+  Lin f = e;
+  for (auto& v : f.sv) v /= g;
+  for (auto& v : f.lv) v /= g;
+  f.c /= g;
+  return {g, f};
+}
+
+/// Polynomial potentials (flat: `k`, `es`, `po`; Lean `QPot`, Paper I `prop:pot-poly`), in the
+/// manner of Carbonneaux et al. (CAV 2017): at each slot, the terms whose variables have a value
+/// there (`terms`) times products of at most `deg` multipliers (`mults`), and those products
+/// alone; one linear program (HiGHS, `BigLp`) chooses every coefficient together with the weights
+/// of every comparison's certificate (`polyConstraints`), the potential at the entry as small as
+/// possible. The slots are those of `solveL`: a slot defined by one comparison is the next one's
+/// potential plus its cost. The answer is rounded to fractions; the certificates prove it again.
+std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
+                                      const std::vector<Lin>& terms, const std::vector<Lin>& mults,
+                                      std::size_t deg, std::string* why) {
+  // the shapes: lists of factors
+  std::vector<std::vector<Lin>> shapes;
+  auto addShape = [&](std::vector<Lin> fs) {
+    for (Lin& f : fs) f = primitive(f).second;
+    for (const auto& q : shapes)
+      if (q.size() == fs.size() && std::equal(q.begin(), q.end(), fs.begin(), [](const Lin& a, const Lin& c) {
+            return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
+          }))
+        return;
+    shapes.push_back(std::move(fs));
+  };
+  std::vector<int> uses(b.slots, 0), def(b.slots, -1);
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    if (o.A.sub) return std::nullopt;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot ? static_cast<int>(k) : -1;
+  }
+  for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  for (int s = 0; s < b.slots; ++s) {
+    std::set<int> seen;
+    for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
+      if (!seen.insert(t).second) { def[t] = -1; break; }
+  }
+  // the program variables that have a value at each slot: those its assertion constrains (the
+  // premises of the comparisons whose larger potential is that slot's)
+  std::vector<std::set<std::size_t>> defined(b.slots);
+  for (const Ob& o : b.obs)
+    for (const Lin& e : o.prem)
+      for (std::size_t x = 0; x < e.sv.size(); ++x)
+        if (e.sv[x] != 0) defined[o.A.slot].insert(x);
+  auto meaningful = [&](int s, const std::vector<Lin>& fs) {
+    for (const Lin& f : fs)
+      for (std::size_t x = 0; x < f.sv.size(); ++x)
+        if (f.sv[x] != 0 && !defined[s].count(x)) return false;
+    return true;
+  };
+  // the shapes of each free slot (indices into `shapes`)
+  std::vector<std::vector<std::size_t>> slotShapes(b.slots);
+  // the products of `p` multipliers (multisets of their indices)
+  auto multisets = [&](std::size_t p) {
+    std::vector<std::vector<Lin>> out;
+    if (mults.empty()) return p == 0 ? std::vector<std::vector<Lin>>{{}} : out;
+    std::vector<std::size_t> ix(p, 0);
+    for (;;) {
+      std::vector<Lin> fs;
+      for (std::size_t i : ix) fs.push_back(mults[i]);
+      out.push_back(std::move(fs));
+      std::size_t i = p;
+      while (i > 0 && ix[i - 1] == mults.size() - 1) --i;
+      if (i == 0) break;
+      ++ix[i - 1];
+      for (std::size_t j = i; j < p; ++j) ix[j] = ix[i - 1];
+    }
+    return out;
+  };
+  for (int s = 0; s < b.slots; ++s) {
+    if (def[s] >= 0 || s == Bz) continue;
+    auto note = [&](const std::vector<Lin>& fs) {
+      addShape(fs);
+      std::vector<Lin> pf;
+      for (const Lin& f : fs) pf.push_back(primitive(f).second);
+      for (std::size_t j = 0; j < shapes.size(); ++j)
+        if (shapes[j].size() == pf.size() && std::equal(pf.begin(), pf.end(), shapes[j].begin(), [](const Lin& a, const Lin& c) {
+              return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
+            })) {
+          if (std::find(slotShapes[s].begin(), slotShapes[s].end(), j) == slotShapes[s].end()) slotShapes[s].push_back(j);
+          break;
+        }
+    };
+    for (const Lin& t : terms)
+      if (meaningful(s, {t}))
+        for (std::size_t p = 0; p <= deg; ++p)
+          for (std::vector<Lin> fs : multisets(p)) {
+            fs.push_back(t);
+            note(fs);
+          }
+    for (std::size_t p = 1; p <= deg + 1; ++p)
+      for (const std::vector<Lin>& fs : multisets(p)) note(fs);
+  }
+  if (shapes.empty()) return std::nullopt;
+  if (!BigLp::available()) {
+    if (why) *why = "no linear-programming solver in this build (CROSSCHECK_WITH_HIGHS)";
+    return std::nullopt;
+  }
+  BigLp lp;
+  std::vector<SymPot> sl(b.slots);
+  for (int s = 0; s < b.slots; ++s) {
+    if (def[s] >= 0 || s == Bz) continue;
+    sl[s].k = LinX::var(lp.var());
+    for (std::size_t j : slotShapes[s]) {
+      bool free = true;
+      for (const Lin& f : shapes[j]) {
+        for (const auto& [z, x] : b.zeroSv) free = free && (z != s || at(f.sv, x) == 0);
+        if (s == A0)
+          for (std::size_t x = 0; x < f.sv.size(); ++x) free = free && (f.sv[x] == 0 || known.count(x));
+      }
+      if (free) sl[s].ts.push_back(SymTerm{LinX::var(lp.var()), shapes[j]});
+    }
+  }
+  std::vector<bool> done(b.slots, false);
+  std::function<void(int)> expand = [&](int s) {
+    if (def[s] < 0 || done[s]) return;
+    done[s] = true;
+    const Ob& o = b.obs[def[s]];
+    expand(o.B.slot);
+    sl[s] = sl[o.B.slot];
+    sl[s].k.k += static_cast<double>(o.w);
+    if (o.B.sub)
+      for (SymTerm& t : sl[s].ts)
+        for (Lin& f : t.fs) f = subst(f, o.B.x, o.B.a);
+  };
+  for (int s = 0; s < b.slots; ++s) expand(s);
+  const auto t0 = std::chrono::steady_clock::now();
+  auto sameFs = [](const std::vector<Lin>& x, const std::vector<Lin>& y) {
+    return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](const Lin& a, const Lin& c) {
+             return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
+           });
+  };
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    SymPot B = sl[o.B.slot];
+    if (o.B.sub)
+      for (SymTerm& t : B.ts)
+        for (Lin& f : t.fs) f = subst(f, o.B.x, o.B.a);
+    const SymPot& A = sl[o.A.slot];
+    // the same factors on both sides (a potential carried over): term by term, every term being
+    // at least 0 (a sufficient condition, with no case and no product of facts)
+    bool termwise = true;
+    for (const SymTerm& t : B.ts) {
+      bool found = false;
+      for (const SymTerm& u : A.ts) found = found || sameFs(t.fs, u.fs);
+      termwise = termwise && found;
+    }
+    if (termwise) {
+      lp.geq(LinX(A.k).add(B.k, -1).add(LinX(-static_cast<double>(o.w))));
+      for (const SymTerm& t : B.ts) {
+        LinX d;  // the same terms of A, minus this one of B
+        d.add(t.q, -1);
+        for (const SymTerm& u : A.ts)
+          if (sameFs(t.fs, u.fs)) d.add(u.q);
+        lp.geq(d);
+      }
+      continue;
+    }
+    if (!polyConstraints(lp, o.prem, o.w, B, A, why)) return std::nullopt;
+    if (lp.vars() > kRefitWeights) {
+      if (why) *why = "too large";
+      return std::nullopt;
+    }
+  }
+  // the potential at the entry as small as possible, products only where needed
+  lp.setCost(sl[A0].k.c.begin()->first, 1);
+  for (const SymTerm& t : sl[A0].ts) lp.setCost(t.q.c.begin()->first, t.fs.size() <= 1 ? 10 : 1000);
+  const double buildS = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::vector<double> x;
+  const auto t1 = std::chrono::steady_clock::now();
+  long iters = 0;
+  bool stopped = false;
+  const BigLp::Result res = lp.solve(kRefitIterations, kRefitSeconds, &x, &iters, &stopped);
+  if (stopped) clockStops() += 1;
+  if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+    std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s, %ld iterations: %s\n",
+                 shapes.size(), b.slots, b.obs.size(), lp.vars(), lp.rows(), buildS,
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count(), iters,
+                 res == BigLp::Result::Optimal ? "optimal" : res == BigLp::Result::Infeasible ? "no solution" : "unknown");
+  if (res != BigLp::Result::Optimal) {
+    if (why) *why = res == BigLp::Result::Infeasible ? "no polynomial potentials of these shapes" : "the search gave up";
+    return std::nullopt;
+  }
+  // the coefficients as fractions (the solver works in floating point; the certificates prove
+  // the result again, exactly), then all over a common denominator
+  auto frac = [](double v) -> std::pair<std::int64_t, std::int64_t> {
+    if (std::abs(v) < 1e-7) return {0, 1};
+    // continued fractions, denominators up to 1000
+    std::int64_t h0 = 0, h1 = 1, k0 = 1, k1 = 0;
+    double r = v;
+    for (int it = 0; it < 30; ++it) {
+      const double a = std::floor(r);
+      const std::int64_t ai = static_cast<std::int64_t>(a);
+      const std::int64_t h2 = ai * h1 + h0, k2 = ai * k1 + k0;
+      if (k2 > 1000) break;
+      h0 = h1, h1 = h2, k0 = k1, k1 = k2;
+      if (std::abs(v - static_cast<double>(h1) / static_cast<double>(k1)) < 1e-7 || r - a < 1e-12) break;
+      r = 1 / (r - a);
+    }
+    return {h1, k1};
+  };
+  auto valueOf = [&](const LinX& e) {
+    double v = e.k;
+    for (const auto& [c, m] : e.c) v += m * x[static_cast<std::size_t>(c)];
+    return v;
+  };
+  std::int64_t D = 1;
+  for (int s = 0; s < b.slots; ++s) {
+    D = std::lcm(D, frac(valueOf(sl[s].k)).second);
+    for (const SymTerm& t : sl[s].ts) D = std::lcm(D, frac(valueOf(t.q)).second);
+    if (D > 1000000) {
+      if (why) *why = "a coefficient out of range";
+      return std::nullopt;
+    }
+  }
+  auto scaledOf = [&](const LinX& e) {
+    const auto [n, d] = frac(valueOf(e));
+    return n * (D / d);
+  };
+  std::vector<Pot> out;
+  for (int s = 0; s < b.slots; ++s) {
+    Pot pt;
+    pt.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, scaledOf(sl[s].k)));
+    for (const SymTerm& t : sl[s].ts) {
+      const std::int64_t q = scaledOf(t.q);
+      if (q <= 0) continue;
+      if (t.fs.size() == 1) pt.es.push_back(linOf(vsmul(q, t.fs[0].sv), vsmul(q, t.fs[0].lv), q * t.fs[0].c));
+      else pt.po.push_back({static_cast<std::uint64_t>(q), t.fs});
+    }
+    out.push_back(std::move(pt));
+  }
+  return out;
 }
 
 /// `none`: set when the linear program is shown to have no solution.
@@ -1808,6 +2067,128 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         val = std::move(r->val);
         lweights = std::move(r->weights);
         mults.assign(params.begin(), params.end());
+      }
+    }
+    // Polynomial potentials (Lean `polyCheck`, Paper I `prop:pot-poly`; `refit`): multipliers over
+    // the inputs (the ranges of the inner loops at their entry, pushed out to the inputs), the
+    // loops' tests as terms.
+    if (val.empty() && !base.empty()) {
+      std::map<std::size_t, std::size_t> logOf;  // program variable -> its logical variable
+      for (const Lin& e : P0) {
+        std::size_t nx = 0, ng = 0, x = 0, g = 0;
+        bool ok = e.c == 0;
+        for (std::size_t i = 0; i < e.sv.size(); ++i)
+          if (e.sv[i] != 0) { ++nx; x = i; ok = ok && e.sv[i] == 1; }
+        for (std::size_t i = 0; i < e.lv.size(); ++i)
+          if (e.lv[i] != 0) { ++ng; g = i; ok = ok && e.lv[i] == -1; }
+        if (ok && nx == 1 && ng == 1 && !b.ghosts.count(g)) logOf[x] = g;
+      }
+      std::vector<Lin> cands;
+      auto addCand = [&](const Lin& t0) {
+        const Lin t = linOf(t0.sv, t0.lv, t0.c);
+        if (t.lv.empty() || !t.sv.empty()) return;
+        // the same inputs with another constant: keep the larger constant (never smaller)
+        for (Lin& q : cands)
+          if (q.lv == t.lv) {
+            q.c = std::max(q.c, t.c);
+            return;
+          }
+        if (cands.size() < kPolyMults) cands.push_back(t);
+      };
+      // A loop variable out of a range: by its loop's limit where its coefficient is positive
+      // (`x <= x + t - 1` for a loop term `t` with `-x`, at least 1 in the loop), by its first value
+      // where it is negative (a counter that only grows: a guess, which the certificates check).
+      auto pushOut = [&](Lin t) -> Lin {
+        for (int round = 0; round < 4; ++round) {
+          bool changed = false;
+          for (std::size_t x = 0; x < t.sv.size(); ++x) {
+            const std::int64_t a = t.sv[x];
+            if (a == 0 || logOf.count(x)) continue;
+            if (a > 0) {
+              for (const Lin& lt : b.loopTerms)
+                if (at(lt.sv, x) == -1) {
+                  t = linOf(vadd(t.sv, vsmul(a, lt.sv)), vadd(t.lv, vsmul(a, lt.lv)), t.c + a * (lt.c - 1));
+                  changed = true;
+                  break;
+                }
+            } else {
+              for (const auto& [y, e] : b.assigns)
+                if (y == x) {
+                  t = subst(t, x, e);
+                  changed = true;
+                  break;
+                }
+            }
+            if (changed) break;
+          }
+          if (!changed) break;
+        }
+        return t;
+      };
+      auto overInputs = [&](const Lin& t0) -> std::optional<Lin> {
+        const Lin t = pushOut(t0);
+        Lin out{{}, t.lv, t.c};
+        for (std::size_t x = 0; x < t.sv.size(); ++x) {
+          if (t.sv[x] == 0) continue;
+          auto it = logOf.find(x);
+          if (it == logOf.end()) return std::nullopt;
+          if (out.lv.size() <= it->second) out.lv.resize(it->second + 1, 0);
+          out.lv[it->second] += t.sv[x];
+        }
+        return out;
+      };
+      for (std::size_t q = 0; q < b.loopTerms.size(); ++q)
+        if (q < b.loopTermDepth.size() && b.loopTermDepth[q] > 0)
+          for (const auto& [x, a] : b.assigns)
+            if (at(b.loopTerms[q].sv, x) != 0)
+              if (std::optional<Lin> l = overInputs(subst(b.loopTerms[q], x, a))) addCand(*l);
+      auto single = [&](std::size_t i) {
+        Lin e;
+        e.lv.assign(i + 1, 0);
+        e.lv[i] = 1;
+        addCand(e);
+      };
+      const std::vector<Lin> forms = cands;
+      for (const Lin& f : forms)
+        for (std::size_t i = 0; i < f.lv.size(); ++i)
+          if (f.lv[i] > 0 && !b.ghosts.count(i)) single(i);
+      for (std::size_t i = 0; i < m && forms.empty(); ++i)
+        if (!b.ghosts.count(i)) single(i);
+      std::vector<Lin> pterms;
+      auto addP = [&](const Lin& t0) {
+        const Lin t = linOf(t0.sv, t0.lv, t0.c);
+        if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= kTerms) return;
+        for (const Lin& q : pterms)
+          if (q.sv == t.sv && q.lv == t.lv) return;
+        pterms.push_back(t);
+      };
+      for (const Lin& t : b.loopTerms) addP(t);
+      for (std::size_t k = 0, end = pterms.size(); k < end; ++k)
+        for (const auto& [x, a] : b.assigns)
+          if (at(pterms[k].sv, x) != 0) addP(subst(pterms[k], x, a));
+      const std::size_t R = cands.size();
+      if (const char* dbg = std::getenv("CROSSCHECK_POLY_DEBUG"); dbg && *dbg == '1') {
+        std::fprintf(stderr, "POLYSEARCH %zu multipliers:", R);
+        for (const Lin& c : cands) {
+          std::fprintf(stderr, " [");
+          for (std::size_t i = 0; i < c.lv.size(); ++i)
+            if (c.lv[i]) std::fprintf(stderr, "%lld*g%zu ", static_cast<long long>(c.lv[i]), i);
+          std::fprintf(stderr, "%lld]", static_cast<long long>(c.c));
+        }
+        std::fprintf(stderr, "; %zu terms\n", pterms.size());
+      }
+      if (R > 0 && !pterms.empty()) {
+        // Shapes at each program point from the loops' terms and the multipliers, every
+        // coefficient chosen with the certificates' conditions of every comparison (`refit`).
+        const std::size_t deg = R == 1 ? 3 : 2;  // multipliers per term
+        std::string rwhy;
+        if (std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, pterms, cands, deg, &rwhy)) {
+          val = std::move(*v);
+          lweights.clear();
+          mults.clear();
+        } else if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
+          std::fprintf(stderr, "REFIT failed: %s\n", rwhy.c_str());
+        }
       }
     }
     // A large coefficient: the one-term search may find a smaller one.
