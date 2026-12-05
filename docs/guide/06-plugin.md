@@ -321,6 +321,22 @@ What is easy to get wrong, and why the code is as it is:
 - **Unsigned.** `certAffine` is exact (signed arithmetic, value-preserving conversions
   only); `certModular` gives a value modulo 2^w for unsigned stores; `certStore` adds
   the range test. Nothing about wrap-around is decided by the generator alone.
+- **Bounds that are products of inputs** (`core/PotSynth.cpp`, `refit`; build option
+  `CROSSCHECK_WITH_HIGHS`). Example: four nested loops over `m` cost about `m⁴`. The search
+  works like this:
+  1. At each program point it lists candidate terms: each loop's "rounds left" counter, but
+     only if its variables have a value at that point; each such counter times one or two
+     "multipliers" (the run count of an inner loop, written with the inputs, such as `m + 1`
+     or `d − c + 1`); and the multipliers alone.
+  2. It writes one linear program. The unknowns are every term's coefficient at every point,
+     plus, for every step of the program, the weights of its proof: a sum of "one fact times
+     part of a term" that must equal "bound before − cost − bound after".
+  3. HiGHS solves it (tens of thousands of unknowns, about a second). Z3 is too slow for this.
+  4. The answer is rounded to fractions, and every step is proved again exactly
+     (`polyCertificate`), then by the Lean checker. A rounding error can only lose the bound,
+     never make a wrong one pass.
+
+  Result on TPDB: `textbook_ex3` gets `10 + 8·(m+1)⁴`, `jama_ex6` a degree-3 bound.
 
 ## 8. Trusted base
 
