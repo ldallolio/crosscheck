@@ -84,6 +84,8 @@ std::size_t degree(const Poly& p) {
 constexpr std::size_t kMaxLeaves = 64;
 constexpr std::size_t kMaxProducts = 3000;
 constexpr std::int64_t kMaxScale = 1000000;
+/// The largest whole-number weight (products of ranges up to a thousand need more than a million).
+constexpr std::int64_t kMaxWhole = 1000000000000;
 
 /// The signs decided in a case, most recent first (Lean's list `dec`).
 using Dec = std::vector<std::pair<Lin, bool>>;
@@ -330,49 +332,64 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
   }
   for (const auto& [m, c] : rest) rows[m];
   rows[{}];
-  z3::context ctx;
-  z3::solver sol(ctx);
-  z3::params prm(ctx);
-  z3limits::apply(prm);
-  prm.set("arith.solver", 2u);
-  prm.set("rlimit", 20000000u);
-  sol.set(prm);
-  std::vector<z3::expr> cv;
-  for (std::size_t i = 0; i < prods.size(); ++i) {
-    cv.push_back(ctx.real_const(("c" + std::to_string(i)).c_str()));
-    sol.add(cv.back() >= 0);
-  }
-  auto big = [&](__int128 v) { return ctx.real_val(std::to_string(static_cast<long long>(v)).c_str()); };
-  // the slack (Lean `handelmanOk`'s `r`, divided by `n`): `rest + s = sum`, `0 <= s < 1`, the rounding
-  // of an integer
-  z3::expr slack = ctx.real_const("slack");
-  sol.add(slack >= 0 && slack * 1024 <= 1023);
-  for (const auto& [m, cs] : rows) {
-    z3::expr sum = ctx.real_val(0);
-    for (const auto& [i, c] : cs) sum = sum + cv[i] * big(c);
-    auto it = rest.find(m);
-    z3::expr rhs = big(it == rest.end() ? 0 : it->second);
-    if (m.empty()) rhs = rhs + slack;
-    sol.add(sum == rhs);
-  }
-  if (z3limits::check(sol) != z3::sat) return cx.why = "a case without a certificate", nullptr;
-  z3::model md = sol.get_model();
+  // The weights: whole numbers first (no slack; small numbers, as most identities have them),
+  // then rationals with a slack below 1 (Lean `handelmanOk`'s `r`, divided by `n`), scaled to
+  // whole numbers.
   std::vector<std::pair<std::int64_t, std::int64_t>> val;
   std::int64_t n = 1;
-  std::vector<z3::expr> all = cv;
-  all.push_back(slack);
-  for (const z3::expr& c : all) {
-    z3::expr v = md.eval(c, true);
-    std::int64_t num = 0, den = 1;
-    if (v.is_int()) {
-      if (!v.is_numeral_i64(num)) return cx.why = "a weight out of range", nullptr;
-    } else if (!v.numerator().is_numeral_i64(num) || !v.denominator().is_numeral_i64(den)) {
-      return cx.why = "a weight out of range", nullptr;
+  auto solve = [&](bool whole) -> bool {
+    z3::context ctx;
+    z3::solver sol(ctx);
+    z3::params prm(ctx);
+    z3limits::apply(prm);
+    if (!whole) prm.set("arith.solver", 2u);
+    prm.set("rlimit", 20000000u);
+    sol.set(prm);
+    auto num = [&](__int128 v) {
+      const std::string t = std::to_string(static_cast<long long>(v));
+      return whole ? ctx.int_val(t.c_str()) : ctx.real_val(t.c_str());
+    };
+    std::vector<z3::expr> cv;
+    for (std::size_t i = 0; i < prods.size(); ++i) {
+      const std::string name = "c" + std::to_string(i);
+      cv.push_back(whole ? ctx.int_const(name.c_str()) : ctx.real_const(name.c_str()));
+      sol.add(cv.back() >= num(0));
+      if (whole) sol.add(cv.back() <= num(kMaxWhole));
     }
-    val.push_back({num, den});
-    n = std::lcm(n, den);
-    if (n > kMaxScale) return cx.why = "a weight out of range", nullptr;
-  }
+    z3::expr slack = whole ? ctx.int_val(0) : ctx.real_const("slack");
+    if (!whole) sol.add(slack >= 0 && slack * 1024 <= 1023);
+    for (const auto& [m, cs] : rows) {
+      z3::expr sum = num(0);
+      for (const auto& [i, c] : cs) sum = sum + cv[i] * num(c);
+      auto it = rest.find(m);
+      z3::expr rhs = num(it == rest.end() ? 0 : it->second);
+      if (m.empty()) rhs = rhs + slack;
+      sol.add(sum == rhs);
+    }
+    if (z3limits::check(sol) != z3::sat) {
+      cx.why = "a case without a certificate";
+      return false;
+    }
+    z3::model md = sol.get_model();
+    val.clear();
+    n = 1;
+    std::vector<z3::expr> all = cv;
+    all.push_back(slack);
+    for (const z3::expr& c : all) {
+      z3::expr v = md.eval(c, true);
+      std::int64_t a = 0, d = 1;
+      if (v.is_int()) {
+        if (!v.is_numeral_i64(a)) return cx.why = "a weight out of range", false;
+      } else if (!v.numerator().is_numeral_i64(a) || !v.denominator().is_numeral_i64(d)) {
+        return cx.why = "a weight out of range", false;
+      }
+      val.push_back({a, d});
+      n = std::lcm(n, d);
+      if (n > kMaxScale) return cx.why = "a weight out of range", false;
+    }
+    return true;
+  };
+  if (!solve(true) && !solve(false)) return nullptr;
   auto t = std::make_shared<CaseTreeC>();
   t->kind = CaseTreeC::Leaf;
   t->n = static_cast<std::uint64_t>(n);
