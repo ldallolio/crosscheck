@@ -157,13 +157,13 @@ theorem prodOf_nonneg (v : ℕ → ℤ) (facts : List Poly) (hf : ∀ g ∈ fact
 
 /-- **Soundness of the certificates**: `n · f = Σ c · Π facts` with `n ≥ 1`, `c ≥ 0` and every
     fact nonnegative shows `f ≥ 0`. -/
-theorem handelman_sound {facts : List Poly} {f : Poly} {n : ℕ} {cs : List (ℕ × List ℕ)}
-    (h : handelmanOk facts f n cs = true) (v : ℕ → ℤ) (hf : ∀ g ∈ facts, 0 ≤ g.eval v) :
+theorem handelman_sound {facts : List Poly} {f : Poly} {n r : ℕ} {cs : List (ℕ × List ℕ)}
+    (h : handelmanOk facts f n r cs = true) (v : ℕ → ℤ) (hf : ∀ g ∈ facts, 0 ≤ g.eval v) :
     0 ≤ f.eval v := by
   simp only [handelmanOk, Bool.and_eq_true, decide_eq_true_eq] at h
-  obtain ⟨hn, hz⟩ := h
+  obtain ⟨⟨hn, hr⟩, hz⟩ := h
   have h0 := Poly.eval_of_isZero v hz
-  rw [Poly.eval_sub, Poly.eval_smul] at h0
+  rw [Poly.eval_sub, Poly.eval_add, Poly.eval_smul, Poly.eval_const] at h0
   have hsum : ∀ cs' : List (ℕ × List ℕ),
       0 ≤ (cs'.foldr (fun t acc => Poly.add (Poly.smul t.1 (prodOf facts t.2)) acc) []).eval v := by
     intro cs'
@@ -174,6 +174,10 @@ theorem handelman_sound {facts : List Poly} {f : Poly} {n : ℕ} {cs : List (ℕ
       exact add_nonneg (mul_nonneg (by positivity) (prodOf_nonneg v facts hf t.2)) ih
   have := hsum cs
   have hn' : (0 : ℤ) < n := by exact_mod_cast hn
+  have hr' : (r : ℤ) < n := by exact_mod_cast hr
+  -- `n f + r ≥ 0` with `0 ≤ r < n`: `n f > -n`, so the integer `f` is at least `0`
+  by_contra hneg
+  have : f.eval v ≤ -1 := by omega
   nlinarith
 
 /-! ### Comparison of polynomial potentials -/
@@ -337,7 +341,7 @@ theorem caseFacts_nonneg {P : List Lin} {A : PPot} {dec : List (Lin × Bool)} {�
     (hP : holds P ρ s) (hc : Consistent dec ρ s) :
     ∀ g ∈ caseFacts P A dec, 0 ≤ g.eval (valOf ρ s (atomVals A ρ s)) := by
   intro g hg
-  simp only [caseFacts, List.mem_append, List.mem_map, decFacts, atomFacts, List.mem_flatMap] at hg
+  simp only [caseFacts, List.mem_append, List.mem_map, decFacts, sgnPoly, atomFacts, List.mem_flatMap] at hg
   rcases hg with (⟨e, he, rfl⟩ | ⟨d, hd, rfl⟩) | ⟨⟨a, j⟩, hj, hg⟩
   · rw [Lin.eval_toPoly', Lin.smul_eval]; have := hP e he; linarith
   · have := hc d hd
@@ -363,7 +367,7 @@ theorem caseFacts_nonneg {P : List Lin} {A : PPot} {dec : List (Lin × Bool)} {�
 theorem polyCheck_sound {P : List Lin} {w : ℕ} {B A : PPot} {ρ s : Env} (hP : holds P ρ s) :
     ∀ (tree : CaseTree) (dec : List (Lin × Bool)), Consistent dec ρ s →
       polyCheck P w B A dec tree = true → w + ppVal B ρ s ≤ ppVal A ρ s
-  | .leaf n cs, dec, hc, h => by
+  | .leaf n r cs, dec, hc, h => by
     simp only [polyCheck] at h
     cases hb : bPoly dec B with
     | none => simp [hb] at h
@@ -372,7 +376,7 @@ theorem polyCheck_sound {P : List Lin} {w : ℕ} {B A : PPot} {ρ s : Env} (hP :
       have := handelman_sound h (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc)
       rw [Poly.eval_sub, Poly.eval_sub, Poly.eval_const, aPoly_eval, bPoly_eval hc _ B hb] at this
       omega
-  | .dead n cs, dec, hc, h => by
+  | .dead n r cs, dec, hc, h => by
     simp only [polyCheck] at h
     have := handelman_sound h (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc)
     rw [Poly.eval_const] at this; omega
@@ -389,6 +393,20 @@ theorem polyCheck_sound {P : List Lin} {w : ℕ} {B A : PPot} {ρ s : Env} (hP :
       rcases List.mem_cons.mp hd with rfl | hd
       · exact ⟨fun h' => by simp at h', fun _ => by simp only; omega⟩
       · exact hc d hd
+  | .fix e b n r cs t, dec, hc, h => by
+    simp only [polyCheck, Bool.and_eq_true] at h
+    have hs := handelman_sound h.1 (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc)
+    refine polyCheck_sound hP t _ ?_ h.2
+    intro d hd
+    rcases List.mem_cons.mp hd with rfl | hd
+    · cases b with
+      | true =>
+        simp only [sgnPoly, ite_true] at hs; rw [Lin.eval_toPoly'] at hs
+        exact ⟨fun _ => hs, fun h' => by simp at h'⟩
+      | false =>
+        simp only [sgnPoly, Bool.false_eq_true, ite_false] at hs; rw [Lin.eval_toPoly', Lin.smul_eval] at hs
+        exact ⟨fun h' => by simp at h', fun _ => by simp only; linarith⟩
+    · exact hc d hd
 
 /-! ### Example
 
@@ -398,11 +416,11 @@ nonnegative; `x y - x` has no such certificate. -/
 def exFacts : List Poly := [[([progCode 0], 1)], [([progCode 1], 1)]]
 
 theorem exPoly_checks :
-    handelmanOk exFacts [([progCode 0, progCode 1], 1), ([progCode 0], 1)] 1 [(1, [0, 1]), (1, [0])] = true := by
+    handelmanOk exFacts [([progCode 0, progCode 1], 1), ([progCode 0], 1)] 1 0 [(1, [0, 1]), (1, [0])] = true := by
   decide
 
 theorem exPoly_rejected :
-    handelmanOk exFacts [([progCode 0, progCode 1], 1), ([progCode 0], -1)] 1 [(1, [0, 1]), (1, [0])] = false := by
+    handelmanOk exFacts [([progCode 0, progCode 1], 1), ([progCode 0], -1)] 1 0 [(1, [0, 1]), (1, [0])] = false := by
   decide
 
 /-- One iteration of an outer loop under `i ≥ 1` (`i = s 0`, `m = s 1`):
@@ -417,8 +435,8 @@ def exPolyB (k : ℕ) : PPot := ⟨0, [(1, [exI1, exM]), (k, [exM])]⟩
 
 def exTree : CaseTree :=
   .split exI1
-    (.split exM (.leaf 1 [(1, [4, 5]), (1, [0, 6]), (1, [6])]) (.leaf 1 [(1, [3, 5])]))
-    (.split exM (.leaf 1 [(1, [4, 5]), (1, [0, 5]), (1, [6])]) (.leaf 1 [(1, [3, 5])]))
+    (.split exM (.leaf 1 0 [(1, [4, 5]), (1, [0, 6]), (1, [6])]) (.leaf 1 0 [(1, [3, 5])]))
+    (.split exM (.leaf 1 0 [(1, [4, 5]), (1, [0, 5]), (1, [6])]) (.leaf 1 0 [(1, [3, 5])]))
 
 theorem exPolyCmp_checks : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 1) exPolyA [] exTree = true := by decide
 

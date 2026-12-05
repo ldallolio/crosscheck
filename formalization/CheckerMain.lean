@@ -971,20 +971,28 @@ def parseMonoCert (j : Json) : Except String MonoCert := do
     | .error _ => pure (Parent.mo (← getNat j "mo"))
   pure ⟨← getNat j "d", up, ← parsePotCases (← field j "c")⟩
 
-/-- A certificate of nonnegativity: `{"n": scale, "cs": [{"c": weight, "f": [fact indices]}]}`. -/
-def parseHandelman (j : Json) : Except String (Nat × List (Nat × List Nat)) := do
-  pure (← getNat j "n", ← parseArr j "cs" fun c => do pure (← getNat c "c", ← natList (← field c "f") "f"))
+/-- A certificate of nonnegativity: `{"n": scale, "r": slack (optional), "cs": [{"c": weight, "f": [fact indices]}]}`. -/
+def parseHandelman (j : Json) : Except String (Nat × Nat × List (Nat × List Nat)) := do
+  let r ← match j.getObjVal? "r" with
+    | .ok _ => getNat j "r"
+    | .error _ => pure 0
+  pure (← getNat j "n", r, ← parseArr j "cs" fun c => do pure (← getNat c "c", ← natList (← field c "f") "f"))
 
 /-- A comparison of polynomial potentials (`CaseTree`): `{"split": {"e", "pos", "neg"}}`,
-    `{"leaf": cert}` or `{"dead": cert}`. -/
+    `{"fix": {"e", "s": 1 or 0, "c": cert, "t"}}`, `{"leaf": cert}` or `{"dead": cert}`. -/
 partial def parseCaseTree (j : Json) : Except String CaseTree := do
   match j.getObjVal? "split" with
   | .ok sp => pure (.split (← parseLin (← field sp "e")) (← parseCaseTree (← field sp "pos"))
       (← parseCaseTree (← field sp "neg")))
   | .error _ =>
+  match j.getObjVal? "fix" with
+  | .ok fx =>
+    let (n, r, cs) ← parseHandelman (← field fx "c")
+    pure (.fix (← parseLin (← field fx "e")) ((← getNat fx "s") == 1) n r cs (← parseCaseTree (← field fx "t")))
+  | .error _ =>
     match j.getObjVal? "leaf" with
-    | .ok l => let (n, cs) ← parseHandelman l; pure (.leaf n cs)
-    | .error _ => let (n, cs) ← parseHandelman (← field j "dead"); pure (.dead n cs)
+    | .ok l => let (n, r, cs) ← parseHandelman l; pure (.leaf n r cs)
+    | .error _ => let (n, r, cs) ← parseHandelman (← field j "dead"); pure (.dead n r cs)
 
 /-- The certificate of a comparison: an array (no multiplier), or
     `{"d", "e", "base", "hi"}` and `"ex"` (optional: one per exponential term). -/

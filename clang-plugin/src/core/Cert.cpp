@@ -1080,7 +1080,7 @@ std::string pc(const PotCert& c) {
 }
 std::string caseTree(const CaseTreeC& t) {
   auto hm = [](const CaseTreeC& x) {
-    std::string s = "{\"n\":" + std::to_string(x.n) + ",\"cs\":[";
+    std::string s = "{\"n\":" + std::to_string(x.n) + (x.r ? ",\"r\":" + std::to_string(x.r) : std::string()) + ",\"cs\":[";
     for (std::size_t i = 0; i < x.cs.size(); ++i) {
       s += std::string(i ? "," : "") + "{\"c\":" + std::to_string(x.cs[i].first) + ",\"f\":[";
       for (std::size_t j = 0; j < x.cs[i].second.size(); ++j) s += (j ? "," : "") + std::to_string(x.cs[i].second[j]);
@@ -1093,6 +1093,9 @@ std::string caseTree(const CaseTreeC& t) {
     case CaseTreeC::Dead: return "{\"dead\":" + hm(t) + "}";
     case CaseTreeC::Split:
       return "{\"split\":{\"e\":" + lin(t.e) + ",\"pos\":" + caseTree(*t.pos) + ",\"neg\":" + caseTree(*t.neg) + "}}";
+    case CaseTreeC::Fix:
+      return "{\"fix\":{\"e\":" + lin(t.e) + ",\"s\":" + (t.sgn ? "1" : "0") + ",\"c\":" + hm(t) +
+             ",\"t\":" + caseTree(*t.pos) + "}}";
   }
   return "{}";
 }

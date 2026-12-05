@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <array>
 #include <functional>
@@ -1982,12 +1983,16 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     Pot Av = applyTerm(val, o.A);
     // A comparison of the whole potentials as polynomials (Lean `QCert.poly`), when asked for (the
     // environment variable `CROSSCHECK_POLY_CERTS`: a test of that route on the potentials found).
-    if (const char* pe = std::getenv("CROSSCHECK_POLY_CERTS"); pe && *pe == '1' && Av.ex.empty() && Bv.ex.empty())
-      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP(mults, Bv), toPP(mults, Av))) {
+    if (const char* pe = std::getenv("CROSSCHECK_POLY_CERTS"); pe && *pe == '1' && Av.ex.empty() && Bv.ex.empty()) {
+      std::string pwhy;
+      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP(mults, Bv), toPP(mults, Av), &pwhy)) {
+        std::fprintf(stderr, "POLYSTAT ok\n");
         QCert qc;
         qc.poly = t;
         return qc;
       }
+      std::fprintf(stderr, "POLYSTAT miss %s\n", pwhy.c_str());
+    }
     if (!Av.ex.empty() || !Bv.ex.empty()) {
       // one exponential term per potential (`solveE`), compared as `xmode` decides
       const ExpTerm z{1, Lin{}, 0, {}};

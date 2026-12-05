@@ -245,6 +245,7 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
     pp.push_back(std::move(p));
   }
   for (const auto& [m, c] : rest) rows[m];
+  rows[{}];
   z3::context ctx;
   z3::solver sol(ctx);
   z3::params prm(ctx);
@@ -258,17 +259,25 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
     sol.add(cv.back() >= 0);
   }
   auto big = [&](__int128 v) { return ctx.real_val(std::to_string(static_cast<long long>(v)).c_str()); };
+  // the slack (Lean `handelmanOk`'s `r`, divided by `n`): `rest + s = sum`, `0 <= s < 1`, the rounding
+  // of an integer
+  z3::expr slack = ctx.real_const("slack");
+  sol.add(slack >= 0 && slack * 1024 <= 1023);
   for (const auto& [m, cs] : rows) {
     z3::expr sum = ctx.real_val(0);
     for (const auto& [i, c] : cs) sum = sum + cv[i] * big(c);
     auto it = rest.find(m);
-    sol.add(sum == big(it == rest.end() ? 0 : it->second));
+    z3::expr rhs = big(it == rest.end() ? 0 : it->second);
+    if (m.empty()) rhs = rhs + slack;
+    sol.add(sum == rhs);
   }
   if (z3limits::check(sol) != z3::sat) return cx.why = "a case without a certificate", nullptr;
   z3::model md = sol.get_model();
   std::vector<std::pair<std::int64_t, std::int64_t>> val;
   std::int64_t n = 1;
-  for (const z3::expr& c : cv) {
+  std::vector<z3::expr> all = cv;
+  all.push_back(slack);
+  for (const z3::expr& c : all) {
     z3::expr v = md.eval(c, true);
     std::int64_t num = 0, den = 1;
     if (v.is_int()) {
@@ -283,6 +292,9 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
   auto t = std::make_shared<CaseTreeC>();
   t->kind = CaseTreeC::Leaf;
   t->n = static_cast<std::uint64_t>(n);
+  t->r = static_cast<std::uint64_t>(val.back().first * (n / val.back().second));
+  val.pop_back();
+  if (t->r >= t->n) return cx.why = "internal: a slack that is not below the scale", nullptr;
   for (const auto& [q, idx] : tele)
     if (q != 0) t->cs.push_back({q * static_cast<std::uint64_t>(n), idx});
   for (std::size_t i = 0; i < prods.size(); ++i)
@@ -299,7 +311,44 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
   Poly lhs = add(add(ap, constant(static_cast<__int128>(cx.w)), -1), bp, -1);
   Poly scaled;
   for (const auto& [m, c] : lhs) addTo(scaled, m, c * n);
+  addTo(scaled, {}, static_cast<__int128>(t->r));
   if (scaled != combination(facts, t->cs)) return cx.why = "internal: a certificate that is not an identity", nullptr;
+  return t;
+}
+
+/// The sign of `e` proved from the facts of a case (Lean `CaseTree.fix`): a Farkas certificate of
+/// `-f <= 0`, `f` being `e` or `-e`, as `n f + r = sum c * facts` (a constant term on the empty
+/// product). None if the sign does not follow.
+std::shared_ptr<CaseTreeC> fixSign(const Ctx& cx, const Dec& dec, const Lin& e, bool s) {
+  const Lin f = s ? e : negLin(e);
+  const Assn q = casePremises(cx.P, dec);
+  std::optional<Farkas> fk = farkas(q, negLin(f));
+  if (!fk || fk->mu == 0) return nullptr;
+  auto t = std::make_shared<CaseTreeC>();
+  t->kind = CaseTreeC::Fix;
+  t->e = e;
+  t->sgn = s;
+  t->n = fk->mu;
+  for (std::size_t i = 0; i < fk->lam.size() && i < q.size(); ++i)
+    if (fk->lam[i] != 0) t->cs.push_back({fk->lam[i], {i}});
+  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  Poly d;  // n f - sum: a constant
+  for (const auto& [m, c] : linPoly(f)) addTo(d, m, c * static_cast<__int128>(fk->mu));
+  d = add(d, combination(facts, t->cs), -1);
+  __int128 k = 0;
+  for (const auto& [m, c] : d) {
+    if (!m.empty()) return nullptr;
+    k = c;
+  }
+  if (k > 0) t->cs.push_back({static_cast<std::uint64_t>(k), {}});
+  else if (k < 0) {
+    if (-k >= static_cast<__int128>(t->n)) return nullptr;
+    t->r = static_cast<std::uint64_t>(-k);
+  }
+  Poly lhs;
+  for (const auto& [m, c] : linPoly(f)) addTo(lhs, m, c * static_cast<__int128>(t->n));
+  addTo(lhs, {}, static_cast<__int128>(t->r));
+  if (lhs != combination(facts, t->cs)) return nullptr;
   return t;
 }
 
@@ -310,6 +359,15 @@ std::shared_ptr<const CaseTreeC> build(Ctx& cx, const Dec& dec, const std::vecto
     return leaf(cx, dec);
   }
   const Lin& e = order[i];
+  // a sign that follows from the case: no split
+  for (bool s : {true, false})
+    if (std::shared_ptr<CaseTreeC> t = fixSign(cx, dec, e, s)) {
+      Dec d2 = dec;
+      d2.insert(d2.begin(), {e, s});
+      t->pos = build(cx, d2, order, i + 1);
+      if (!t->pos) return nullptr;
+      return t;
+    }
   Dec dp = dec, dn = dec;
   dp.insert(dp.begin(), {e, true});
   dn.insert(dn.begin(), {e, false});

@@ -312,11 +312,13 @@ struct MonoCertC {
 /// expressions; at a leaf, a certificate `n (A - w - B) = sum c * product of facts` (Lean
 /// `handelmanOk`), at a dead leaf the same for `-1`.
 struct CaseTreeC {
-  enum Kind { Leaf, Dead, Split } kind = Leaf;
-  Lin e;                                                   ///< Split
-  std::uint64_t n = 1;                                     ///< Leaf, Dead
-  std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>> cs;  ///< Leaf, Dead
-  std::shared_ptr<const CaseTreeC> pos, neg;               ///< Split
+  enum Kind { Leaf, Dead, Split, Fix } kind = Leaf;
+  Lin e;                                                   ///< Split, Fix
+  bool sgn = true;                                         ///< Fix: `e >= 0` (true) or `e <= 0`
+  std::uint64_t n = 1;                                     ///< Leaf, Dead, Fix
+  std::uint64_t r = 0;                                     ///< Leaf, Dead, Fix: the slack, below `n`
+  std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>> cs;  ///< Leaf, Dead, Fix
+  std::shared_ptr<const CaseTreeC> pos, neg;               ///< Split; Fix: `pos`, the rest
 };
 
 /// Lean `QCert`: a comparison of potentials with multipliers; `d`: what each multiplied part of
