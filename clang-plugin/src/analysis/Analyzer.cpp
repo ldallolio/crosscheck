@@ -7736,9 +7736,9 @@ Report Analyzer::run() {
           names += " " + cn;
         }
         report.potCertificates.push_back(cert::potCertificateJson(
-            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source, used, r->mults,
+            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source, used,
             r->numeric));
-        text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name], r->mults);
+        text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name]);
         if (r->numeric) text += ", at most " + std::to_string(r->numeric->first);
         if (!names.empty()) text += ", assuming the contracts" + names;
         if (r->clockStopped) text += " (a search was stopped by time: another machine may find another bound)";

@@ -22,6 +22,10 @@ struct PPotC {
 /// multipliers `mults`: the base, the multiplied parts, the products, the polynomial terms.
 PPotC toPP(const std::vector<Lin>& mults, const Pot& A);
 
+/// The potential `A` of the search, its multiplied parts `hi` and products `mo` written as
+/// polynomial terms `po` (the form of Lean `QPot`): `k`, `es` and `ex` kept.
+Pot flatten(const std::vector<Lin>& mults, const Pot& A);
+
 /// A certificate of `w + B <= A` under `prem` as polynomials (Lean `polyCheck` with the empty list
 /// of signs): cases on the signs of the factors (a case that the premises refute is dead), the
 /// factors of `A` as atoms, and at each leaf a certificate found by a linear program, checked

@@ -1707,7 +1707,6 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   bool undecided = false;  // the linear search could not say that it has no solution
   std::vector<Lin> mults;
   std::map<std::tuple<int, std::size_t, unsigned>, std::pair<std::uint64_t, std::vector<std::uint64_t>>> lweights;
-  std::vector<std::vector<std::uint64_t>> obD;  // what each comparison's multiplied parts give
   std::uint64_t work = scaled(kFunctionWork, b.obs.size());
   // The candidate terms: the tests of the loops, what they become before the assignments of
   // the program (`p = r`: the term of `r`), the other tests, the relations kept by loops. A
@@ -1776,7 +1775,6 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         lweights = std::move(r->weights);
         if (R > 0) {
           mults.assign(params.begin(), params.end());
-          obD = std::move(r->d);
         }
         return false;
       };
@@ -1810,7 +1808,6 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         val = std::move(r->val);
         lweights = std::move(r->weights);
         mults.assign(params.begin(), params.end());
-        obD = std::move(r->d);
       }
     }
     // A large coefficient: the one-term search may find a smaller one.
@@ -1857,7 +1854,6 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       if (!mults.empty()) r = solveQ(b, A0, Bz, n, m, mults.size(), workQ);
       if (r) {
         val = std::move(r->val);
-        obD = std::move(r->d);
       } else {
         mults.clear();
       }
@@ -1976,22 +1972,44 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     }
     return pc;
   };
+  // A comparison (Lean `qLe`): as polynomials when a potential has polynomial terms (or always,
+  // with the environment variable `CROSSCHECK_POLY_CERTS`, a test of that route); with exponential
+  // terms, term by term and the linear parts; else the linear parts (`potLe`).
   auto potCert = [&](int k) -> QCert {
     if (k < 0) return {};
     const Ob& o = b.obs[k];
-    const Pot Bv = applyTerm(val, o.B);
-    Pot Av = applyTerm(val, o.A);
-    // A comparison of the whole potentials as polynomials (Lean `QCert.poly`), when asked for (the
-    // environment variable `CROSSCHECK_POLY_CERTS`: a test of that route on the potentials found).
-    if (const char* pe = std::getenv("CROSSCHECK_POLY_CERTS"); pe && *pe == '1' && Av.ex.empty() && Bv.ex.empty()) {
+    // flat first, then the substitution of an assignment on every factor (Lean `QPot.subst` of
+    // the potential written in the certificate: the checker compares the factors as written)
+    Pot Bv = flatten(mults, val[o.B.slot]);
+    if (o.B.sub) {
+      for (Lin& e : Bv.es) e = subst(e, o.B.x, o.B.a);
+      for (ExpTerm& t : Bv.ex) {
+        t.e = subst(t.e, o.B.x, o.B.a);
+        for (Lin& e : t.pes) e = subst(e, o.B.x, o.B.a);
+      }
+      for (auto& t : Bv.po)
+        for (Lin& e : t.second) e = subst(e, o.B.x, o.B.a);
+    }
+    Pot Av = flatten(mults, applyTerm(val, o.A));
+    const char* pe = std::getenv("CROSSCHECK_POLY_CERTS");
+    const bool test = pe && *pe == '1';
+    if (Av.ex.empty() && Bv.ex.empty() && (test || !Av.po.empty() || !Bv.po.empty())) {
       std::string pwhy;
-      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP(mults, Bv), toPP(mults, Av), &pwhy)) {
-        std::fprintf(stderr, "POLYSTAT ok\n");
+      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP({}, Bv), toPP({}, Av), &pwhy)) {
+        if (test) std::fprintf(stderr, "POLYSTAT ok\n");
         QCert qc;
         qc.poly = t;
         return qc;
       }
-      std::fprintf(stderr, "POLYSTAT miss %s\n", pwhy.c_str());
+      if (test) std::fprintf(stderr, "POLYSTAT miss %s\n", pwhy.c_str());
+      if (!Av.po.empty() || !Bv.po.empty()) {
+        if (err.empty()) err = "a polynomial comparison without a certificate (" + pwhy + ")";
+        return {};
+      }
+    }
+    if (!Bv.po.empty()) {
+      if (err.empty()) err = "exponential and polynomial terms in one comparison";
+      return {};
     }
     if (!Av.ex.empty() || !Bv.ex.empty()) {
       // one exponential term per potential (`solveE`), compared as `xmode` decides
@@ -2047,61 +2065,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       qc.base = compare(o.prem, o.w, Bb, Ab, k, 0);
       return qc;
     }
-    if (mults.empty()) return compare(o.prem, o.w, Bv, Av, k, 0);
-    QCert qc;
-    const std::vector<std::uint64_t> gifts = k < static_cast<int>(obD.size()) ? obD[k] : std::vector<std::uint64_t>{};
-    qc.d = gifts;
-    qc.d.resize(mults.size(), 0);
-    // Products of multipliers (Lean `moLe`): each gives its `d` to its parent, the part `hi[j]` or the
-    // product without its last factor, received there as `d * M_last` after its own terms.
-    std::vector<std::vector<Lin>> recvHi(mults.size()), recvMo(Av.mo.size());
-    std::vector<MonoCertC> mcs(Av.mo.size());
-    for (std::size_t t = 0; t < Av.mo.size(); ++t) {
-      const std::vector<std::size_t>& f = Av.mo[t].ms;
-      MonoCertC& mc = mcs[t];
-      mc.d = mults.size() + t < gifts.size() ? gifts[mults.size() + t] : 0;
-      std::vector<std::size_t> up(f.begin(), f.end() - 1);
-      if (up.size() == 1) {
-        mc.upHi = true;
-        mc.up = up[0];
-      } else {
-        mc.upHi = false;
-        mc.up = Av.mo.size();
-        for (std::size_t u = 0; u < Av.mo.size(); ++u)
-          if (Av.mo[u].ms == up) mc.up = u;
-      }
-      const Lin& last = mults[f.back()];
-      const std::int64_t d = static_cast<std::int64_t>(mc.d);
-      const Lin term{{}, vsmul(d, last.lv), d * last.c};
-      if (mc.upHi && mc.up < recvHi.size()) recvHi[mc.up].push_back(term);
-      else if (!mc.upHi && mc.up < recvMo.size()) recvMo[mc.up].push_back(term);
-    }
-    for (std::size_t t = 0; t < Av.mo.size(); ++t) {
-      Assn prem;
-      for (std::size_t i : Av.mo[t].ms) prem.push_back(Lin{{}, vsmul(-1, mults[i].lv), 1 - mults[i].c});
-      prem.insert(prem.end(), o.prem.begin(), o.prem.end());
-      Pot bp = t < Bv.mo.size() ? Pot(Bv.mo[t].pk, Bv.mo[t].pes) : Pot{};
-      Pot ap(Av.mo[t].pk, Av.mo[t].pes);
-      ap.es.insert(ap.es.end(), recvMo[t].begin(), recvMo[t].end());
-      mcs[t].c = compare(prem, mcs[t].d, bp, ap, k, mults.size() + 1 + t);
-    }
-    qc.mo = std::move(mcs);
-    for (std::size_t i = 0; i < mults.size(); ++i) {
-      // where the multiplier is at least 1 (Lean `hiLe`), what the products give it after its terms
-      Assn prem = o.prem;
-      prem.insert(prem.begin(), Lin{{}, vsmul(-1, mults[i].lv), 1 - mults[i].c});
-      Pot ah = i < Av.hi.size() ? Av.hi[i] : Pot{};
-      ah.es.insert(ah.es.end(), recvHi[i].begin(), recvHi[i].end());
-      qc.hi.push_back(compare(prem, qc.d[i], i < Bv.hi.size() ? Bv.hi[i] : Pot{}, ah, k, i + 1));
-    }
-    std::vector<Lin> given;  // Lean `mulTerms`
-    for (std::size_t i = 0; i < mults.size(); ++i) {
-      const std::int64_t d = static_cast<std::int64_t>(qc.d[i]);
-      given.push_back(Lin{{}, vsmul(d, mults[i].lv), d * mults[i].c});
-    }
-    Av.es.insert(Av.es.begin(), given.begin(), given.end());
-    qc.base = compare(o.prem, o.w, Bv, Av, k, 0);
-    return qc;
+    return compare(o.prem, o.w, Bv, Av, k, 0);
   };
   std::function<std::shared_ptr<const PNode>(const Skel&)> inst = [&](const Skel& s) -> std::shared_ptr<const PNode> {
     PNode p;
@@ -2112,7 +2076,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         p.cert = potCert(s.ob1);
         break;
       case PNode::Seq:
-        p.mid = s.mid; p.midPot = val[s.sMid];
+        p.mid = s.mid; p.midPot = flatten(mults, val[s.sMid]);
         p.c1 = inst(*s.c1); p.c2 = inst(*s.c2);
         break;
       case PNode::IteEq:
@@ -2123,18 +2087,18 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         }
         [[fallthrough]];
       case PNode::Ite:
-        p.A1 = val[s.sA1]; p.A2 = val[s.sA2];
+        p.A1 = flatten(mults, val[s.sA1]); p.A2 = flatten(mults, val[s.sA2]);
         p.cert = potCert(s.ob1); p.cert2 = potCert(s.ob2);
         p.c1 = inst(*s.c1); p.c2 = inst(*s.c2);
         break;
       case PNode::While: case PNode::WhileAnd:
-        p.Ab = val[s.sAb];
+        p.Ab = flatten(mults, val[s.sAb]);
         for (int k : s.obExit) p.certsExit.push_back(potCert(k));
         p.cert = potCert(s.ob1); p.cert2 = potCert(s.ob2);
         p.c1 = inst(*s.c1);
         break;
       case PNode::Weaken:
-        p.pre = s.pre; p.post = s.post; p.pot = val[s.sPot]; p.potAfter = val[s.sPotAfter];
+        p.pre = s.pre; p.post = s.post; p.pot = flatten(mults, val[s.sPot]); p.potAfter = flatten(mults, val[s.sPotAfter]);
         for (const Lin& e : s.pre) {
           if (auto f = farkas(s.entP, e)) p.certsPre.push_back(*f);
           else if (err.empty()) err = "a weakening of the precondition without a Farkas certificate";
@@ -2160,8 +2124,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     if (why) *why = err;
     return std::nullopt;
   }
-  PotResult res{*prog, b.calls, clockStops() != stopsBefore, mults, val[A0], std::nullopt};
-  res.numeric = numericBound(pre, res.potential, mults);
+  PotResult res{*prog, b.calls, clockStops() != stopsBefore, flatten(mults, val[A0]), std::nullopt};
+  res.numeric = numericBound(pre, res.potential);
   return res;
 }
 
@@ -2226,9 +2190,42 @@ bool potReadable(const Node& n) {
   }
 }
 
-std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A, const std::vector<Lin>& mults) {
+std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A) {
   if (!feasible(pre)) return std::nullopt;  // nothing runs: no number worth reporting
   QCert qc;
+  if (!A.po.empty()) {
+    // polynomial terms: each factor at most its largest value, the comparison as polynomials
+    if (!A.ex.empty()) return std::nullopt;
+    unsigned __int128 N = A.k;
+    auto top = [&](const Lin& e) -> std::optional<std::uint64_t> {
+      const std::optional<std::int64_t> u = supOf(pre, e);
+      if (!u) return std::nullopt;
+      return static_cast<std::uint64_t>(std::max<std::int64_t>(0, *u));
+    };
+    for (const Lin& e : A.es) {
+      const auto t = top(e);
+      if (!t) return std::nullopt;
+      N += *t;
+    }
+    for (const auto& [q, fs] : A.po) {
+      unsigned __int128 v = q;
+      for (const Lin& f : fs) {
+        const auto t = top(f);
+        if (!t) return std::nullopt;
+        v *= *t;
+        if (v > (static_cast<unsigned __int128>(1) << 62)) return std::nullopt;
+      }
+      N += v;
+    }
+    if (N > (static_cast<unsigned __int128>(1) << 62)) return std::nullopt;
+    const std::uint64_t n = static_cast<std::uint64_t>(N);
+    PPotC K;
+    K.k = n;
+    std::shared_ptr<const CaseTreeC> t = polyCertificate(pre, 0, toPP({}, A), K);
+    if (!t) return std::nullopt;
+    qc.poly = t;
+    return std::make_pair(n, std::move(qc));
+  }
   // An exponential term `b^max(0, e) p`: at most `b^E p` where the precondition gives `e <= E`
   // (Lean `split _ (some (E, _))`), `b^E` at most a million; a term with `p = 0` is `0`.
   Pot released(0, {});
@@ -2253,29 +2250,7 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
     }
     qc.ex.push_back(x);
   }
-  Pot base(A.k + released.k, {});
-  for (std::size_t i = 0; i < mults.size(); ++i) {
-    // Lean `hiLe`: where the multiplier is at least 1, its part `hi` is at most the constant `e`,
-    // which the base then carries as `max(0, e * M)`.
-    const Lin& M = mults[i];
-    Assn hp = pre;
-    hp.insert(hp.begin(), Lin{{}, vsmul(-1, M.lv), 1 - M.c});
-    const Pot hi = i < A.hi.size() ? A.hi[i] : Pot{};
-    std::uint64_t e = 0;
-    if ((hi.k != 0 || !hi.es.empty()) && feasible(hp)) {
-      const std::optional<std::uint64_t> s = supPot(hp, hi);
-      if (!s) return std::nullopt;
-      e = *s;
-    }
-    std::optional<PotCert> c = belowConstant(hp, hi, e);
-    if (!c) return std::nullopt;
-    if (e > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max())) return std::nullopt;
-    const std::int64_t ei = static_cast<std::int64_t>(e);
-    qc.e.push_back(e);
-    qc.hi.push_back(std::move(*c));
-    base.es.push_back(Lin{{}, vsmul(ei, M.lv), ei * M.c});  // Lean `mulTerms`
-  }
-  base.es.insert(base.es.end(), A.es.begin(), A.es.end());
+  Pot base(A.k + released.k, A.es);
   base.es.insert(base.es.end(), released.es.begin(), released.es.end());  // Lean `exRelB`
   const std::optional<std::uint64_t> N = supPot(pre, base);
   if (!N) return std::nullopt;

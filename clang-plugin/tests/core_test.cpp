@@ -465,20 +465,19 @@ TEST(PotCert, NestJson) {
 TEST(PotCert, NumericBound) {
   using namespace crosscheck::cert;
   const Assn range{Lin{{1, 0}, {}, -10}, Lin{{0, 1}, {}, -10}, Lin{{-1, 0}, {}, 0}, Lin{{0, -1}, {}, 0}};
-  auto r = numericBound(range, Pot(Lin{{5, 2}, {}, 1}), {});
+  auto r = numericBound(range, Pot(Lin{{5, 2}, {}, 1}));
   ASSERT_TRUE(r.has_value());
   EXPECT_EQ(r->first, 71u);
   EXPECT_EQ(r->second.base.size(), 2u);  // one Farkas certificate per sublist of the terms
   // without an upper bound on b: no number
-  EXPECT_FALSE(numericBound({range[0], range[2], range[3]}, Pot(Lin{{5, 2}, {}, 1}), {}).has_value());
-  // a multiplier: the base carries 10 * g0, at most 30
+  EXPECT_FALSE(numericBound({range[0], range[2], range[3]}, Pot(Lin{{5, 2}, {}, 1})).has_value());
+  // a product g0 * b, at most 3 * 10 = 30, proved as polynomials
   Assn withG = range;
   withG.push_back(Lin{{}, {1}, -3});
   Pot q;
-  q.hi.push_back(Pot(Lin{{0, 1}, {}, 0}));
-  r = numericBound(withG, q, {Lin{{}, {1}, 0}});
+  q.po.push_back({1, {Lin{{}, {1}, 0}, Lin{{0, 1}, {}, 0}}});
+  r = numericBound(withG, q);
   ASSERT_TRUE(r.has_value());
   EXPECT_EQ(r->first, 30u);
-  ASSERT_EQ(r->second.e.size(), 1u);
-  EXPECT_EQ(r->second.e[0], 10u);
+  EXPECT_TRUE(r->second.poly != nullptr);
 }

@@ -64,6 +64,11 @@ flowchart LR
 | `floresmontoya2014cofloco` | Flores-Montoya & Hähnle, 2014 | CoFloCo | technical-report version downl |
 | `kincaid2019closed`, `frohn2020calculus`, `bardin2008fast` | closed forms of loops, loop acceleration | contrast with exact closed forms (not cost analyses) | read (parts) |
 | `hoffmann2012multivariate`, `carbonneaux2015compositional`, `hoffmann2022two` | amortised resource analysis (RAML, C4B), survey | contrast: amortisation; certified bounds for C in Coq | read |
+| `carbonneaux2017automated` | Carbonneaux, Hoffmann, Reps, Shao, CAV 2017 | rewrite functions (lowering a potential by quantities known to be ≥ 0) behind `prop:pot-compare`; products of base functions, an outer counter paying an inner loop, behind `prop:pot-poly` | read (Sections 5, 6, 7) |
+| `gorissen2013robust` | Gorissen, den Hertog, 2013 | one linear inequality per choice of a term in each `max`: the sublists of `prop:pot-compare` | read (Section 3.1.2) |
+| `handelman1988representing` | Handelman, 1988 | a polynomial positive on a bounded polytope is a positive sum of products of its facts; the checker uses the easy direction (`prop:pot-poly`) | read (abstract, introduction, Theorem 1.1) |
+| `chatterjee2016termination` | Chatterjee, Fu, Goharshady, CAV 2016 | polynomial ranking functions with Handelman certificates found by linear programming: the same kind of certificate as `prop:pot-poly` | read (Sections 1, 5.1, 5.2) |
+| `kahn2020exponential` | Kahn, Hoffmann, 2020 | exponential potentials in amortised analysis, behind the exponential terms of `prop:pot-exp` | read (abstract, Sections 1 and 4 to Theorem 2) |
 | `tarjan1985complexity` | Tarjan, *Amortized Computational Complexity*, 1985 | the potential method (credited to Sleator): the size potential | read |
 | `atkey2010amortised` | Atkey, 2010 (LMCS 2011) | amortised resources in separation logic, sound in Coq, annotations by LP: the closest design | read (parts) |
 

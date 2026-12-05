@@ -1101,11 +1101,8 @@ std::string caseTree(const CaseTreeC& t) {
 }
 std::string pc(const QCert& c) {
   if (c.poly) return "{\"poly\":" + caseTree(*c.poly) + "}";
-  if (c.d.empty() && c.e.empty() && c.hi.empty() && c.ex.empty() && c.mo.empty()) return pc(c.base);
-  std::string d, e, h, x;
-  for (std::size_t i = 0; i < c.d.size(); ++i) d += (i ? "," : "") + std::to_string(c.d[i]);
-  for (std::size_t i = 0; i < c.e.size(); ++i) e += (i ? "," : "") + std::to_string(c.e[i]);
-  for (std::size_t i = 0; i < c.hi.size(); ++i) h += (i ? "," : "") + pc(c.hi[i]);
+  if (c.ex.empty()) return pc(c.base);
+  std::string x;
   for (std::size_t i = 0; i < c.ex.size(); ++i) {
     const ExCert& t = c.ex[i];
     x += i ? "," : "";
@@ -1117,16 +1114,7 @@ std::string pc(const QCert& c) {
            (t.relB ? "{\"E\":" + std::to_string(t.relB->first) + ",\"f\":" + fk(t.relB->second) + "}" : "null") +
            "}}";
   }
-  std::string out = "{\"d\":[" + d + "],\"e\":[" + e + "],\"base\":" + pc(c.base) + ",\"hi\":[" + h + "]";
-  if (!c.ex.empty()) out += ",\"ex\":[" + x + "]";
-  if (!c.mo.empty()) {
-    out += ",\"mo\":[";
-    for (std::size_t i = 0; i < c.mo.size(); ++i)
-      out += std::string(i ? "," : "") + "{\"d\":" + std::to_string(c.mo[i].d) + ",\"" + (c.mo[i].upHi ? "hi" : "mo") +
-             "\":" + std::to_string(c.mo[i].up) + ",\"c\":" + pc(c.mo[i].c) + "}";
-    out += "]";
-  }
-  return out + "}";
+  return "{\"base\":" + pc(c.base) + ",\"ex\":[" + x + "]}";
 }
 }  // namespace
 
@@ -1134,11 +1122,6 @@ static std::string potj(const Pot& p) {
   std::string s = "{\"k\":" + std::to_string(p.k) + ",\"es\":[";
   for (std::size_t i = 0; i < p.es.size(); ++i) s += (i ? "," : "") + lin(p.es[i]);
   s += "]";
-  if (!p.hi.empty()) {
-    s += ",\"hi\":[";
-    for (std::size_t i = 0; i < p.hi.size(); ++i) s += (i ? "," : "") + potj(p.hi[i]);
-    s += "]";
-  }
   if (!p.ex.empty()) {
     s += ",\"ex\":[";
     for (std::size_t i = 0; i < p.ex.size(); ++i) {
@@ -1156,18 +1139,6 @@ static std::string potj(const Pot& p) {
       s += std::string(i ? "," : "") + "{\"q\":" + std::to_string(p.po[i].first) + ",\"fs\":[";
       for (std::size_t j = 0; j < p.po[i].second.size(); ++j) s += (j ? "," : "") + lin(p.po[i].second[j]);
       s += "]}";
-    }
-    s += "]";
-  }
-  if (!p.mo.empty()) {
-    s += ",\"mo\":[";
-    for (std::size_t i = 0; i < p.mo.size(); ++i) {
-      const MonoPotC& m = p.mo[i];
-      s += std::string(i ? "," : "") + "{\"ms\":[";
-      for (std::size_t j = 0; j < m.ms.size(); ++j) s += (j ? "," : "") + std::to_string(m.ms[j]);
-      s += "],\"p\":{\"k\":" + std::to_string(m.pk) + ",\"es\":[";
-      for (std::size_t j = 0; j < m.pes.size(); ++j) s += (j ? "," : "") + lin(m.pes[j]);
-      s += "]}}";
     }
     s += "]";
   }
@@ -1194,26 +1165,16 @@ std::string linString(const Lin& e, const std::vector<std::string>& names,
 }
 
 std::string potString(const Pot& p, const std::vector<std::string>& names,
-                      const std::vector<std::string>& ghosts, const std::vector<Lin>& mults) {
+                      const std::vector<std::string>& ghosts) {
   std::string s = p.k || p.es.empty() ? std::to_string(p.k) : std::string();
   for (const Lin& e : p.es) s += (s.empty() ? "max(0, " : " + max(0, ") + linString(e, names, ghosts) + ")";
-  for (std::size_t i = 0; i < p.hi.size() && i < mults.size(); ++i) {
-    const Pot& h = p.hi[i];
-    const bool zero = h.k == 0 && std::all_of(h.es.begin(), h.es.end(), [](const Lin& e) {
-      return e.c <= 0 && std::all_of(e.sv.begin(), e.sv.end(), [](std::int64_t v) { return v == 0; }) &&
-             std::all_of(e.lv.begin(), e.lv.end(), [](std::int64_t v) { return v == 0; });
-    });
-    if (!zero) s += " + max(0, " + linString(mults[i], names, ghosts) + ") * (" + potString(h, names, ghosts) + ")";
-  }
   for (const ExpTerm& t : p.ex)
     s += " + " + std::to_string(t.b) + "^max(0, " + linString(t.e, names, ghosts) + ") * (" +
          potString(Pot(t.pk, t.pes), names, ghosts) + ")";
-  for (const MonoPotC& m : p.mo) {
-    if (m.pk == 0 && m.pes.empty()) continue;
+  for (const auto& [q, fs] : p.po) {
     s += " + ";
-    for (std::size_t i : m.ms)
-      if (i < mults.size()) s += "max(0, " + linString(mults[i], names, ghosts) + ") * ";
-    s += "(" + potString(Pot(m.pk, m.pes), names, ghosts) + ")";
+    if (q != 1) s += std::to_string(q) + " * ";
+    for (std::size_t j = 0; j < fs.size(); ++j) s += (j ? " * " : "") + std::string("max(0, ") + linString(fs[j], names, ghosts) + ")";
   }
   return s;
 }
@@ -1268,14 +1229,7 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source,
                                const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts,
-                               const std::vector<Lin>& mults,
                                const std::optional<std::pair<std::uint64_t, QCert>>& numeric) {
-  std::string ms;
-  for (std::size_t i = 0; i < mults.size(); ++i) {
-    ms += std::string(i ? "," : "") + "{\"lv\":[";
-    for (std::size_t j = 0; j < mults[i].lv.size(); ++j) ms += (j ? "," : "") + std::to_string(mults[i].lv[j]);
-    ms += "],\"c\":" + std::to_string(mults[i].c) + "}";
-  }
   std::string ks;
   for (std::size_t i = 0; i < contracts.size(); ++i)
     ks += (i ? "," : "") + (contracts[i] ? "{\"name\":" + str(contracts[i]->first) + ",\"bound\":" +
@@ -1289,14 +1243,13 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
          ",\"potential_after\":" + potj(potentialAfter) + ",\"program\":" + potNodeJson(program) +
          (source ? ",\"jsource\":" + *source : std::string()) +
          (contracts.empty() ? std::string() : ",\"contracts\":[" + ks + "]") +
-         (mults.empty() ? std::string() : ",\"mults\":[" + ms + "]") +
          (numeric ? ",\"numeric\":{\"bound\":" + std::to_string(numeric->first) + ",\"cert\":" + pc(numeric->second) + "}"
                   : std::string()) +
          "}";
 }
 
 std::string potFileJson(const std::vector<std::string>& certificates) {
-  std::string s = "{\"format\":\"crosscheck-potential-certificates\",\"version\":1,\"certificates\":[\n";
+  std::string s = "{\"format\":\"crosscheck-potential-certificates\",\"version\":2,\"certificates\":[\n";
   for (std::size_t i = 0; i < certificates.size(); ++i) s += (i ? ",\n" : "") + certificates[i];
   return s + "\n]}\n";
 }

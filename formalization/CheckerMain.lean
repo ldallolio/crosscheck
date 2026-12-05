@@ -963,14 +963,6 @@ def parseExCert (j : Json) : Except String ExCert := do
         | _ => pure (some (← getNat b "E", ← parseFarkas (← field b "f")))
       pure (.split (← (← field sp "a").getBool?) relB)
 
-/-- The comparison of one product of multipliers: `{"d", "hi": j}` or `{"d", "mo": t}` (where its
-    `d` goes) and `"c"`. -/
-def parseMonoCert (j : Json) : Except String MonoCert := do
-  let up ← match j.getObjVal? "hi" with
-    | .ok _ => pure (Parent.hi (← getNat j "hi"))
-    | .error _ => pure (Parent.mo (← getNat j "mo"))
-  pure ⟨← getNat j "d", up, ← parsePotCases (← field j "c")⟩
-
 /-- A certificate of nonnegativity: `{"n": scale, "r": slack (optional), "cs": [{"c": weight, "f": [fact indices]}]}`. -/
 def parseHandelman (j : Json) : Except String (Nat × Nat × List (Nat × List Nat)) := do
   let r ← match j.getObjVal? "r" with
@@ -994,54 +986,33 @@ partial def parseCaseTree (j : Json) : Except String CaseTree := do
     | .ok l => let (n, r, cs) ← parseHandelman l; pure (.leaf n r cs)
     | .error _ => let (n, r, cs) ← parseHandelman (← field j "dead"); pure (.dead n r cs)
 
-/-- The certificate of a comparison: an array (no multiplier), or
-    `{"d", "e", "base", "hi"}` and `"ex"` (optional: one per exponential term). -/
+/-- The certificate of a comparison: an array (linear potentials), `{"poly": cases}` (a
+    comparison as polynomials) or `{"base", "ex"}` (one per exponential term). -/
 def parsePotCert (j : Json) : Except String QCert := do
   match j.getArr? with
   | .ok _ => pure (qc (← parsePotCases j))
   | .error _ =>
-      let ex ← match j.getObjVal? "ex" with
-        | .ok _ => parseArr j "ex" parseExCert
-        | .error _ => pure []
-      let mo ← match j.getObjVal? "mo" with
-        | .ok _ => parseArr j "mo" parseMonoCert
-        | .error _ => pure []
-      let poly ← match j.getObjVal? "poly" with
-        | .ok t => some <$> parseCaseTree t
-        | .error _ => pure none
-      match poly with
-      | some _ => pure ⟨[], [], [], [], [], [], poly⟩
-      | none =>
-        pure ⟨← natList (← field j "d") "d", ← natList (← field j "e") "e",
-          ← parsePotCases (← field j "base"), ← parseArr j "hi" parsePotCases, ex, mo, none⟩
+      match j.getObjVal? "poly" with
+      | .ok t => pure ⟨[], [], some (← parseCaseTree t)⟩
+      | .error _ => pure ⟨← parsePotCases (← field j "base"), ← parseArr j "ex" parseExCert, none⟩
 
 def parsePot1 (j : Json) : Except String Pot := do
   pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩
-
-/-- A product of multipliers `{"ms": [indices], "p": {"k", "es"}}`. -/
-def parseMonoPot (j : Json) : Except String MonoPot := do
-  pure ⟨← natList (← field j "ms") "ms", ← parsePot1 (← field j "p")⟩
 
 /-- An exponential term `{"b", "e", "p"}`: `b ^ max(0, e) · p`. -/
 def parseExpTerm (j : Json) : Except String ExpTerm := do
   pure ⟨← getNat j "b", ← parseLin (← field j "e"), ← parsePot1 (← field j "p")⟩
 
-/-- A potential: `{"k", "es"}`, and `"hi"` (optional): one such per multiplier, and `"ex"`
-    (optional): its exponential terms. -/
+/-- A potential: `{"k", "es"}`, `"ex"` (optional): its exponential terms, and `"po"`
+    (optional): its polynomial terms `{"q", "fs"}`, `q · Π max(0, f)`. -/
 def parsePot (j : Json) : Except String QPot := do
-  let hi ← match j.getObjVal? "hi" with
-    | .ok _ => parseArr j "hi" parsePot1
-    | .error _ => pure []
   let ex ← match j.getObjVal? "ex" with
     | .ok _ => parseArr j "ex" parseExpTerm
-    | .error _ => pure []
-  let mo ← match j.getObjVal? "mo" with
-    | .ok _ => parseArr j "mo" parseMonoPot
     | .error _ => pure []
   let po ← match j.getObjVal? "po" with
     | .ok _ => parseArr j "po" fun t => do pure (← getNat t "q", ← parseArr t "fs" parseLin)
     | .error _ => pure []
-  pure ⟨← parsePot1 j, hi, ex, mo, po⟩
+  pure ⟨← parsePot1 j, ex, po⟩
 
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with
@@ -1093,15 +1064,13 @@ structure PotCertificate where
   source : Option Source
   /-- The functions it may call: name and assumed constant cost, or none. -/
   contracts : List (Option (String × Nat))
-  /-- The multipliers: affine expressions over the logical variables. -/
-  mults : List Mult
   /-- A number: the potential at the entry is at most it under `pre` (theorem
       `checkPot_num_le`). -/
   numeric : Option (Nat × QCert)
 
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   let ver ← getNat j "version"
-  if ver != 1 then throw s!"unsupported version {ver} (certificates with potentials: version 1)"
+  if ver != 2 then throw s!"unsupported version {ver} (certificates with potentials: version 2)"
   parseArr j "certificates" fun c => do
     pure ⟨nameOf c "function", strList c "variables", ← parseArr c "pre" parseLin,
       ← parsePot (← field c "potential"), ← parseArr c "post" parseLin,
@@ -1112,9 +1081,6 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
         | .ok _ => parseArr c "contracts" fun k => match k with
           | .null => pure none
           | k => do pure (some (nameOf k "name", ← getNat k "bound")),
-      ← match c.getObjVal? "mults" with
-        | .error _ => pure []
-        | .ok _ => parseArr c "mults" fun k => do pure ⟨← intList (← field k "lv") "lv", ← getInt k "c"⟩,
       ← match c.getObjVal? "numeric" with
         | .error _ => pure none
         | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert")))⟩
@@ -1127,22 +1093,17 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let Γ := c.contracts.map (·.map (·.2))
     for k in c.contracts do
       if let some (name, b) := k then IO.println s!"ASSUMED  contract {name}: bound {b}"
-    let ok := checkPot Γ c.mults c.pre c.pot c.body c.post c.potAfter
+    let ok := checkPot Γ c.pre c.pot c.body c.post c.potAfter
     let show1 (p : Pot) : String :=
       let terms := p.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
       " + ".intercalate (if p.k = 0 && !terms.isEmpty then terms else toString p.k :: terms)
-    let his := (c.mults.zip c.pot.hi).filterMap fun (M, h) =>
-      if h.k = 0 && h.es.isEmpty then none
-      else some s!"max(0, {showAffine c.vars [] M.lv M.c}) * ({show1 h})"
     let exs := c.pot.ex.filterMap fun t =>
       if t.p.k = 0 && t.p.es.isEmpty then none
       else some s!"{t.b}^max(0, {showAffine c.vars t.e.sv t.e.lv t.e.c}) * ({show1 t.p})"
-    let mos := c.pot.mo.filterMap fun m =>
-      if m.p.k = 0 && m.p.es.isEmpty then none
-      else some s!"{" * ".intercalate (m.ms.map fun i => s!"max(0, {(c.mults.getD i ⟨[], 0⟩).lv |> fun lv => showAffine c.vars [] lv (c.mults.getD i ⟨[], 0⟩).c})")} * ({show1 m.p})"
     let pos := c.pot.po.map fun t =>
-      " * ".intercalate (toString t.1 :: t.2.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})")
-    let A := " + ".intercalate (show1 c.pot.base :: his ++ exs ++ mos ++ pos)
+      " * ".intercalate ((if t.1 = 1 then [] else [toString t.1]) ++
+        t.2.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})")
+    let A := " + ".intercalate (show1 c.pot.base :: exs ++ pos)
     -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
     -- contracts are assumed not to touch the source's flags): a bound for a
     -- program that nothing ties to the C function is not a result, so it is refused
@@ -1152,7 +1113,7 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
     -- theorem `checkPot_num_le`: a number, when the precondition bounds the potential
     let (okN, num) := match c.numeric with
-      | some (N, cN) => (qLe c.mults c.pre 0 c.pot (kq N) cN, s!", at most {N}")
+      | some (N, cN) => (qLe c.pre 0 c.pot (kq N) cN, s!", at most {N}")
       | none => (true, "")
     let ok := ok && okN
     IO.println s!"{if ok && okV then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}{num}{rel}"

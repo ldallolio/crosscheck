@@ -535,6 +535,17 @@ PPotC toPP(const std::vector<Lin>& mults, const Pot& A) {
   return r;
 }
 
+Pot flatten(const std::vector<Lin>& mults, const Pot& A) {
+  Pot r(A.k, A.es);
+  r.ex = A.ex;
+  Pot h = A;
+  h.k = 0;
+  h.es.clear();
+  h.ex.clear();
+  for (const auto& t : toPP(mults, h).ts) r.po.push_back(t);
+  return r;
+}
+
 std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
                                                  std::string* why) {
   Ctx cx{prem, w, B, A, {}, 0, {}};

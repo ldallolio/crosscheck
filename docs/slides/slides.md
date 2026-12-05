@@ -108,6 +108,25 @@ Symbolic bounds in the parameters: $c + \sum_j c_j \max(0,\gamma_j) + \sum c_{ij
 
 ---
 
+# Potentials, and one rule for products
+
+A **certificate with potentials** gives each program point an amount that must pay for
+everything after it. Each step checks: **cost + potential after ≤ potential before**.
+
+An outer loop over $i$ whose turns each run an inner loop up to $m$ times:
+potential $\max(0, m)\cdot\max(0, i)$. One turn lowers $i$ by 1 and frees $m$.
+
+**One rule** checks every such step, whatever the products (Handelman, 1988):
+
+$$ n\,(\text{before} - \text{cost} - \text{after}) + r \;=\; \sum c \cdot (\text{product of facts}) $$
+
+- every fact is $\ge 0$, every $c \ge 0$, so the left side is $\ge 0$; $0 \le r < n$ rounds for integers
+- the checker only multiplies out polynomials and compares: no search (Lean `polyCheck_sound`)
+- it replaced two special rules (input × potential, products of inputs); exponential terms
+  such as $2^n$ keep a rule of their own
+
+---
+
 # The pipeline of the running example
 
 ```mermaid {scale: 0.55}

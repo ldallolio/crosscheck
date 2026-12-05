@@ -285,60 +285,29 @@ Faster-growing bounds (2026-12-04, the author's choice): `while (v-- > e)` lower
 and exponential terms `b^max(0, e) * p` (Lean `ExpTerm`, Paper I `prop:pot-exp`, search
 `solveE`: amir1, amir6, amir7, non_linear18). TPDB 277 -> 284 for all inputs (KoAT2 288); the gap
 43 without ranges. Numbers from exponential terms with ranges: done when `b^E` is at most a
-million (TPDB's ranges, up to 1000, give none). Products of two or more multipliers: Lean
-`MonoPot`, Paper I `prop:pot-prod`, and a last retry of `solveL` with products of the parameters
+million (TPDB's ranges, up to 1000, give none). Products of two or more multipliers (a
+special checker rule at first, polynomial terms since 2026-12-05), and a last retry of `solveL` with products of the parameters
 (one or two, degree 2 and 3): a triple loop over `m` is certified (a bound of degree 4, looser
 than `m^3`); TPDB unchanged. Open: jama_ex6 needs products of differences of inputs
 (`(d - c + 1) d`), the search tries single parameters only; textbook_ex3 fails for a reason not
 found yet; size02/size09/size12. `speedSingleSingle2`: a third set of 10 terms (the loops' tests,
 the tests inside loops, their values at the entry) was tried and does not help either.
 
-## Polynomial potentials (next, chosen by the author on 2026-12-04)
+## Polynomial potentials (chosen by the author on 2026-12-04; checker side done 2026-12-05)
 
-The multiplier rule (`prop:pot-mult`) and the product rule (`prop:pot-prod`) are special cases
-of polynomial potentials: a bound is a polynomial of bounded degree (about 3) in terms
-`max(0, e)`, `e` affine (loop ranges, inputs, differences of inputs). Read for it (local notes):
-Carbonneaux et al. CAV 2017 (Pastis: monomials over `max(0, P)`, weakening by nonnegative
-"rewrite functions" with LP weights), Handelman 1988 (a polynomial positive on a compact
-polytope is a nonnegative combination of products of its linear facts; the linear case is
-Farkas/Minkowski), Chatterjee, Fu, Goharshady CAV 2016 (Handelman certificates by LP for
-polynomial ranking functions). Only the easy direction is needed by the checker.
+Done: one checker rule for every comparison of potentials without exponential terms (Lean
+`PolyCore`/`Poly`, `polyCheck_sound`; Paper I `prop:pot-poly`; the easy half of Handelman 1988,
+with the integer rounding `r < n` and signs proved instead of split, `CaseTree.fix`). The special
+rules for multipliers and products (`hiLe`, `moLe`, Paper I `prop:pot-mult`, `prop:pot-prod`) were
+removed from Lean, the checker program, the papers and the tool; certificate format version 2.
+The tool's search still guesses multipliers and products, then writes them as polynomial terms
+(`flatten`) and proves each comparison with `core/PolyCert`. Coverage before the switch, every
+non-exponential TPDB comparison re-proved this way: 10,482 of 10,482, no extra time.
 
-State (2026-12-04, end of day): the checker side is done (Lean `PolyCore`/`Poly`: polynomials,
-`handelman_sound`, `polyCheck_sound`; `QPot.po`, `QCert.poly`, `ppVal_toPP`; checker program reads
-`"po"`/`"poly"`; Paper I `prop:pot-poly`). The producer is not: a first attempt (multipliers from
-the inner loops' ranges over the inputs, e.g. `d - c + 1` for jama_ex6, which the search then picks
-correctly) still fails on jama_ex6 and textbook_ex3: comparisons with 7-8 terms of unknown sign
-(limit 6; with 9 and four times the cases, still no solution, 11 s); reverted. Next: a producer
-that emits `poly` certificates (an LP over the potentials' coefficients and the Handelman weights,
-cases on the signs of the factors), or a sharper case split in `solveL` (signs from the invariants
-of each component's premises).
-
-Producer, step 1 (2026-12-04): `core/PolyCert` builds the certificate of one comparison of
-polynomial potentials (cases on the signs of the factors, impossible cases closed by Farkas, the
-larger potential's terms telescoped against the atoms, a linear program for the rest) and checks
-it as an identity before returning it. Test mode `CROSSCHECK_POLY_CERTS=1` re-proves every
-comparison of the potentials found that way: on the 553 TPDB programs, 10,407 comparisons, 270
-certificates accepted, 0 rejected; certificate tests pass with it.
-
-Producer, step 2 (started 2026-12-04, branch `poly-search-wip`, not merged): a last retry of
-`solveL` with multipliers over the inputs (`d - c + 1` for jama_ex6), its comparisons with terms of
-unknown sign guessed positive (`optimistic`), every comparison then proved by `polyCertificate` or
-the result dropped. It now proposes potentials for jama_ex6 and textbook_ex3, but cannot prove
-them yet: jama_ex6 has more than 64 sign cases, textbook_ex3 a case without a certificate; and it
-costs about 30 s on those functions. Kept on main: the checker leaves out terms of coefficient 0
-(Lean `toPP`, `tsVal_filter`), so their factors need no sign. Next: see which terms and cases are
-involved (fewer factors per comparison, signs from the invariants), then the cost.
-
-Design (written in Lean first): each comparison `w + B <= A` is checked once per choice of
-the signs of `B`'s terms (as `potLe` does), `B` then an exact polynomial; `A`'s terms are atoms
-`t_j` with the facts `t_j >= 0`, `t_j - a_j >= 0` (true for `t_j = max(0, a_j)`; `A` has
-nonnegative coefficients); the certificate is a polynomial identity
-`A(t) - w - B = sum c_alpha prod f^alpha`, `c_alpha >= 0`, `f` the premises, the sign facts and the
-atom facts, checked by expanding both sides (a computable polynomial library in the checker core,
-no mathlib). Soundness: evaluate at `t_j = max(0, a_j)`. It would subsume `potLe` (degree 1),
-multipliers and products; exponential terms stay a separate rule. Then the checker's JSON, then
-the producer (an LP over the potentials' coefficients and the weights `c_alpha`, degree capped).
+Open: the search for new polynomial bounds (branch `poly-search-wip`, not merged): it proposes
+potentials for jama_ex6 and textbook_ex3, but its guess (terms of unknown sign taken as
+positive) is wrong for one comparison each. Next: choose the potential's coefficients and the
+certificate's weights in one linear program, for the comparisons that change the potential.
 
 ## Other directions, by expected effect on the comparisons
 

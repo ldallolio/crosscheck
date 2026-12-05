@@ -299,15 +299,6 @@ struct ExCert {
   std::optional<std::pair<std::uint64_t, Farkas>> relB;
 };
 
-/// Lean `MonoCert`: the comparison of one product of multipliers; its `d` goes to its parent
-/// (the part `hi[up]` if `upHi`, else the product at position `up`).
-struct MonoCertC {
-  std::uint64_t d = 0;
-  bool upHi = true;
-  std::size_t up = 0;
-  PotCert c;
-};
-
 /// Lean `CaseTree`: a comparison of polynomial potentials, by cases on the signs of affine
 /// expressions; at a leaf, a certificate `n (A - w - B) = sum c * product of facts` (Lean
 /// `handelmanOk`), at a dead leaf the same for `-1`.
@@ -321,19 +312,15 @@ struct CaseTreeC {
   std::shared_ptr<const CaseTreeC> pos, neg;               ///< Split; Fix: `pos`, the rest
 };
 
-/// Lean `QCert`: a comparison of potentials with multipliers; `d`: what each multiplied part of
-/// the larger potential gives to its base (the other way, Lean `e`, is not used).
+/// Lean `QCert`: a comparison of potentials, as polynomials (`poly`), or, with exponential terms,
+/// one comparison per exponential term (`ex`) and the linear parts (`base`).
 struct QCert {
-  std::vector<std::uint64_t> d;
-  std::vector<std::uint64_t> e;  ///< what the base gives to each multiplied part (Lean `e`)
   PotCert base;
-  std::vector<PotCert> hi;
   std::vector<ExCert> ex;  ///< one per exponential term (Lean `QCert.ex`)
-  std::vector<MonoCertC> mo;  ///< one per product of multipliers (Lean `QCert.mo`)
   /// The whole potentials compared as polynomials (Lean `QCert.poly`); the other fields then unused.
   std::shared_ptr<const CaseTreeC> poly;
   QCert() = default;
-  QCert(PotCert b) : base(std::move(b)) {}  // NOLINT: no multiplier
+  QCert(PotCert b) : base(std::move(b)) {}  // NOLINT: linear potentials
 };
 
 struct PNode;
@@ -357,8 +344,9 @@ struct MonoPotC {
   std::vector<Lin> pes;
 };
 
-/// A potential `k + sum of max(0, e)`, plus `max(0, M_i) * hi[i]` for each multiplier `M_i` of
-/// the certificate, plus its exponential terms and its products of multipliers (Lean `QPot`).
+/// A potential `k + sum of max(0, e)`, plus its exponential and polynomial terms (Lean `QPot`).
+/// The search also uses `max(0, M_i) * hi[i]` for each multiplier `M_i` and products of
+/// multipliers `mo`; `flatten` writes them as polynomial terms before a certificate is made.
 struct Pot {
   std::uint64_t k = 0;
   std::vector<Lin> es;
@@ -402,14 +390,13 @@ std::string linString(const Lin& e, const std::vector<std::string>& names,
                       const std::vector<std::string>& ghosts = {});
 /// A potential as text.
 std::string potString(const Pot& p, const std::vector<std::string>& names,
-                      const std::vector<std::string>& ghosts = {}, const std::vector<Lin>& mults = {});
+                      const std::vector<std::string>& ghosts = {});
 /// One function: `{pre; potential} program {post; potential_after}`.
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Pot& potential, const Assn& post,
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source = std::nullopt,
                                const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts = {},
-                               const std::vector<Lin>& mults = {},
                                const std::optional<std::pair<std::uint64_t, QCert>>& numeric = std::nullopt);
 std::string potFileJson(const std::vector<std::string>& certificates);
 

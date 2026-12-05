@@ -75,14 +75,6 @@ def potLeAll (P : List Lin) (w kB : Nat) (A : Pot) : List (List Lin) → PotCert
 def potLe (P : List Lin) (w : Nat) (B A : Pot) (cert : PotCert) : Bool :=
   potLeAll P w B.k A (subs B.es) cert
 
-/-- A multiplier: an affine expression over the logical variables, constant during a run. -/
-structure Mult where
-  lv : List Int
-  c : Int
-  deriving DecidableEq, Repr
-
-def Mult.lin (M : Mult) : Lin := ⟨[], M.lv, M.c⟩
-
 /-- `b · p`. -/
 def Pot.smul (b : Nat) (p : Pot) : Pot := ⟨b * p.k, p.es.map (fun e => e.smul b)⟩
 
@@ -105,46 +97,26 @@ def ExpTerm.subst (t : ExpTerm) (x : Nat) (a : PExp) : ExpTerm := ⟨t.b, t.e.su
 
 def ExpTerm.free (t : ExpTerm) (x : Nat) : Bool := decide (coeff t.e.sv x = 0) && t.p.free x
 
-/-- A product of multipliers `M_{i₁} ⋯ M_{iₙ}` (their indices; at least two) times a potential:
-    `Π max(0, M_{iₖ}) · p`. -/
-structure MonoPot where
-  ms : List Nat
-  p : Pot
-  deriving DecidableEq, Repr
-
-def MonoPot.subst (m : MonoPot) (x : Nat) (a : PExp) : MonoPot := ⟨m.ms, m.p.subst x a⟩
-
-/-- A potential with multipliers `M₁, M₂, …`, exponential terms and products of multipliers:
-    `base + Σ max(0, Mᵢ) · hiᵢ + Σ bⱼ ^ max(0, eⱼ) · pⱼ + Σ Π max(0, M) · pₜ` (a missing `hiᵢ` is
-    `0`). For fixed values of the logical variables and without exponential terms it is a
-    potential like `base`. -/
+/-- A potential with exponential and polynomial terms:
+    `base + Σ bⱼ ^ max(0, eⱼ) · pⱼ + Σ qₜ · Π max(0, f)`. -/
 structure QPot where
   base : Pot
-  hi : List Pot
   ex : List ExpTerm
-  mo : List MonoPot
   /-- Polynomial terms `q · Π max(0, e)` (compared only by `polyCheck`). -/
   po : List (Nat × List Lin)
   deriving DecidableEq, Repr
 
 /-- The constant potential. -/
-def kq (n : Nat) : QPot := ⟨⟨n, []⟩, [], [], [], []⟩
+def kq (n : Nat) : QPot := ⟨⟨n, []⟩, [], []⟩
 
-instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], [], [], []⟩⟩
-instance : Coe Pot QPot := ⟨fun p => ⟨p, [], [], [], []⟩⟩
+instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], []⟩⟩
+instance : Coe Pot QPot := ⟨fun p => ⟨p, [], []⟩⟩
 
 def QPot.subst (p : QPot) (x : Nat) (a : PExp) : QPot :=
-  ⟨p.base.subst x a, p.hi.map (fun h => h.subst x a), p.ex.map (fun t => t.subst x a),
-    p.mo.map (fun m => m.subst x a), p.po.map (fun t => (t.1, t.2.map (fun e => e.subst x a)))⟩
+  ⟨p.base.subst x a, p.ex.map (fun t => t.subst x a), p.po.map (fun t => (t.1, t.2.map (fun e => e.subst x a)))⟩
 
 def QPot.free (p : QPot) (x : Nat) : Bool :=
-  p.base.free x && p.hi.all (fun h => h.free x) && p.ex.all (fun t => t.free x) &&
-    p.mo.all (fun m => m.p.free x) && p.po.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0)))
-
-/-- `dᵢ · Mᵢ`, as terms of a potential. -/
-def mulTerms : List Mult → List Nat → List Lin
-  | M :: Ms, d :: ds => M.lin.smul d :: mulTerms Ms ds
-  | _, _ => []
+  p.base.free x && p.ex.all (fun t => t.free x) && p.po.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0)))
 
 /-- How the `j`-th exponential term of `B` is compared with the `j`-th of `A`.
     `cmp step ce c1 cp`: the same base `b ≥ 1`; `e_B ≤ e_A` (`step` false) or `e_B ≤ e_A - 1`
@@ -158,44 +130,16 @@ inductive ExCert where
   | split (relA : Bool) (relB : Option (Nat × (Nat × List Nat)))
   deriving Repr
 
-/-- Where a product of multipliers passes part of its potential: to the multiplied part
-    `hiⱼ` of `Mⱼ`, or to the product at position `t`. -/
-inductive Parent where
-  | hi (j : Nat)
-  | mo (t : Nat)
-  deriving DecidableEq, Repr
-
-/-- The comparison of the products at one position: `B_t + d ≤ A_t + received` where all the
-    product's multipliers are at least `1`; `d` goes to `up`, the product without its last
-    factor, where it is received as the term `d · M_last`. -/
-structure MonoCert where
-  d : Nat
-  up : Parent
-  c : PotCert
-  deriving Repr
-
-/-- The certificate of a missing position: gives nothing. -/
-def MonoCert.none : MonoCert := ⟨0, .hi 0, []⟩
-
-/-- A product with potential `0`. -/
-def MonoPot.zero (ms : List Nat) : MonoPot := ⟨ms, ⟨0, []⟩⟩
-
-/-- A certificate of `w + B ≤ A`: for each multiplier, what `hiᵢ` of `A` gives to the base
-    (`dᵢ`, as `dᵢ · max(0, Mᵢ)`) and what the base gives to it (`eᵢ`); the comparisons of the
-    bases and of the `hiᵢ`; one comparison per exponential term (`ex`); one per product of
-    multipliers (`mo`). -/
+/-- A certificate of `w + B ≤ A`: the comparison of the whole potentials as polynomials
+    (`poly`, `polyCheck`), or, with exponential terms, one comparison per exponential term (`ex`)
+    and the comparison of the linear parts (`base`). -/
 structure QCert where
-  d : List Nat
-  e : List Nat
   base : PotCert
-  hi : List PotCert
   ex : List ExCert
-  mo : List MonoCert
-  /-- A comparison of the whole potentials as polynomials (`polyCheck`), instead of the parts. -/
   poly : Option CaseTree
 
-/-- A certificate that uses no multiplier. -/
-def qc (c : PotCert) : QCert := ⟨[], [], c, [], [], [], none⟩
+/-- A certificate of linear potentials. -/
+def qc (c : PotCert) : QCert := ⟨c, [], none⟩
 
 /-- One exponential term of `B` against one of `A`. -/
 def exOne (P : List Lin) (tB tA : ExpTerm) : ExCert → Bool
@@ -239,71 +183,26 @@ def exRelB : List ExpTerm → List ExCert → Pot
   | _, [] => ⟨0, []⟩
   | Bs, c :: cs => Pot.add (c.relB (Bs.headD .zero)) (exRelB Bs.tail cs)
 
-/-- `Bᵢ + dᵢ ≤ Aᵢ + eᵢ` for each multiplier, where it is at least `1`. -/
-def hiLe (P : List Lin) (rcv : Nat → List Lin) : Nat → List Mult → List Nat → List Nat →
-    List Pot → List Pot → List PotCert → Bool
-  | _, [], _, _, _, _, _ => true
-  | j, M :: Ms, ds, es, Bs, As, cs =>
-      potLe ((Lin.const 1).add (M.lin.smul (-1)) :: P) (ds.headD 0) (Bs.headD ⟨0, []⟩)
-          ⟨(As.headD ⟨0, []⟩).k + es.headD 0, (As.headD ⟨0, []⟩).es ++ rcv j⟩ (cs.headD []) &&
-        hiLe P rcv (j + 1) Ms ds.tail es.tail Bs.tail As.tail cs.tail
+/-- A potential without exponential terms as a polynomial potential: its base and polynomial
+    terms, each `max(0, ·)` a factor; the terms of coefficient `0` left out (their factors need
+    no sign). -/
+def QPot.toPP (A : QPot) : PPot :=
+  ⟨A.base.k, (A.base.es.map (fun e => (1, [e])) ++ A.po).filter (fun t => t.1 != 0)⟩
 
-/-- The multiplier at index `i` (`0` beyond the list). -/
-def multAt (Ms : List Mult) (i : Nat) : Mult := Ms.getD i ⟨[], 0⟩
+/-- The exponential terms compared one by one, then the linear parts with what the exponential
+    terms give to them. -/
+def qLeExp (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
+  exLe P B.ex A.ex c.ex &&
+    potLe P w ⟨B.base.k + (exRelB B.ex c.ex).k, B.base.es ++ (exRelB B.ex c.ex).es⟩
+      ⟨A.base.k + (exRelA A.ex c.ex).k, A.base.es ++ (exRelA A.ex c.ex).es⟩ c.base
 
-/-- The product at position `t` (none beyond the list: the empty product with potential `0`). -/
-def monoAt (ts : List MonoPot) (t : Nat) : MonoPot := ts.getD t (MonoPot.zero [])
-
-/-- What the products give to `p`: for each product at a position `t < cs.length` whose
-    certificate sends its `d` to `p`, the term `d · M_last` (`M_last` its last factor). -/
-def recvTerms (Ms : List Mult) (As : List MonoPot) (cs : List MonoCert) (p : Parent) : List Lin :=
-  (List.range cs.length).filterMap fun t =>
-    let c := cs.getD t MonoCert.none
-    if c.up = p then some ((multAt Ms ((monoAt As t).ms.getLastD 0)).lin.smul c.d) else none
-
-/-- The products of `B` against those of `A`, position by position: the same multipliers, at
-    least two, the parent the product without its last factor (a part `hiⱼ` or an earlier
-    product), and `B_t + d ≤ A_t + received` where all the multipliers are at least `1`. -/
-def moLe (Ms : List Mult) (P : List Lin) (Bs As : List MonoPot) (cs : List MonoCert) : Bool :=
-  decide (Bs.length ≤ cs.length) &&
-    (List.range cs.length).all fun t =>
-      let c := cs.getD t MonoCert.none
-      let tA := monoAt As t
-      let tB := Bs.getD t (MonoPot.zero tA.ms)
-      decide (tB.ms = tA.ms) && decide (2 ≤ tA.ms.length) &&
-        (match c.up with
-          | .hi j => decide (tA.ms.dropLast = [j])
-          | .mo u => decide (u < As.length) && decide ((monoAt As u).ms = tA.ms.dropLast)) &&
-        potLe (tA.ms.map (fun i => (Lin.const 1).add ((multAt Ms i).lin.smul (-1))) ++ P) c.d tB.p
-          ⟨tA.p.k, tA.p.es ++ recvTerms Ms As cs (.mo t)⟩ c.c
-
-/-- A potential without exponential terms as a polynomial potential: its base, multiplied parts,
-    products and polynomial terms, each `max(0, ·)` a factor; the terms of coefficient `0` left out
-    (their factors need no sign). -/
-def QPot.toPP (Ms : List Mult) (A : QPot) : PPot :=
-  ⟨A.base.k,
-    (A.base.es.map (fun e => (1, [e])) ++
-    (Ms.zip A.hi).flatMap (fun (p : Mult × Pot) => (p.2.k, [p.1.lin]) :: p.2.es.map (fun e => (1, [p.1.lin, e]))) ++
-    A.mo.flatMap (fun (m : MonoPot) =>
-      let fs := m.ms.map (fun i => (multAt Ms i).lin)
-      (m.p.k, fs) :: m.p.es.map (fun e => (1, fs ++ [e]))) ++
-    A.po).filter (fun t => t.1 != 0)⟩
-
-/-- The parts compared one by one. -/
-def qLeParts (Ms : List Mult) (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
-  decide (c.d.length ≤ Ms.length) && decide (c.e.length ≤ Ms.length) &&
-    hiLe P (fun j => recvTerms Ms A.mo c.mo (.hi j)) 0 Ms c.d c.e B.hi A.hi c.hi &&
-    moLe Ms P B.mo A.mo c.mo && exLe P B.ex A.ex c.ex &&
-    potLe P w ⟨B.base.k + (exRelB B.ex c.ex).k, mulTerms Ms c.e ++ B.base.es ++ (exRelB B.ex c.ex).es⟩
-      ⟨A.base.k + (exRelA A.ex c.ex).k, mulTerms Ms c.d ++ A.base.es ++ (exRelA A.ex c.ex).es⟩
-      c.base
-
-/-- Under `P`, `w + B ≤ A` for potentials with multipliers: the parts compared one by one, or the
-    whole potentials as polynomials (`c.poly`; without exponential terms). -/
-def qLe (Ms : List Mult) (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
+/-- Under `P`, `w + B ≤ A`: the whole potentials as polynomials (`c.poly`; without exponential
+    terms), or the exponential terms and the linear parts (`B` without polynomial terms; those of
+    `A` are left out, as they are at least `0`). -/
+def qLe (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
   match c.poly with
-  | some tree => B.ex.isEmpty && A.ex.isEmpty && polyCheck P w (B.toPP Ms) (A.toPP Ms) [] tree
-  | none => B.po.isEmpty && qLeParts Ms P w B A c
+  | some tree => B.ex.isEmpty && A.ex.isEmpty && polyCheck P w B.toPP A.toPP [] tree
+  | none => B.po.isEmpty && qLeExp P w B A c
 
 /-- A program annotated with assertions and potentials. -/
 inductive PCmd where
@@ -364,45 +263,45 @@ def PCmd.erase : PCmd → ACmd
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
 /-- `potLe` under `P` and the negation of each test. -/
-def exitAll (Ms : List Mult) (P : List Lin) (w : Nat) (B A : QPot) : List PExp → List QCert → Bool
+def exitAll (P : List Lin) (w : Nat) (B A : QPot) : List PExp → List QCert → Bool
   | [], _ => true
   | _ :: _, [] => false
-  | g :: gs, c :: cs => qLe Ms (g.negLin :: P) w B A c && exitAll Ms P w B A gs cs
+  | g :: gs, c :: cs => qLe (g.negLin :: P) w B A c && exitAll P w B A gs cs
 
-/-- The checker: `checkPot Γ Ms P A c Q B`, with the multipliers `Ms` and the contracts `Γ` (for each function its assumed
+/-- The checker: `checkPot Γ P A c Q B`, with the contracts `Γ` (for each function its assumed
     constant cost, or none), accepts the triple `{P; A} c {Q; B}`. -/
-def checkPot (Γ : List (Option Nat)) (Ms : List Mult) (P : List Lin) (A : QPot) :
+def checkPot (Γ : List (Option Nat)) (P : List Lin) (A : QPot) :
     PCmd → List Lin → QPot → Bool
-  | .skip cert, Q, B => decide (P = Q) && qLe Ms P 0 B A cert
+  | .skip cert, Q, B => decide (P = Q) && qLe P 0 B A cert
   | .assign w x a cert, Q, B =>
-      decide (P = Q.map (fun e => e.subst x a)) && qLe Ms P w (B.subst x a) A cert
+      decide (P = Q.map (fun e => e.subst x a)) && qLe P w (B.subst x a) A cert
   | .havoc w x cert, Q, B =>
       decide (P = Q) && Q.all (fun e => decide (coeff e.sv x = 0)) &&
-        B.free x && qLe Ms P w B A cert
-  | .seq c₁ mid midPot c₂, Q, B => checkPot Γ Ms P A c₁ mid midPot && checkPot Γ Ms mid midPot c₂ Q B
+        B.free x && qLe P w B A cert
+  | .seq c₁ mid midPot c₂, Q, B => checkPot Γ P A c₁ mid midPot && checkPot Γ mid midPot c₂ Q B
   | .ite w g A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
-      checkPot Γ Ms (g.toLin :: P) A₁ c₁ Q B && checkPot Γ Ms (g.negLin :: P) A₂ c₂ Q B &&
-        qLe Ms (g.toLin :: P) w A₁ A cert₁ && qLe Ms (g.negLin :: P) w A₂ A cert₂
+      checkPot Γ (g.toLin :: P) A₁ c₁ Q B && checkPot Γ (g.negLin :: P) A₂ c₂ Q B &&
+        qLe (g.toLin :: P) w A₁ A cert₁ && qLe (g.negLin :: P) w A₂ A cert₂
   | .while w g Ab certTest certExit body, Q, B =>
-      decide (Q = g.negLin :: P) && checkPot Γ Ms (g.toLin :: P) Ab body P A &&
-        qLe Ms (g.toLin :: P) w Ab A certTest && qLe Ms (g.negLin :: P) w B A certExit
+      decide (Q = g.negLin :: P) && checkPot Γ (g.toLin :: P) Ab body P A &&
+        qLe (g.toLin :: P) w Ab A certTest && qLe (g.negLin :: P) w B A certExit
   | .havocC w x cs cert, Q, B =>
       decide (Q = P ++ cs.map PExp.toLin) && P.all (fun e => decide (coeff e.sv x = 0)) &&
-        A.free x && qLe Ms Q w B A cert
-  | .assume w cs cert, Q, B => decide (Q = P ++ cs.map PExp.toLin) && qLe Ms Q w B A cert
+        A.free x && qLe Q w B A cert
+  | .assume w cs cert, Q, B => decide (Q = P ++ cs.map PExp.toLin) && qLe Q w B A cert
   | .whileAnd w gs Ab certTest certsExit body, Q, B =>
-      decide (Q = P) && checkPot Γ Ms (gs.map PExp.toLin ++ P) Ab body P A &&
-        qLe Ms (gs.map PExp.toLin ++ P) w Ab A certTest && exitAll Ms P w B A gs certsExit
+      decide (Q = P) && checkPot Γ (gs.map PExp.toLin ++ P) Ab body P A &&
+        qLe (gs.map PExp.toLin ++ P) w Ab A certTest && exitAll P w B A gs certsExit
   | .iteEq w g sgn sgnCert A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
-      eqSignOk P g sgn sgnCert && checkPot Γ Ms (nonnegLin g :: g.toLin :: P) A₁ c₁ Q B &&
-        checkPot Γ Ms (eqElse g sgn ++ P) A₂ c₂ Q B &&
-        qLe Ms (nonnegLin g :: g.toLin :: P) w A₁ A cert₁ && qLe Ms (eqElse g sgn ++ P) w A₂ A cert₂
+      eqSignOk P g sgn sgnCert && checkPot Γ (nonnegLin g :: g.toLin :: P) A₁ c₁ Q B &&
+        checkPot Γ (eqElse g sgn ++ P) A₂ c₂ Q B &&
+        qLe (nonnegLin g :: g.toLin :: P) w A₁ A cert₁ && qLe (eqElse g sgn ++ P) w A₂ A cert₂
   | .call w f cert, Q, B => match Γ[f]? with
-      | some (some c) => decide (P = Q) && qLe Ms P (w + c) B A cert
+      | some (some c) => decide (P = Q) && qLe P (w + c) B A cert
       | _ => false
   | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>
-      entailsAll P P' certsP && qLe Ms P 0 A' A certA && checkPot Γ Ms P' A' c Q' B' &&
-        entailsAll Q' Q certsQ && qLe Ms Q' 0 B B' certB
+      entailsAll P P' certsP && qLe P 0 A' A certA && checkPot Γ P' A' c Q' B' &&
+        entailsAll Q' Q certsQ && qLe Q' 0 B B' certB
 
 end ImperativeOptimization.Checker
