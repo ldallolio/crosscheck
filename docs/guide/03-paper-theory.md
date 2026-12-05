@@ -365,6 +365,43 @@ the body `y ≤ 18` (at most nine iterations came before), which an inner loop w
 depends on `y` can use. This is KoAT's size bound (Brockschmidt et al., 2016, Section 4.2)
 for one loop; Paper I `prop:size-facts`, Lean `valid_whileSize`, `sizeloop_sound`.
 
+### Certificates with potentials, and one rule for products (`thm:pot-checker`, `prop:pot-poly`)
+
+A second kind of certificate carries a **potential** at every point of the program: an
+amount of "money" that must cover the cost of everything that runs from there on. Each
+statement pays its cost out of the potential before it, and must leave at least the potential
+after it. So almost every check has one shape: **cost + potential after ≤ potential before**,
+under the facts known at that point. Loops then need no bound per iteration: an inner loop
+may spend what an outer loop saved for it (Lean `checkPot_sound`, `PotChecker.lean`).
+
+When a bound is a product of inputs, the potential has products. Example: an outer loop runs
+`i` times, and each turn runs an inner loop at most `m` times. A potential that works is
+`m · i` (written `max(0, m) · max(0, i)`, since potentials never count below zero). One outer
+turn lowers `i` by one, so the potential drops from `m · i` to `m · (i − 1)`. That frees `m`,
+which pays for the inner loop.
+
+To check such a step, the checker uses one rule for all products (Paper I `prop:pot-poly`):
+
+1. **Remove the `max(0, ·)` by cases.** On the smaller side, each factor `max(0, b)` is
+   `b` when `b ≥ 0` and `0` when `b ≤ 0`. The certificate either splits into these two
+   cases, or proves the sign from the facts at hand and keeps one case (`CaseTree.fix`).
+2. **Write the difference as a sum of products of facts.** In each case, the certificate
+   gives numbers that make `n · (larger − cost − smaller) + r` equal, as a polynomial, to a
+   sum of `c × (product of facts)`. Every fact is `≥ 0`, so every product is `≥ 0`, so the
+   difference is `≥ 0`. Here `n ≥ 1`, all `c ≥ 0`, and `0 ≤ r < n`: the small `r` lets the
+   checker round, because every value is a whole number (`n·f ≥ −r > −n` gives `f ≥ 0`).
+
+For the example above, under the fact `i ≥ 1`: `m·i − m·(i − 1) = m`, and `m ≥ 0` is a
+fact. Checking is plain arithmetic on polynomials, with no search (`handelman_sound`,
+`polyCheck_sound`). Finding the numbers is the plugin's job, done by a linear program.
+
+The idea is the easy half of **Handelman's theorem** (1988): a polynomial that is positive
+on a bounded region cut out by linear facts is a positive sum of products of those facts.
+When there are no products, this is Farkas' lemma again. Earlier, the checker had two special
+rules: one for "input × potential" and one for products of inputs. Both are now cases of this
+single rule. The only other comparison rule left is for exponential terms such as `2^n`
+(`prop:pot-exp`), which are not polynomials.
+
 ### The theorems
 
 - `thm:checker-soundness` (`check_sound`): if `check` accepts, the triple is valid.

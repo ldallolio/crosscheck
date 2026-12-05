@@ -390,17 +390,19 @@ certificate and validates it against the function's mini-C source.
 |---|---:|---:|---:|---:|
 | O(1) | 16 | 16 | 23 | 22 |
 | O(n) | 124 | 205 | 178 | 183 |
-| O(n^2) | 52 | 59 | 70 | 57 |
+| O(n^2) | 52 | 60 | 70 | 57 |
 | higher (exponential) | 0 | 4 | 17 | 2 |
-| total | 192 | 284 | 288 | 264 |
+| total | 192 | 285 | 288 | 264 |
 
 (GitHub Actions run of 2026-12-04, after a call behind `&&` in a test was exported and the
 exit of a `!=` loop was given to the search; a program counts in the class of the lower of its two
 degrees.)
 
-- Without ranges, 269 entry functions get a certificate with potentials that the checker
-  accepts and validates; 92 of them have no ordinary certificate, so **284 programs are
-  certified for all inputs** (192 before; 277 before `while (v-- > e)` was lowered as
+- Without ranges, 270 entry functions get a certificate with potentials that the checker
+  accepts and validates; 93 of them have no ordinary certificate, so **285 programs are
+  certified for all inputs** (192 before; 284 before every comparison with products was proved
+  by polynomial certificates, 2026-12-05, which certifies
+  `AliasDarteFeautrierGonnord-SAS2010-Fig1`; 277 before `while (v-- > e)` was lowered as
   `while (v > e) { v--; ... } v--` (amir2, amir3, cBench_inflated_stored) and exponential terms
   `b^max(0, e) * p` were searched (amir1, amir6, amir7, non_linear18; Paper I `prop:pot-exp`),
   276 before labels that no `goto` names were read, 275 before a call behind `&&` in a test was

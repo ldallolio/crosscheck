@@ -86,18 +86,10 @@ statements:
     note: "the potential rule of loops (potential method, Tarjan; invariant potential of Carbonneaux et al.'s Q:Loop): one induction on executions and prefixes, the case B = 0 of validPot_while; valid_whileMono is its instance with the potential F o V"
     module: ImperativeOptimization.Language
     lean: [valid_whilePot]
-  - paper_labels: [prop:pot-mult]
-    note: "comparison of potentials with multipliers (affine expressions over the logical variables, constant during a run)"
-    module: ImperativeOptimization.PotChecker
-    lean: [qLe, hiLe_sound, qLe_sound, mult_checks, mult_rejected]
-  - paper_labels: [prop:pot-prod]
-    note: "products of two or more multipliers times a potential; each passes part of its potential to its parent (the product without its last factor), received there as d * M_last; each product has one parent"
-    module: ImperativeOptimization.PotChecker
-    lean: [MonoPot, moLe, recvTerms, moOne_sound, moOne_shape, mo_gift, moVal_B, moVal_A, moLe_sound, prod_checks, prod_twice_rejected]
   - paper_labels: [prop:pot-poly]
-    note: "polynomial potentials k + sum q * product of max(0, e): cases on signs, the larger potential's factors as atoms t with t >= 0 and t - a >= 0, a certificate n (A - w - B) = sum c * product of facts per case (the easy direction of Handelman's representation); accepted by the checker, not produced by the plugin"
+    note: "polynomial potentials k + sum q * product of max(0, e) (multipliers over the inputs and their products are such terms): cases on signs, split or proved from the facts of the case (CaseTree.fix), the larger potential's factors as atoms t with t >= 0 and t - a >= 0, a certificate n (A - w - B) + r = sum c * product of facts per case, 0 <= r < n (the easy direction of Handelman's representation, with the integer rounding of Chvatal and Gomory); qLe: every comparison without exponential terms"
     module: ImperativeOptimization.Poly
-    lean: [handelmanOk, handelman_sound, polyCheck, polyCheck_sound, ppVal_toPP, exPoly_checks, exPolyCmp_checks, exPolyCmp_rejected]
+    lean: [handelmanOk, handelman_sound, polyCheck, polyCheck_sound, ppVal_toPP, qLe, qLe_sound, exPoly_checks, exPolyCmp_checks, exPolyCmp_rejected]
   - paper_labels: [prop:pot-exp]
     note: "exponential terms b^max(0, e) * p of potentials, compared one by one (same exponent or one step down with p' <= b p) or moved to the linear part (p on the larger side, b^E p on the smaller when e <= E); after Kahn and Hoffmann's exponential AARA"
     module: ImperativeOptimization.PotChecker

@@ -72,11 +72,13 @@ def Lin.toPoly (e : Lin) : Poly :=
 def prodOf (facts : List Poly) (idx : List Nat) : Poly :=
   idx.foldr (fun i acc => Poly.mul (facts.getD i (Poly.const 0)) acc) (Poly.const 1)
 
-/-- A certificate that `f ≥ 0` where every fact is `≥ 0`: a scale `n ≥ 1` and terms `(c, idx)`,
-    `c ≥ 0`, with `n · f = Σ c · Π facts[idx]` as polynomials. -/
-def handelmanOk (facts : List Poly) (f : Poly) (n : Nat) (cs : List (Nat × List Nat)) : Bool :=
-  decide (0 < n) &&
-    Poly.isZero (Poly.sub (Poly.smul n f)
+/-- A certificate that `f ≥ 0` where every fact is `≥ 0`: a scale `n ≥ 1`, a slack `r < n` and terms
+    `(c, idx)`, `c ≥ 0`, with `n · f + r = Σ c · Π facts[idx]` as polynomials. With the slack, `f`
+    being an integer at integer points, this is the rounding of the checker's Farkas certificates
+    (`entails1`). -/
+def handelmanOk (facts : List Poly) (f : Poly) (n r : Nat) (cs : List (Nat × List Nat)) : Bool :=
+  decide (0 < n) && decide (r < n) &&
+    Poly.isZero (Poly.sub (Poly.add (Poly.smul n f) (Poly.const r))
       (cs.foldr (fun t acc => Poly.add (Poly.smul t.1 (prodOf facts t.2)) acc) []))
 
 /-! ### Polynomial potentials and their comparison -/
@@ -135,17 +137,22 @@ def bPolyTs (dec : List (Lin × Bool)) : List (Nat × List Lin) → Option Poly
 def bPoly (dec : List (Lin × Bool)) (B : PPot) : Option Poly :=
   (bPolyTs dec B.ts).map (fun a => Poly.add (Poly.const B.k) a)
 
+/-- The fact of a decided sign: `e ≥ 0` (`true`) or `-e ≥ 0` (`false`). -/
+def sgnPoly (d : Lin × Bool) : Poly := if d.2 then d.1.toPoly else (d.1.smul (-1)).toPoly
+
 /-- The facts of a case: `e ≥ 0` or `-e ≥ 0` for each decided sign. -/
 def decFacts (dec : List (Lin × Bool)) : List Poly :=
-  dec.map fun d => if d.2 then d.1.toPoly else (d.1.smul (-1)).toPoly
+  dec.map sgnPoly
 
 /-- How a comparison of polynomial potentials is proved: by cases on the sign of a factor
-    (`split`), then in each case a certificate of `A - w - B ≥ 0` (`leaf`) or of `-1 ≥ 0`, the
-    case being impossible (`dead`). -/
+    (`split`), or with the sign of a factor proved from the facts of the case (`fix`), then in
+    each case a certificate of `A - w - B ≥ 0` (`leaf`) or of `-1 ≥ 0`, the case being
+    impossible (`dead`). -/
 inductive CaseTree where
-  | leaf (n : Nat) (cs : List (Nat × List Nat))
-  | dead (n : Nat) (cs : List (Nat × List Nat))
+  | leaf (n r : Nat) (cs : List (Nat × List Nat))
+  | dead (n r : Nat) (cs : List (Nat × List Nat))
   | split (e : Lin) (pos neg : CaseTree)
+  | fix (e : Lin) (s : Bool) (n r : Nat) (cs : List (Nat × List Nat)) (t : CaseTree)
   deriving Repr
 
 /-- The facts at a case: the premises (`e ≤ 0` as `-e ≥ 0`), the decided signs, the atoms'. -/
@@ -154,11 +161,13 @@ def caseFacts (P : List Lin) (A : PPot) (dec : List (Lin × Bool)) : List Poly :
 
 /-- Under `P`, `w + B ≤ A` for polynomial potentials. -/
 def polyCheck (P : List Lin) (w : Nat) (B A : PPot) : List (Lin × Bool) → CaseTree → Bool
-  | dec, .leaf n cs =>
+  | dec, .leaf n r cs =>
       match bPoly dec B with
-      | some bp => handelmanOk (caseFacts P A dec) (Poly.sub (Poly.sub (aPoly A) (Poly.const w)) bp) n cs
+      | some bp => handelmanOk (caseFacts P A dec) (Poly.sub (Poly.sub (aPoly A) (Poly.const w)) bp) n r cs
       | none => false
-  | dec, .dead n cs => handelmanOk (caseFacts P A dec) (Poly.const (-1)) n cs
+  | dec, .dead n r cs => handelmanOk (caseFacts P A dec) (Poly.const (-1)) n r cs
   | dec, .split e t f => polyCheck P w B A ((e, true) :: dec) t && polyCheck P w B A ((e, false) :: dec) f
+  | dec, .fix e s n r cs t =>
+      handelmanOk (caseFacts P A dec) (sgnPoly (e, s)) n r cs && polyCheck P w B A ((e, s) :: dec) t
 
 end ImperativeOptimization.Checker

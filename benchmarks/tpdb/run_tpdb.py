@@ -270,8 +270,8 @@ def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=Fals
 
 def pot_degree(text):
     """Degree in the parameters of a potential as the plugin prints it, `4 + max(0, 7*x) +
-    max(0, n) * (max(0, 8*i) + 3)`: a `max(0, e)` counts 1 if `e` has a variable, a product
-    adds the degrees of its factors."""
+    max(0, n) * max(0, 8*i) + 2^max(0, n) * (max(0, x))`: a `max(0, e)` counts 1 if `e` has a
+    variable, a product adds the degrees of its factors."""
     def terms(t):  # split at the top-level " + "
         out, depth, cur = [], 0, ""
         for i, ch in enumerate(t):
@@ -285,16 +285,32 @@ def pot_degree(text):
                 continue
             cur += ch
         return [x.strip() for x in out + [cur] if x.strip()]
+    def factors(t):  # split at the top-level " * "
+        out, depth, cur = [], 0, ""
+        for i, ch in enumerate(t):
+            depth += ch == "("
+            depth -= ch == ")"
+            if depth == 0 and t.startswith(" * ", i):
+                out.append(cur)
+                cur = ""
+                continue
+            if depth == 0 and cur == "" and t.startswith("* ", i):
+                continue
+            cur += ch
+        return [x.strip() for x in out + [cur] if x.strip()]
     def deg(t):
         t = t.strip()
+        fs = factors(t)
+        if len(fs) > 1 and not any(f.startswith("(") for f in fs):
+            return sum(deg(f) for f in fs)  # a polynomial term `q * max(0, a) * max(0, b)`
         if " * (" in t and t.endswith(")"):
             left, _, right = t.partition(" * (")
             return deg(left) + max((deg(x) for x in terms(right[:-1])), default=0)
         if t.startswith("("):
             return max((deg(x) for x in terms(t[1:-1])), default=0)
         if re.match(r"\d+\^max\(", t):  # an exponential term `b^max(0, e)`: above every degree
-            return 99 if re.search(r"[A-Za-z_]", t.partition("^max(")[2]) else 0
-        return 1 if t.startswith("max(") and re.search(r"[A-Za-z_]", t[4:]) else 0
+            return 99 if re.search(r"[^\W\d]", t.partition("^max(")[2]) else 0
+        return 1 if t.startswith("max(") and re.search(r"[^\W\d]", t[4:]) else 0
     return max((deg(x) for x in terms(text)), default=0)
 
 

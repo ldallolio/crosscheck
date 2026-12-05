@@ -1,0 +1,614 @@
+// Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
+// Released under the MIT license as described in the file LICENSE.
+//
+// Certificates of comparisons of polynomial potentials (Lean `polyCheck`): the producer's side.
+// Untrusted: every certificate is checked here as an identity of polynomials, and again by the
+// checker.
+#include "PolyCert.hpp"
+
+#include <z3++.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <numeric>
+
+#include "Z3Limits.hpp"
+
+namespace crosscheck::cert {
+
+namespace {
+
+// --- polynomials, as in Lean `PolyCore` (variable codes: program 3i, logical 3i+1, atom 3i+2) ---
+
+using Mono = std::vector<std::size_t>;
+using Poly = std::map<Mono, __int128>;
+
+std::size_t progCode(std::size_t i) { return 3 * i; }
+std::size_t logCode(std::size_t i) { return 3 * i + 1; }
+std::size_t atomCode(std::size_t i) { return 3 * i + 2; }
+
+void addTo(Poly& p, const Mono& m, __int128 c) {
+  if (c == 0) return;
+  __int128& x = p[m];
+  x += c;
+  if (x == 0) p.erase(m);
+}
+
+Poly add(const Poly& a, const Poly& b, __int128 k = 1) {
+  Poly r = a;
+  for (const auto& [m, c] : b) addTo(r, m, k * c);
+  return r;
+}
+
+Poly mul(const Poly& a, const Poly& b) {
+  Poly r;
+  for (const auto& [m, c] : a)
+    for (const auto& [m2, c2] : b) {
+      Mono mm = m;
+      mm.insert(mm.end(), m2.begin(), m2.end());
+      std::sort(mm.begin(), mm.end());
+      addTo(r, mm, c * c2);
+    }
+  return r;
+}
+
+Poly constant(__int128 c) {
+  Poly p;
+  addTo(p, {}, c);
+  return p;
+}
+
+Poly var(std::size_t code) { return Poly{{{code}, 1}}; }
+
+/// Lean `Lin.toPoly`.
+Poly linPoly(const Lin& e) {
+  Poly p;
+  for (std::size_t i = 0; i < e.sv.size(); ++i) addTo(p, {progCode(i)}, e.sv[i]);
+  for (std::size_t i = 0; i < e.lv.size(); ++i) addTo(p, {logCode(i)}, e.lv[i]);
+  addTo(p, {}, e.c);
+  return p;
+}
+
+Lin negLin(const Lin& e) { return Lin{vsmul(-1, e.sv), vsmul(-1, e.lv), -e.c}; }
+
+bool sameLin(const Lin& a, const Lin& b) { return a.sv == b.sv && a.lv == b.lv && a.c == b.c; }
+
+std::size_t degree(const Poly& p) {
+  std::size_t d = 0;
+  for (const auto& [m, c] : p) d = std::max(d, m.size());
+  return d;
+}
+
+constexpr std::size_t kMaxLeaves = 64;
+constexpr std::size_t kMaxProducts = 3000;
+constexpr std::int64_t kMaxScale = 1000000;
+/// The largest whole-number weight (products of ranges up to a thousand need more than a million).
+constexpr std::int64_t kMaxWhole = 1000000000000;
+
+/// The signs decided in a case, most recent first (Lean's list `dec`).
+using Dec = std::vector<std::pair<Lin, bool>>;
+
+/// Lean `caseFacts`: the premises (`-p` for `p <= 0`), the signs, the atoms' facts.
+std::vector<Poly> caseFacts(const Assn& P, const Dec& dec, const std::vector<Lin>& aFactors) {
+  std::vector<Poly> fs;
+  for (const Lin& p : P) fs.push_back(linPoly(negLin(p)));
+  for (const auto& [e, b] : dec) fs.push_back(linPoly(b ? e : negLin(e)));
+  for (std::size_t j = 0; j < aFactors.size(); ++j) {
+    fs.push_back(var(atomCode(j)));
+    fs.push_back(add(var(atomCode(j)), linPoly(aFactors[j]), -1));
+  }
+  return fs;
+}
+
+/// The premises of a case as `p <= 0` (for Farkas certificates): the premises, then the signs.
+Assn casePremises(const Assn& P, const Dec& dec) {
+  Assn q = P;
+  for (const auto& [e, b] : dec) q.push_back(b ? negLin(e) : e);
+  return q;
+}
+
+/// Lean `lookup`: the first sign decided for `e`.
+const bool* lookup(const Dec& dec, const Lin& e) {
+  for (const auto& d : dec)
+    if (sameLin(d.first, e)) return &d.second;
+  return nullptr;
+}
+
+/// The index of a fact `e >= 0` among the signs (the first one decided `true`), if any.
+std::optional<std::size_t> posFact(const Dec& dec, const Lin& e) {
+  for (std::size_t i = 0; i < dec.size(); ++i)
+    if (sameLin(dec[i].first, e)) return dec[i].second ? std::optional<std::size_t>(i) : std::nullopt;
+  return std::nullopt;
+}
+
+/// `sum c * product of facts`, the products as lists of indices.
+Poly combination(const std::vector<Poly>& facts, const std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>>& cs) {
+  Poly r;
+  for (const auto& [c, idx] : cs) {
+    Poly p = constant(1);
+    for (std::size_t i : idx) p = mul(p, i < facts.size() ? facts[i] : Poly{});
+    r = add(r, p, static_cast<__int128>(c));
+  }
+  return r;
+}
+
+struct Ctx {
+  const Assn& P;
+  std::uint64_t w;
+  const PPotC& B;
+  const PPotC& A;
+  std::vector<Lin> aFactors;  // the factors of `A`, in order (atom `j` is `max(0, aFactors[j])`)
+  std::size_t leaves = 0;
+  std::string why;
+};
+
+/// A dead case: a Farkas certificate of `1 <= 0` from the premises gives `n (-1) = sum lambda (-p)`.
+std::shared_ptr<const CaseTreeC> deadLeaf(const Ctx& cx, const Dec& dec) {
+  const Assn q = casePremises(cx.P, dec);
+  std::optional<Farkas> f = farkas(q, Lin{{}, {}, 1});
+  if (!f) return nullptr;
+  auto t = std::make_shared<CaseTreeC>();
+  t->kind = CaseTreeC::Dead;
+  __int128 n = 0;
+  for (std::size_t i = 0; i < f->lam.size() && i < q.size(); ++i) {
+    if (f->lam[i] == 0) continue;
+    t->cs.push_back({f->lam[i], {i}});
+    n += static_cast<__int128>(f->lam[i]) * q[i].c;
+  }
+  if (n < 1) return nullptr;
+  t->n = static_cast<std::uint64_t>(n);
+  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  if (combination(facts, t->cs) != constant(-n)) return nullptr;
+  return t;
+}
+
+/// A certificate of `f >= 0` for a linear `f`, from the premises and signs of a case: the
+/// checker's Farkas certificate (with its rounding over the integers) written as
+/// `n f + r = sum c * facts`, `r < n`, a constant term on the empty product.
+struct LinCert {
+  std::uint64_t n = 1, r = 0;
+  std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>> cs;
+};
+std::optional<LinCert> linCert(const Ctx& cx, const Dec& dec, const Lin& f) {
+  const Assn q = casePremises(cx.P, dec);
+  std::optional<Farkas> fk = farkas(q, negLin(f));
+  if (!fk || fk->mu == 0) return std::nullopt;
+  LinCert c;
+  c.n = fk->mu;
+  for (std::size_t i = 0; i < fk->lam.size() && i < q.size(); ++i)
+    if (fk->lam[i] != 0) c.cs.push_back({fk->lam[i], {i}});
+  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  Poly d;  // n f - sum: a constant
+  for (const auto& [m, v] : linPoly(f)) addTo(d, m, v * static_cast<__int128>(c.n));
+  d = add(d, combination(facts, c.cs), -1);
+  __int128 k = 0;
+  for (const auto& [m, v] : d) {
+    if (!m.empty()) return std::nullopt;
+    k = v;
+  }
+  if (k > 0) c.cs.push_back({static_cast<std::uint64_t>(k), {}});
+  else if (k < 0) {
+    if (-k >= static_cast<__int128>(c.n)) return std::nullopt;
+    c.r = static_cast<std::uint64_t>(-k);
+  }
+  return c;
+}
+
+/// A polynomial of degree at most 1 without atoms as a `Lin` (none otherwise).
+std::optional<Lin> polyLin(const Poly& p) {
+  Lin e;
+  auto fits = [](__int128 v) { return v >= INT64_MIN && v <= INT64_MAX; };
+  for (const auto& [m, v] : p) {
+    if (!fits(v) || m.size() > 1) return std::nullopt;
+    const auto c = static_cast<std::int64_t>(v);
+    if (m.empty()) {
+      e.c = c;
+      continue;
+    }
+    const std::size_t code = m[0], i = code / 3;
+    if (code % 3 == 2) return std::nullopt;
+    Vec& vv = code % 3 == 0 ? e.sv : e.lv;
+    if (vv.size() <= i) vv.resize(i + 1, 0);
+    vv[i] = c;
+  }
+  return e;
+}
+
+/// A leaf: the terms of `A` telescoped against the atoms' facts, then what is left: by the
+/// checker's Farkas certificates when it is linear, else by a linear program over products of
+/// facts, a polynomial in the program's and the logical variables.
+std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
+  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  const std::size_t nP = cx.P.size(), nD = dec.size(), atom0 = nP + nD;
+  // `B` in this case (Lean `bPoly`)
+  Poly bp = constant(static_cast<__int128>(cx.B.k));
+  for (const auto& [q, fs] : cx.B.ts) {
+    Poly t = constant(static_cast<__int128>(q));
+    for (const Lin& f : fs) {
+      const bool* s = lookup(dec, f);
+      if (!s) return cx.why = "a factor of the smaller potential without a sign", nullptr;
+      t = mul(t, *s ? linPoly(f) : Poly{});
+    }
+    bp = add(bp, t);
+  }
+  // `A`: each term telescoped when all its factors are known nonnegative, else nonnegative as it is
+  std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>> tele;  // weight q (before scaling)
+  Poly rest = add(constant(static_cast<__int128>(cx.A.k) - static_cast<__int128>(cx.w)), bp, -1);
+  std::size_t pos = 0;
+  for (const auto& [q, fs] : cx.A.ts) {
+    std::vector<std::optional<std::size_t>> pf;
+    bool all = true;
+    for (const Lin& f : fs) {
+      pf.push_back(posFact(dec, f));
+      all = all && pf.back();
+    }
+    if (all) {
+      // prod t - prod a = sum_k (prod_{j<k} a_j) (t_k - a_k) (prod_{j>k} t_j)
+      for (std::size_t k = 0; k < fs.size(); ++k) {
+        std::vector<std::size_t> idx;
+        for (std::size_t j = 0; j < k; ++j) idx.push_back(nP + *pf[j]);
+        idx.push_back(atom0 + 2 * (pos + k) + 1);
+        for (std::size_t j = k + 1; j < fs.size(); ++j) idx.push_back(atom0 + 2 * (pos + j));
+        tele.push_back({q, idx});
+      }
+      Poly pa = constant(static_cast<__int128>(q));
+      for (const Lin& f : fs) pa = mul(pa, linPoly(f));
+      rest = add(rest, pa);
+    } else {
+      std::vector<std::size_t> idx;
+      for (std::size_t j = 0; j < fs.size(); ++j) idx.push_back(atom0 + 2 * (pos + j));
+      tele.push_back({q, idx});
+    }
+    pos += fs.size();
+  }
+  // the identity, as the checker will check it: `n (A - w - B) + r = sum c * facts`
+  auto verified = [&](const std::shared_ptr<CaseTreeC>& t) -> std::shared_ptr<const CaseTreeC> {
+    Poly ap = constant(static_cast<__int128>(cx.A.k));
+    std::size_t at = 0;
+    for (const auto& [q, fs] : cx.A.ts) {
+      Poly p = constant(static_cast<__int128>(q));
+      for (std::size_t j = 0; j < fs.size(); ++j) p = mul(p, var(atomCode(at + j)));
+      ap = add(ap, p);
+      at += fs.size();
+    }
+    Poly lhs = add(add(ap, constant(static_cast<__int128>(cx.w)), -1), bp, -1);
+    Poly scaled;
+    for (const auto& [m, c] : lhs) addTo(scaled, m, c * static_cast<__int128>(t->n));
+    addTo(scaled, {}, static_cast<__int128>(t->r));
+    if (scaled != combination(facts, t->cs)) return cx.why = "internal: a certificate that is not an identity", nullptr;
+    return t;
+  };
+  // a linear rest: the checker's Farkas certificates, exact over the integers
+  if (std::optional<Lin> lr = polyLin(rest))
+    if (std::optional<LinCert> lc = linCert(cx, dec, *lr)) {
+      auto t = std::make_shared<CaseTreeC>();
+      t->kind = CaseTreeC::Leaf;
+      t->n = lc->n;
+      t->r = lc->r;
+      for (const auto& [q, idx] : tele)
+        if (q != 0) t->cs.push_back({q * lc->n, idx});
+      for (const auto& c : lc->cs) t->cs.push_back(c);
+      if (auto v = verified(t)) return v;
+    }
+  // `rest = sum c * product of facts` over the premises and the signs (no atom)
+  const std::size_t nF = nP + nD, d = std::max<std::size_t>(degree(rest), 1);
+  std::vector<std::vector<std::size_t>> prods{{}};
+  std::function<void(std::vector<std::size_t>&, std::size_t, std::size_t, bool)> gen =
+      [&](std::vector<std::size_t>& cur, std::size_t from, std::size_t left, bool signsOnly) {
+        if (prods.size() > kMaxProducts) return;
+        for (std::size_t i = from; i < nF && prods.size() <= kMaxProducts; ++i) {
+          if (signsOnly && i < nP) continue;
+          cur.push_back(i);
+          prods.push_back(cur);
+          if (left > 1) gen(cur, i, left - 1, signsOnly);
+          cur.pop_back();
+        }
+      };
+  {
+    std::vector<std::size_t> cur;
+    gen(cur, 0, d, false);
+    if (prods.size() > kMaxProducts) {  // fewer: products of two or more facts among the signs only
+      prods = {{}};
+      gen(cur, 0, 1, false);
+      if (d > 1) {
+        std::vector<std::vector<std::size_t>> keep = prods;
+        prods.clear();
+        gen(cur, nP, d, true);
+        for (auto& p : prods)
+          if (p.size() > 1) keep.push_back(p);
+        prods = std::move(keep);
+      }
+    }
+  }
+  std::vector<Poly> pp;
+  std::map<Mono, std::vector<std::pair<std::size_t, __int128>>> rows;
+  for (std::size_t i = 0; i < prods.size(); ++i) {
+    Poly p = constant(1);
+    for (std::size_t j : prods[i]) p = mul(p, facts[j]);
+    for (const auto& [m, c] : p) rows[m].push_back({i, c});
+    pp.push_back(std::move(p));
+  }
+  for (const auto& [m, c] : rest) rows[m];
+  rows[{}];
+  // The weights: whole numbers first (no slack; small numbers, as most identities have them),
+  // then rationals with a slack below 1 (Lean `handelmanOk`'s `r`, divided by `n`), scaled to
+  // whole numbers.
+  std::vector<std::pair<std::int64_t, std::int64_t>> val;
+  std::int64_t n = 1;
+  auto solve = [&](bool whole) -> bool {
+    z3::context ctx;
+    z3::solver sol(ctx);
+    z3::params prm(ctx);
+    z3limits::apply(prm);
+    if (!whole) prm.set("arith.solver", 2u);
+    prm.set("rlimit", 20000000u);
+    sol.set(prm);
+    auto num = [&](__int128 v) {
+      const std::string t = std::to_string(static_cast<long long>(v));
+      return whole ? ctx.int_val(t.c_str()) : ctx.real_val(t.c_str());
+    };
+    std::vector<z3::expr> cv;
+    for (std::size_t i = 0; i < prods.size(); ++i) {
+      const std::string name = "c" + std::to_string(i);
+      cv.push_back(whole ? ctx.int_const(name.c_str()) : ctx.real_const(name.c_str()));
+      sol.add(cv.back() >= num(0));
+      if (whole) sol.add(cv.back() <= num(kMaxWhole));
+    }
+    z3::expr slack = whole ? ctx.int_val(0) : ctx.real_const("slack");
+    if (!whole) sol.add(slack >= 0 && slack * 1024 <= 1023);
+    for (const auto& [m, cs] : rows) {
+      z3::expr sum = num(0);
+      for (const auto& [i, c] : cs) sum = sum + cv[i] * num(c);
+      auto it = rest.find(m);
+      z3::expr rhs = num(it == rest.end() ? 0 : it->second);
+      if (m.empty()) rhs = rhs + slack;
+      sol.add(sum == rhs);
+    }
+    if (z3limits::check(sol) != z3::sat) {
+      cx.why = "a case without a certificate";
+      return false;
+    }
+    z3::model md = sol.get_model();
+    val.clear();
+    n = 1;
+    std::vector<z3::expr> all = cv;
+    all.push_back(slack);
+    for (const z3::expr& c : all) {
+      z3::expr v = md.eval(c, true);
+      std::int64_t a = 0, d = 1;
+      if (v.is_int()) {
+        if (!v.is_numeral_i64(a)) return cx.why = "a weight out of range", false;
+      } else if (!v.numerator().is_numeral_i64(a) || !v.denominator().is_numeral_i64(d)) {
+        return cx.why = "a weight out of range", false;
+      }
+      val.push_back({a, d});
+      n = std::lcm(n, d);
+      if (n > kMaxScale) return cx.why = "a weight out of range", false;
+    }
+    return true;
+  };
+  if (!solve(true) && !solve(false)) return nullptr;
+  auto t = std::make_shared<CaseTreeC>();
+  t->kind = CaseTreeC::Leaf;
+  t->n = static_cast<std::uint64_t>(n);
+  t->r = static_cast<std::uint64_t>(val.back().first * (n / val.back().second));
+  val.pop_back();
+  if (t->r >= t->n) return cx.why = "internal: a slack that is not below the scale", nullptr;
+  for (const auto& [q, idx] : tele)
+    if (q != 0) t->cs.push_back({q * static_cast<std::uint64_t>(n), idx});
+  for (std::size_t i = 0; i < prods.size(); ++i)
+    if (val[i].first != 0) t->cs.push_back({static_cast<std::uint64_t>(val[i].first * (n / val[i].second)), prods[i]});
+  return verified(t);
+}
+
+/// The sign of `e` proved from the facts of a case (Lean `CaseTree.fix`): a Farkas certificate of
+/// `-f <= 0`, `f` being `e` or `-e`, as `n f + r = sum c * facts` (a constant term on the empty
+/// product). None if the sign does not follow.
+std::shared_ptr<CaseTreeC> fixSign(const Ctx& cx, const Dec& dec, const Lin& e, bool s) {
+  const Lin f = s ? e : negLin(e);
+  std::optional<LinCert> lc = linCert(cx, dec, f);
+  if (!lc) return nullptr;
+  auto t = std::make_shared<CaseTreeC>();
+  t->kind = CaseTreeC::Fix;
+  t->e = e;
+  t->sgn = s;
+  t->n = lc->n;
+  t->r = lc->r;
+  t->cs = lc->cs;
+  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  Poly lhs;
+  for (const auto& [m, c] : linPoly(f)) addTo(lhs, m, c * static_cast<__int128>(t->n));
+  addTo(lhs, {}, static_cast<__int128>(t->r));
+  if (lhs != combination(facts, t->cs)) return nullptr;
+  return t;
+}
+
+/// The premises and signs of a case rounded over the integers: `g p' + c <= 0`, `g` the gcd of the
+/// coefficients, gives `p' + ceil(c / g) <= 0`, as facts `e >= 0` (those that differ).
+std::vector<Lin> rounded(const Ctx& cx, const Dec& dec) {
+  std::vector<Lin> out;
+  const Assn q0 = casePremises(cx.P, dec);
+  // variables of known value first (`x - c <= 0` and `c - x <= 0`), put into the other premises
+  std::vector<std::pair<std::size_t, std::int64_t>> sv, lv;  // index, value
+  auto single = [](const Lin& p, bool& prog, std::size_t& i, std::int64_t& a) {
+    int n = 0;
+    for (std::size_t k = 0; k < p.sv.size(); ++k)
+      if (p.sv[k]) ++n, prog = true, i = k, a = p.sv[k];
+    for (std::size_t k = 0; k < p.lv.size(); ++k)
+      if (p.lv[k]) ++n, prog = false, i = k, a = p.lv[k];
+    return n == 1 && (a == 1 || a == -1);
+  };
+  for (const Lin& p : q0)
+    for (const Lin& o : q0)
+      if (sameLin(o, negLin(p))) {
+        bool prog = false;
+        std::size_t i = 0;
+        std::int64_t a = 0;
+        if (single(p, prog, i, a)) (prog ? sv : lv).push_back({i, -p.c * a});  // a x + c = 0
+      }
+  Assn q;
+  for (Lin p : q0) {
+    for (const auto& [i, v] : sv)
+      if (i < p.sv.size() && p.sv[i]) p.c += p.sv[i] * v, p.sv[i] = 0;
+    for (const auto& [i, v] : lv)
+      if (i < p.lv.size() && p.lv[i]) p.c += p.lv[i] * v, p.lv[i] = 0;
+    q.push_back(p);
+  }
+  for (const Lin& p : q) {
+    std::int64_t g = 0;
+    for (std::int64_t v : p.sv) g = std::gcd(g, v < 0 ? -v : v);
+    for (std::int64_t v : p.lv) g = std::gcd(g, v < 0 ? -v : v);
+    if (g <= 1 || p.c % g == 0) continue;
+    Lin q{p.sv, p.lv, 0};
+    for (auto& v : q.sv) v /= g;
+    for (auto& v : q.lv) v /= g;
+    q.c = p.c >= 0 ? (p.c + g - 1) / g : -((-p.c) / g);  // ceil(c / g)
+    out.push_back(negLin(q));
+  }
+  return out;
+}
+
+/// A leaf, retried with the rounded facts of the case proved first (`fix` nodes).
+std::shared_ptr<const CaseTreeC> leafRounded(Ctx& cx, const Dec& dec) {
+  if (auto t = leaf(cx, dec)) return t;
+  if (cx.why != "a case without a certificate") return nullptr;
+  std::vector<std::shared_ptr<CaseTreeC>> chain;
+  Dec d2 = dec;
+  for (const Lin& e : rounded(cx, dec)) {
+    if (lookup(d2, e)) continue;
+    std::shared_ptr<CaseTreeC> f = fixSign(cx, d2, e, true);
+    if (!f) continue;
+    chain.push_back(f);
+    d2.insert(d2.begin(), {e, true});
+  }
+  if (chain.empty()) return nullptr;
+  std::shared_ptr<const CaseTreeC> t = leaf(cx, d2);
+  if (!t) return nullptr;
+  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+    (*it)->pos = t;
+    t = *it;
+  }
+  return t;
+}
+
+std::shared_ptr<const CaseTreeC> build(Ctx& cx, const Dec& dec, const std::vector<Lin>& order, std::size_t i) {
+  while (i < order.size() && lookup(dec, order[i])) ++i;
+  if (i == order.size()) {
+    if (++cx.leaves > kMaxLeaves) return cx.why = "too many cases", nullptr;
+    return leafRounded(cx, dec);
+  }
+  const Lin& e = order[i];
+  // a sign that follows from the case: no split
+  for (bool s : {true, false})
+    if (std::shared_ptr<CaseTreeC> t = fixSign(cx, dec, e, s)) {
+      Dec d2 = dec;
+      d2.insert(d2.begin(), {e, s});
+      t->pos = build(cx, d2, order, i + 1);
+      if (!t->pos) return nullptr;
+      return t;
+    }
+  Dec dp = dec, dn = dec;
+  dp.insert(dp.begin(), {e, true});
+  dn.insert(dn.begin(), {e, false});
+  auto t = std::make_shared<CaseTreeC>();
+  t->kind = CaseTreeC::Split;
+  t->e = e;
+  t->pos = deadLeaf(cx, dp);
+  if (!t->pos) t->pos = build(cx, dp, order, i + 1);
+  if (!t->pos) return nullptr;
+  t->neg = deadLeaf(cx, dn);
+  if (!t->neg) t->neg = build(cx, dn, order, i + 1);
+  if (!t->neg) return nullptr;
+  return t;
+}
+
+}  // namespace
+
+PPotC toPP(const std::vector<Lin>& mults, const Pot& A) {
+  PPotC r;
+  r.k = A.k;
+  for (const Lin& e : A.es) r.ts.push_back({1, {e}});
+  auto mlin = [](const Lin& M) { return Lin{{}, M.lv, M.c}; };
+  for (std::size_t i = 0; i < mults.size() && i < A.hi.size(); ++i) {
+    const Lin M = mlin(mults[i]);
+    r.ts.push_back({A.hi[i].k, {M}});
+    for (const Lin& e : A.hi[i].es) r.ts.push_back({1, {M, e}});
+  }
+  for (const MonoPotC& m : A.mo) {
+    std::vector<Lin> fs;
+    for (std::size_t i : m.ms) fs.push_back(i < mults.size() ? mlin(mults[i]) : Lin{{}, {}, 0});
+    r.ts.push_back({m.pk, fs});
+    for (const Lin& e : m.pes) {
+      std::vector<Lin> g = fs;
+      g.push_back(e);
+      r.ts.push_back({1, g});
+    }
+  }
+  for (const auto& t : A.po) r.ts.push_back(t);
+  // the terms of coefficient 0 left out, as Lean's `toPP` does
+  r.ts.erase(std::remove_if(r.ts.begin(), r.ts.end(), [](const auto& t) { return t.first == 0; }), r.ts.end());
+  return r;
+}
+
+Pot flatten(const std::vector<Lin>& mults, const Pot& A) {
+  Pot r(A.k, A.es);
+  r.ex = A.ex;
+  Pot h = A;
+  h.k = 0;
+  h.es.clear();
+  h.ex.clear();
+  for (const auto& t : toPP(mults, h).ts) r.po.push_back(t);
+  return r;
+}
+
+std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
+                                                 std::string* why) {
+  Ctx cx{prem, w, B, A, {}, 0, {}};
+  for (const auto& t : A.ts) cx.aFactors.insert(cx.aFactors.end(), t.second.begin(), t.second.end());
+  // the factors to decide: those of `B` (for its value), then those of `A` (for the telescoping)
+  std::vector<Lin> order;
+  auto addOrder = [&](const Lin& e) {
+    for (const Lin& o : order)
+      if (sameLin(o, e)) return;
+    order.push_back(e);
+  };
+  for (const auto& t : B.ts)
+    for (const Lin& f : t.second) addOrder(f);
+  for (const auto& t : A.ts)
+    for (const Lin& f : t.second) addOrder(f);
+  std::shared_ptr<const CaseTreeC> t = build(cx, {}, order, 0);
+  if (!t && why) *why = cx.why;
+  // `CROSSCHECK_POLY_DEBUG=1`: what a failed comparison was made of
+  if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); !t && d && *d == '1') {
+    auto show = [](const Lin& e) {
+      std::string o = "[";
+      for (std::size_t i = 0; i < e.sv.size(); ++i)
+        if (e.sv[i]) o += std::to_string(e.sv[i]) + "*x" + std::to_string(i) + " ";
+      for (std::size_t i = 0; i < e.lv.size(); ++i)
+        if (e.lv[i]) o += std::to_string(e.lv[i]) + "*g" + std::to_string(i) + " ";
+      return o + std::to_string(e.c) + "]";
+    };
+    std::fprintf(stderr, "POLYFAIL %s: w=%llu, %zu premises, %zu factors, %zu leaves\n", cx.why.c_str(),
+                 (unsigned long long)w, prem.size(), order.size(), cx.leaves);
+    for (const Lin& p : prem) std::fprintf(stderr, "  premise %s <= 0\n", show(p).c_str());
+    for (const Lin& e : order) {
+      const bool pos = farkas(prem, Lin{vsmul(-1, e.sv), vsmul(-1, e.lv), 1 - e.c}).has_value();  // e >= 1
+      const bool neg = farkas(prem, Lin{e.sv, e.lv, e.c + 1}).has_value();                       // e <= -1
+      std::fprintf(stderr, "  factor %s %s\n", show(e).c_str(), pos ? ">=1" : neg ? "<=-1" : "unknown");
+    }
+    for (const char* side : {"B", "A"}) {
+      const PPotC& P = *side == 'B' ? B : A;
+      std::fprintf(stderr, "  %s k=%llu:", side, (unsigned long long)P.k);
+      for (const auto& [q, fs] : P.ts) {
+        std::fprintf(stderr, " %llu", (unsigned long long)q);
+        for (const Lin& f : fs) std::fprintf(stderr, "%s", show(f).c_str());
+      }
+      std::fprintf(stderr, "\n");
+    }
+  }
+  return t;
+}
+
+}  // namespace crosscheck::cert

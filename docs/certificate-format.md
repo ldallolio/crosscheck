@@ -267,56 +267,60 @@ of constant tables.
 
 ## Certificates with potentials (`"format": "crosscheck-potential-certificates"`)
 
-Version 1 (2026-12-01; Lean `PotCheckerCore.PCmd`, `checkPot`, theorem `checkPot_sound`,
-Paper I `thm:pot-checker`). A certificate proves a triple with potentials `{pre; A} c {post; B}`:
-every execution of `c` from `pre`, terminated or not, costs at most `max(0, A)`, and one that
-terminates ends in `post` with its cost plus `max(0, B)` at most `max(0, A)`. Potentials are a
-constant plus positive parts of affine expressions over the program and logical variables. A potential left by a command pays for what follows: this bounds nests whose inner
-loop consumes what the enclosing loop provides, where the product of the iteration counts is a
-looser bound.
+Version 2 (2026-12-05; version 1 had separate multipliers and products, now polynomial terms;
+Lean `PotCheckerCore.PCmd`, `checkPot`, theorem `checkPot_sound`, Paper I `thm:pot-checker`).
+A certificate proves a triple with potentials `{pre; A} c {post; B}`: every execution of `c`
+from `pre`, terminated or not, costs at most the value of `A`, and one that terminates ends in
+`post` with its cost plus the value of `B` at most that of `A`. A potential left by a command
+pays for what follows: this bounds nests whose inner loop consumes what the enclosing loop
+provides, where the product of the iteration counts is a looser bound.
 
 ```json
-{"format": "crosscheck-potential-certificates", "version": 1, "certificates": [
+{"format": "crosscheck-potential-certificates", "version": 2, "certificates": [
   {"function": "nest", "variables": ["a", "b"],
    "pre": [Lin, ...], "potential": Pot, "post": [Lin, ...], "potential_after": Pot,
    "program": PNode}]}
 ```
 
-A potential is `{"k": constant, "es": [Lin, ...], "hi": [...]}`, of value `k + sum of max(0, e)`,
-plus `max(0, M_i)` times the potential `hi[i]` for each multiplier `M_i` (`hi` optional) of the
-certificate's `mults` (`[{"lv", "c"}, ...]`, affine expressions over the logical variables). A
-`PotCert` proves `w + B <= A` (`potLe`): `[{"n", "m", "f"}, ...]`, one entry per sublist `S` of
-the terms of `B` (in the order of Lean `subs`), with a scale `n >= 1`, a weight `m_j <= n` per
-term of `A`, and a Farkas certificate `f` of
-`n (sum_S e + w + B.k - A.k) - sum m_j A_j <= 0` under the assertion. With multipliers the certificate
-is `{"d", "e", "base", "hi"}` (Lean `qLe`): `hi[i]` proves `B_i + d_i <= A_i + e_i` where
-`M_i >= 1`, `base` proves `w + B_0 + sum e_i max(0, M_i) <= A_0 + sum d_i max(0, M_i)`.
+**Potentials.** A potential is `{"k": n, "es": [Lin, ...], "ex": [...], "po": [...]}` (`ex` and
+`po` optional), of value `k + sum of max(0, e)`, plus its exponential and polynomial terms:
 
-Exponential terms (2026-12-04, Lean `ExpTerm`, Paper I `prop:pot-exp`): a potential may also
-have `"ex": [{"b": base, "e": Lin, "p": {"k", "es"}}, ...]`, each of value
-`b^max(0, e) * p`. The certificate then has `"ex"`, one entry per position (a missing term is
-`0`), each either `{"cmp": {"step": bool, "e": f, "one": f, "p": PotCert}}` (same base
-`b >= 1`; `e_B <= e_A`, or with `step` `e_B <= e_A - 1` and `e_A >= 1`; `p_B <= p_A`, or
-`p_B <= b p_A` after a step) or `{"split": {"a": bool, "b": null | {"E": n, "f": f}}}` (`A`'s
-term counts as its `p` in `A`'s base if `a`; `B`'s term counts as `b^E p_B` in `B`'s base
-when `e_B <= E`, or `p_B` must be `0`). Both fields are optional: older files read as before.
+- `"po": [{"q": n, "fs": [Lin, ...]}, ...]`: terms `q * max(0, f1) * max(0, f2) * ...`
+  (Lean `QPot.po`). A bound that is a product of inputs uses them, for example
+  `max(0, γ0) * max(0, i)` for an outer loop over `i` whose turns each pay `γ0`.
+- `"ex": [{"b": base, "e": Lin, "p": {"k", "es"}}, ...]`: terms `b^max(0, e) * p` (Lean
+  `ExpTerm`, Paper I `prop:pot-exp`).
 
-Products of multipliers (2026-12-04, Lean `MonoPot`, Paper I `prop:pot-prod`): a potential may
-have `"mo": [{"ms": [i, j, ...], "p": {"k", "es"}}, ...]`, each of value
-`max(0, M_i) * max(0, M_j) * ... * p` (at least two factors). The certificate then has `"mo"`, one
-entry per position: `{"d": n, "hi": j, "c": PotCert}` or `{"d": n, "mo": t, "c": PotCert}`, where
-its `d` goes (the part `hi[j]` or the product at position `t`, which must be the product without
-its last factor; there it is received as the term `d * M_last`), and `c` proves
-`B_t + d <= A_t + received` where all the factors are at least 1.
+**Comparisons.** Each node proves `w + B <= A` under the current assertion (Lean `qLe`) in one
+of three ways:
 
-Polynomial potentials (2026-12-04, Lean `polyCheck`, Paper I `prop:pot-poly`; accepted by the
-checker, not yet produced by the plugin): a potential may have `"po": [{"q": n, "fs": [Lin, ...]}]`,
-terms `q * product of max(0, f)`. A certificate `{"poly": tree}` compares the whole potentials
-(base, multiplied parts, products, `po`; no exponential term) as polynomials: `tree` is
-`{"split": {"e": Lin, "pos": tree, "neg": tree}}` (cases `e >= 0`, `e <= 0`),
-`{"leaf": {"n", "cs": [{"c", "f": [indices]}]}}` (`n (A - w - B) = sum c * product of the facts
-at the indices`, the facts being `-p` for each premise, the signs chosen, then for each factor of
-`A`, in order, `t >= 0` and `t - a >= 0`) or `{"dead": ...}` (the same for `-1`).
+1. `[{"n", "m", "f"}, ...]` (a `PotCert`, Lean `potLe`, Paper I `prop:pot-compare`), for
+   potentials with neither `ex` nor `po`: one entry per sublist `S` of the terms of `B` (in the
+   order of Lean `subs`), with a scale `n >= 1`, a weight `m_j <= n` per term of `A`, and a
+   Farkas certificate `f` of `n (sum_S e + w + B.k - A.k) - sum m_j A_j <= 0`.
+2. `{"poly": tree}` (Lean `polyCheck`, Paper I `prop:pot-poly`), for potentials without `ex`:
+   the whole potentials as polynomials. `tree` is one of
+   - `{"split": {"e": Lin, "pos": tree, "neg": tree}}`: the cases `e >= 0` and `e <= 0`;
+   - `{"fix": {"e": Lin, "s": 1 or 0, "c": cert, "t": tree}}`: `cert` proves `e >= 0` (`s = 1`)
+     or `-e >= 0` (`s = 0`) from the facts of the case, which then continues as `t`;
+   - `{"leaf": cert}`: `cert` proves `A - w - B >= 0`;
+   - `{"dead": cert}`: `cert` proves `-1 >= 0`, so the case cannot happen.
+
+   A `cert` is `{"n": n, "r": r, "cs": [{"c": c, "f": [indices]}, ...]}` (`r` optional, `0`)
+   with `n >= 1` and `0 <= r < n`, and says `n * f + r = sum c * (product of the facts at the
+   indices)` as polynomials. The facts of a case are, in order: `-p` for each premise `p <= 0`,
+   the signs decided so far (most recent first; `e` or `-e`), then for each factor `a` of `A`, in
+   order, `t >= 0` and `t - a >= 0`, where `t` stands for `max(0, a)`. A factor of `B` must have
+   its sign decided (`split` or `fix`) where a leaf uses it.
+3. `{"base": PotCert, "ex": [...]}` (Paper I `prop:pot-exp`), for potentials with exponential
+   terms and no `po` in `B` (`po` terms of `A` are left out: they are at least `0`): one entry
+   per position of the exponential terms (a missing term is `0`), each either
+   `{"cmp": {"step": bool, "e": f, "one": f, "p": PotCert}}` (same base `b >= 1`;
+   `e_B <= e_A`, or with `step` `e_B <= e_A - 1` and `e_A >= 1`; `p_B <= p_A`, or
+   `p_B <= b p_A` after a step) or `{"split": {"a": bool, "b": null | {"E": n, "f": f}}}`
+   (`A`'s term counts as its `p` in `A`'s base if `a`; `B`'s term counts as `b^E p_B` in `B`'s
+   base when `e_B <= E`, or `p_B` must be `0`); `base` then compares the linear parts with
+   what the exponential terms give them.
 
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |
 |---|---|---|
@@ -334,13 +338,12 @@ at the indices`, the facts being `-p` for each premise, the signs chosen, then f
 | `dead` | `cert` (Farkas), `c` | `cert`: `1 <= 0` under `P` |
 | `weaken` | `pre`, `pot`, `post`, `potAfter`, `certsPre`, `certPot`, `certsPost`, `certPotAfter`, `c` | `certsPre`: `P` gives each constraint of `pre`; `certPot`: `pot <= A` under `P`; `{pre; pot} c {post; potAfter}`; `certsPost`: `post` gives `Q`; `certPotAfter`: `B <= potAfter` under `post` |
 
-**A number** (optional, 2026-12-04): `"numeric": {"bound": N, "cert": certificate}` claims that
-the precondition bounds the potential at the entry by `N`: `cert` proves `0 + A <= N` under `pre`
-(the comparison `qLe Ms pre 0 A N` of the nodes; with multipliers, `e[i]` bounds the part `hi[i]`
-where `M_i >= 1`, and the base carries `max(0, e[i] * M_i)`). Every execution from `pre` then costs
-at most `N` (Lean `checkPot_num_le`, example `nestNum_checks`). The plugin computes `N` term by
-term, each `max(0, e)` by the largest value of `e` under `pre`; none if a term has no largest
-value (an input without a range).
+**A number** (optional, 2026-12-04): `"numeric": {"bound": N, "cert": comparison}` claims that
+the precondition bounds the potential at the entry by `N`: the comparison proves `0 + A <= N`
+under `pre` (`qLe pre 0 A N`). Every execution from `pre` then costs at most `N` (Lean
+`checkPot_num_le`, example `nestNum_checks`). The plugin computes `N` term by term, each factor
+`max(0, e)` by the largest value of `e` under `pre`; none if a term has no largest value (an
+input without a range).
 
 The checker prints `ACCEPTED f: potential A` (with `, at most N` when the certificate has a number)
 only if the certificate, its number included, is accepted and its program

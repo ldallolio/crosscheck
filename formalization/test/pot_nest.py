@@ -62,7 +62,7 @@ cert = {"function": "nest", "variables": ["?choice", "?cost", "a", "b"], "pre": 
         "post": [lin([1, 0], 0)] + INV, "potential_after": {"k": 0, "es": []}, "program": outer,
         "jsource": SOURCE}
 
-def file(c): return {"format": "crosscheck-potential-certificates", "version": 1, "certificates": [c]}
+def file(c): return {"format": "crosscheck-potential-certificates", "version": 2, "certificates": [c]}
 
 def main():
     out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
