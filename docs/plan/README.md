@@ -304,10 +304,16 @@ The tool's search still guesses multipliers and products, then writes them as po
 (`flatten`) and proves each comparison with `core/PolyCert`. Coverage before the switch, every
 non-exponential TPDB comparison re-proved this way: 10,482 of 10,482, no extra time.
 
-Open: the search for new polynomial bounds (branch `poly-search-wip`, not merged): it proposes
-potentials for jama_ex6 and textbook_ex3, but its guess (terms of unknown sign taken as
-positive) is wrong for one comparison each. Next: choose the potential's coefficients and the
-certificate's weights in one linear program, for the comparisons that change the potential.
+Open: the search for new polynomial bounds (branch `poly-search2`, 2026-12-05, not merged; it
+replaces `poly-search-wip`). Tried there: a first guess (terms of unknown sign taken as positive),
+then a "refit" linear program that keeps the guess's shapes and chooses every coefficient
+together with the weights of every comparison's certificate (`polyConstraints`); candidate
+factors with loop variables pushed out to the inputs (`2j + 1` becomes `2d + 1` in jama_ex6) and
+one candidate per combination of inputs. Result: the same 270 TPDB certificates as main, and
+35 s (jama_ex6) and 24 s (textbook_ex3) for nothing. The cause: in jama_ex6 the guess puts a term
+over a loop variable at the function's entry, where that variable has no value, so no
+coefficients make that comparison true. Next, if taken up: candidate shapes per program point,
+using only the variables that have a value there.
 
 ## Other directions, by expected effect on the comparisons
 
