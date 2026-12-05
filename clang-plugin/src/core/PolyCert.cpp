@@ -408,11 +408,79 @@ std::shared_ptr<CaseTreeC> fixSign(const Ctx& cx, const Dec& dec, const Lin& e, 
   return t;
 }
 
+/// The premises and signs of a case rounded over the integers: `g p' + c <= 0`, `g` the gcd of the
+/// coefficients, gives `p' + ceil(c / g) <= 0`, as facts `e >= 0` (those that differ).
+std::vector<Lin> rounded(const Ctx& cx, const Dec& dec) {
+  std::vector<Lin> out;
+  const Assn q0 = casePremises(cx.P, dec);
+  // variables of known value first (`x - c <= 0` and `c - x <= 0`), put into the other premises
+  std::vector<std::pair<std::size_t, std::int64_t>> sv, lv;  // index, value
+  auto single = [](const Lin& p, bool& prog, std::size_t& i, std::int64_t& a) {
+    int n = 0;
+    for (std::size_t k = 0; k < p.sv.size(); ++k)
+      if (p.sv[k]) ++n, prog = true, i = k, a = p.sv[k];
+    for (std::size_t k = 0; k < p.lv.size(); ++k)
+      if (p.lv[k]) ++n, prog = false, i = k, a = p.lv[k];
+    return n == 1 && (a == 1 || a == -1);
+  };
+  for (const Lin& p : q0)
+    for (const Lin& o : q0)
+      if (sameLin(o, negLin(p))) {
+        bool prog = false;
+        std::size_t i = 0;
+        std::int64_t a = 0;
+        if (single(p, prog, i, a)) (prog ? sv : lv).push_back({i, -p.c * a});  // a x + c = 0
+      }
+  Assn q;
+  for (Lin p : q0) {
+    for (const auto& [i, v] : sv)
+      if (i < p.sv.size() && p.sv[i]) p.c += p.sv[i] * v, p.sv[i] = 0;
+    for (const auto& [i, v] : lv)
+      if (i < p.lv.size() && p.lv[i]) p.c += p.lv[i] * v, p.lv[i] = 0;
+    q.push_back(p);
+  }
+  for (const Lin& p : q) {
+    std::int64_t g = 0;
+    for (std::int64_t v : p.sv) g = std::gcd(g, v < 0 ? -v : v);
+    for (std::int64_t v : p.lv) g = std::gcd(g, v < 0 ? -v : v);
+    if (g <= 1 || p.c % g == 0) continue;
+    Lin q{p.sv, p.lv, 0};
+    for (auto& v : q.sv) v /= g;
+    for (auto& v : q.lv) v /= g;
+    q.c = p.c >= 0 ? (p.c + g - 1) / g : -((-p.c) / g);  // ceil(c / g)
+    out.push_back(negLin(q));
+  }
+  return out;
+}
+
+/// A leaf, retried with the rounded facts of the case proved first (`fix` nodes).
+std::shared_ptr<const CaseTreeC> leafRounded(Ctx& cx, const Dec& dec) {
+  if (auto t = leaf(cx, dec)) return t;
+  if (cx.why != "a case without a certificate") return nullptr;
+  std::vector<std::shared_ptr<CaseTreeC>> chain;
+  Dec d2 = dec;
+  for (const Lin& e : rounded(cx, dec)) {
+    if (lookup(d2, e)) continue;
+    std::shared_ptr<CaseTreeC> f = fixSign(cx, d2, e, true);
+    if (!f) continue;
+    chain.push_back(f);
+    d2.insert(d2.begin(), {e, true});
+  }
+  if (chain.empty()) return nullptr;
+  std::shared_ptr<const CaseTreeC> t = leaf(cx, d2);
+  if (!t) return nullptr;
+  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+    (*it)->pos = t;
+    t = *it;
+  }
+  return t;
+}
+
 std::shared_ptr<const CaseTreeC> build(Ctx& cx, const Dec& dec, const std::vector<Lin>& order, std::size_t i) {
   while (i < order.size() && lookup(dec, order[i])) ++i;
   if (i == order.size()) {
     if (++cx.leaves > kMaxLeaves) return cx.why = "too many cases", nullptr;
-    return leaf(cx, dec);
+    return leafRounded(cx, dec);
   }
   const Lin& e = order[i];
   // a sign that follows from the case: no split
@@ -496,6 +564,7 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
     };
     std::fprintf(stderr, "POLYFAIL %s: w=%llu, %zu premises, %zu factors, %zu leaves\n", cx.why.c_str(),
                  (unsigned long long)w, prem.size(), order.size(), cx.leaves);
+    for (const Lin& p : prem) std::fprintf(stderr, "  premise %s <= 0\n", show(p).c_str());
     for (const Lin& e : order) {
       const bool pos = farkas(prem, Lin{vsmul(-1, e.sv), vsmul(-1, e.lv), 1 - e.c}).has_value();  // e >= 1
       const bool neg = farkas(prem, Lin{e.sv, e.lv, e.c + 1}).has_value();                       // e <= -1
