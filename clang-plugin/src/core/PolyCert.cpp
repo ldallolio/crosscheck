@@ -9,6 +9,8 @@
 #include <z3++.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <numeric>
 
@@ -160,8 +162,61 @@ std::shared_ptr<const CaseTreeC> deadLeaf(const Ctx& cx, const Dec& dec) {
   return t;
 }
 
-/// A leaf: the terms of `A` telescoped against the atoms' facts, then a linear program for what
-/// is left, a polynomial in the program's and the logical variables.
+/// A certificate of `f >= 0` for a linear `f`, from the premises and signs of a case: the
+/// checker's Farkas certificate (with its rounding over the integers) written as
+/// `n f + r = sum c * facts`, `r < n`, a constant term on the empty product.
+struct LinCert {
+  std::uint64_t n = 1, r = 0;
+  std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>> cs;
+};
+std::optional<LinCert> linCert(const Ctx& cx, const Dec& dec, const Lin& f) {
+  const Assn q = casePremises(cx.P, dec);
+  std::optional<Farkas> fk = farkas(q, negLin(f));
+  if (!fk || fk->mu == 0) return std::nullopt;
+  LinCert c;
+  c.n = fk->mu;
+  for (std::size_t i = 0; i < fk->lam.size() && i < q.size(); ++i)
+    if (fk->lam[i] != 0) c.cs.push_back({fk->lam[i], {i}});
+  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  Poly d;  // n f - sum: a constant
+  for (const auto& [m, v] : linPoly(f)) addTo(d, m, v * static_cast<__int128>(c.n));
+  d = add(d, combination(facts, c.cs), -1);
+  __int128 k = 0;
+  for (const auto& [m, v] : d) {
+    if (!m.empty()) return std::nullopt;
+    k = v;
+  }
+  if (k > 0) c.cs.push_back({static_cast<std::uint64_t>(k), {}});
+  else if (k < 0) {
+    if (-k >= static_cast<__int128>(c.n)) return std::nullopt;
+    c.r = static_cast<std::uint64_t>(-k);
+  }
+  return c;
+}
+
+/// A polynomial of degree at most 1 without atoms as a `Lin` (none otherwise).
+std::optional<Lin> polyLin(const Poly& p) {
+  Lin e;
+  auto fits = [](__int128 v) { return v >= INT64_MIN && v <= INT64_MAX; };
+  for (const auto& [m, v] : p) {
+    if (!fits(v) || m.size() > 1) return std::nullopt;
+    const auto c = static_cast<std::int64_t>(v);
+    if (m.empty()) {
+      e.c = c;
+      continue;
+    }
+    const std::size_t code = m[0], i = code / 3;
+    if (code % 3 == 2) return std::nullopt;
+    Vec& vv = code % 3 == 0 ? e.sv : e.lv;
+    if (vv.size() <= i) vv.resize(i + 1, 0);
+    vv[i] = c;
+  }
+  return e;
+}
+
+/// A leaf: the terms of `A` telescoped against the atoms' facts, then what is left: by the
+/// checker's Farkas certificates when it is linear, else by a linear program over products of
+/// facts, a polynomial in the program's and the logical variables.
 std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
   const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
   const std::size_t nP = cx.P.size(), nD = dec.size(), atom0 = nP + nD;
@@ -206,6 +261,35 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
     }
     pos += fs.size();
   }
+  // the identity, as the checker will check it: `n (A - w - B) + r = sum c * facts`
+  auto verified = [&](const std::shared_ptr<CaseTreeC>& t) -> std::shared_ptr<const CaseTreeC> {
+    Poly ap = constant(static_cast<__int128>(cx.A.k));
+    std::size_t at = 0;
+    for (const auto& [q, fs] : cx.A.ts) {
+      Poly p = constant(static_cast<__int128>(q));
+      for (std::size_t j = 0; j < fs.size(); ++j) p = mul(p, var(atomCode(at + j)));
+      ap = add(ap, p);
+      at += fs.size();
+    }
+    Poly lhs = add(add(ap, constant(static_cast<__int128>(cx.w)), -1), bp, -1);
+    Poly scaled;
+    for (const auto& [m, c] : lhs) addTo(scaled, m, c * static_cast<__int128>(t->n));
+    addTo(scaled, {}, static_cast<__int128>(t->r));
+    if (scaled != combination(facts, t->cs)) return cx.why = "internal: a certificate that is not an identity", nullptr;
+    return t;
+  };
+  // a linear rest: the checker's Farkas certificates, exact over the integers
+  if (std::optional<Lin> lr = polyLin(rest))
+    if (std::optional<LinCert> lc = linCert(cx, dec, *lr)) {
+      auto t = std::make_shared<CaseTreeC>();
+      t->kind = CaseTreeC::Leaf;
+      t->n = lc->n;
+      t->r = lc->r;
+      for (const auto& [q, idx] : tele)
+        if (q != 0) t->cs.push_back({q * lc->n, idx});
+      for (const auto& c : lc->cs) t->cs.push_back(c);
+      if (auto v = verified(t)) return v;
+    }
   // `rest = sum c * product of facts` over the premises and the signs (no atom)
   const std::size_t nF = nP + nD, d = std::max<std::size_t>(degree(rest), 1);
   std::vector<std::vector<std::size_t>> prods{{}};
@@ -299,21 +383,7 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
     if (q != 0) t->cs.push_back({q * static_cast<std::uint64_t>(n), idx});
   for (std::size_t i = 0; i < prods.size(); ++i)
     if (val[i].first != 0) t->cs.push_back({static_cast<std::uint64_t>(val[i].first * (n / val[i].second)), prods[i]});
-  // the identity, as the checker will check it
-  Poly ap = constant(static_cast<__int128>(cx.A.k));
-  pos = 0;
-  for (const auto& [q, fs] : cx.A.ts) {
-    Poly p = constant(static_cast<__int128>(q));
-    for (std::size_t j = 0; j < fs.size(); ++j) p = mul(p, var(atomCode(pos + j)));
-    ap = add(ap, p);
-    pos += fs.size();
-  }
-  Poly lhs = add(add(ap, constant(static_cast<__int128>(cx.w)), -1), bp, -1);
-  Poly scaled;
-  for (const auto& [m, c] : lhs) addTo(scaled, m, c * n);
-  addTo(scaled, {}, static_cast<__int128>(t->r));
-  if (scaled != combination(facts, t->cs)) return cx.why = "internal: a certificate that is not an identity", nullptr;
-  return t;
+  return verified(t);
 }
 
 /// The sign of `e` proved from the facts of a case (Lean `CaseTree.fix`): a Farkas certificate of
@@ -321,30 +391,16 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
 /// product). None if the sign does not follow.
 std::shared_ptr<CaseTreeC> fixSign(const Ctx& cx, const Dec& dec, const Lin& e, bool s) {
   const Lin f = s ? e : negLin(e);
-  const Assn q = casePremises(cx.P, dec);
-  std::optional<Farkas> fk = farkas(q, negLin(f));
-  if (!fk || fk->mu == 0) return nullptr;
+  std::optional<LinCert> lc = linCert(cx, dec, f);
+  if (!lc) return nullptr;
   auto t = std::make_shared<CaseTreeC>();
   t->kind = CaseTreeC::Fix;
   t->e = e;
   t->sgn = s;
-  t->n = fk->mu;
-  for (std::size_t i = 0; i < fk->lam.size() && i < q.size(); ++i)
-    if (fk->lam[i] != 0) t->cs.push_back({fk->lam[i], {i}});
+  t->n = lc->n;
+  t->r = lc->r;
+  t->cs = lc->cs;
   const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
-  Poly d;  // n f - sum: a constant
-  for (const auto& [m, c] : linPoly(f)) addTo(d, m, c * static_cast<__int128>(fk->mu));
-  d = add(d, combination(facts, t->cs), -1);
-  __int128 k = 0;
-  for (const auto& [m, c] : d) {
-    if (!m.empty()) return nullptr;
-    k = c;
-  }
-  if (k > 0) t->cs.push_back({static_cast<std::uint64_t>(k), {}});
-  else if (k < 0) {
-    if (-k >= static_cast<__int128>(t->n)) return nullptr;
-    t->r = static_cast<std::uint64_t>(-k);
-  }
   Poly lhs;
   for (const auto& [m, c] : linPoly(f)) addTo(lhs, m, c * static_cast<__int128>(t->n));
   addTo(lhs, {}, static_cast<__int128>(t->r));
@@ -428,6 +484,33 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
     for (const Lin& f : t.second) addOrder(f);
   std::shared_ptr<const CaseTreeC> t = build(cx, {}, order, 0);
   if (!t && why) *why = cx.why;
+  // `CROSSCHECK_POLY_DEBUG=1`: what a failed comparison was made of
+  if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); !t && d && *d == '1') {
+    auto show = [](const Lin& e) {
+      std::string o = "[";
+      for (std::size_t i = 0; i < e.sv.size(); ++i)
+        if (e.sv[i]) o += std::to_string(e.sv[i]) + "*x" + std::to_string(i) + " ";
+      for (std::size_t i = 0; i < e.lv.size(); ++i)
+        if (e.lv[i]) o += std::to_string(e.lv[i]) + "*g" + std::to_string(i) + " ";
+      return o + std::to_string(e.c) + "]";
+    };
+    std::fprintf(stderr, "POLYFAIL %s: w=%llu, %zu premises, %zu factors, %zu leaves\n", cx.why.c_str(),
+                 (unsigned long long)w, prem.size(), order.size(), cx.leaves);
+    for (const Lin& e : order) {
+      const bool pos = farkas(prem, Lin{vsmul(-1, e.sv), vsmul(-1, e.lv), 1 - e.c}).has_value();  // e >= 1
+      const bool neg = farkas(prem, Lin{e.sv, e.lv, e.c + 1}).has_value();                       // e <= -1
+      std::fprintf(stderr, "  factor %s %s\n", show(e).c_str(), pos ? ">=1" : neg ? "<=-1" : "unknown");
+    }
+    for (const char* side : {"B", "A"}) {
+      const PPotC& P = *side == 'B' ? B : A;
+      std::fprintf(stderr, "  %s k=%llu:", side, (unsigned long long)P.k);
+      for (const auto& [q, fs] : P.ts) {
+        std::fprintf(stderr, " %llu", (unsigned long long)q);
+        for (const Lin& f : fs) std::fprintf(stderr, "%s", show(f).c_str());
+      }
+      std::fprintf(stderr, "\n");
+    }
+  }
   return t;
 }
 
