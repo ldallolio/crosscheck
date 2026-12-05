@@ -34,7 +34,8 @@ void BigLp::row(const LinX& e, double lo, double hi) {
   rowHi_.push_back(hi - e.k);
 }
 
-BigLp::Result BigLp::solve(double seconds, std::vector<double>* x) const {
+BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>* x, long* used,
+                           bool* stopped) const {
 #ifdef CROSSCHECK_HAVE_HIGHS
   HighsLp lp;
   lp.num_col_ = static_cast<HighsInt>(lo_.size());
@@ -53,17 +54,24 @@ BigLp::Result BigLp::solve(double seconds, std::vector<double>* x) const {
   Highs h;
   h.setOptionValue("output_flag", false);
   h.setOptionValue("threads", 1);
+  h.setOptionValue("solver", "simplex");
+  h.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(iterations));
   h.setOptionValue("time_limit", seconds);
   if (h.passModel(lp) != HighsStatus::kOk) return Result::Unknown;
   if (h.run() == HighsStatus::kError) return Result::Unknown;
   const HighsModelStatus st = h.getModelStatus();
+  if (used) *used = static_cast<long>(h.getInfo().simplex_iteration_count);
+  if (stopped) *stopped = st == HighsModelStatus::kTimeLimit;
   if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
   if (st != HighsModelStatus::kOptimal) return Result::Unknown;
   if (x) *x = h.getSolution().col_value;
   return Result::Optimal;
 #else
+  (void)iterations;
   (void)seconds;
   (void)x;
+  (void)used;
+  (void)stopped;
   return Result::Unknown;
 #endif
 }

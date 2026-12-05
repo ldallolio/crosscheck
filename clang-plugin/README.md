@@ -50,6 +50,13 @@ On Ubuntu 24.04, add `-DCROSSCHECK_FETCH_Z3=ON` to the `cmake` command: it downl
 its SHA-256) into the build folder instead of using Ubuntu's 4.8.12, which is several times slower. Off
 by default: nothing is downloaded unless asked.
 
+Add `-DCROSSCHECK_WITH_HIGHS=ON` for bounds that are products of inputs in certificates with
+potentials (for example `(m+1)^4` for four nested loops): it downloads HiGHS 1.16.1 (MIT, checked
+by its SHA-256), a linear-programming solver, and builds it into the plugin. The search for such
+bounds solves linear programs with tens of thousands of unknowns, which Z3 cannot do in time.
+Without it, everything else works as before; those bounds are not searched. The benchmark
+figures in the papers are measured with it.
+
 Requirements: LLVM/Clang 18 (development libraries), Z3 (C++ API), CMake ≥ 3.22,
 Ninja, a C++20 compiler, GoogleTest (for the tests).
 

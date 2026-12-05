@@ -72,9 +72,9 @@ include(GNUInstallDirs)
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 
 # HiGHS (MIT), a linear-programming solver for the search of polynomial potentials (large linear
-# programs that Z3 solves too slowly): downloaded at a pinned release, built as a static library.
-# Without it (OFF, or offline), that search is skipped; nothing else changes.
-option(CROSSCHECK_WITH_HIGHS "Download and build HiGHS 1.16.1 for the search of polynomial potentials" ON)
+# programs that Z3 solves too slowly): only if asked, downloaded at a pinned release (checked by its
+# SHA-256), built as a static library. Without it, that search is skipped; nothing else changes.
+option(CROSSCHECK_WITH_HIGHS "Download and build HiGHS 1.16.1 for the search of polynomial potentials" OFF)
 if(CROSSCHECK_WITH_HIGHS)
   include(FetchContent)
   FetchContent_Declare(highs

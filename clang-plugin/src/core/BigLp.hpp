@@ -47,8 +47,12 @@ class BigLp {
   std::size_t vars() const { return lo_.size(); }
   std::size_t rows() const { return rowLo_.size(); }
   enum class Result { Optimal, Infeasible, Unknown };
-  /// Solves within `seconds`; the values of the variables in `x` when Optimal.
-  Result solve(double seconds, std::vector<double>* x) const;
+  /// Solves by the simplex method, on one thread, within `iterations` (the limit that decides, so
+  /// that the answer does not depend on the machine) and `seconds` (a backstop only; `*stopped`
+  /// set when it stopped the solver); the values of the variables in `x` when Optimal, the
+  /// iterations used in `used`.
+  Result solve(long iterations, double seconds, std::vector<double>* x, long* used = nullptr,
+               bool* stopped = nullptr) const;
 
  private:
   std::vector<double> lo_, hi_, cost_;

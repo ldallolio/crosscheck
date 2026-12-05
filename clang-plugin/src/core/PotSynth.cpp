@@ -906,7 +906,8 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
 /// The search for polynomial potentials (`refit`): the largest linear program (unknowns), the time
 /// of its solver, the multipliers tried.
 constexpr std::size_t kRefitWeights = 400000;
-constexpr double kRefitSeconds = 10;
+constexpr long kRefitIterations = 200000;
+constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
 constexpr std::size_t kPolyMults = 2;
 
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
@@ -1090,11 +1091,14 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   const double buildS = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   std::vector<double> x;
   const auto t1 = std::chrono::steady_clock::now();
-  const BigLp::Result res = lp.solve(kRefitSeconds, &x);
+  long iters = 0;
+  bool stopped = false;
+  const BigLp::Result res = lp.solve(kRefitIterations, kRefitSeconds, &x, &iters, &stopped);
+  if (stopped) clockStops() += 1;
   if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
-    std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s: %s\n",
+    std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s, %ld iterations: %s\n",
                  shapes.size(), b.slots, b.obs.size(), lp.vars(), lp.rows(), buildS,
-                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count(),
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count(), iters,
                  res == BigLp::Result::Optimal ? "optimal" : res == BigLp::Result::Infeasible ? "no solution" : "unknown");
   if (res != BigLp::Result::Optimal) {
     if (why) *why = res == BigLp::Result::Infeasible ? "no polynomial potentials of these shapes" : "the search gave up";
