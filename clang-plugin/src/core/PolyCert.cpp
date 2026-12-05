@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <numeric>
 
@@ -83,6 +84,10 @@ std::size_t degree(const Poly& p) {
 
 constexpr std::size_t kMaxLeaves = 64;
 constexpr std::size_t kMaxProducts = 3000;
+/// The products of facts per case in the search for potentials (`polyConstraints`).
+constexpr std::size_t kRefitProducts = 400;
+/// The cases per comparison in the search for potentials (`polyConstraints`).
+constexpr std::size_t kRefitLeaves = 64;
 constexpr std::int64_t kMaxScale = 1000000;
 /// The largest whole-number weight (products of ranges up to a thousand need more than a million).
 constexpr std::int64_t kMaxWhole = 1000000000000;
@@ -524,6 +529,73 @@ std::shared_ptr<const CaseTreeC> build(Ctx& cx, const Dec& dec, const std::vecto
   return t;
 }
 
+/// The cases of a comparison, as `build` makes them, without their certificates: the signs
+/// decided at each leaf that is not dead. The factors from `split` on (those of the larger
+/// potential only) get a sign only when it is proved, never by cases.
+bool leavesOf(Ctx& cx, const Dec& dec, const std::vector<Lin>& order, std::size_t split, std::size_t i,
+              std::vector<Dec>& out) {
+  while (i < order.size() && lookup(dec, order[i])) ++i;
+  if (i == order.size()) {
+    if (++cx.leaves > kRefitLeaves) return cx.why = "too many cases", false;
+    out.push_back(dec);
+    return true;
+  }
+  const Lin& e = order[i];
+  for (bool s : {true, false})
+    if (fixSign(cx, dec, e, s)) {
+      Dec d2 = dec;
+      d2.insert(d2.begin(), {e, s});
+      return leavesOf(cx, d2, order, split, i + 1, out);
+    }
+  if (i >= split) return leavesOf(cx, dec, order, split, i + 1, out);
+  for (bool s : {true, false}) {
+    Dec d2 = dec;
+    d2.insert(d2.begin(), {e, s});
+    if (!deadLeaf(cx, d2) && !leavesOf(cx, d2, order, split, i + 1, out)) return false;
+  }
+  return true;
+}
+
+/// The products of at most `d` facts among `nF` (the first `nP` the premises), at most `cap`:
+/// all of them if they fit, else every single fact and the products of the signs only.
+std::vector<std::vector<std::size_t>> productsOf(std::size_t nP, std::size_t nF, std::size_t d, std::size_t cap) {
+  std::vector<std::vector<std::size_t>> prods{{}};
+  std::function<void(std::vector<std::size_t>&, std::size_t, std::size_t, bool)> gen =
+      [&](std::vector<std::size_t>& cur, std::size_t from, std::size_t left, bool signsOnly) {
+        if (prods.size() > cap) return;
+        for (std::size_t i = from; i < nF && prods.size() <= cap; ++i) {
+          if (signsOnly && i < nP) continue;
+          cur.push_back(i);
+          prods.push_back(cur);
+          if (left > 1) gen(cur, i, left - 1, signsOnly);
+          cur.pop_back();
+        }
+      };
+  std::vector<std::size_t> cur;
+  gen(cur, 0, d, false);
+  if (prods.size() > cap) {
+    prods = {{}};
+    gen(cur, 0, 1, false);
+    if (d > 1) {
+      std::vector<std::vector<std::size_t>> keep = prods;
+      prods.clear();
+      gen(cur, nP, d, true);
+      for (auto& p : prods)
+        if (p.size() > 1) keep.push_back(p);
+      prods = std::move(keep);
+    }
+  }
+  return prods;
+}
+
+/// A polynomial whose coefficients are linear expressions in unknowns.
+using SymPoly = std::map<Mono, z3::expr>;
+void addSym(SymPoly& p, const Mono& m, const z3::expr& c) {
+  auto it = p.find(m);
+  if (it == p.end()) p.emplace(m, c);
+  else it->second = it->second + c;
+}
+
 }  // namespace
 
 PPotC toPP(const std::vector<Lin>& mults, const Pot& A) {
@@ -609,6 +681,90 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
     }
   }
   return t;
+}
+
+bool polyConstraints(z3::context& ctx, z3::optimize& opt, const Assn& prem, std::uint64_t w, const SymPot& B,
+                     const SymPot& A, std::size_t& vars, std::string* why) {
+  // the factors, as `polyCertificate` orders them, with the potentials' coefficients left out
+  PPotC pb, pa;
+  for (const SymTerm& t : B.ts) pb.ts.push_back({1, t.fs});
+  for (const SymTerm& t : A.ts) pa.ts.push_back({1, t.fs});
+  Ctx cx{prem, w, pb, pa, {}, 0, {}};
+  for (const auto& t : pa.ts) cx.aFactors.insert(cx.aFactors.end(), t.second.begin(), t.second.end());
+  std::vector<Lin> order;
+  auto addOrder = [&](const Lin& e) {
+    for (const Lin& o : order)
+      if (sameLin(o, e)) return;
+    order.push_back(e);
+  };
+  std::size_t deg = 1;
+  for (const auto& t : pb.ts) {
+    for (const Lin& f : t.second) addOrder(f);
+    deg = std::max(deg, t.second.size());
+  }
+  const std::size_t split = order.size();
+  for (const auto& t : pa.ts) {
+    for (const Lin& f : t.second) addOrder(f);
+    deg = std::max(deg, t.second.size());
+  }
+  std::vector<Dec> leaves;
+  if (!leavesOf(cx, {}, order, split, 0, leaves)) {
+    if (why) *why = cx.why;
+    return false;
+  }
+  const z3::expr zero = ctx.real_val(0);
+  auto num = [&](__int128 v) { return ctx.real_val(std::to_string(static_cast<long long>(v)).c_str()); };
+  for (const Dec& dec : leaves) {
+    // `A - w - B` in this case: `B` exact; `A`'s terms whose factors are all known nonnegative as
+    // the product of the factors (the rest of `A` is at least 0: left out, as the telescoping of
+    // `polyCertificate` leaves it)
+    SymPoly rest;
+    addSym(rest, {}, A.k - B.k - num(static_cast<__int128>(w)));
+    for (const SymTerm& t : B.ts) {
+      Poly p = constant(1);
+      bool zeroTerm = false;
+      for (const Lin& f : t.fs) {
+        const bool* sg = lookup(dec, f);
+        if (!sg) {
+          if (why) *why = "a factor of the smaller potential without a sign";
+          return false;
+        }
+        if (!*sg) zeroTerm = true;
+        else p = mul(p, linPoly(f));
+      }
+      if (zeroTerm) continue;
+      for (const auto& [m, c] : p) addSym(rest, m, -(t.q * num(c)));
+    }
+    for (const SymTerm& t : A.ts) {
+      Poly p = constant(1);
+      bool all = true;
+      for (const Lin& f : t.fs) {
+        all = all && posFact(dec, f).has_value();
+        p = mul(p, linPoly(f));
+      }
+      if (!all) continue;
+      for (const auto& [m, c] : p) addSym(rest, m, t.q * num(c));
+    }
+    // `rest = sum c * product of facts`, `c >= 0`, over the premises and the signs
+    const std::vector<Poly> facts = caseFacts(prem, dec, {});
+    const std::size_t nP = prem.size();
+    const auto prods = productsOf(nP, facts.size(), deg, kRefitProducts);
+    std::map<Mono, z3::expr> rhs;
+    for (std::size_t i = 0; i < prods.size(); ++i) {
+      Poly p = constant(1);
+      for (std::size_t j : prods[i]) p = mul(p, facts[j]);
+      const z3::expr c = ctx.real_const(("h" + std::to_string(vars++)).c_str());
+      opt.add(c >= zero);
+      for (const auto& [m, v] : p) addSym(rhs, m, c * num(v));
+    }
+    for (const auto& [m, e] : rest) {
+      auto it = rhs.find(m);
+      opt.add(e == (it == rhs.end() ? zero : it->second));
+    }
+    for (const auto& [m, e] : rhs)
+      if (!rest.count(m)) opt.add(e == zero);
+  }
+  return true;
 }
 
 }  // namespace crosscheck::cert
