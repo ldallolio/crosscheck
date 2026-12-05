@@ -63,14 +63,20 @@ def Poly.norm (p : Poly) : Poly := (p.foldr Poly.insertT []).filter (fun t => t.
 /-- `p` is the zero polynomial (each monomial's coefficients cancel). -/
 def Poly.isZero (p : Poly) : Bool := (Poly.norm p).isEmpty
 
-/-- The affine expression `e` as a polynomial over program and logical variables. -/
-def Lin.toPoly (e : Lin) : Poly :=
+/-- The affine expression `e` as a polynomial over program and logical variables, every term,
+    zero coefficients included (`Lin.toPoly` leaves those out). -/
+def Lin.toPolyAll (e : Lin) : Poly :=
   e.sv.zipIdx.map (fun (k, i) => ([progCode i], k)) ++ e.lv.zipIdx.map (fun (k, i) => ([logCode i], k)) ++
     [([], e.c)]
 
-/-- The product of the facts at the indices `idx` (a missing fact is `0`). -/
+/-- The affine expression `e` as a polynomial, without its zero terms (a fact over many variables
+    has few nonzero coefficients; products of facts would otherwise carry every zero term). -/
+def Lin.toPoly (e : Lin) : Poly := Poly.norm e.toPolyAll
+
+/-- The product of the facts at the indices `idx` (a missing fact is `0`), the terms of equal
+    monomials merged after each factor. -/
 def prodOf (facts : List Poly) (idx : List Nat) : Poly :=
-  idx.foldr (fun i acc => Poly.mul (facts.getD i (Poly.const 0)) acc) (Poly.const 1)
+  idx.foldr (fun i acc => Poly.norm (Poly.mul (facts.getD i (Poly.const 0)) acc)) (Poly.const 1)
 
 /-- A certificate that `f ≥ 0` where every fact is `≥ 0`: a scale `n ≥ 1`, a slack `r < n` and terms
     `(c, idx)`, `c ≥ 0`, with `n · f + r = Σ c · Π facts[idx]` as polynomials. With the slack, `f`

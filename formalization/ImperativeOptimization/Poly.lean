@@ -135,7 +135,8 @@ theorem eval_zipIdx (v : ℕ → ℤ) (code : ℕ → ℕ) : ∀ (l : List ℤ) 
     program and logical variables their values. -/
 theorem Lin.eval_toPoly (e : Lin) (ρ s : Env) (v : ℕ → ℤ) (hs : ∀ i, v (progCode i) = s i)
     (hl : ∀ i, v (logCode i) = ρ i) : (Lin.toPoly e).eval v = e.eval ρ s := by
-  simp only [Lin.toPoly, Lin.eval]
+  rw [Lin.toPoly, Poly.eval_norm]
+  simp only [Lin.toPolyAll, Lin.eval]
   rw [Poly.eval_append, Poly.eval_append,
     show e.sv.zipIdx = e.sv.zipIdx 0 from rfl, show e.lv.zipIdx = e.lv.zipIdx 0 from rfl,
     eval_zipIdx v progCode e.sv 0 s (fun i => by simpa using hs i),
@@ -149,7 +150,7 @@ theorem prodOf_nonneg (v : ℕ → ℤ) (facts : List Poly) (hf : ∀ g ∈ fact
   | nil => simp [prodOf, Poly.eval_const]
   | cons i idx ih =>
     simp only [prodOf, List.foldr_cons] at ih ⊢
-    rw [Poly.eval_mul]
+    rw [Poly.eval_norm, Poly.eval_mul]
     refine mul_nonneg ?_ ih
     by_cases hi : i < facts.length
     · rw [List.getD_eq_getElem _ _ hi]; exact hf _ (List.getElem_mem hi)

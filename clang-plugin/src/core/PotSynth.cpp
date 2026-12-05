@@ -11,6 +11,8 @@
 #include <sstream>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <array>
@@ -23,6 +25,7 @@
 #include <set>
 #include <vector>
 
+#include "BigLp.hpp"
 #include "PolyCert.hpp"
 #include "Z3Limits.hpp"
 
@@ -902,8 +905,11 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
 
 /// The rounds of guess and correction of the search for polynomial potentials.
 constexpr int kPolyRounds = 4;
-/// The largest linear program of `refit`, in weights of certificates.
-constexpr std::size_t kRefitWeights = 20000;
+/// The largest linear program of `refit` (unknowns), the products of facts per case, the time of
+/// its solver.
+constexpr std::size_t kRefitWeights = 400000;
+constexpr std::size_t kRefitProducts = 20000;
+constexpr double kRefitSeconds = 10;
 
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
@@ -1016,16 +1022,28 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
           }
     for (std::size_t p = 1; p <= deg + 1; ++p)
       for (const std::vector<Lin>& fs : multisets(p)) note(fs);
+    // experiment (`CROSSCHECK_REFIT_PAIRS=1`): products of two terms, times multipliers
+    if (const char* pr = std::getenv("CROSSCHECK_REFIT_PAIRS"); pr && *pr == '1')
+      for (std::size_t i = 0; i < terms.size(); ++i)
+        for (std::size_t j = i + 1; j < terms.size(); ++j)
+          if (meaningful(s, {terms[i], terms[j]}))
+            for (std::size_t p = 0; p + 1 <= deg; ++p)
+              for (std::vector<Lin> fs : multisets(p)) {
+                fs.push_back(terms[i]);
+                fs.push_back(terms[j]);
+                note(fs);
+              }
   }
   if (shapes.empty()) return std::nullopt;
-  z3::context ctx;
-  z3::optimize opt(ctx);
-  const z3::expr zero = ctx.real_val(0);
-  std::vector<SymPot> sl(b.slots, SymPot{zero, {}});
+  if (!BigLp::available()) {
+    if (why) *why = "no linear-programming solver in this build (CROSSCHECK_WITH_HIGHS)";
+    return std::nullopt;
+  }
+  BigLp lp;
+  std::vector<SymPot> sl(b.slots);
   for (int s = 0; s < b.slots; ++s) {
     if (def[s] >= 0 || s == Bz) continue;
-    sl[s].k = ctx.real_const(("k" + std::to_string(s)).c_str());
-    opt.add(sl[s].k >= zero);
+    sl[s].k = LinX::var(lp.var());
     for (std::size_t j : slotShapes[s]) {
       bool free = true;
       for (const Lin& f : shapes[j]) {
@@ -1033,10 +1051,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         if (s == A0)
           for (std::size_t x = 0; x < f.sv.size(); ++x) free = free && (f.sv[x] == 0 || known.count(x));
       }
-      if (!free) continue;
-      const z3::expr q = ctx.real_const(("q" + std::to_string(s) + "_" + std::to_string(j)).c_str());
-      opt.add(q >= zero);
-      sl[s].ts.push_back(SymTerm{q, shapes[j]});
+      if (free) sl[s].ts.push_back(SymTerm{LinX::var(lp.var()), shapes[j]});
     }
   }
   std::vector<bool> done(b.slots, false);
@@ -1046,40 +1061,27 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     const Ob& o = b.obs[def[s]];
     expand(o.B.slot);
     sl[s] = sl[o.B.slot];
-    sl[s].k = sl[s].k + ctx.real_val(static_cast<int64_t>(o.w));
+    sl[s].k.k += static_cast<double>(o.w);
     if (o.B.sub)
       for (SymTerm& t : sl[s].ts)
         for (Lin& f : t.fs) f = subst(f, o.B.x, o.B.a);
   };
   for (int s = 0; s < b.slots; ++s) expand(s);
-  std::size_t vars = 0;
-  // in debug mode, each comparison's conditions also go, guarded, to a solver that names the
-  // comparisons that cannot hold together
-  const char* dbgEnv = std::getenv("CROSSCHECK_POLY_DEBUG");
-  const bool dbg = dbgEnv && *dbgEnv == '1';
-  z3::solver core(ctx);
-  for (const z3::expr& e : opt.assertions()) core.add(e);
-  std::vector<z3::expr> guards;
+  const auto t0 = std::chrono::steady_clock::now();
+  auto sameFs = [](const std::vector<Lin>& x, const std::vector<Lin>& y) {
+    return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](const Lin& a, const Lin& c) {
+             return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
+           });
+  };
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
-    guards.push_back(ctx.bool_const(("ob" + std::to_string(k)).c_str()));
-    const z3::expr g = guards.back();
-    auto add = [&](const z3::expr& e) {
-      opt.add(e);
-      if (dbg) core.add(z3::implies(g, e));
-    };
     SymPot B = sl[o.B.slot];
     if (o.B.sub)
       for (SymTerm& t : B.ts)
         for (Lin& f : t.fs) f = subst(f, o.B.x, o.B.a);
+    const SymPot& A = sl[o.A.slot];
     // the same factors on both sides (a potential carried over): term by term, every term being
     // at least 0 (a sufficient condition, with no case and no product of facts)
-    const SymPot& A = sl[o.A.slot];
-    auto sameFs = [](const std::vector<Lin>& x, const std::vector<Lin>& y) {
-      return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](const Lin& a, const Lin& c) {
-               return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
-             });
-    };
     bool termwise = true;
     for (const SymTerm& t : B.ts) {
       bool found = false;
@@ -1087,96 +1089,77 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       termwise = termwise && found;
     }
     if (termwise) {
-      add(B.k + ctx.real_val(static_cast<int64_t>(o.w)) <= A.k);
+      lp.geq(LinX(A.k).add(B.k, -1).add(LinX(-static_cast<double>(o.w))));
       for (const SymTerm& t : B.ts) {
-        z3::expr qa = zero;
+        LinX d;  // the same terms of A, minus this one of B
+        d.add(t.q, -1);
         for (const SymTerm& u : A.ts)
-          if (sameFs(t.fs, u.fs)) qa = qa + u.q;
-        add(t.q <= qa);
+          if (sameFs(t.fs, u.fs)) d.add(u.q);
+        lp.geq(d);
       }
       continue;
     }
-    if (!polyConstraints(ctx, add, o.prem, o.w, B, A, vars, why)) return std::nullopt;
-    if (vars > kRefitWeights) {
+    if (!polyConstraints(lp, o.prem, o.w, B, A, kRefitProducts, why)) return std::nullopt;
+    if (lp.vars() > kRefitWeights) {
       if (why) *why = "too large";
       return std::nullopt;
     }
   }
+  // the potential at the entry as small as possible, products only where needed
+  lp.setCost(sl[A0].k.c.begin()->first, 1);
+  for (const SymTerm& t : sl[A0].ts) lp.setCost(t.q.c.begin()->first, t.fs.size() <= 1 ? 10 : 1000);
+  const double buildS = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::vector<double> x;
+  const auto t1 = std::chrono::steady_clock::now();
+  const BigLp::Result res = lp.solve(kRefitSeconds, &x);
   if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
-    std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu weights, work %llu\n", shapes.size(), b.slots,
-                 b.obs.size(), vars, static_cast<unsigned long long>(work));
-  z3::expr goal = sl[A0].k;
-  for (const SymTerm& t : sl[A0].ts) goal = goal + t.q * ctx.real_val(t.fs.size() <= 1 ? 10 : 1000);
-  opt.minimize(goal);
-  z3::params p(ctx);
-  p.set("rlimit", static_cast<unsigned>(work));
-  p.set("timeout", kClockMs);
-  opt.set(p);
-  const std::uint64_t before = z3limits::used(opt);
-  const z3::check_result res = z3limits::check(opt);
-  work -= std::min(work, std::max<std::uint64_t>(z3limits::used(opt) - before, 1));
-  if (res != z3::sat) {
-    if (why) *why = res == z3::unsat ? "no polynomial potentials of these shapes" : "the search gave up";
-    if (dbg && res == z3::unsat) {
-      z3::expr_vector as(ctx);
-      for (const z3::expr& g : guards) as.push_back(g);
-      if (core.check(as) == z3::unsat) {
-        const z3::expr_vector uc = core.unsat_core();
-        std::fprintf(stderr, "REFIT conflict among %u comparisons:\n", uc.size());
-        auto showLin = [](const Lin& e) {
-          std::string t = "[";
-          for (std::size_t i = 0; i < e.sv.size(); ++i)
-            if (e.sv[i]) t += std::to_string(e.sv[i]) + "*x" + std::to_string(i) + " ";
-          for (std::size_t i = 0; i < e.lv.size(); ++i)
-            if (e.lv[i]) t += std::to_string(e.lv[i]) + "*g" + std::to_string(i) + " ";
-          return t + std::to_string(e.c) + "]";
-        };
-        for (unsigned i = 0; i < uc.size(); ++i) {
-          const std::size_t k = std::stoul(uc[i].to_string().substr(2));
-          const Ob& o = b.obs[k];
-          std::fprintf(stderr, "  ob %zu: w=%llu, B slot %d%s, A slot %d, premises:", k,
-                       static_cast<unsigned long long>(o.w), o.B.slot, o.B.sub ? " (assigned)" : "", o.A.slot);
-          for (const Lin& e : o.prem) std::fprintf(stderr, " %s", showLin(e).c_str());
-          std::fprintf(stderr, "\n    B shapes:");
-          for (const SymTerm& t : sl[o.B.slot].ts) {
-            std::fprintf(stderr, " ");
-            for (const Lin& f : t.fs) std::fprintf(stderr, "%s", showLin(f).c_str());
-          }
-          std::fprintf(stderr, "\n    A shapes:");
-          for (const SymTerm& t : sl[o.A.slot].ts) {
-            std::fprintf(stderr, " ");
-            for (const Lin& f : t.fs) std::fprintf(stderr, "%s", showLin(f).c_str());
-          }
-          std::fprintf(stderr, "\n");
-        }
-      }
-    }
+    std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s: %s\n",
+                 shapes.size(), b.slots, b.obs.size(), lp.vars(), lp.rows(), buildS,
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count(),
+                 res == BigLp::Result::Optimal ? "optimal" : res == BigLp::Result::Infeasible ? "no solution" : "unknown");
+  if (res != BigLp::Result::Optimal) {
+    if (why) *why = res == BigLp::Result::Infeasible ? "no polynomial potentials of these shapes" : "the search gave up";
     return std::nullopt;
   }
-  z3::model md = opt.get_model();
-  std::int64_t D = 1;
-  auto rat = [&](const z3::expr& e) -> std::optional<std::pair<std::int64_t, std::int64_t>> {
-    std::int64_t n = 0, d = 1;
-    if (!rationalValue(md.eval(e, true), n, d) || d <= 0) return std::nullopt;
-    return std::make_pair(n, d);
+  // the coefficients as fractions (the solver works in floating point; the certificates prove
+  // the result again, exactly), then all over a common denominator
+  auto frac = [](double v) -> std::pair<std::int64_t, std::int64_t> {
+    if (std::abs(v) < 1e-7) return {0, 1};
+    // continued fractions, denominators up to 1000
+    std::int64_t h0 = 0, h1 = 1, k0 = 1, k1 = 0;
+    double r = v;
+    for (int it = 0; it < 30; ++it) {
+      const double a = std::floor(r);
+      const std::int64_t ai = static_cast<std::int64_t>(a);
+      const std::int64_t h2 = ai * h1 + h0, k2 = ai * k1 + k0;
+      if (k2 > 1000) break;
+      h0 = h1, h1 = h2, k0 = k1, k1 = k2;
+      if (std::abs(v - static_cast<double>(h1) / static_cast<double>(k1)) < 1e-7 || r - a < 1e-12) break;
+      r = 1 / (r - a);
+    }
+    return {h1, k1};
   };
+  auto valueOf = [&](const LinX& e) {
+    double v = e.k;
+    for (const auto& [c, m] : e.c) v += m * x[static_cast<std::size_t>(c)];
+    return v;
+  };
+  std::int64_t D = 1;
   for (int s = 0; s < b.slots; ++s) {
-    std::vector<z3::expr> es{sl[s].k};
-    for (const SymTerm& t : sl[s].ts) es.push_back(t.q);
-    for (const z3::expr& e : es) {
-      auto r = rat(e);
-      if (!r) return std::nullopt;
-      D = std::lcm(D, r->second);
-      if (D > 1000000) return std::nullopt;
+    D = std::lcm(D, frac(valueOf(sl[s].k)).second);
+    for (const SymTerm& t : sl[s].ts) D = std::lcm(D, frac(valueOf(t.q)).second);
+    if (D > 1000000) {
+      if (why) *why = "a coefficient out of range";
+      return std::nullopt;
     }
   }
+  auto scaledOf = [&](const LinX& e) {
+    const auto [n, d] = frac(valueOf(e));
+    return n * (D / d);
+  };
   std::vector<Pot> out;
   for (int s = 0; s < b.slots; ++s) {
     Pot pt;
-    auto scaledOf = [&](const z3::expr& e) {
-      auto [n, d] = *rat(e);
-      return n * (D / d);
-    };
     pt.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, scaledOf(sl[s].k)));
     for (const SymTerm& t : sl[s].ts) {
       const std::int64_t q = scaledOf(t.q);

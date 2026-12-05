@@ -9,8 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include <z3++.h>
-
+#include "BigLp.hpp"
 #include "Cert.hpp"
 
 namespace crosscheck::cert {
@@ -39,21 +38,21 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
 
 /// A term of a potential in the search: an unknown coefficient times a product of `max(0, f)`.
 struct SymTerm {
-  z3::expr q;
+  LinX q;
   std::vector<Lin> fs;
 };
 /// A potential in the search: an unknown constant and terms.
 struct SymPot {
-  z3::expr k;
+  LinX k;
   std::vector<SymTerm> ts;
 };
 
-/// Adds (through `add`) the conditions under which `w + B <= A` under `prem` has a certificate of the
-/// form `polyCertificate` builds, the potentials' coefficients being unknowns: the same
-/// cases, and in each a sum of products of facts with unknown weights equal to `A - w - B` (the
-/// terms of `A` with a factor not known nonnegative left out). Counts the weights in `vars`.
-/// False (with the reason in `why`) when the cases cannot be listed (too many).
-bool polyConstraints(z3::context& ctx, const std::function<void(const z3::expr&)>& add, const Assn& prem, std::uint64_t w, const SymPot& B,
-                     const SymPot& A, std::size_t& vars, std::string* why = nullptr);
+/// Adds to `lp` the conditions under which `w + B <= A` under `prem` has a certificate of the
+/// form `polyCertificate` builds, the potentials' coefficients being linear in unknowns of `lp`:
+/// the same cases, and in each a sum of products of facts (at most `maxProducts` products) with
+/// unknown nonnegative weights equal to `A - w - B` (the terms of `A` with a factor not known
+/// nonnegative left out). False (with the reason in `why`) when the cases cannot be listed.
+bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A,
+                     std::size_t maxProducts, std::string* why = nullptr);
 
 }  // namespace crosscheck::cert

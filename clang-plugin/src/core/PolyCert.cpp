@@ -6,6 +6,8 @@
 // checker.
 #include "PolyCert.hpp"
 
+#include "BigLp.hpp"
+
 #include <z3++.h>
 
 #include <algorithm>
@@ -84,8 +86,6 @@ std::size_t degree(const Poly& p) {
 
 constexpr std::size_t kMaxLeaves = 64;
 constexpr std::size_t kMaxProducts = 3000;
-/// The products of facts per case in the search for potentials (`polyConstraints`).
-constexpr std::size_t kRefitProducts = 400;
 /// The cases per comparison in the search for potentials (`polyConstraints`).
 constexpr std::size_t kRefitLeaves = 64;
 constexpr std::int64_t kMaxScale = 1000000;
@@ -588,14 +588,6 @@ std::vector<std::vector<std::size_t>> productsOf(std::size_t nP, std::size_t nF,
   return prods;
 }
 
-/// A polynomial whose coefficients are linear expressions in unknowns.
-using SymPoly = std::map<Mono, z3::expr>;
-void addSym(SymPoly& p, const Mono& m, const z3::expr& c) {
-  auto it = p.find(m);
-  if (it == p.end()) p.emplace(m, c);
-  else it->second = it->second + c;
-}
-
 }  // namespace
 
 PPotC toPP(const std::vector<Lin>& mults, const Pot& A) {
@@ -683,8 +675,8 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
   return t;
 }
 
-bool polyConstraints(z3::context& ctx, const std::function<void(const z3::expr&)>& add, const Assn& prem, std::uint64_t w, const SymPot& B,
-                     const SymPot& A, std::size_t& vars, std::string* why) {
+bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A,
+                     std::size_t maxProducts, std::string* why) {
   // the factors, as `polyCertificate` orders them, with the potentials' coefficients left out
   PPotC pb, pa;
   for (const SymTerm& t : B.ts) pb.ts.push_back({1, t.fs});
@@ -698,14 +690,11 @@ bool polyConstraints(z3::context& ctx, const std::function<void(const z3::expr&)
     order.push_back(e);
   };
   std::size_t deg = 1;
-  for (const auto& t : pb.ts) {
-    for (const Lin& f : t.second) addOrder(f);
-    deg = std::max(deg, t.second.size());
-  }
-  for (const auto& t : pa.ts) {
-    for (const Lin& f : t.second) addOrder(f);
-    deg = std::max(deg, t.second.size());
-  }
+  for (const auto* side : {&pb, &pa})
+    for (const auto& t : side->ts) {
+      for (const Lin& f : t.second) addOrder(f);
+      deg = std::max(deg, t.second.size());
+    }
   // every factor split or proved, as `polyCertificate` does (a term of `A` counts in a case only
   // if its factors are known nonnegative there)
   std::vector<Dec> leaves;
@@ -713,14 +702,12 @@ bool polyConstraints(z3::context& ctx, const std::function<void(const z3::expr&)
     if (why) *why = cx.why;
     return false;
   }
-  const z3::expr zero = ctx.real_val(0);
-  auto num = [&](__int128 v) { return ctx.real_val(std::to_string(static_cast<long long>(v)).c_str()); };
   for (const Dec& dec : leaves) {
-    // `A - w - B` in this case: `B` exact; `A`'s terms whose factors are all known nonnegative as
-    // the product of the factors (the rest of `A` is at least 0: left out, as the telescoping of
-    // `polyCertificate` leaves it)
-    SymPoly rest;
-    addSym(rest, {}, A.k - B.k - num(static_cast<__int128>(w)));
+    // `A - w - B` in this case, a polynomial whose coefficients are linear in the unknowns: `B`
+    // exact; `A`'s terms whose factors are all known nonnegative as the product of the factors
+    // (the rest of `A` is at least 0: left out, as the telescoping of `polyCertificate` leaves it)
+    std::map<Mono, LinX> rest;
+    rest[{}].add(A.k).add(B.k, -1).k -= static_cast<double>(w);
     for (const SymTerm& t : B.ts) {
       Poly p = constant(1);
       bool zeroTerm = false;
@@ -734,7 +721,7 @@ bool polyConstraints(z3::context& ctx, const std::function<void(const z3::expr&)
         else p = mul(p, linPoly(f));
       }
       if (zeroTerm) continue;
-      for (const auto& [m, c] : p) addSym(rest, m, -(t.q * num(c)));
+      for (const auto& [m, c] : p) rest[m].add(t.q, -static_cast<double>(c));
     }
     for (const SymTerm& t : A.ts) {
       Poly p = constant(1);
@@ -744,26 +731,18 @@ bool polyConstraints(z3::context& ctx, const std::function<void(const z3::expr&)
         p = mul(p, linPoly(f));
       }
       if (!all) continue;
-      for (const auto& [m, c] : p) addSym(rest, m, t.q * num(c));
+      for (const auto& [m, c] : p) rest[m].add(t.q, static_cast<double>(c));
     }
     // `rest = sum c * product of facts`, `c >= 0`, over the premises and the signs
     const std::vector<Poly> facts = caseFacts(prem, dec, {});
-    const std::size_t nP = prem.size();
-    const auto prods = productsOf(nP, facts.size(), deg, kRefitProducts);
-    std::map<Mono, z3::expr> rhs;
-    for (std::size_t i = 0; i < prods.size(); ++i) {
+    const auto prods = productsOf(prem.size(), facts.size(), deg, maxProducts);
+    for (const auto& pr : prods) {
       Poly p = constant(1);
-      for (std::size_t j : prods[i]) p = mul(p, facts[j]);
-      const z3::expr c = ctx.real_const(("h" + std::to_string(vars++)).c_str());
-      add(c >= zero);
-      for (const auto& [m, v] : p) addSym(rhs, m, c * num(v));
+      for (std::size_t j : pr) p = mul(p, facts[j]);
+      const int c = lp.var();
+      for (const auto& [m, v] : p) rest[m].c[c] -= static_cast<double>(v);
     }
-    for (const auto& [m, e] : rest) {
-      auto it = rhs.find(m);
-      add(e == (it == rhs.end() ? zero : it->second));
-    }
-    for (const auto& [m, e] : rhs)
-      if (!rest.count(m)) add(e == zero);
+    for (const auto& [m, e] : rest) lp.eq(e);
   }
   return true;
 }
