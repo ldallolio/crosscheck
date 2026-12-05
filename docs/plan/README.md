@@ -283,7 +283,7 @@ TPDB and no TACLeBench loop that the diagnostics point to).
 Faster-growing bounds (2026-12-04, the author's choice): `while (v-- > e)` lowered as
 `while (v > e) { v--; ... } v--` in the potential mode (amir2, amir3, cBench_inflated_stored),
 and exponential terms `b^max(0, e) * p` (Lean `ExpTerm`, Paper I `prop:pot-exp`, search
-`solveE`: amir1, amir6, amir7, non_linear18). TPDB 277 -> 284 for all inputs (KoAT2 288); the gap
+`solveE`: amir1, amir6, amir7, non_linear18). TPDB 277 -> 284 for all inputs (285 since 2026-12-05; KoAT2 288); the gap
 43 without ranges. Numbers from exponential terms with ranges: done when `b^E` is at most a
 million (TPDB's ranges, up to 1000, give none). Products of two or more multipliers (a
 special checker rule at first, polynomial terms since 2026-12-05), and a last retry of `solveL` with products of the parameters
