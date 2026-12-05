@@ -903,13 +903,11 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
   return v.numerator().is_numeral_i64(num) && v.denominator().is_numeral_i64(den);
 }
 
-/// The rounds of guess and correction of the search for polynomial potentials.
-constexpr int kPolyRounds = 4;
-/// The largest linear program of `refit` (unknowns), the products of facts per case, the time of
-/// its solver.
+/// The search for polynomial potentials (`refit`): the largest linear program (unknowns), the time
+/// of its solver, the multipliers tried.
 constexpr std::size_t kRefitWeights = 400000;
-constexpr std::size_t kRefitProducts = 20000;
 constexpr double kRefitSeconds = 10;
+constexpr std::size_t kPolyMults = 2;
 
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
@@ -926,16 +924,17 @@ std::pair<std::int64_t, Lin> primitive(const Lin& e) {
   return {g, f};
 }
 
-/// The potentials again, with the shapes of `guess` (flat: `k`, `es`, `po`) and new coefficients:
-/// one linear program over every coefficient and the weights of every comparison's certificate
-/// (`polyConstraints`), the potential at the entry as small as possible. The slots are those of
-/// `solveL`: a slot defined by one comparison is the next one's potential plus its cost.
+/// Polynomial potentials (flat: `k`, `es`, `po`; Lean `QPot`, Paper I `prop:pot-poly`), in the
+/// manner of Carbonneaux et al. (CAV 2017): at each slot, the terms whose variables have a value
+/// there (`terms`) times products of at most `deg` multipliers (`mults`), and those products
+/// alone; one linear program (HiGHS, `BigLp`) chooses every coefficient together with the weights
+/// of every comparison's certificate (`polyConstraints`), the potential at the entry as small as
+/// possible. The slots are those of `solveL`: a slot defined by one comparison is the next one's
+/// potential plus its cost. The answer is rounded to fractions; the certificates prove it again.
 std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
-                                      const std::vector<Pot>* guess, const std::vector<Lin>& terms,
-                                      const std::vector<Lin>& mults, std::size_t deg, std::uint64_t& work,
-                                      std::string* why) {
-  // the shapes: lists of factors, from the slots of the guess, or (no guess) every product of at
-  // most `deg` multipliers times at most one term
+                                      const std::vector<Lin>& terms, const std::vector<Lin>& mults,
+                                      std::size_t deg, std::string* why) {
+  // the shapes: lists of factors
   std::vector<std::vector<Lin>> shapes;
   auto addShape = [&](std::vector<Lin> fs) {
     for (Lin& f : fs) f = primitive(f).second;
@@ -971,8 +970,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         if (f.sv[x] != 0 && !defined[s].count(x)) return false;
     return true;
   };
-  // the shapes of each free slot: those of the guess at that slot whose variables have a value
-  // there
+  // the shapes of each free slot (indices into `shapes`)
   std::vector<std::vector<std::size_t>> slotShapes(b.slots);
   // the products of `p` multipliers (multisets of their indices)
   auto multisets = [&](std::size_t p) {
@@ -993,7 +991,6 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   };
   for (int s = 0; s < b.slots; ++s) {
     if (def[s] >= 0 || s == Bz) continue;
-    if (guess && s >= static_cast<int>(guess->size())) continue;
     auto note = [&](const std::vector<Lin>& fs) {
       addShape(fs);
       std::vector<Lin> pf;
@@ -1006,13 +1003,6 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
           break;
         }
     };
-    if (guess) {
-      for (const Lin& e : (*guess)[s].es)
-        if (meaningful(s, {e})) note({e});
-      for (const auto& [q, fs] : (*guess)[s].po)
-        if (meaningful(s, fs)) note(fs);
-      continue;
-    }
     for (const Lin& t : terms)
       if (meaningful(s, {t}))
         for (std::size_t p = 0; p <= deg; ++p)
@@ -1022,17 +1012,6 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
           }
     for (std::size_t p = 1; p <= deg + 1; ++p)
       for (const std::vector<Lin>& fs : multisets(p)) note(fs);
-    // experiment (`CROSSCHECK_REFIT_PAIRS=1`): products of two terms, times multipliers
-    if (const char* pr = std::getenv("CROSSCHECK_REFIT_PAIRS"); pr && *pr == '1')
-      for (std::size_t i = 0; i < terms.size(); ++i)
-        for (std::size_t j = i + 1; j < terms.size(); ++j)
-          if (meaningful(s, {terms[i], terms[j]}))
-            for (std::size_t p = 0; p + 1 <= deg; ++p)
-              for (std::vector<Lin> fs : multisets(p)) {
-                fs.push_back(terms[i]);
-                fs.push_back(terms[j]);
-                note(fs);
-              }
   }
   if (shapes.empty()) return std::nullopt;
   if (!BigLp::available()) {
@@ -1099,7 +1078,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       }
       continue;
     }
-    if (!polyConstraints(lp, o.prem, o.w, B, A, kRefitProducts, why)) return std::nullopt;
+    if (!polyConstraints(lp, o.prem, o.w, B, A, why)) return std::nullopt;
     if (lp.vars() > kRefitWeights) {
       if (why) *why = "too large";
       return std::nullopt;
@@ -1175,22 +1154,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
 /// `none`: set when the linear program is shown to have no solution.
 std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
                                 const std::set<std::size_t>& known, std::uint64_t& work, bool& none,
-                                const std::vector<std::vector<std::size_t>>& prods = {},
-                                const std::vector<Lin>& multLins = {}, bool optimistic = false,
-                                const std::set<int>& exact = {}) {
-  // `exact`: the comparisons written for every sign of their terms even with `optimistic` (those
-  // whose guess a certificate did not confirm in an earlier round).
-  // The multipliers: affine expressions over the logical variables (`multLins`), or the
-  // logical variables `0 .. R-1` themselves. With `optimistic`, a comparison whose smaller side has
-  // terms of unknown sign is written once, those terms taken as positive: a guess, which the
-  // certificates of `polyCertificate` must then confirm (only used with them).
-  auto multLin = [&](std::size_t f) -> Lin {
-    if (f < multLins.size()) return multLins[f];
-    Lin e;
-    e.lv.assign(f + 1, 0);
-    e.lv[f] = 1;
-    return e;
-  };
+                                const std::vector<std::vector<std::size_t>>& prods = {}) {
   // Components: 0 the base, 1..R the multipliers, then the products of multipliers (Lean
   // `MonoPot`), each giving to its parent (the product without its last factor).
   const std::size_t C = R + 1 + prods.size();
@@ -1284,8 +1248,11 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         // its factors at least 1 (Lean: `1 - M :: P` for a multiplier, `ms.map (1 - M) ++ P` for a product)
         Assn fs;
         for (std::size_t fct : factors(c)) {
-          const Lin M = multLin(fct);
-          fs.push_back(Lin{{}, vsmul(-1, M.lv), 1 - M.c});
+          Lin e;
+          e.lv.assign(fct + 1, 0);
+          e.lv[fct] = -1;
+          e.c = 1;
+          fs.push_back(e);
         }
         prem.insert(prem.begin(), fs.begin(), fs.end());
       }
@@ -1301,9 +1268,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         sign.push_back(sg);
         open += sg == 0;
       }
-      const bool guess = optimistic && !exact.count(static_cast<int>(k));
-      if (open > 6 && !guess) return std::nullopt;
-      for (unsigned mask = guess ? (1u << std::min<std::size_t>(open, 20)) - 1 : 0; mask < (1u << std::min<std::size_t>(open, 20)); ++mask) {
+      if (open > 6) return std::nullopt;
+      for (unsigned mask = 0; mask < (1u << open); ++mask) {
         if (++systems > (R == 0 ? kPlainCases : kProductCases)) return std::nullopt;
         Case cs{static_cast<int>(k), c, {}, {}, {}, {}};
         std::size_t bit = 0;
@@ -1325,7 +1291,6 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             opt.add(cs.nuD.back() >= 0 && cs.nuD.back() <= ds[k][ch - 1]);
           }
         std::size_t N = 0, M = R;
-        for (std::size_t q = 0; q < R; ++q) M = std::max(M, multLin(q).lv.size());
         auto dims = [&](const Lin& e) { N = std::max(N, e.sv.size()); M = std::max(M, e.lv.size()); };
         for (const Lin& e : prem) dims(e);
         for (const Coef& q : Bc.cs) dims(q.t);
@@ -1341,8 +1306,6 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             if (f(prem[p]) != 0) r = r + lam[p] * R_(f(prem[p]));
           if (cst) {
             g = g + Bc.k - Ac.k + (c == 0 ? R_(static_cast<std::int64_t>(o.w)) : ds[k][c - 1]);
-            for (std::size_t z = 0; z < cs.nuD.size(); ++z)  // the constant of `d M_last`
-              if (const std::int64_t co = multLin(cs.nuDsrc[z].second).c; co != 0) g = g - cs.nuD[z] * R_(co);
             opt.add(g <= r);
           }
           return std::make_pair(g, r);
@@ -1353,8 +1316,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         }
         for (std::size_t i = 0; i < M; ++i) {
           auto [g, r] = row([&](const Lin& e) { return at(e.lv, i); }, false);
-          for (std::size_t z = 0; z < cs.nuD.size(); ++z)  // `d M_last`
-            if (const std::int64_t co = at(multLin(cs.nuDsrc[z].second).lv, i); co != 0) g = g - cs.nuD[z] * R_(co);
+          for (std::size_t z = 0; z < cs.nuD.size(); ++z)
+            if (cs.nuDsrc[z].second == i) g = g - cs.nuD[z];  // `d M_last`
           opt.add(g == r);
         }
         row([](const Lin& e) { return e.c; }, true);
@@ -1959,12 +1922,8 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
 
 std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
                                        const std::set<std::size_t>& known, std::uint64_t& work, bool& none,
-                                       const std::vector<std::vector<std::size_t>>& prods = {},
-                                       const std::vector<Lin>& multLins = {}, bool optimistic = false,
-                                       const std::set<int>& exact = {}) {
-  return runBounded([&](bool& shown) {
-    return solveL(b, A0, Bz, R, base, known, work, shown, prods, multLins, optimistic, exact);
-  }, none);
+                                       const std::vector<std::vector<std::size_t>>& prods = {}) {
+  return runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown, prods); }, none);
 }
 
 std::optional<LSolution> solveEBounded(const Builder& b, int A0, int Bz, const std::vector<Lin>& base,
@@ -2106,10 +2065,9 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         mults.assign(params.begin(), params.end());
       }
     }
-    // Polynomial potentials (Lean `polyCheck`, Paper I `prop:pot-poly`): multipliers over the inputs
-    // (the ranges of the inner loops at their entry, the inputs with a positive coefficient there),
-    // the loops' tests as terms, every ordered product; the comparisons with terms of unknown sign
-    // guessed (`optimistic`), every comparison then proved by `polyCertificate` or none is.
+    // Polynomial potentials (Lean `polyCheck`, Paper I `prop:pot-poly`; `refit`): multipliers over
+    // the inputs (the ranges of the inner loops at their entry, pushed out to the inputs), the
+    // loops' tests as terms.
     if (val.empty() && !base.empty()) {
       std::map<std::size_t, std::size_t> logOf;  // program variable -> its logical variable
       for (const Lin& e : P0) {
@@ -2131,7 +2089,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
             q.c = std::max(q.c, t.c);
             return;
           }
-        if (cands.size() < 3) cands.push_back(t);
+        if (cands.size() < kPolyMults) cands.push_back(t);
       };
       // A loop variable out of a range: by its loop's limit where its coefficient is positive
       // (`x <= x + t - 1` for a loop term `t` with `-x`, at least 1 in the loop), by its first value
@@ -2205,18 +2163,6 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         for (const auto& [x, a] : b.assigns)
           if (at(pterms[k].sv, x) != 0) addP(subst(pterms[k], x, a));
       const std::size_t R = cands.size();
-      std::vector<std::vector<std::size_t>> prods;
-      for (std::size_t deg = 2; deg <= (R <= 2 ? 3u : 2u) && R > 0; ++deg) {
-        std::vector<std::size_t> f(deg, 0);
-        for (;;) {
-          prods.push_back(f);
-          std::size_t i = deg;
-          while (i > 0 && f[i - 1] == R - 1) --i;
-          if (i == 0) break;
-          ++f[i - 1];
-          for (std::size_t j = i; j < deg; ++j) f[j] = 0;
-        }
-      }
       if (const char* dbg = std::getenv("CROSSCHECK_POLY_DEBUG"); dbg && *dbg == '1') {
         std::fprintf(stderr, "POLYSEARCH %zu multipliers:", R);
         for (const Lin& c : cands) {
@@ -2225,15 +2171,14 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
             if (c.lv[i]) std::fprintf(stderr, "%lld*g%zu ", static_cast<long long>(c.lv[i]), i);
           std::fprintf(stderr, "%lld]", static_cast<long long>(c.c));
         }
-        std::fprintf(stderr, "; %zu terms, %zu products\n", pterms.size(), prods.size());
+        std::fprintf(stderr, "; %zu terms\n", pterms.size());
       }
       if (R > 0 && !pterms.empty()) {
         // Shapes at each program point from the loops' terms and the multipliers, every
         // coefficient chosen with the certificates' conditions of every comparison (`refit`).
-        std::uint64_t workL = kLinearWork;
-        const std::size_t deg = R == 1 ? 3 : R == 2 ? 2 : 1;
+        const std::size_t deg = R == 1 ? 3 : 2;  // multipliers per term
         std::string rwhy;
-        if (std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, nullptr, pterms, cands, deg, workL, &rwhy)) {
+        if (std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, pterms, cands, deg, &rwhy)) {
           val = std::move(*v);
           lweights.clear();
           mults.clear();

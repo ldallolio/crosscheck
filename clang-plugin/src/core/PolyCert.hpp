@@ -3,7 +3,6 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -49,10 +48,10 @@ struct SymPot {
 
 /// Adds to `lp` the conditions under which `w + B <= A` under `prem` has a certificate of the
 /// form `polyCertificate` builds, the potentials' coefficients being linear in unknowns of `lp`:
-/// the same cases, and in each a sum of products of facts (at most `maxProducts` products) with
-/// unknown nonnegative weights equal to `A - w - B` (the terms of `A` with a factor not known
+/// the same cases, and in each a sum, with unknown nonnegative weights, of products of one fact
+/// and a piece of a term, equal to `A - w - B` (the terms of `A` with a factor not known
 /// nonnegative left out). False (with the reason in `why`) when the cases cannot be listed.
 bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A,
-                     std::size_t maxProducts, std::string* why = nullptr);
+                     std::string* why = nullptr);
 
 }  // namespace crosscheck::cert

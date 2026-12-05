@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <numeric>
+#include <set>
 
 #include "Z3Limits.hpp"
 
@@ -556,38 +557,6 @@ bool leavesOf(Ctx& cx, const Dec& dec, const std::vector<Lin>& order, std::size_
   return true;
 }
 
-/// The products of at most `d` facts among `nF` (the first `nP` the premises), at most `cap`:
-/// all of them if they fit, else every single fact and the products of the signs only.
-std::vector<std::vector<std::size_t>> productsOf(std::size_t nP, std::size_t nF, std::size_t d, std::size_t cap) {
-  std::vector<std::vector<std::size_t>> prods{{}};
-  std::function<void(std::vector<std::size_t>&, std::size_t, std::size_t, bool)> gen =
-      [&](std::vector<std::size_t>& cur, std::size_t from, std::size_t left, bool signsOnly) {
-        if (prods.size() > cap) return;
-        for (std::size_t i = from; i < nF && prods.size() <= cap; ++i) {
-          if (signsOnly && i < nP) continue;
-          cur.push_back(i);
-          prods.push_back(cur);
-          if (left > 1) gen(cur, i, left - 1, signsOnly);
-          cur.pop_back();
-        }
-      };
-  std::vector<std::size_t> cur;
-  gen(cur, 0, d, false);
-  if (prods.size() > cap) {
-    prods = {{}};
-    gen(cur, 0, 1, false);
-    if (d > 1) {
-      std::vector<std::vector<std::size_t>> keep = prods;
-      prods.clear();
-      gen(cur, nP, d, true);
-      for (auto& p : prods)
-        if (p.size() > 1) keep.push_back(p);
-      prods = std::move(keep);
-    }
-  }
-  return prods;
-}
-
 }  // namespace
 
 PPotC toPP(const std::vector<Lin>& mults, const Pot& A) {
@@ -676,7 +645,7 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
 }
 
 bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A,
-                     std::size_t maxProducts, std::string* why) {
+                     std::string* why) {
   // the factors, as `polyCertificate` orders them, with the potentials' coefficients left out
   PPotC pb, pa;
   for (const SymTerm& t : B.ts) pb.ts.push_back({1, t.fs});
@@ -735,7 +704,39 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
     }
     // `rest = sum c * product of facts`, `c >= 0`, over the premises and the signs
     const std::vector<Poly> facts = caseFacts(prem, dec, {});
-    const auto prods = productsOf(prem.size(), facts.size(), deg, maxProducts);
+    // The products: one fact times a piece of a term (a product of some of its factors known
+    // nonnegative here), as the rewrite functions of Carbonneaux et al. (CAV 2017).
+    std::vector<std::vector<std::size_t>> prods;
+    {
+      std::set<std::vector<std::size_t>> pieces{{}};
+      for (const auto* side : {&B.ts, &A.ts})
+        for (const SymTerm& t : *side) {
+          std::vector<std::size_t> L;  // the term's factors known nonnegative, as fact indices
+          for (const Lin& f : t.fs)
+            if (const auto i = posFact(dec, f)) L.push_back(prem.size() + *i);
+          std::sort(L.begin(), L.end());
+          // every sub-multiset of L of size at most deg - 1 (and L itself, without a fact)
+          const std::size_t n = L.size();
+          for (unsigned mask = 1; mask < (1u << std::min<std::size_t>(n, 12)); ++mask) {
+            std::vector<std::size_t> sub;
+            for (std::size_t b = 0; b < n && b < 12; ++b)
+              if (mask >> b & 1) sub.push_back(L[b]);
+            if (sub.size() <= deg) pieces.insert(sub);
+          }
+        }
+      std::set<std::vector<std::size_t>> out;
+      for (const auto& piece : pieces) {
+        out.insert(piece);
+        if (piece.size() + 1 > deg + 1) continue;
+        for (std::size_t f = 0; f < facts.size(); ++f) {
+          std::vector<std::size_t> pr = piece;
+          pr.push_back(f);
+          std::sort(pr.begin(), pr.end());
+          out.insert(std::move(pr));
+        }
+      }
+      prods.assign(out.begin(), out.end());
+    }
     for (const auto& pr : prods) {
       Poly p = constant(1);
       for (std::size_t j : pr) p = mul(p, facts[j]);
