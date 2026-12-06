@@ -160,7 +160,9 @@ bool mentions(const Assn& p, std::size_t x);
 struct Node;
 using NodeP = std::shared_ptr<const Node>;
 
-/// A node of the Lean type `ACmd`.
+/// A node of the Lean type `ACmd`. The kinds `WhileNe`, `WhileNeD`, `WhileOr` and `WhileCase`
+/// are the generator's own: since 2026-12-06 the checker has one node for loops with cases,
+/// `whileP`, and the JSON writer turns each of them into it (`asWhileP` in `Cert.cpp`).
 struct Node {
   enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call } kind = Skip;
   std::uint64_t w = 0;          // Assign, Havoc, Ite, While

@@ -285,6 +285,30 @@ theorem app_equiv (a b : ACmd) : CEquiv Φ (app a b).toCmd (Cmd.seq a.toCmd b.to
       | exact CEquiv.refl _
       | exact (seq_skip_right _).symm
 
+theorem leGs_spec : ∀ {A : List Atom} {gs : List PExp}, leGs A = some gs → A = gs.map Atom.le
+  | [], gs, h => by simp only [leGs, Option.some.injEq] at h; subst h; rfl
+  | .le g :: as, gs, h => by
+      simp only [leGs, Option.map_eq_some_iff] at h
+      obtain ⟨gs', h', rfl⟩ := h
+      rw [leGs_spec h']; rfl
+  | .ne _ :: _, _, h => by simp [leGs] at h
+
+theorem canonAtom_holds (a : Atom) (s : Env) : (canonAtom a).holds s = a.holds s := by
+  cases a <;> simp [canonAtom, Atom.holds, canon_eval]
+
+theorem testHolds_canon (T : List (List Atom)) :
+    testHolds (T.map (·.map canonAtom)) = testHolds T := by
+  funext s; simp [testHolds, List.any_map, List.all_map, Function.comp_def, canonAtom_holds]
+
+theorem loopOf_canon_toCmd (w : ℕ) (gs : List PExp) (c : ACmd) :
+    (loopOf w (gs.map canon) c).toCmd = Cmd.while w (testHolds [gs.map Atom.le]) c.toCmd := by
+  rcases gs with _ | ⟨g, _ | ⟨g', gs⟩⟩
+  · simp only [loopOf, List.map_nil, ACmd.toCmd]; congr 1
+  · simp only [loopOf, List.map_cons, List.map_nil, ACmd.toCmd]; congr 1; funext s
+    simp [testHolds, Atom.holds, canon_eval]
+  · simp only [loopOf, List.map_cons, ACmd.toCmd]; congr 1; funext s
+    simp [testHolds, Atom.holds, canon_eval, List.all_map, Function.comp_def]
+
 theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
   induction c with
   | skip => exact CEquiv.refl _
@@ -345,31 +369,23 @@ theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
         simp only [nf, ACmd.toCmd, canon_eval, List.all_cons, List.all_nil, Bool.and_true]
         exact ih.while
       | cons g' gs => simp only [nf, ACmd.toCmd, all_canon]; exact ih.while
-  | whileNe w a gs _ _ _ _ _ _ _ _ _ b ih =>
-    simp only [nf, ACmd.toCmd, canon_eval, all_canon]; exact ih.while
-  | whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
-    simp only [nf, ACmd.toCmd, canon_eval, all_canon, nePos_eval]; exact (ih₁.ite ih₂).while
-  | whileOr w gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
-    simp only [nf, ACmd.toCmd, all_canon]; exact (ih₁.ite ih₂).while
-  | whileCase w ne gs c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF ihT ihF =>
-    have hb : CEquiv Φ (if nf bT = nf bF then nf bT
-        else ACmd.ite 0 (canon c) noSB noSB (nf bT) (nf bF)).toCmd
-        (Cmd.ite 0 (fun s => decide (c.eval s ≤ 0)) bT.toCmd bF.toCmd) := by
-      split
-      · next h => exact ite_same ihT (h ▸ ihF)
-      · simp only [ACmd.toCmd, canon_eval]; exact ihT.ite ihF
-    cases ne with
-    | some a => simp only [nf, ACmd.toCmd, neTest, canon_eval, all_canon]; exact hb.while
-    | none =>
-      cases gs with
-      | nil => simp only [nf, ACmd.toCmd, neTest, List.map_nil, Bool.true_and]; exact hb.while
-      | cons g gs =>
-        cases gs with
-        | nil =>
-          simp only [nf, ACmd.toCmd, neTest, canon_eval, List.all_cons, List.all_nil, Bool.and_true,
-            Bool.true_and]
-          exact hb.while
-        | cons g' gs => simp only [nf, ACmd.toCmd, neTest, all_canon, Bool.true_and]; exact hb.while
+  | whileP w test _ _ _ _ _ _ _ _ _ _ _ b ih =>
+    have hgen : ∀ T : List (List Atom), testHolds T = testHolds test →
+        CEquiv Φ (Cmd.while w (testHolds T) (nf b).toCmd) (Cmd.while w (testHolds test) b.toCmd) := by
+      intro T hT; rw [hT]; exact ih.while
+    show CEquiv Φ (nf (ACmd.whileP w test _ _ _ _ _ _ _ _ _ _ _ b)).toCmd
+      (Cmd.while w (testHolds test) b.toCmd)
+    rcases test with _ | ⟨A, _ | ⟨A', T⟩⟩
+    · exact hgen _ (testHolds_canon [])
+    · simp only [nf]
+      cases hgs : leGs A with
+      | some gs =>
+        simp only [loopOf_canon_toCmd]
+        rw [← leGs_spec hgs]
+        exact ih.while
+      | none =>
+        exact hgen _ (by simpa using testHolds_canon [A])
+    · exact hgen _ (testHolds_canon _)
   | weaken _ _ _ _ _ c ih => exact ih
   | dead _ c ih => exact ih
   | call w f inst _ _ _ => exact CEquiv.refl _
@@ -651,13 +667,12 @@ def caseCmdCostly : ACmd :=
 
 theorem caseCmd_costly_not_validated : validate [] caseCmdCostly countSrc = false := by decide
 
-/-- The loop of `countSrc` certified with a potential per case of `x₂ ≤ 0` (`whileCase`):
-    its body is two copies of the body of `countSrc`, so it validates against it. Only the
-    program matters here (annotations are not checked by `validate`). -/
+/-- The loop of `countSrc` certified as a loop with cases picked by `x₂ ≤ 0` (`whileP`): its
+    body is a test of weight 0 between two copies of the body of `countSrc`, so it validates
+    against it. Only the program matters here (annotations are not checked by `validate`). -/
 def caseLoopOf (bF : ACmd) : ACmd :=
-  .whileCase 1 none [⟨[1, -1], 1⟩] ⟨[0, 0, 1], 0⟩ [] ⟨[], 0⟩ ⟨[], 0⟩ 1 0 [] 0 true true true
-    (1, []) (1, []) (1, []) (1, []) [] [] [] [] (1, []) (1, []) (1, []) (1, []) noSB
-    (.assign 1 0 ⟨[1], 1⟩) bF
+  .whileP 1 [[.le ⟨[1, -1], 1⟩]] [] [] 1 0 [] 0 [] [] [] (.split .leaf .leaf) noSB
+    (.ite 0 ⟨[0, 0, 1], 0⟩ noSB noSB (.assign 1 0 ⟨[1], 1⟩) bF)
 
 theorem caseLoop_validated :
     validate [] (caseLoopOf (.weaken [] [] noSB [] [] (.assign 1 0 ⟨[1], 1⟩))) countSrc = true := by

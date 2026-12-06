@@ -260,6 +260,43 @@ structure Size where
   uc : Int
   deriving DecidableEq, Repr
 
+/-- An atom of the test of a loop with cases (`whileP`): `g ≤ 0` (`le`) or `a ≠ 0` (`ne`). -/
+inductive Atom where
+  | le (g : PExp)
+  | ne (a : PExp)
+  deriving DecidableEq, Repr
+
+/-- The shape of the tree of tests of weight 0 that starts the body of a loop with cases and
+    picks its case: a leaf is a case, numbered from the left from 0. -/
+inductive Shape where
+  | leaf
+  | split (t f : Shape)
+  deriving DecidableEq, Repr
+
+/-- The number of cases of a shape. -/
+def Shape.size : Shape → Nat
+  | .leaf => 1
+  | .split t f => t.size + f.size
+
+/-- The annotations of one case of a loop with cases (`whileP`):
+    - `pot`: the potential in this case;
+    - `F`: what the body is given from the loop test, with `fCerts`, one list per fact, one
+      certificate per linear alternative of the test (`testLins`): each fact follows from the
+      alternative, the path of the case and the invariant, or the alternative cannot hold here;
+    - `posCert`: `pot ≥ d` from `F`, the path and the invariant;
+    - `entry`: `pot ≤ k + Σ kl[i] γᵢ` from the loop's precondition and the path (or the loop
+      cannot start in this case);
+    - `trans`: one certificate per case `c'`: after the body, in the case `c'`, the potential of
+      `c'` is at most `γⱼ - d` (the potential before the body, lowered), or `c'` cannot follow. -/
+structure PCase where
+  pot : PExp
+  F : List Lin
+  fCerts : List (List (Nat × List Nat))
+  posCert : Nat × List Nat
+  entry : Nat × List Nat
+  trans : List (Nat × List Nat)
+  deriving DecidableEq, Repr
+
 /-- An annotated program: the program together with everything the checker needs. -/
 inductive ACmd where
   | skip : ACmd
@@ -327,49 +364,18 @@ inductive ACmd where
       occur in `inv`, in the `U` or in `Wb`. -/
   | whileSz (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat) (k : Int)
       (j : Nat) (posCert : Nat × List Nat) (szs : List Size) (Wb : SB) (body : ACmd) : ACmd
-  /-- `while (a ≠ 0 ∧ gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) body`: a loop whose test has a
-      **disequality**, with the annotations of `whileAnd` and a Farkas certificate
-      `sgnCert` of `inv ⊢ a ≥ 0`. Under the invariant the test is `a ≥ 1 ∧ gs`, which the
-      body is given; after the loop, if `gs` is empty, `a ≤ 0` (so `a = 0`). -/
-  | whileNe (w : Nat) (a : PExp) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
-      (k : Int) (kl : List Nat) (j : Nat) (sgnCert posCert : Nat × List Nat) (Wb : SB)
-      (body : ACmd) : ACmd
-  /-- `while (a ≠ 0 ∧ gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) { if (a ≥ 1) body₁ else body₂ }`, the inner
-      test of weight 0: a loop whose test has a **disequality whose sign may change** from
-      one iteration to the next. `body₁` is checked given `a ≥ 1`, `body₂` given `a ≤ -1`
-      (the test with `a ≠ 0`), both with the bound `Wb`; the potential is shown positive
-      under each sign (`posCert`, `negCert`); after the loop, the invariant. -/
-  | whileNeD (w : Nat) (a : PExp) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
-      (k : Int) (kl : List Nat) (j : Nat) (posCert negCert : Nat × List Nat) (Wb : SB)
-      (body₁ body₂ : ACmd) : ACmd
-  /-- `while (gs₁ ∨ gs₂) { if (gs₁) body₁ else body₂ }`, the inner test of weight 0, each
-      `gsᵢ` a conjunction `g ≤ 0 ∧ …`: a loop whose test is a **disjunction** of two
-      conjunctions (`x ≥ 0 || y ≥ 0`). `body₁` is checked given `gs₁`, `body₂` given `gs₂`
-      (when the test holds and `gs₁` fails, `gs₂` holds), both with the bound `Wb`; the
-      potential is shown positive under each alternative (`cert₁`, `cert₂`); after the
-      loop, the invariant. `whileNeD` is the case `gs₁ = a ≥ 1 ∧ gs`, `gs₂ = a ≤ -1 ∧ gs`. -/
-  | whileOr (w : Nat) (gs₁ gs₂ : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
-      (k : Int) (kl : List Nat) (j : Nat) (cert₁ cert₂ : Nat × List Nat) (Wb : SB)
-      (body₁ body₂ : ACmd) : ACmd
-  /-- `while (a ≠ 0 ∧ gs) { if (c ≤ 0) bodyT else bodyF }`, the inner test of weight 0 (no
-      disequality when `ne = none`): a loop with **a potential per case** of the constraint
-      `c ≤ 0`, `potT / d` where it holds and `potF / d` where it fails (`c ≥ 1`); the case may
-      change from one iteration to the next. In each case the disequality has a sign
-      (`sT`, `sF`: `a ≥ 0` or `a ≤ 0`, Farkas certificates `nT`, `nF` from the case and the
-      invariant), so that the body is given `a ≥ 1` or `a ≤ -1`. Each body is checked given
-      its case, with the potential of its case in the logical variable `j`, against a
-      postcondition of its own (`QT`, `QF`) that implies the invariant (`iT`, `iF`); each of
-      the four transitions (case before, case after) is a Farkas certificate that the
-      potential of the case after is below `γⱼ - d`, or that the transition cannot happen
-      (`tTT`, `tTF`, `tFT`, `tFF`); each
-      potential is shown at least `d` in its case (`certT`, `certF`). On entry the loop is in
-      the case `startT`, whose potential is bounded by `k + Σ kl`; after the loop, the
-      invariant. -/
-  | whileCase (w : Nat) (ne : Option PExp) (gs : List PExp) (c : PExp) (inv : List Lin)
-      (potT potF : PExp) (d : Nat) (k : Int) (kl : List Nat) (j : Nat) (startT : Bool)
-      (sT sF : Bool) (nT nF : Nat × List Nat)
-      (certT certF : Nat × List Nat) (QT QF : List Lin) (iT iF : List (Nat × List Nat))
-      (tTT tTF tFT tFF : Nat × List Nat) (Wb : SB) (bodyT bodyF : ACmd) : ACmd
+  /-- `while (test) body`, **a loop with cases**: the test is a disjunction of conjunctions of
+      atoms (`g ≤ 0`, `a ≠ 0`); the body starts with a tree of tests of weight 0 of shape `sh`
+      that picks a case, each case (a leaf) being a `weaken` node around its own copy of the
+      body. Each case has its own potential (`PCase`); the potential of a state is that of the
+      case its tests pick, so the cases need no proof that they cover the states. The
+      invariant `inv` follows from the precondition (`entryInv`); the facts `E` hold after the
+      loop, one list of certificates per fact, one certificate per way of failing the test
+      (`failNegs`); `Wb` bounds the body, `k + Σ kl` the potential on entry, `d` its decrease;
+      the logical variable `j` holds the potential before the body. -/
+  | whileP (w : Nat) (test : List (List Atom)) (inv : List Lin) (cases : List PCase) (d : Nat)
+      (k : Int) (kl : List Nat) (j : Nat) (entryInv : List (Nat × List Nat)) (E : List Lin)
+      (exitCerts : List (List (Nat × List Nat))) (sh : Shape) (Wb : SB) (body : ACmd) : ACmd
   /-- Consequence: `c` is checked against `P'`, `B'`, `Q'`, and the surrounding triple
       follows by the given Farkas certificates. -/
   | weaken (P' : List Lin) (preCerts : List (Nat × List Nat)) (B' : SB) (Q' : List Lin)
@@ -437,14 +443,7 @@ def neLin (a : PExp) : Lin := ⟨vsmul (-1) a.sv, [], 1 - a.c⟩
 /-- `a ≤ -1`, as `a + 1 ≤ 0`: the disequality `a ≠ 0` when `a ≤ 0` (`whileNeD`). -/
 def neNegLin (a : PExp) : Lin := ⟨a.sv, [], a.c + 1⟩
 
-/-- The inner test of a `whileNeD` loop, `1 - a ≤ 0` (`a ≥ 1`). -/
-def nePos (a : PExp) : PExp := ⟨vsmul (-1) a.sv, 1 - a.c⟩
 
-/-- What is known after a `whileNe` loop: `a ≤ 0` if the test is the disequality alone. -/
-def neExit (a : PExp) (gs : List PExp) (inv : List Lin) : List Lin :=
-  match gs with
-  | [] => a.toLin :: inv
-  | _ => inv
 
 /-- `k - pot - γⱼ ≤ 0`: the logical variable `j` is at least `k - pot`. -/
 def upLo (pot : PExp) (j : Nat) (k : Int) : Lin :=
@@ -505,10 +504,7 @@ def writes (fs : List FunCert) : ACmd → List Nat
   | .whileGrow _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileUp _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileSz _ _ _ _ _ _ _ _ _ _ body => writes fs body
-  | .whileNe _ _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
-  | .whileNeD _ _ _ _ _ _ _ _ _ _ _ _ b₁ b₂ => writes fs b₁ ++ writes fs b₂
-  | .whileOr _ _ _ _ _ _ _ _ _ _ _ _ b₁ b₂ => writes fs b₁ ++ writes fs b₂
-  | .whileCase _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF => writes fs bT ++ writes fs bF
+  | .whileP _ _ _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .weaken _ _ _ _ _ c => writes fs c
   | .dead _ c => writes fs c
   | .call _ f _ _ _ _ => match fs[f]? with
@@ -519,23 +515,12 @@ def writes (fs : List FunCert) : ACmd → List Nat
 def frameOf (M : List Nat) (P : List Lin) : List Lin :=
   P.filter (fun e => M.all (fun x => decide (coeff e.sv x = 0)))
 
-/-- What a loop test `a ≠ 0 ∧ gs` gives on `a` in a case where `a` has the sign `pos`:
-    `a ≥ 1` (`pos`) or `a ≤ -1`; nothing without a disequality. -/
-def neFacts : Option PExp → Bool → List Lin
-  | none, _ => []
-  | some a, pos => [if pos then neLin a else neNegLin a]
 
 /-- `ps ⊢ g`, or `ps` contradictory (a transition into a case that cannot follow), by the
     Farkas certificate `cert`. -/
 def entailsOrNone (ps : List Lin) (g : Lin) (cert : Nat × List Nat) : Bool :=
   entails1 ps g cert || entails1 ps ⟨[], [], 1⟩ cert
 
-/-- The sign of `a` in a case, from the constraints `C`: `a ≥ 0` (`pos`) or `a ≤ 0`, by the
-    Farkas certificate `cert`; always true without a disequality. -/
-def neSignOk (ne : Option PExp) (C : List Lin) (pos : Bool) (cert : Nat × List Nat) : Bool :=
-  match ne with
-  | none => true
-  | some a => entails1 C (if pos then nonnegLin a else a.toLin) cert
 
 /-- What the else branch of an equality test `g = 0` is given beyond the precondition:
     `g ≥ 1` (`some true`), `g ≤ -1` (`some false`), or nothing. -/
@@ -549,6 +534,73 @@ def eqSignOk (P : List Lin) (g : PExp) : Option Bool → (Nat × List Nat) → B
   | none, _ => true
   | some pos, cert => entails1 P (if pos then nonnegLin g else g.toLin) cert
 
+/-! ### Loops with cases (`whileP`) -/
+
+/-- The linear alternatives of an atom: `g ≤ 0`; `a ≥ 1` or `a ≤ -1`. -/
+def Atom.lins : Atom → List (List Lin)
+  | .le g => [[g.toLin]]
+  | .ne a => [[neLin a], [neNegLin a]]
+
+/-- What the failure of an atom gives: `g ≥ 1`; `a ≤ 0` and `a ≥ 0`. -/
+def Atom.negs : Atom → List Lin
+  | .le g => [g.negLin]
+  | .ne a => [a.toLin, nonnegLin a]
+
+/-- The linear alternatives of a conjunction of atoms (one alternative of each atom). -/
+def conjLins : List Atom → List (List Lin)
+  | [] => [[]]
+  | a :: as => a.lins.flatMap (fun l => (conjLins as).map (l ++ ·))
+
+/-- The linear alternatives of a test: where the test holds, one of them holds. -/
+def testLins (test : List (List Atom)) : List (List Lin) := test.flatMap conjLins
+
+/-- The ways a test can fail (one failing atom per conjunction): where the test fails, one of
+    them holds. -/
+def failNegs : List (List Atom) → List (List Lin)
+  | [] => [[]]
+  | A :: rest => A.flatMap (fun a => (failNegs rest).map (a.negs ++ ·))
+
+/-- `g` from each premise list of `Ps` (or that list is contradictory), one certificate each. -/
+def certsOk (Ps : List (List Lin)) (g : Lin) (certs : List (Nat × List Nat)) : Bool :=
+  decide (certs.length = Ps.length) && (Ps.zip certs).all (fun pc => entailsOrNone pc.1 g pc.2)
+
+/-- Each fact of `F` from each premise list of `Ps` (`certsOk`), one list of certificates per
+    fact. -/
+def factsOk (Ps : List (List Lin)) (F : List Lin) (certs : List (List (Nat × List Nat))) : Bool :=
+  decide (certs.length = F.length) && (F.zip certs).all (fun fc => certsOk Ps fc.1 fc.2)
+
+/-- The paths of the cases of a tree of tests of weight 0 of shape `sh` (the constraints of the
+    tests on the way to each case, from the left), or nothing if the program does not start
+    with such a tree. -/
+def dispPaths : Shape → List Lin → ACmd → Option (List (List Lin))
+  | .leaf, path, _ => some [path]
+  | .split t f, path, .ite 0 g _ _ a b => do
+      let l ← dispPaths t (g.toLin :: path) a
+      let r ← dispPaths f (g.negLin :: path) b
+      pure (l ++ r)
+  | _, _, _ => none
+
+/-- After the body of a case whose postcondition is `Q`: for each case `c'` (its path, its
+    annotations), the potential of `c'` is at most `γⱼ - d`, or `c'` cannot follow. -/
+def transOk (Q : List Lin) (paths : List (List Lin)) (cases : List PCase) (j d : Nat)
+    (certs : List (Nat × List Nat)) : Bool :=
+  decide (certs.length = paths.length) && decide (cases.length = paths.length) &&
+    ((paths.zip cases).zip certs).all (fun pcc => entailsOrNone (pcc.1.1 ++ Q) (ghost pcc.1.2.pot j d) pcc.2)
+
+/-- What the checker of a loop with cases knows while it walks the tree of tests. -/
+structure PCtx where
+  P : List Lin
+  inv : List Lin
+  cases : List PCase
+  alts : List (List Lin)
+  paths : List (List Lin)
+  d : Nat
+  k : Int
+  kl : List Nat
+  j : Nat
+  Wb : SB
+
+mutual
 /-- **The checker.** `fs` are the functions that calls may refer to. -/
 def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
   | .skip, _, Q => decide (P = Q)
@@ -621,57 +673,17 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
           (szAfter szs (((k / d).toNat : Int) - 1) ++ (gs.map PExp.toLin ++ inv)))) body Wb
         (ghost pot j d :: (szSteps j szs ++ inv)) &&
       loopBoundOk w d k [] Wb B
-  | .whileNe w a gs inv pot d k kl j sgnCert posCert Wb body, B, Q =>
-      decide (0 < d) &&
-      decide (P = entryLin pot k kl :: inv) &&
-      decide (Q = neExit a gs inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) &&
-      entails1 inv (nonnegLin a) sgnCert &&
-      entails1 ((neLin a :: gs.map PExp.toLin) ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert &&
-      check fs (ghost pot j 0 :: ((neLin a :: gs.map PExp.toLin) ++ inv)) body Wb
-        (ghost pot j d :: inv) &&
-      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
-  | .whileNeD w a gs inv pot d k kl j posCert negCert Wb b₁ b₂, B, Q =>
-      decide (0 < d) &&
-      decide (P = entryLin pot k kl :: inv) &&
-      decide (Q = inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) &&
-      entails1 ((neLin a :: gs.map PExp.toLin) ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert &&
-      entails1 ((neNegLin a :: gs.map PExp.toLin) ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ negCert &&
-      check fs (ghost pot j 0 :: ((neLin a :: gs.map PExp.toLin) ++ inv)) b₁ Wb
-        (ghost pot j d :: inv) &&
-      check fs (ghost pot j 0 :: ((neNegLin a :: gs.map PExp.toLin) ++ inv)) b₂ Wb
-        (ghost pot j d :: inv) &&
-      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
-  | .whileOr w gs₁ gs₂ inv pot d k kl j cert₁ cert₂ Wb b₁ b₂, B, Q =>
-      decide (0 < d) &&
-      decide (P = entryLin pot k kl :: inv) &&
-      decide (Q = inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) &&
-      entails1 (gs₁.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ cert₁ &&
-      entails1 (gs₂.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ cert₂ &&
-      check fs (ghost pot j 0 :: (gs₁.map PExp.toLin ++ inv)) b₁ Wb (ghost pot j d :: inv) &&
-      check fs (ghost pot j 0 :: (gs₂.map PExp.toLin ++ inv)) b₂ Wb (ghost pot j d :: inv) &&
-      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
-  | .whileCase w ne gs c inv potT potF d k kl j st sT sF nT nF certT certF QT QF iT iF
-      tTT tTF tFT tFF Wb bT bF, B, Q =>
-      let GT := c.toLin :: (neFacts ne sT ++ (gs.map PExp.toLin ++ inv))
-      let GF := c.negLin :: (neFacts ne sF ++ (gs.map PExp.toLin ++ inv))
-      decide (0 < d) &&
-      decide (P = entryLin (if st then potT else potF) k kl ::
-        (if st then c.toLin else c.negLin) :: inv) &&
-      decide (Q = inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) &&
-      neSignOk ne (c.toLin :: inv) sT nT && neSignOk ne (c.negLin :: inv) sF nF &&
-      entails1 GT ⟨vsmul (-1) potT.sv, [], d - potT.c⟩ certT &&
-      entails1 GF ⟨vsmul (-1) potF.sv, [], d - potF.c⟩ certF &&
-      check fs (ghost potT j 0 :: GT) bT Wb QT && check fs (ghost potF j 0 :: GF) bF Wb QF &&
-      entailsAll QT inv iT && entailsAll QF inv iF &&
-      entailsOrNone (c.toLin :: QT) (ghost potT j d) tTT &&
-      entailsOrNone (c.negLin :: QT) (ghost potF j d) tTF &&
-      entailsOrNone (c.toLin :: QF) (ghost potT j d) tFT &&
-      entailsOrNone (c.negLin :: QF) (ghost potF j d) tFF &&
-      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
+  | .whileP w test inv cases d k kl j entryInv E exitCerts sh Wb body, B, Q =>
+      match dispPaths sh [] body with
+      | none => false
+      | some paths =>
+          decide (0 < d) && decide (paths.length = cases.length) &&
+          decide (Q = E ++ inv) &&
+          inv.all (fun e => decide (coeff e.lv j = 0)) &&
+          entailsAll P inv entryInv &&
+          factsOk ((failNegs test).map (· ++ inv)) E exitCerts &&
+          decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B &&
+          checkCases fs ⟨P, inv, cases, testLins test, paths, d, k, kl, j, Wb⟩ sh 0 [] body
   | .weaken P' preCerts B' Q' postCerts c, B, Q =>
       entailsAll P P' preCerts && check fs P' c B' Q' && SB.le B' B &&
         entailsAll Q' Q postCerts
@@ -687,6 +699,28 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
           entailsAll P (ubGoals inst ubs) ubCerts &&
           SB.le (callBound w F.bound ubs) B &&
           decide (Q = frameOf F.mods P)
+
+/-- The cases of a loop with cases: the tree of tests of shape `sh` from the case numbered
+    `idx`, the tests on the way being `path`. At a case (a `weaken` node around its body): the
+    facts it is given, its positivity, its entry, its body (from its precondition, with `γⱼ`
+    the potential before the body, bounded by `Wb`, ending in the invariant) and its
+    transitions to every case. -/
+def checkCases (fs : List FunCert) (X : PCtx) : Shape → Nat → List Lin → ACmd → Bool
+  | .split t f, idx, path, .ite 0 g _ _ a b =>
+      checkCases fs X t idx (g.toLin :: path) a && checkCases fs X f (idx + t.size) (g.negLin :: path) b
+  | .leaf, idx, path, .weaken P' preCerts B' Q' postCerts c =>
+      match X.cases[idx]? with
+      | none => false
+      | some cs =>
+          cs.F.all (fun e => decide (coeff e.lv X.j = 0)) &&
+          factsOk (X.alts.map (· ++ (path ++ X.inv))) cs.F cs.fCerts &&
+          entails1 (cs.F ++ (path ++ X.inv)) ⟨vsmul (-1) cs.pot.sv, [], X.d - cs.pot.c⟩ cs.posCert &&
+          entailsOrNone (path ++ X.P) (entryLin cs.pot X.k X.kl) cs.entry &&
+          entailsAll (ghost cs.pot X.j 0 :: (cs.F ++ (path ++ X.inv))) P' preCerts &&
+          check fs P' c B' Q' && SB.le B' X.Wb && entailsAll Q' X.inv postCerts &&
+          transOk Q' X.paths X.cases X.j X.d cs.trans
+  | _, _, _, _ => false
+end
 
 /-- **A program certificate** is a list of functions; each body is checked against its
     triple, may call only the functions before it (so no recursion), and may modify only

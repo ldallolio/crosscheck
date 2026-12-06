@@ -385,15 +385,10 @@ def quietCmd (n : Nat) (G W : List Nat) : ACmd → Bool
   | .whileGrow _ gs _ _ _ _ _ _ _ b => gs.all (fun g => zeroOn G g.sv) && quietCmd n G W b
   | .whileUp _ gs _ _ _ _ _ _ _ b => gs.all (fun g => zeroOn G g.sv) && quietCmd n G W b
   | .whileSz _ gs _ _ _ _ _ _ _ _ b => gs.all (fun g => zeroOn G g.sv) && quietCmd n G W b
-  | .whileNe _ a gs _ _ _ _ _ _ _ _ _ b =>
-      zeroOn G a.sv && gs.all (fun g => zeroOn G g.sv) && quietCmd n G W b
-  | .whileNeD _ a gs _ _ _ _ _ _ _ _ _ b₁ b₂ =>
-      zeroOn G a.sv && gs.all (fun g => zeroOn G g.sv) && quietCmd n G W b₁ && quietCmd n G W b₂
-  | .whileOr _ gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ =>
-      gs₁.all (fun g => zeroOn G g.sv) && gs₂.all (fun g => zeroOn G g.sv) &&
-        quietCmd n G W b₁ && quietCmd n G W b₂
-  | .whileCase _ ne gs c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF =>
-      ne.all (fun a => zeroOn G a.sv) && zeroOn G c.sv && gs.all (fun g => zeroOn G g.sv) && quietCmd n G W bT && quietCmd n G W bF
+  | .whileP _ test _ _ _ _ _ _ _ _ _ _ _ b =>
+      test.all (·.all (fun a => match a with
+        | .le g => zeroOn G g.sv
+        | .ne e => zeroOn G e.sv)) && quietCmd n G W b
   | .weaken _ _ _ _ _ c => quietCmd n G W c
   | .dead _ c => quietCmd n G W c
   | .call _ f _ _ _ _ => decide (f < n)

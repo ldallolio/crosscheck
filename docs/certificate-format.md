@@ -88,10 +88,7 @@ postcondition. Everything is integer data:
 | `whileGrow w gs inv pot b K j capCert Wb body` | as `whileLog`, with a limit `K` instead of an entry bound and a certificate `capCert` of `pot ≤ K` | `b ≥ 2`; `P = (1 − pot ≤ 0) :: inv`; `Q` as `whileLog`; `capCert` proves `pot − K ≤ 0` from `gs ++ inv`; body accepted from `(γⱼ − pot ≤ 0) :: (1 − pot ≤ 0) :: gs ++ inv` to `(b·γⱼ − pot ≤ 0) :: inv`; `B ≥ logIters(b, K)·(w + Wb) + w` (`growloop_sound`) |
 | `whileUp w gs inv pot d k j posCert Wb body` | as `whileAnd` without `kl` (constant entry bound `k`): **amortised with increasing cost** (an inner loop from `0` to the outer counter) | `d ≥ 1`; `P = (pot − k ≤ 0) :: inv`; `Q` as `whileLog`; `γⱼ` not in `inv`; `posCert` proves `d − pot ≤ 0` from `gs ++ inv`; body accepted from `(k − pot − γⱼ ≤ 0) :: (pot + γⱼ − k ≤ 0) :: gs ++ inv` (`upLo`, `upHi`: `γⱼ = k − pot`, what the potential has lost) to `(pot + γⱼ − k + d ≤ 0) :: inv`; `Wb = a + c·max(0, γⱼ)` with no other logical variable; `2·B.c ≥ 2((N+1)w + N·a) + c·(2Nk − dN(N+1))`, `N = ⌊k/d⌋` (`upOk`, `upBound2`; soundness `uploop_sound`, paper `prop:amortised-loop`(2)) |
 | `whileSz w gs inv pot d k j posCert szs Wb body` | as `whileUp`, plus **size facts** `szs`, each `{f, h, ul, uc}`: an expression `f` of the program variables, at most `U = Σ ul[i]·γᵢ + uc` on entry (logical variables only), growing by at most `h` per iteration | `d ≥ 1`; `N = ⌊k/d⌋`; `P = (pot − k ≤ 0) :: (f − U ≤ 0 for each fact) ++ inv`; `Q = (f − U − max(h,0)·N ≤ 0 for each fact) ++` `Q` of `whileLog`; no logical variable from `j` on in `inv`, in the `ul` or in `Wb`; `posCert` proves `d − pot ≤ 0` from `gs ++ inv`; body accepted from `(pot − γⱼ ≤ 0) :: (fᵢ − γ_{j+1+i} ≤ 0)ᵢ ++ (f − U − max(h,0)·(N−1) ≤ 0)ᵢ ++ gs ++ inv` (`szGhosts`, `szAfter`) to `(pot − γⱼ + d ≤ 0) :: (fᵢ − γ_{j+1+i} − hᵢ ≤ 0)ᵢ ++ inv` (`szSteps`); `loopBoundOk w d k [] Wb B` (soundness `sizeloop_sound`, paper `prop:size-facts`) |
-| `whileNe w a gs inv pot d k kl j sgnCert posCert Wb body` | `while (a ≠ 0 ∧ gs) body`: a test with a **disequality** `a ≠ 0` (an expression of the program variables), the other annotations as `whileAnd` | `sgnCert` proves `a ≥ 0` (`-a ≤ 0`) from `inv`; then as `whileAnd` with the guards `(1 − a ≤ 0) :: gs` (`neLin`), except `Q = (a ≤ 0) :: inv` if `gs` is empty, else `Q = inv`; only the bound forms of `loopBoundOk` (not the amortised one) |
-| `whileNeD w a gs inv pot d k kl j posCert negCert Wb pos neg` | `while (a ≠ 0 ∧ gs) { if (1 − a ≤ 0) pos else neg }`, the inner test of weight 0: a **disequality whose sign may change** between iterations | `P = entryLin :: inv`, `Q = inv`; `posCert`/`negCert` prove `pot ≥ d` from `(1 − a ≤ 0) :: gs ++ inv` and `(a + 1 ≤ 0) :: gs ++ inv` (`neLin`, `neNegLin`); `pos` and `neg` checked with those guards after the ghost, bound `Wb`, postcondition `ghost(d) :: inv`; the bound forms of `loopBoundOk` (not the amortised one). Lean `loopT_sound` (the body may use the whole test), example `gcdCert_sound` |
-| `whileOr w gs1 gs2 inv pot d k kl j cert1 cert2 Wb body1 body2` | `while (gs1 ∨ gs2) { if (gs1) body1 else body2 }`, the inner test of weight 0, `gs1` and `gs2` conjunctions: a loop test that is a **disjunction** (2026-11-29) | `P = entryLin :: inv`, `Q = inv`; `cert1`/`cert2` prove `pot ≥ d` from `gs1 ++ inv` and from `gs2 ++ inv`; `body1` checked from `ghost(0) :: (gs1 ++ inv)`, `body2` from `ghost(0) :: (gs2 ++ inv)`, bound `Wb`, postcondition `ghost(d) :: inv`; the bound forms of `loopBoundOk` (not the amortised one). Lean `loopT_sound`, example `orCert_sound`; `whileNeD` is the case `gs1 = (1 − a ≤ 0) :: gs`, `gs2 = (a + 1 ≤ 0) :: gs` |
-| `whileCase w ne gs c inv potT potF d k kl j startT sT sF nT nF certT certF QT QF iT iF tTT tTF tFT tFF Wb bodyT bodyF` | `while (a ≠ 0 ∧ gs) { if (c ≤ 0) bodyT else bodyF }` (`ne = a`, optional: no disequality without it), the inner test of weight 0: **a potential per case** of `c ≤ 0`, `potT` where it holds and `potF` where it fails (`c ≥ 1`), the case may change between iterations (2026-11-30) | with `cT = c ≤ 0` (`c.toLin`), `cF = 1 − c ≤ 0` (`c.negLin`), the sign of `a` in each case (`sT`, `sF`: `a ≥ 0` or `a ≤ 0`, proved from `cT :: inv` / `cF :: inv` by `nT` / `nF`), giving `1 − a ≤ 0` or `a + 1 ≤ 0` (`neFacts`), and `GT = cT :: (neFacts ++ gs ++ inv)`, `GF` likewise: `P = entryLin(pot of startT) :: (cT or cF) :: inv`, `Q = inv`; `certT`/`certF` prove `potT ≥ d` from `GT`, `potF ≥ d` from `GF`; `bodyT` checked from `ghost(potT, 0) :: GT` to its own `QT`, `bodyF` from `ghost(potF, 0) :: GF` to `QF`, bound `Wb`; `iT`/`iF` prove `inv` from `QT`/`QF`; each transition (`tTT`: from `cT :: QT` to `ghost(potT, d)`; `tTF`: from `cF :: QT` to `ghost(potF, d)`; `tFT`, `tFF` from `QF`) proves its goal or `1 ≤ 0` (`entailsOrNone`: a transition that cannot happen); the bound forms of `loopBoundOk`. Lean `loopV_sound` (any integer potential), example `caseCert_sound` (Fig. 8b of Cook, See, Zuleger); the two-piece piecewise ranking template of Leike and Heizmann (TACAS 2014) used for a bound |
+| `whileP w test inv cases d k kl j entryInv E exitCerts shape Wb body` | `while (test) body`, **a loop with cases** (2026-12-06; replaces `whileNe`, `whileNeD`, `whileOr`, `whileCase`): the test is a disjunction of conjunctions of atoms `g ≤ 0` (`le`) and `a ≠ 0` (`ne`); the body starts with a tree of `ite` nodes of weight 0 (its shape `shape`) that picks a case, each case (a leaf) a `weaken` node around its own copy of the body | `entryInv` proves `inv` from `P`; `Q = E ++ inv`, each fact of `E` proved from `inv` and each way the test can fail (`failNegs`: one failing atom per conjunction; `a ≠ 0` fails as `a ≤ 0` and `a ≥ 0`), one list of certificates per fact (`exitCerts`); per case (`cases`, one per leaf, from the left): its potential `pot`, the facts `F` it is given by the test (one list of certificates per fact in `fCerts`, one certificate per linear alternative of the test, `testLins`: `a ≠ 0` gives `a ≥ 1` or `a ≤ −1`), `posCert` (`pot ≥ d` from `F`, the path of tests to the leaf, `inv`), `entry` (`pot ≤ k + Σ kl γ` from the path and `P`), its body (the `weaken` leaf) checked from `ghost(pot, 0) :: F ++ path ++ inv` with a bound at most `Wb` to its own postcondition `Q′`, which proves `inv`, and `trans` (for every case `c′`: from its path and `Q′`, `ghost(pot of c′, d)`); every certificate of a fact, an entry or a transition may instead prove `1 ≤ 0` (`entailsOrNone`: the situation cannot occur); the bound forms of `loopBoundOk`. The cases form a partition (the tree of tests), so no proof that they cover the states is needed. Lean `check_sound_cases` (through `loopV_sound`), examples `neCert_exec`, `gcdCert_sound`, `orCert_sound`, `caseCert_sound` |
 | `call w f inst preCerts ubs ubCerts` | callee index `f` (an earlier function), expressions `inst[j]` for the callee's `γⱼ`, certificates of its precondition, symbolic bounds `ubs[j]` of `inst[j]` in the caller's `γ` with their certificates | `preCerts` prove the callee's `pre` with `γⱼ := inst[j]` from `P`; `ubCerts` prove `inst[j] ≤ ubs[j]`; `len(callee.co) ≤ len(ubs) ≤ len(inst)`, every `ubs[j]` linear and every index of `callee.q` below `len(ubs)`; `B ≥ w + callee.c + Σ callee.co[j]·ubs[j] + Σ a·ubs[i]·ubs[j]` over `callee.q` (`callBound`, `SB.qcomb`); `Q` = the constraints of `P` that do not mention the callee's `mods` |
 | `weaken P' preCerts B' Q' postCerts c` | inner triple and certificates | `P ⊢ P'` and `Q' ⊢ Q` constraint by constraint, `B' ≤ B`, `c` accepted for the inner triple |
 | `dead cert c` | certificate | `P ⊢ 1 ≤ 0` |
@@ -108,12 +105,9 @@ JSON field names: `skip`; `assign {w, x, a}`; `havoc {w, x}`; `seq {c1, mid, B1,
 `whileGrow {w, gs, inv, pot, b, K, j, capCert, Wb, body}`;
 `whileUp {w, gs, inv, pot, d, k, j, posCert, Wb, body}`;
 `whileSz {w, gs, inv, pot, d, k, j, posCert, szs, Wb, body}` (each size fact `{f, h, ul, uc}`, `ul` optional);
-`whileNe {w, a, gs, inv, pot, d, k, kl, j, sgnCert, posCert, Wb, body}` (`kl` optional);
-`whileNeD {w, a, gs, inv, pot, d, k, kl, j, posCert, negCert, Wb, pos, neg}` (`kl` optional);
-`whileOr {w, gs1, gs2, inv, pot, d, k, kl, j, cert1, cert2, Wb, body1, body2}` (`kl` optional);
-`whileCase {w, ne, gs, c, inv, potT, potF, d, k, kl, j, startT, sT, sF, nT, nF, certT, certF, QT, QF, iT, iF, tTT, tTF, tFT, tFF, Wb, bodyT, bodyF}`
-(`ne`, `kl`, `sT`, `sF`, `nT`, `nF` optional; `startT`, `sT`, `sF` Booleans, `true` = the case
-`c ≤ 0` / the sign `a ≥ 0`);
+`whileP {w, test, inv, cases, d, k, kl, j, entryInv, E, exitCerts, shape, Wb, body}` (`kl`
+optional; `test` a list of lists of atoms `{"le": PExp}` or `{"ne": PExp}`; each case
+`{pot, F, fCerts, posCert, entry, trans}`; `shape` is `"leaf"` or `{"split": [shape, shape]}`);
 `call {w, f, inst, preCerts, ubs, ubCerts}`; bounds `B1`, `B2`, `Wb`, `B`, `bound`, `ubs[j]` are
 symbolic bounds;
 `weaken {P, preCerts, B, Q, postCerts, c}`; `dead {cert, c}`; a Farkas certificate is
@@ -659,19 +653,19 @@ trusted row), excerpt:
   and `while (v-- > c) b` is `while (v > c) { v--; b } v--` (the last update unless the body
   left the loop). Mini-C does not describe these tests; their lowering is trusted.
 - **Equalities and disequalities in loop tests** (2026-11-28): `a == b` becomes the two
-  guards `a − b ≤ 0`, `b − a ≤ 0`; the first `a != b` (or `!(a == b)`) becomes a `whileNe`
-  node with `a − b` or `b − a`, whichever the loop's precondition proves non-negative (the
+  guards `a − b ≤ 0`, `b − a ≤ 0`; the first `a != b` (or `!(a == b)`) becomes a disequality
+  of the loop's test (one case; written as `whileP`, like every loop with cases since 2026-12-06) with `a − b` or `b − a`, whichever the loop's precondition proves non-negative (the
   first guard `1 − a ≤ 0` gives Houdini the candidate `a ≥ 0`); without such a sign, the
   loop is lowered once per sign, `if (a ≥ 0) loop else loop` (the test of weight 0; nested
-  at most twice), and, if that fails too, a `whileNeD` node (2026-11-29: the body lowered
+  at most twice), and, if that fails too, a loop with two cases, one per sign (2026-11-29: the body lowered
   once given `a ≥ 1` and once given `a ≤ −1`, the two posts joined; positivity per sign;
   for a sign that changes between iterations, as in the subtractive `gcd`), and, if that
   fails, the disequality is an unknown boolean as before. Not with the amortised,
   logarithmic or size-fact nodes.
 - **Disjunctions in loop tests** (2026-11-29): a test `a || b` (no side effect, each side a
-  conjunction of comparisons of tracked values) is first lowered as a `whileOr` node: the
+  conjunction of comparisons of tracked values) is first lowered as a loop with a disjunctive test and two cases: the
   body once given the conjunction of `a` and once given that of `b`, the two posts joined as
-  for `whileNeD`, positivity under each alternative; the exit flags of the body are guards
+  for the two signs, positivity under each alternative; the exit flags of the body are guards
   of both alternatives. If that fails, the test is lowered as before (an unknown boolean).
   The analyser starts the body on one path per case of such a test (`condAlts`: the cases
   of `a || b`, `!(a && b)` and of a disequality, at most 8). Mini-C does not export these
@@ -697,7 +691,7 @@ trusted row), excerpt:
   bounded by `K`, minimal over both cases; with `symbolic`, no constant `K`). Not inside a
   loop bounded per case of its entry. `LoopPotential::pw` holds the case and the pieces. The
   generator (`certLoop`) emits `if (c <= 0) L else L` with a test of weight 0, both copies
-  the same `whileCase` loop started in a different case (`CertCtx::pwStart`); the
+  the same loop with a potential per case (two cases), started in a different case (`CertCtx::pwStart`); the
   disequality of the test is kept apart (`ne`) with its sign proved in each case; each body
   is lowered from its case to its own postcondition, the transitions proved from it (or
   shown impossible); a case that the invariant excludes (found from the entry of the other

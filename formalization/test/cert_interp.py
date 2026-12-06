@@ -138,31 +138,27 @@ class Run:
         elif k == "iteEq":  # if (g == 0) c1 else c2
             self.pay(n["w"])
             self.exec(n["c1"] if pexp(n["g"], s) == 0 else n["c2"], s)
-        elif k in ("while", "whileAnd", "whileLog", "whileGrow", "whileUp", "whileSz", "whileNe", "whileNeD"):
+        elif k in ("while", "whileAnd", "whileLog", "whileGrow", "whileUp", "whileSz"):
             gs = [n["g"]] if k == "while" else n["gs"]
             while True:
                 self.ticks += 1
                 if self.deadline and self.ticks % 512 == 0 and time.monotonic() > self.deadline:
                     raise OutOfTime()
                 self.pay(n["w"])
-                if k in ("whileNe", "whileNeD") and pexp(n["a"], s) == 0:
-                    break
                 if not all(pexp(g, s) <= 0 for g in gs):
                     break
-                if k == "whileNeD":  # if (a >= 1) pos else neg, the test of weight 0
-                    self.exec(n["pos"] if pexp(n["a"], s) >= 1 else n["neg"], s)
-                else:
-                    self.exec(n["body"], s)
-        elif k == "whileOr":  # while (gs1 || gs2) { if (gs1) body1 else body2 }
+                self.exec(n["body"], s)
+        elif k == "whileP":  # while (test) body, the test a disjunction of conjunctions of atoms
+            def atom(a):
+                return pexp(a["le"], s) <= 0 if "le" in a else pexp(a["ne"], s) != 0
             while True:
                 self.ticks += 1
                 if self.deadline and self.ticks % 512 == 0 and time.monotonic() > self.deadline:
                     raise OutOfTime()
                 self.pay(n["w"])
-                a1 = all(pexp(g, s) <= 0 for g in n["gs1"])
-                if not a1 and not all(pexp(g, s) <= 0 for g in n["gs2"]):
+                if not any(all(atom(a) for a in conj) for conj in n["test"]):
                     break
-                self.exec(n["body1"] if a1 else n["body2"], s)
+                self.exec(n["body"], s)
         elif k == "weaken" or k == "dead":
             self.exec(n["c"], s)
         elif k == "call":
