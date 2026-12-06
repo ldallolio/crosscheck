@@ -380,6 +380,15 @@ std::uint64_t solverTimeouts() { return z3limits::timeouts(); }
 
 std::string solverVersion() { return Z3_get_full_version(); }
 
+std::optional<std::string> solverVersionWarning() {
+  unsigned major = 0, minor = 0, build = 0, rev = 0;
+  Z3_get_version(&major, &minor, &build, &rev);
+  const std::string v = std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(build);
+  if (v == kTestedSolver) return std::nullopt;
+  return "Z3 " + v + " in use; the published figures were made with Z3 " + kTestedSolver +
+         ": a few bounds or certificates may differ (soundness does not depend on it)";
+}
+
 namespace {
 /// Splits `closed` into the constraints linked to the symbols of `e` (sharing a symbol, directly
 /// or through others), left in `closed`, and the rest. The two have no symbol in common, so that

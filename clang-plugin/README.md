@@ -50,10 +50,16 @@ On Ubuntu 24.04, add `-DCROSSCHECK_FETCH_Z3=ON` to the `cmake` command: it downl
 its SHA-256) into the build folder instead of using Ubuntu's 4.8.12, which is several times slower. Off
 by default: nothing is downloaded unless asked.
 
-Add `-DCROSSCHECK_WITH_HIGHS=ON` for bounds that are products of inputs in certificates with
-potentials (for example `(m+1)^4` for four nested loops): it downloads HiGHS 1.16.1 (MIT, checked
-by its SHA-256), a linear-programming solver, and builds it into the plugin. The search for such
-bounds solves linear programs with tens of thousands of unknowns, which Z3 cannot do in time.
+HiGHS (MIT), a linear-programming solver, is required. It finds bounds that are products of
+inputs (for example `(m+1)^4` for four nested loops) by solving linear programs with tens of
+thousands of unknowns, which Z3 cannot do in time. If CMake finds an installed HiGHS, it uses it
+(a version other than 1.16.1 gives a warning: a few bounds may differ). Otherwise it downloads
+HiGHS 1.16.1, checks it by its SHA-256 and builds it into the plugin. Without network, unpack
+HiGHS 1.16.1 somewhere and add `-DFETCHCONTENT_SOURCE_DIR_HIGHS=/path/to/it`.
+
+The published figures were made with Z3 5.1.0. With another version, the tool prints a warning
+and the report says which Z3 it used (`"solver"`): a few bounds or certificates may differ, but
+soundness does not depend on it (the checker decides).
 Without it, everything else works as before; those bounds are not searched. The benchmark
 figures in the papers are measured with it.
 

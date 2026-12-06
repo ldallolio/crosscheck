@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
 // Released under the MIT license as described in the file LICENSE.
 //
-// Large linear programs in floating point, solved by HiGHS when the build has it (option
-// CROSSCHECK_WITH_HIGHS). Untrusted: used only to propose potentials, which are rounded to
-// rationals and proved again, exactly, by the certificates that the checker reads.
+// Large linear programs in floating point, solved by HiGHS. Untrusted: used only to propose
+// potentials, which are rounded to rationals and proved again, exactly, by the certificates that
+// the checker reads.
 #pragma once
 
 #include <cstddef>
@@ -36,8 +36,6 @@ struct LinX {
 class BigLp {
  public:
   static constexpr double kInf = std::numeric_limits<double>::infinity();
-  /// Whether the build has a solver (HiGHS).
-  static bool available();
   int var(double lo = 0, double hi = kInf, double cost = 0);
   void setCost(int v, double cost) { cost_[static_cast<std::size_t>(v)] = cost; }
   /// `lo <= e <= hi` (the constant of `e` moved to the bounds).

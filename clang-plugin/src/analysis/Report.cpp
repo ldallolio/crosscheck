@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Luca Dall'Olio. Released under the MIT license.
 #include "Report.hpp"
 
+#include "../core/Solver.hpp"
+
 #include <cstdio>
 
 namespace crosscheck {
@@ -97,7 +99,9 @@ std::string Report::toJson() const {
     out += ",\n      \"errors\": " + strings(f.errors);
     out += "\n    }";
   }
-  out += functions.empty() ? "]\n}\n" : "\n  ]\n}\n";
+  out += functions.empty() ? "]" : "\n  ]";
+  // The solver in use and the one the published figures were made with (`kTestedSolver`).
+  out += ",\n  \"solver\": {\"z3\": " + quote(solverVersion()) + ", \"z3_tested\": " + quote(kTestedSolver) + "}\n}\n";
   return out;
 }
 

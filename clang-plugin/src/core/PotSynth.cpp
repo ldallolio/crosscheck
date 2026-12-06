@@ -1015,10 +1015,6 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       for (const std::vector<Lin>& fs : multisets(p)) note(fs);
   }
   if (shapes.empty()) return std::nullopt;
-  if (!BigLp::available()) {
-    if (why) *why = "no linear-programming solver in this build (CROSSCHECK_WITH_HIGHS)";
-    return std::nullopt;
-  }
   BigLp lp;
   std::vector<SymPot> sl(b.slots);
   for (int s = 0; s < b.slots; ++s) {

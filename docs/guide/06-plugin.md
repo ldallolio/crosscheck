@@ -321,8 +321,8 @@ What is easy to get wrong, and why the code is as it is:
 - **Unsigned.** `certAffine` is exact (signed arithmetic, value-preserving conversions
   only); `certModular` gives a value modulo 2^w for unsigned stores; `certStore` adds
   the range test. Nothing about wrap-around is decided by the generator alone.
-- **Bounds that are products of inputs** (`core/PotSynth.cpp`, `refit`; build option
-  `CROSSCHECK_WITH_HIGHS`). Example: four nested loops over `m` cost about `m⁴`. The search
+- **Bounds that are products of inputs** (`core/PotSynth.cpp`, `refit`; uses the
+  linear-programming solver HiGHS, a required part of the build). Example: four nested loops over `m` cost about `m⁴`. The search
   works like this:
   1. At each program point it lists candidate terms: each loop's "rounds left" counter, but
      only if its variables have a value at that point; each such counter times one or two

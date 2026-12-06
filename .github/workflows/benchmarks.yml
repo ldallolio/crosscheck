@@ -43,7 +43,7 @@ jobs:
         shell: bash -el {0}
         run: |
           E=$MAMBA_ROOT_PREFIX/envs/crosscheck
-          cmake -S clang-plugin -B clang-plugin/build -G Ninja -DCROSSCHECK_WITH_HIGHS=ON -DCMAKE_MAKE_PROGRAM=$E/bin/ninja \
+          cmake -S clang-plugin -B clang-plugin/build -G Ninja -DCMAKE_MAKE_PROGRAM=$E/bin/ninja \
             -DCMAKE_PREFIX_PATH=$E -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
             -DCMAKE_EXE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \
             -DCMAKE_MODULE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \

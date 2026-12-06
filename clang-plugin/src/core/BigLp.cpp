@@ -2,19 +2,9 @@
 // Released under the MIT license as described in the file LICENSE.
 #include "BigLp.hpp"
 
-#ifdef CROSSCHECK_HAVE_HIGHS
 #include "Highs.h"
-#endif
 
 namespace crosscheck::cert {
-
-bool BigLp::available() {
-#ifdef CROSSCHECK_HAVE_HIGHS
-  return true;
-#else
-  return false;
-#endif
-}
 
 int BigLp::var(double lo, double hi, double cost) {
   lo_.push_back(lo);
@@ -36,7 +26,6 @@ void BigLp::row(const LinX& e, double lo, double hi) {
 
 BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>* x, long* used,
                            bool* stopped) const {
-#ifdef CROSSCHECK_HAVE_HIGHS
   HighsLp lp;
   lp.num_col_ = static_cast<HighsInt>(lo_.size());
   lp.num_row_ = static_cast<HighsInt>(rowLo_.size());
@@ -66,14 +55,6 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   if (st != HighsModelStatus::kOptimal) return Result::Unknown;
   if (x) *x = h.getSolution().col_value;
   return Result::Optimal;
-#else
-  (void)iterations;
-  (void)seconds;
-  (void)x;
-  (void)used;
-  (void)stopped;
-  return Result::Unknown;
-#endif
 }
 
 }  // namespace crosscheck::cert
