@@ -53,7 +53,8 @@ by default: nothing is downloaded unless asked.
 HiGHS (MIT), a linear-programming solver, is required. It finds bounds that are products of
 inputs (for example `(m+1)^4` for four nested loops) by solving linear programs with tens of
 thousands of unknowns, which Z3 cannot do in time. If CMake finds an installed HiGHS, it uses it
-(a version other than 1.16.1 gives a warning: a few bounds may differ). Otherwise it downloads
+(a version other than 1.16.1 gives a warning: a few bounds may differ); with conda, `conda install
+-c conda-forge highs=1.16.1` provides it. Otherwise it downloads
 HiGHS 1.16.1, checks it by its SHA-256 and builds it into the plugin. Without network, unpack
 HiGHS 1.16.1 somewhere and add `-DFETCHCONTENT_SOURCE_DIR_HIGHS=/path/to/it`.
 
