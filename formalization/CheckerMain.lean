@@ -218,8 +218,7 @@ partial def parseShape (j : Json) : Except String Shape :=
 def parsePCase (j : Json) : Except String PCase := do
   pure ⟨← parsePExp (← field j "pot"), ← parseArr j "F" parseLin,
     ← parseArr j "fCerts" (fun v => arrOf v "a list of certificates" parseFarkas),
-    ← parseFarkas (← field j "posCert"), ← parseFarkas (← field j "entry"),
-    ← parseArr j "trans" parseFarkas⟩
+    ← parseFarkas (← field j "posCert"), ← parseFarkas (← field j "entry")⟩
 
 partial def parseCmd (j : Json) : Except String ACmd := do
   let node ← match (← field j "node").getStr? with

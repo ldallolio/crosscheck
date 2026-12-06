@@ -3957,6 +3957,10 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
 // ===========================================================================
 
 struct Analyzer::CertCtx {
+  /// Lowering the last statement of the body of a case of a loop with cases: an `if` there
+  /// keeps its branches apart (each an end of the case, Lean `checkEnd`) instead of joining
+  /// their postconditions.
+  bool endTail = false;
   std::map<const VarDecl*, std::size_t> var;
   std::vector<std::string> names;
   std::size_t choice = 0;  ///< the variable of nondeterministic tests
@@ -4918,7 +4922,10 @@ std::optional<Analyzer::CertPiece> Analyzer::certList(CertCtx& cc, const std::ve
     if (!z) return std::nullopt;
     head = *z;
   }
+  const bool tail = cc.endTail;
+  cc.endTail = tail && rest.empty() && !escRet && (isa<IfStmt>(st) || isa<CompoundStmt>(st));
   std::optional<CertPiece> first = certStmt(cc, st, head.post);
+  cc.endTail = tail;
   if (!first) return std::nullopt;
   if (clearRet) first = seqPiece(head, *first);
   if (rest.empty() && !escRet) return first;
@@ -5034,7 +5041,24 @@ std::optional<Analyzer::CertPiece> Analyzer::certIfThen(
     if (!qc) return std::nullopt;
     return weaken(p, identityCerts(p), b.bound, b.post, *qc, b.node);
   };
-  std::optional<NodeP> n1 = wrap(*b1, pre1), n2 = wrap(*b2, pre2);
+  // At the end of the body of a case of a loop with cases (`endTail`), each branch is an end of
+  // its own, with its own postcondition (Lean `checkEnd`): the writer proves the invariant and
+  // the transitions there, on each path, instead of after the join.
+  const bool ends = cc.endTail && !eq;
+  auto asEnd = [&](CertPiece& b, const Assn& p) -> NodeP {
+    if (b.node->kind == Node::Dead || cert::hasEnds(*b.node)) return b.node;
+    Node e;
+    e.kind = Node::Weaken;
+    e.pre = p;
+    e.preCerts = identityCerts(p);
+    e.bound = b.bound;
+    e.post = b.post;
+    e.c1 = b.node;
+    e.isEnd = true;
+    return mk(e);
+  };
+  std::optional<NodeP> n1 = ends ? std::optional<NodeP>(asEnd(*b1, pre1)) : wrap(*b1, pre1);
+  std::optional<NodeP> n2 = ends ? std::optional<NodeP>(asEnd(*b2, pre2)) : wrap(*b2, pre2);
   if (!n1 || !n2) return cc.failed("internal: join"), std::nullopt;
   Node n;
   n.kind = eq ? Node::IteEq : Node::Ite;
@@ -5350,6 +5374,13 @@ const UnaryOperator* testIncOf(const Expr* cond, const std::map<const VarDecl*, 
 std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* loop, const Expr* cond,
                                                      const Stmt* body, const Expr* inc,
                                                      const cert::Assn& pre) {
+  // an inner loop is not an end of the enclosing case: its own body joins as usual
+  struct TailGuard {
+    bool& flag;
+    bool old;
+    ~TailGuard() { flag = old; }
+  } tailGuard{cc.endTail, cc.endTail};
+  cc.endTail = false;
   cc.neUnsigned.reset();
   std::string failBefore = cc.fail;
   // A loop that the analysis bounded once per case of its entry: `if (case) L1 else L2`,
@@ -5529,6 +5560,9 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   const bool orMode = cc.orMode;
   cc.orMode = false;  // not for the loops of the body
   std::optional<std::pair<std::vector<PExp>, std::vector<PExp>>> alts;
+  // The same test for a loop with cases (Lean `whileP`), where an alternative may also be a
+  // disequality `e != 0`.
+  std::vector<std::pair<std::vector<PExp>, std::optional<PExp>>> orTest;
   bool inFragment;
   if (orMode) {
     const auto* bo = cast<BinaryOperator>(cond->IgnoreParenImpCasts());
@@ -5536,8 +5570,9 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     bool na = false, nb = false;
     std::optional<PExp> da, db;
     inFragment = certTestList(cc, bo->getLHS(), ga, na, &da) && certTestList(cc, bo->getRHS(), gb, nb, &db) &&
-                 !na && !nb && !da && !db && !ga.empty() && !gb.empty();
-    if (inFragment) alts = std::make_pair(ga, gb);
+                 !na && !nb && (da || !ga.empty()) && (db || !gb.empty());
+    if (inFragment) orTest = {{ga, da}, {gb, db}};
+    if (inFragment && !da && !db) alts = std::make_pair(ga, gb);
   } else {
     inFragment = split ? std::all_of(sp.top.begin(), sp.top.end(), [&](const Expr* e) {
                            std::optional<PExp> g = certTest(cc, e);
@@ -5628,7 +5663,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::size_t nC = gs.size();  // conjuncts of the C test
   for (std::size_t f : exitFlags) gs.push_back(PExp{cert::unitVec(f), 0});
   if (nondet) gs.push_back(PExp{cert::unitVec(choiceVar), 0});
-  if (gs.empty() && !neD && !alts && !pwNe) return cc.failed("loop without a test or a break"), std::nullopt;
+  if (gs.empty() && !neD && !alts && !pwNe && orTest.empty()) return cc.failed("loop without a test or a break"), std::nullopt;
   // One test (a C conjunct, or the flag of a loop without a test): Lean `while`, as mini-C lowers it.
   bool single = gs.size() == 1 && !nondet;
 
@@ -5776,7 +5811,60 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     return a;
   };
   const bool twoBodies = neD.has_value() || alts.has_value();
+  // With a test `a || b` that has a disequality: its alternatives as linear constraints (a
+  // disequality gives two).
+  std::vector<Assn> orAlts;
+  if (!alts)
+    for (const auto& [g, ne] : orTest) {
+      Assn a;
+      for (const PExp& e : g) a.push_back(cert::toLin(e));
+      if (!ne) { orAlts.push_back(a); continue; }
+      Assn a1 = a, a2 = a;
+      a1.insert(a1.begin(), cert::negLin(*ne));           // e >= 1
+      a2.insert(a2.begin(), Lin{ne->sv, {}, ne->c + 1});  // e <= -1
+      orAlts.push_back(a1);
+      orAlts.push_back(a2);
+    }
   auto runBody = [&](const Assn& p, const Assn& hint) -> std::optional<CertPiece> {
+    if (!twoBodies && !orAlts.empty()) {
+      // For the search of invariants only (a loop with cases lowers its bodies itself): the
+      // body once per alternative of the test, the postconditions joined.
+      std::vector<CertPiece> bs;
+      std::vector<Assn> ps;
+      for (const Assn& a : orAlts) {
+        Assn pa = a;
+        pa.insert(pa.end(), p.begin(), p.end());
+        if (!cert::feasible(pa)) continue;
+        std::optional<CertPiece> b = runBody1(pa, hint);
+        if (!b) return std::nullopt;
+        bs.push_back(*b);
+        ps.push_back(pa);
+      }
+      if (bs.empty()) return runBody1(p, hint);
+      Assn cands = hint;
+      for (const CertPiece& b : bs) cands.insert(cands.end(), b.post.begin(), b.post.end());
+      Assn join;
+      for (const Lin& e : cert::normalize(cands))
+        if (std::all_of(bs.begin(), bs.end(), [&](const CertPiece& b) { return cert::farkas(b.post, e).has_value(); }))
+          join.push_back(e);
+      NodeP node;
+      cert::SB bound;
+      for (std::size_t i = bs.size(); i-- > 0;) {
+        std::optional<std::vector<Farkas>> q = cert::farkasAll(bs[i].post, join);
+        if (!q) return cc.failed("internal: join"), std::nullopt;
+        NodeP wi = weaken(ps[i], identityCerts(ps[i]), bs[i].bound, bs[i].post, *q, bs[i].node);
+        if (!node) { node = wi; bound = bs[i].bound; continue; }
+        Node n;
+        n.kind = Node::Ite;  // a container only
+        n.b1 = bs[i].bound;
+        n.b2 = bound;
+        n.c1 = wi;
+        n.c2 = node;
+        node = mk(n);
+        bound = cert::smax(bs[i].bound, bound);
+      }
+      return CertPiece{node, join, bound};
+    }
     if (!twoBodies) return runBody1(p, hint);
     Assn p1 = p, p2 = p;
     const Assn a1 = altLins(true), a2 = altLins(false);
@@ -6199,16 +6287,20 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // A loop with cases (Lean `whileP`): the cases are the sign combinations of the forms
   // `pwForms`, each with its own potential. With one form, the loop has been split on the
   // case of its entry (`pwStart`); with more, every case where the loop can start is bounded.
-  if (lp.pw && !lp.pwForms.empty() && (pwStart || lp.pwForms.size() > 1)) {
-    if (!exitFlags.empty() || nondet || twoBodies || alts || neGuard || incBefore || incAfter || doTest ||
-        testCalls)
+  // A test `a || b` with a disequality, and one potential: a loop with one case.
+  const bool oneCase = !orTest.empty() && !alts && !lp.pw;
+  if (!orTest.empty() && !alts && !oneCase)
+    return cc.failed("loop test with \"or\" and a disequality (not in the fragment yet)"), std::nullopt;
+  if (oneCase || (lp.pw && !lp.pwForms.empty() && (pwStart || lp.pwForms.size() > 1))) {
+    if (!exitFlags.empty() || nondet || neD || neGuard || incBefore || incAfter || doTest || testCalls)
       return cc.failed("loop with a potential per case and an early exit, a call or an update in its test "
                        "(not in the fragment yet)"),
              std::nullopt;
-    const std::size_t m = lp.pwForms.size(), P = std::size_t{1} << m;
-    if (lp.pwPieces.size() != P) return cc.failed("internal: the pieces of a loop with cases"), std::nullopt;
+    const std::size_t m = oneCase ? 0 : lp.pwForms.size(), P = std::size_t{1} << m;
+    const std::vector<RankingResult> pieces = oneCase ? std::vector<RankingResult>{lp.rank} : lp.pwPieces;
+    if (pieces.size() != P) return cc.failed("internal: the pieces of a loop with cases"), std::nullopt;
     std::int64_t D = 1;
-    for (const RankingResult& r : lp.pwPieces) {
+    for (const RankingResult& r : pieces) {
       D = std::lcm(D, std::max<std::int64_t>(1, r.offset.den));
       for (const Rational& q : r.weights) D = std::lcm(D, std::max<std::int64_t>(1, q.den));
     }
@@ -6226,12 +6318,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       return e;
     };
     std::vector<PExp> forms, pots;
-    for (const auto& [ws, c0] : lp.pwForms) {
+    for (const auto& [ws, c0] : oneCase ? decltype(lp.pwForms){} : lp.pwForms) {
       std::optional<PExp> q = overVars(ws, c0);
       if (!q) return cc.failed("potential over a variable outside the fragment"), std::nullopt;
       forms.push_back(*q);
     }
-    for (const RankingResult& r : lp.pwPieces) {
+    for (const RankingResult& r : pieces) {
       std::vector<std::int64_t> ws;
       for (const Rational& q : r.weights) ws.push_back(q.num * (D / std::max<std::int64_t>(1, q.den)));
       std::optional<PExp> e = overVars(ws, r.offset.num * (D / std::max<std::int64_t>(1, r.offset.den)));
@@ -6248,8 +6340,29 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     };
     // What a case is given by the test: the sign of the disequality (from the case and the
     // invariant; nothing if the case cannot occur) and the other constraints of the test.
-    auto factsOf = [&](const Assn& cs) -> std::optional<Assn> {
+    auto factsOf = [&](const Assn& cs, std::size_t caseIdx) -> std::optional<Assn> {
       Assn F;
+      if (!orTest.empty()) {
+        // The facts that every alternative of the test gives in this case (an alternative that
+        // the case excludes gives everything): candidates are the constraints of the
+        // alternatives and the positivity of the case's potential.
+        Assn base = cs;
+        base.insert(base.end(), inv.begin(), inv.end());
+        Assn cands;
+        for (const Assn& a : orAlts) cands.insert(cands.end(), a.begin(), a.end());
+        const PExp& pot = pots[caseIdx];
+        cands.push_back(Lin{cert::vsmul(-1, pot.sv), {}, static_cast<std::int64_t>(d) - pot.c});
+        for (const Lin& e : cert::normalize(cands)) {
+          bool all = true;
+          for (const Assn& a : orAlts) {
+            Assn C = a;
+            C.insert(C.end(), base.begin(), base.end());
+            if (!cert::farkas(C, e) && !cert::farkas(C, Lin{{}, {}, 1})) { all = false; break; }
+          }
+          if (all) F.push_back(e);
+        }
+        return F;
+      }
       if (pwNe) {
         Assn C = cs;
         C.insert(C.end(), inv.begin(), inv.end());
@@ -6269,13 +6382,20 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     cert::SB wb;
     for (std::size_t c = 0; c < P; ++c) {
       const Assn cs = caseOf(c);
-      std::optional<Assn> F = factsOf(cs);
+      std::optional<Assn> F = factsOf(cs, c);
       if (!F) return cc.failed("the sign of the disequality of the test is not shown in a case"), std::nullopt;
-      Assn pre = cs;
-      pre.insert(pre.end(), F->begin(), F->end());
+      // The precondition of the case exactly as the checker forms it: the ghost, the facts from
+      // the test, the tests on the way to the case (the last one first), the invariant.
+      Assn path(cs.rbegin(), cs.rend());
+      Assn pre = *F;
+      pre.insert(pre.end(), path.begin(), path.end());
       pre.insert(pre.end(), inv.begin(), inv.end());
       pre.insert(pre.begin(), cert::ghost(pots[c], j, 0));
+      // The body ends in its own ends: a conditional at its end keeps its branches apart, so
+      // that the transitions are proved on each path (Lean `checkEnd`).
+      cc.endTail = true;
       std::optional<CertPiece> b = runBody1(pre, hint);
+      cc.endTail = false;
       if (!b) return std::nullopt;
       cert::CaseBody cb{b->node, pre, b->post, pots[c], *F};
       // A case that the invariant excludes: its body is dead code, with the postcondition that
@@ -6364,6 +6484,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     wn.b1 = wb;
     wn.forms = forms;
     wn.cases = bodies;
+    wn.orTest = orTest;
     // The precondition: the invariant and what is known on entry (the case of the entry
     // among them when the loop was split on it).
     Assn pw = inv;

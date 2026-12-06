@@ -204,11 +204,11 @@ python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
     --checker=.lake/build/bin/crosscheck-check
 ```
 
-In the second mode (inputs in [-K, K]), **266 of the 285 bounded entry functions are
-certified, all accepted by the checker** (2026-12-04, since labels that no `goto` names are
-read as their statement; 265 on 2026-12-01; 262 of 279 earlier that day, 260 of 276 on 2026-11-30): 152 with a *summary* in their
-parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 114 with a
-constant bound, 18 not certified. For 101 of the 152, KoAT2 also reports a linear bound.
+In the second mode (inputs in [-K, K]), **269 of the 285 bounded entry functions are
+certified, all accepted by the checker** (2026-12-06, with the ends of a body checked per path: `min_rf`, `TelAviv-Amir-Minimum`, `Lobnya-Boolean-Reordered`; 266 on 2026-12-04, since labels that no `goto` names are
+read as their statement; 265 on 2026-12-01; 262 of 279 earlier that day, 260 of 276 on 2026-11-30): 154 with a *summary* in their
+parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 115 with a
+constant bound, 16 not certified. For 101 of the 154, KoAT2 also reports a linear bound.
 2026-11-29: 238 of 249 (130 + 108), before loops analysed once per case of their entry
 and loops with a potential per case (`whileCase`; since 2026-12-06 the four special loop
 nodes `whileNe`, `whileNeD`, `whileOr`, `whileCase` are one, `whileP`, and the figures did not change).
@@ -259,9 +259,9 @@ made in the generator's second attempt at a function whose first certificate fai
 use the node `assume` for the harness's `CROSSCHECK_ASSUME` on a value read from the
 nondeterministic input function (the bound holds for the executions in which the value is
 in the range, as the report's assumptions say); 7 use `whileNe`, 2 `whileNeD`, 7 `whileOr`,
-8 `whileCase` (functions, 2026-12-01). With `--minic`, 191 of the 266 are
-validated against their source, none fails, 75 are not exported (2026-12-04: a trusted
-annotation 31, a loop test that is not a conjunction of comparisons of tracked values 25, a
+8 `whileCase` (functions, 2026-12-01). With `--minic`, 192 of the 269 are
+validated against their source, none fails, 77 are not exported (2026-12-06: a trusted
+annotation 33, a loop test that is not a conjunction of comparisons of tracked values 25, a
 call in a loop test 12, an assignment in a loop test 5, a call in a test 1, a `do` loop with
 a `break` of its own 1; 165 and 100 on 2026-12-01, before calls in tests and loops without
 a test left by a `break` were exported), which mini-C does not model:
@@ -325,13 +325,13 @@ programs bounded for all inputs, for CrossCheck with a certificate accepted by t
 | Bounds for all inputs | CrossCheck (certified) | KoAT2 | CoFloCo |
 |---|---:|---:|---:|
 | O(1) | 16 | 23 | 22 |
-| O(n) | 124 | 178 | 183 |
+| O(n) | 126 | 178 | 183 |
 | O(n^2) | 52 | 70 | 57 |
 | higher (KoAT2: 9 exponential) | 0 | 17 | 2 |
-| total | 192 | 288 | 264 |
+| total | 194 | 288 | 264 |
 
-(2026-12-04, GitHub Actions run; 191 on 2026-12-01 before `speedpldi2`'s labels were read,
-187 earlier that day, 185 on 2026-11-30.) On the 191 of the 192 that KoAT2 or CoFloCo also bound,
+(2026-12-06, GitHub Actions run, after the ends of a body checked per path: `TelAviv-Amir-Minimum` and `min_rf`; 192 on 2026-12-04, 191 on 2026-12-01 before `speedpldi2`'s labels were read,
+187 earlier that day, 185 on 2026-11-30.) On the 191 of the 194 that KoAT2 or CoFloCo also bound,
 the degree of the certified bound equals the lower of KoAT2's and CoFloCo's
 degrees for 169 and is higher for 22, never lower: quadratic against linear for 17 (nests
 whose inner loop continues a counter: `PastaB14`, `svcomp_b.16`, `speed_popl10_nested_*`,
@@ -339,12 +339,12 @@ whose inner loop continues a counter: `PastaB14`, `svcomp_b.16`, `speed_popl10_n
 `svcomp_b.04`, `ChenFlurMukhopadhyay-SAS2012-Ex1.03`, and since 2026-12-01 `Bangalore_v4`). The degree of a certified bound is the
 largest number of `max(0, ·)` factors in a term of its summary.
 
-- All 192 certificates are accepted by the checker: these bounds hold **for all inputs**,
+- All 194 certificates are accepted by the checker: these bounds hold **for all inputs**,
   with no annotation and no assumption on ranges (signed overflow is assumed absent, as
-  everywhere). 191 of the 192 programs are also bounded by KoAT2 or CoFloCo; the other,
-  `Piecewise`, by neither (above). On the 176 with a bound in the parameters KoAT2 answers
+  everywhere). 191 of the 194 programs are also bounded by KoAT2 or CoFloCo; the other three,
+  `Piecewise`, `TelAviv-Amir-Minimum` and `min_rf`, by neither. On the 178 with a bound in the parameters KoAT2 answers
   `O(n)` for 124, `O(n^2)` for 41, `O(1)` for 5 (there our bound is looser than necessary)
-  and none for 6: CoFloCo bounds five of them (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`,
+  and none for 8 (`TelAviv-Amir-Minimum`, `min_rf` and these six): CoFloCo bounds five of them (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`,
   the subtractive gcd; `CookSeeZuleger-TACAS2013-Fig8b`, a potential per case;
   `exclusive_phases`; `CPU2006_asctoeg`), and `Piecewise`. Before the loops analysed once
   per case of their entry and with a potential per case (2026-11-29/30) the count was 168
@@ -390,10 +390,10 @@ certificate and validates it against the function's mini-C source.
 | Bounds for all inputs | CrossCheck (certificate) | CrossCheck (certificate or potentials) | KoAT2 | CoFloCo |
 |---|---:|---:|---:|---:|
 | O(1) | 16 | 16 | 23 | 22 |
-| O(n) | 124 | 204 | 178 | 183 |
+| O(n) | 126 | 204 | 178 | 183 |
 | O(n^2) | 52 | 61 | 70 | 57 |
 | higher | 0 | 7 | 17 | 2 |
-| total | 192 | 288 | 288 | 264 |
+| total | 194 | 288 | 288 | 264 |
 
 (GitHub Actions run of 2026-12-05, with the search for products of inputs (HiGHS, a required part of
 the build since 2026-12-06); a program counts in the class of the lower of its two degrees.
@@ -401,7 +401,7 @@ the build since 2026-12-06); a program counts in the class of the lower of its t
 
 - Without ranges, 274 entry functions get a certificate with potentials that the checker
   accepts and validates; 96 of them have no ordinary certificate, so **288 programs are
-  certified for all inputs**, as many as KoAT2 (192 before; 285 before the search for products
+  certified for all inputs**, as many as KoAT2 (194 with ordinary certificates only; 285 before the search for products
   of inputs with HiGHS, 2026-12-05, which certifies `textbook_ex3` (`10 + 8 max(0, m+1)^4`, where
   KoAT2 reports O(n^6) and CoFloCo O(n^4)), `jama_ex6` (degree 3), `jama_ex4` and
   `CPU2006_xdr3dfcoord` (degree 2); 284 before every comparison with products was proved
