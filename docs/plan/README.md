@@ -335,9 +335,19 @@ The order agreed on 2026-12-06:
    all 70 special loops of TACLeBench and TPDB converted, every figure unchanged, 0 rejected.
    Reluplex (Katz, Barrett, Dill, Julian, Kochenderfer, CAV 2017) splits the cases of `max(0, x)`
    lazily in the simplex. Its successor's proofs are reported to be the same shape: trees of case
-   splits with Farkas leaves. Both are to be read before they are cited. Next in this line:
-   comparisons of potentials as the same trees, replacing `potLe`'s enumeration of subsets; the
-   generator searching for more than two cases.
+   splits with Farkas leaves. Both are to be read before they are cited.
+
+   Done the same day: every comparison of potentials is a tree of cases (`polyCheck`; Lean
+   `potLeT`, `potLeT_sound`). This replaced `potLe`, which checked one Farkas certificate per
+   subset of the terms. Paper I lost `prop:pot-compare`. GitHub run: 21,231 comparisons that were
+   already trees, plus 264 final-number certificates and 323 comparisons inside exponential terms
+   moved to trees; every figure unchanged, 0 rejected.
+
+   The machine-code checker (`ThumbDataCore`) needs no change: it already has cases of the
+   invariant (`alt`), a potential per case (`potAlt`) and the case of each successor named in the
+   certificate (`pick`), so no coverage proof. Merging the two would only share code across very
+   different data (registers and flags against C variables). Left open: the generator still finds
+   at most two cases per loop, and does not search for cases lazily as Reluplex does.
 2. **Cutting planes**: Chvátal–Gomory proofs of any depth. They would replace the one rounding of
    `entails1`, the gcd rounding of `PolyCert` and the congruence rules of `ThumbDataCore`.
 3. **Growth by a factor**: one theorem for `V' ≤ a·V + b` (logarithmic, linear or exponential
