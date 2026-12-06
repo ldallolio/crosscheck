@@ -2349,9 +2349,9 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     }
     return pc;
   };
-  // A comparison (Lean `qLe`): as polynomials when a potential has polynomial terms (or always,
-  // with the environment variable `CROSSCHECK_POLY_CERTS`, a test of that route); with exponential
-  // terms, term by term and the linear parts; else the linear parts (`potLe`).
+  // A comparison (Lean `qLe`): as polynomials (a tree of cases) without exponential terms; with
+  // exponential terms, term by term and the linear parts. `CROSSCHECK_POLY_CERTS=1` prints
+  // whether each tree was found (a test of that route).
   auto potCert = [&](int k) -> QCert {
     if (k < 0) return {};
     const Ob& o = b.obs[k];
@@ -2370,7 +2370,9 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     Pot Av = flatten(mults, applyTerm(val, o.A));
     const char* pe = std::getenv("CROSSCHECK_POLY_CERTS");
     const bool test = pe && *pe == '1';
-    if (Av.ex.empty() && Bv.ex.empty() && (test || !Av.po.empty() || !Bv.po.empty())) {
+    // every comparison without exponential terms as polynomials (a tree of cases); the old
+    // form (`potLe`) only if no tree is found
+    if (Av.ex.empty() && Bv.ex.empty()) {
       std::string pwhy;
       if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP({}, Bv), toPP({}, Av), &pwhy)) {
         if (test) std::fprintf(stderr, "POLYSTAT ok\n");
