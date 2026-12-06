@@ -346,7 +346,7 @@ What is easy to get wrong, and why the code is as it is:
 | Farkas multipliers ⇒ implication | `farkas_sound_affine` |
 | loop cost, branch = max | `while_cost_bound`, `condTrace_cost_le` |
 | recursion bounds | `callTree_size_le_geom`, `callTree_size_le_potential` |
-| **an accepted certificate** ⇒ the bound of its program | `check_sound` (incl. `logloop_sound`, `growloop_sound`) |
+| **an accepted certificate** ⇒ the bound of its program | `check_sound` (incl. `geoDown_sound`, `geoUp_sound`) |
 | a **validated** certificate ⇒ the bound of the mini-C source | `validated_sound` (the exporter `MiniC.cpp` is trusted instead of the generator) |
 | response time under interrupts | `response_time_bound`, `rtaHolds_sound` (inter-arrival times assumed) |
 | AST → symbolic state, invariants, cost counting | trusted C++ (tests) |

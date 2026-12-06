@@ -362,9 +362,14 @@ The order agreed on 2026-12-06:
    of `ThumbDataCore` (a value is a multiple of 4) are not inequalities, so cutting planes
    cannot replace them (that would need Presburger arithmetic). Left as an experiment: a
    generator search for deeper roundings, only if a measurement shows programs that gain.
-3. **Growth by a factor**: one theorem for `V' ≤ a·V + b` (logarithmic, linear or exponential
-   bounds). It would replace `whileLog`, `whileGrow`, the logarithmic potentials of machine code
-   and part of the exponential terms.
+3. **Growth by a factor** (2026-12-06, done in the checker): one checker node `whileGeo` for a
+   potential that shrinks (`a·V' + c ≤ V`) or grows (`a·V + c ≤ V'`, below a limit), `a ≥ 1`,
+   `c ≥ 0`, not both `1` and `0`; it replaced `whileLog` and `whileGrow` (their JSON is still read,
+   with `c = 0`), proved by `geoDown_sound`, `geoUp_sound` through the linear loop rule. New: the
+   step `c` (example `heapCert_checks`, a heap index `i := 2i + 1`). Not done: the generator
+   still writes `c = 0` only (a search for `c` would need an analysis that finds such loops);
+   the logarithmic potentials of machine code (`ThumbDataCore`, `LoopCert.log`) and the
+   exponential terms of `PotChecker` keep their own rules (different checkers and data).
 4. **One checker**: potentials only. It would replace `whileUp`, `whileSz`, `triOk` and the
    quadratic terms of `SB`. It needs summaries of callees in their arguments (resource
    polymorphism, after Hoffmann).

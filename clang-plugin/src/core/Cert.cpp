@@ -1318,18 +1318,20 @@ std::string node(const Node& n) {
       std::string g = "[";
       for (std::size_t i = 0; i < n.gs.size(); ++i) g += (i ? "," : "") + pexp(n.gs[i]);
       g += "]";
-      return "{\"node\":\"whileLog\",\"w\":" + u(n.w) + ",\"gs\":" + g + ",\"inv\":" + assn(n.inv) +
-             ",\"pot\":" + pexp(n.pot) + ",\"b\":" + u(n.d) + ",\"k\":" + std::to_string(n.k) +
-             ",\"j\":" + u(n.j) + ",\"posCert\":" + fk(n.posCert) + ",\"Wb\":" + sb(n.b1) +
+      // Lean `whileGeo` shrinking, `a·pot' + c ≤ pot` with `a = b`, `c = 0`
+      return "{\"node\":\"whileGeo\",\"up\":false,\"w\":" + u(n.w) + ",\"gs\":" + g + ",\"inv\":" + assn(n.inv) +
+             ",\"pot\":" + pexp(n.pot) + ",\"a\":" + u(n.d) + ",\"c\":0,\"k\":" + std::to_string(n.k) +
+             ",\"j\":" + u(n.j) + ",\"cert\":" + fk(n.posCert) + ",\"Wb\":" + sb(n.b1) +
              ",\"body\":" + node(*n.c1) + "}";
     }
     case Node::WhileGrow: {
       std::string g = "[";
       for (std::size_t i = 0; i < n.gs.size(); ++i) g += (i ? "," : "") + pexp(n.gs[i]);
       g += "]";
-      return "{\"node\":\"whileGrow\",\"w\":" + u(n.w) + ",\"gs\":" + g + ",\"inv\":" + assn(n.inv) +
-             ",\"pot\":" + pexp(n.pot) + ",\"b\":" + u(n.d) + ",\"K\":" + std::to_string(n.k) +
-             ",\"j\":" + u(n.j) + ",\"capCert\":" + fk(n.posCert) + ",\"Wb\":" + sb(n.b1) +
+      // Lean `whileGeo` growing, `a·pot + c ≤ pot'` with `a = b`, `c = 0`
+      return "{\"node\":\"whileGeo\",\"up\":true,\"w\":" + u(n.w) + ",\"gs\":" + g + ",\"inv\":" + assn(n.inv) +
+             ",\"pot\":" + pexp(n.pot) + ",\"a\":" + u(n.d) + ",\"c\":0,\"k\":" + std::to_string(n.k) +
+             ",\"j\":" + u(n.j) + ",\"cert\":" + fk(n.posCert) + ",\"Wb\":" + sb(n.b1) +
              ",\"body\":" + node(*n.c1) + "}";
     }
     case Node::WhileUp: {

@@ -23,10 +23,11 @@ requirements:
       - {kind: test, files: [formalization/test/certificates/program.json]}
   - id: TOR-3
     text: >
-      A loop certified with a logarithmic potential (nodes whileLog, whileGrow) satisfies
-      TOR-1 with the iteration count floor(log_b K) + 1.
+      A loop certified with a potential that shrinks or grows by a factor (node whileGeo, read
+      also from the earlier names whileLog, whileGrow) satisfies TOR-1 with the iteration count
+      downIters a c k or upIters a c K (floor(log_a K) + 1 for c = 0).
     evidence:
-      - {kind: proof, file: formalization/ImperativeOptimization/Checker.lean, lean: [logloop_sound, growloop_sound, ilog_eq, logCert_rejected, growCert_rejected]}
+      - {kind: proof, file: formalization/ImperativeOptimization/Checker.lean, lean: [geoDown_sound, geoUp_sound, downF_step, upF_step, logCert_rejected, growCert_rejected, heapCert_12_rejected]}
   - id: TOR-4
     text: >
       When the tool prints "VALIDATED <f>", the certificate's program of f is the meaning

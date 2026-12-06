@@ -250,14 +250,20 @@ partial def parseCmd (j : Json) : Except String ACmd := do
         (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k") (← optNatList j "kl")
         (← getNat j "j") (← parseFarkas (← field j "posCert")) (← getSB j "Wb")
         (← parseCmd (← field j "body")))
+  | "whileGeo" =>
+      pure (.whileGeo (← (← field j "up").getBool?) (← getNat j "w") (← parseArr j "gs" parsePExp)
+        (← parseArr j "inv" parseLin) (← parsePExp (← field j "pot")) (← getNat j "a")
+        (← getNat j "c") (← getInt j "k") (← getNat j "j") (← parseFarkas (← field j "cert"))
+        (← getSB j "Wb") (← parseCmd (← field j "body")))
+  -- the earlier names of its two cases with `c = 0` (certificates written before 2026-12-06)
   | "whileLog" =>
-      pure (.whileLog (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
-        (← parsePExp (← field j "pot")) (← getNat j "b") (← getInt j "k")
+      pure (.whileGeo false (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
+        (← parsePExp (← field j "pot")) (← getNat j "b") 0 (← getInt j "k")
         (← getNat j "j") (← parseFarkas (← field j "posCert")) (← getSB j "Wb")
         (← parseCmd (← field j "body")))
   | "whileGrow" =>
-      pure (.whileGrow (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
-        (← parsePExp (← field j "pot")) (← getNat j "b") (← getInt j "K")
+      pure (.whileGeo true (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
+        (← parsePExp (← field j "pot")) (← getNat j "b") 0 (← getInt j "K")
         (← getNat j "j") (← parseFarkas (← field j "capCert")) (← getSB j "Wb")
         (← parseCmd (← field j "body")))
   | "whileUp" =>
@@ -888,15 +894,14 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
       s!"    [test cost {w}; invariant {showAssn vars inv}; potential " ++
       s!"({showAffine vars pot.sv [] pot.c})/{d} <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; γ{j}; body bound {showSB Wb}]\n" ++
       showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
-  | .whileLog w gs inv pot b k j _ Wb body =>
+  | .whileGeo up w gs inv pot a c k j _ Wb body =>
       s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
-      s!"    [test cost {w}; invariant {showAssn vars inv}; logarithmic potential " ++
-      s!"{showAffine vars pot.sv [] pot.c} <= {k}, divided by {b} per iteration ({logIters b k} iterations); γ{j}; body bound {showSB Wb}]\n" ++
-      showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
-  | .whileGrow w gs inv pot b K j _ Wb body =>
-      s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
-      s!"    [test cost {w}; invariant {showAssn vars inv}; growing potential " ++
-      s!"1 <= {showAffine vars pot.sv [] pot.c} <= {K} under the test, multiplied by {b} per iteration ({logIters b K} iterations); γ{j}; body bound {showSB Wb}]\n" ++
+      s!"    [test cost {w}; invariant {showAssn vars inv}; " ++
+      (if up then
+        s!"growing potential 1 <= {showAffine vars pot.sv [] pot.c} <= {k} under the test, at least {a}*p + {c} after an iteration ({upIters a c k} iterations)"
+      else
+        s!"shrinking potential {showAffine vars pot.sv [] pot.c} <= {k}, a*p' + c <= p with a = {a}, c = {c} ({downIters a c k} iterations)") ++
+      s!"; γ{j}; body bound {showSB Wb}]\n" ++
       showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
   | .whileUp w gs inv pot d k j _ Wb body =>
       s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++

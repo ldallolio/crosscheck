@@ -309,11 +309,7 @@ def nf : ACmd → ACmd
   | .while w g _ _ _ _ _ _ _ _ b => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
   | .whileAnd w gs _ _ _ _ _ _ _ _ b =>
       .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
-  | .whileLog w gs _ _ _ _ _ _ _ b =>
-      match gs with
-      | [g] => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
-      | _ => .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
-  | .whileGrow w gs _ _ _ _ _ _ _ b =>
+  | .whileGeo _ w gs _ _ _ _ _ _ _ _ b =>
       match gs with
       | [g] => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
       | _ => .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)

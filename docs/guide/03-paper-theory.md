@@ -355,8 +355,8 @@ the forms, in Lean:
 | Node | What is checked | Iterations | Potential used in the proof |
 |---|---|---|---|
 | `while` | `pot ≥ d` under the test; body: `pot ≤ γ` → `pot + d ≤ γ` | `⌊k/d⌋` | `pot / d` |
-| `whileLog` | `pot ≥ 1` under the test; body: `pot ≤ γ` → `b·pot ≤ γ`; `pot ≤ k` on entry | `⌊log_b k⌋ + 1` | `⌊log_b pot⌋ + 1` (`logloop_sound`) |
-| `whileGrow` | `pot ≥ 1` on entry, `pot ≤ K` under the test; body: `pot ≥ γ` → `pot ≥ b·γ` | `⌊log_b K⌋ + 1` | `N − ⌊log_b pot⌋` (`growloop_sound`) |
+| `whileGeo`, shrinking | `pot ≥ 1` under the test; body: `pot ≤ γ` → `a·pot + c ≤ γ`; `pot ≤ k` on entry | steps of `v ↦ ⌊(v − c)/a⌋` from `k` to 0 (`⌊log_a k⌋ + 1` when `c = 0`) | those steps from `pot` (`geoDown_sound`) |
+| `whileGeo`, growing | `pot ≥ 1` on entry, `pot ≤ K` under the test; body: `pot ≥ γ` → `pot ≥ a·γ + c` | steps of `v ↦ a·v + c` from 1 up to `K` | those steps from `pot` (`geoUp_sound`) |
 
 Two more nodes accept the amortised triangular nests (`triOk`, `whileUp`/`upOk`).
 One more, `whileSz`, carries **size facts**: a loop of at most `N = ⌊k/d⌋` iterations in
