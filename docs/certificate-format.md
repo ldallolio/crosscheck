@@ -321,7 +321,7 @@ Farkas certificate per sublist of the terms, Lean `potLe`):
 | `assume` | `w`, `cs`, `cert` | `Q = P ++ cs`; `cert`: `w + B <= A` under `Q` |
 | `whileAnd` | `w`, `gs` (PExps), `Ab`, `certTest`, `certsExit`, `body` | as `while` with the conjunction `gs` for `g <= 0`; `Q = P`; `certsExit`: one comparison per test, under its negation and `P` |
 | `iteEq` | `w`, `g`, `sgn`, `sgnCert` (optional), `A1`, `A2`, `cert1`, `cert2`, `c1`, `c2` | `if (g = 0) c1 else c2`: as `ite`, with `-g <= 0, g <= 0` for `c1`; for `c2`, the sign of `g` if `sgn` is given (`sgnCert` proves `g >= 0` or `g <= 0` under `P`), as in ordinary certificates |
-| `call` | `w`, `f`, `cert` | entry `f` of the certificate's `contracts` (`[{"name", "bound"} or null, ...]`) is a contract of bound `c`; `P = Q`; `cert`: `w + c + B <= A` under `P` (Lean `PCmd.call`, `ContractsOk`: the function costs at most `c` and leaves the variables as they are) |
+| `call` | `w`, `f`, `inst` (PExps, optional), `preCerts` (Farkas, optional), `cert` | entry `f` of the certificate's `contracts` (`[{"name", "pre" (optional), "bound", "mods" (optional)} or null, ...]`, `bound` a symbolic bound in the callee's logical variables) is the callee's summary; `preCerts` prove its `pre` with `inst` for its logical variables, under `P`; `Q` = the constraints of `P` that mention no variable of `mods`; `B` mentions no variable of `mods`; `cert`: `w + B + bound(inst) <= A` under `P`, the bound at the arguments as polynomial terms `co[j]·max(0, inst[j])` and `a·max(0, inst[i])·max(0, inst[j])` (Lean `PCmd.call`, `QPot.addCall`; `ContractsOk`: each callee meets its summary, `FunSpec`) |
 | `dead` | `cert` (Farkas), `c` | `cert`: `1 <= 0` under `P` |
 | `weaken` | `pre`, `pot`, `post`, `potAfter`, `certsPre`, `certPot`, `certsPost`, `certPotAfter`, `c` | `certsPre`: `P` gives each constraint of `pre`; `certPot`: `pot <= A` under `P`; `{pre; pot} c {post; potAfter}`; `certsPost`: `post` gives `Q`; `certPotAfter`: `B <= potAfter` under `post` |
 
@@ -334,7 +334,7 @@ input without a range).
 
 The checker prints `ACCEPTED f: potential A` (with `, at most N` when the certificate has a number)
 only if the certificate, its number included, is accepted and its program
-is the lowering of its source, else `REJECTED` (exit status 1). Not yet: calls of functions without a constant contract, the other loop forms. Example and
+is the lowering of its source, else `REJECTED` (exit status 1). Not yet: the other loop forms. Example and
 must-be-rejected mutations: `formalization/test/pot_nest.py` (Lean CI); the plugin's structures
 (`cert::PNode`, `potFileJson` in `clang-plugin/src/core/Cert.hpp`) write the same certificate
 (ctest `pot_certificates_accepted`).
@@ -342,8 +342,9 @@ must-be-rejected mutations: `formalization/test/pot_nest.py` (Lean CI); the plug
 **Producer.** With `--opt=pot-certificates=FILE` the plugin writes certificates with potentials
 (untrusted): for a function with an ordinary certificate, of the same program; for another, of
 the program lowered with loop invariants only (`CertCtx::potMode`). The
-functions called must have a contract with a constant cost and no effect on the variables; the
-report's `pot_certificate` and the checker list them as assumed.
+generator writes calls only of functions with a contract of constant cost and no effect on the
+variables (the checker accepts summaries in the arguments, 2026-12-06; the generator does not
+write them yet); the report's `pot_certificate` and the checker list them as assumed.
 `clang-plugin/src/core/PotSynth.cpp` finds the potentials as in Carbonneaux, Hoffmann and Shao's
 analysis: straight-line code is computed backwards, the potentials at branches and loops are
 unknown. First a linear program over fixed terms `max(0, t)`, taken from the program's tests and

@@ -23,7 +23,7 @@ theorem erase_toCmd (c : PCmd) : c.erase.toCmd = c.toCmd := by
   induction c <;> simp_all [PCmd.erase, PCmd.toCmd, ACmd.toCmd]
 
 /-- **Soundness of validated certificates with potentials.** -/
-theorem potValidated_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option ℕ)}
+theorem potValidated_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
     (hΓ : ContractsOk Φ Γ)
     {P Q : List Lin} {A B : QPot} {c : PCmd}
     (h : checkPot Γ P A c Q B = true) {r : ℕ} {j : JStmt}

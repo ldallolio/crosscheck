@@ -37,7 +37,7 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
       Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd
   | .iteEq w g _ _ _ _ _ _ c₁ c₂ => Cmd.ite w (fun s => decide (g.eval s ≤ 0))
       (Cmd.ite 0 (fun s => decide (0 ≤ g.eval s)) c₁.toCmd c₂.toCmd) c₂.toCmd
-  | .call w f _ => Cmd.call w f
+  | .call w f _ _ _ => Cmd.call w f
   | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
@@ -332,17 +332,74 @@ theorem holds_eqElse {P : List Lin} {g : PExp} {sgn : Option Bool} {cert : ℕ �
       simp only [eqElse, ↓reduceIte, List.cons_append, holds_cons, neLin_eval, List.nil_append]
       exact ⟨by omega, hP⟩
 
-/-- What is assumed of the functions with a contract: every execution costs at most the
-    constant, and one that ends leaves the state as it is. -/
-def ContractsOk (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option ℕ)) : Prop :=
-  ∀ f c, Γ[f]? = some (some c) → ∀ s,
-    (∀ n, Pre Φ (Φ f) s n → n ≤ c) ∧ ∀ t n, Exec Φ (Φ f) s t n → t = s ∧ n ≤ c
+/-- What is assumed of the functions that calls may refer to: each meets its summary
+    (`FunSpec`, the assumption of the checker `check` too). -/
+def ContractsOk (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option FunCert)) : Prop :=
+  ∀ f F, Γ[f]? = some (some F) → FunSpec Φ f F
 
 theorem contractsOk_nil (Φ : ℕ → Cmd ℕ Env) : ContractsOk Φ [] := by
-  intro f c h; simp at h
+  intro f F h; simp at h
+
+theorem argLin_eval : ∀ (inst : List PExp) (j : ℕ) (ρ s : Env),
+    (argLin inst j).eval ρ s = instEnv inst s j
+  | [], j, ρ, s => by simp [argLin, Lin.const_eval, instEnv, PExp.eval, dot]
+  | p :: ps, 0, ρ, s => by simp [argLin, Lin.eval, instEnv, PExp.eval, dot]
+  | p :: ps, j + 1, ρ, s => by
+      rw [argLin, argLin_eval ps j ρ s]
+      simp [instEnv]
+
+theorem coTerms_val : ∀ (co : List ℕ) (inst : List PExp) (j : ℕ) (ρ s : Env),
+    tsVal (coTerms co inst j) ρ s = dotN co (fun i => instEnv inst s (i + j))
+  | [], _, _, _, _ => by simp [coTerms, tsVal, dotN]
+  | a :: co, inst, j, ρ, s => by
+      rw [coTerms, tsVal_cons, coTerms_val co inst (j + 1) ρ s, dotN]
+      simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, Nat.mul_one,
+        argLin_eval, Nat.zero_add]
+      congr 2
+      funext i
+      congr 1
+      omega
+
+theorem qTerms_val (q : List (ℕ × ℕ × ℕ)) (inst : List PExp) (ρ s : Env) :
+    tsVal (qTerms q inst) ρ s = dotQ q (instEnv inst s) := by
+  induction q with
+  | nil => simp [qTerms, tsVal, dotQ]
+  | cons t q ih =>
+    obtain ⟨a, i, k⟩ := t
+    have := ih
+    simp only [qTerms, List.map_cons] at this ⊢
+    rw [tsVal_cons, this]
+    simp [dotQ, argLin_eval, Nat.mul_assoc]
+
+/-- The value of `B` plus a callee's bound at the arguments. -/
+theorem qVal_addCall (B : QPot) (b : SB) (inst : List PExp) (ρ s : Env) :
+    qVal (B.addCall b inst) ρ s = qVal B ρ s + b.eval (instEnv inst s) := by
+  have h1 : tsVal (coTerms b.co inst 0) ρ s = dotN b.co (instEnv inst s) := by
+    rw [coTerms_val]
+    rfl
+  simp only [qVal, QPot.addCall, potVal, tsVal_append, h1, qTerms_val, SB.eval]
+  omega
+
+/-- A potential that does not mention the variables of `M` has the same value in two states
+    that agree outside `M`. -/
+theorem qVal_frame {B : QPot} {ρ t : Env} :
+    ∀ {M : List ℕ} {s : Env}, M.all (fun x => B.free x) = true → (∀ x, x ∉ M → t x = s x) →
+      qVal B ρ t = qVal B ρ s
+  | [], s, _, ht => by
+      have : t = s := funext fun x => ht x (by simp)
+      rw [this]
+  | x :: M, s, hM, ht => by
+      simp only [List.all_cons, Bool.and_eq_true] at hM
+      have h1 : qVal B ρ (Function.update s x (t x)) = qVal B ρ s := qVal_update hM.1 _ ρ s
+      rw [← h1]
+      refine qVal_frame hM.2 (fun y hy => ?_)
+      by_cases hyx : y = x
+      · subst hyx; simp
+      · rw [Function.update_of_ne hyx]
+        exact ht y (by simp [hyx, hy])
 
 /-- **Soundness of certificates with potentials.** -/
-theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option ℕ)} (hΓ : ContractsOk Φ Γ)
+theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ)
     (c : PCmd) :
     ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot), checkPot Γ P A c Q B = true → ∀ ρ,
       ValidPot Φ (holds P ρ) (qVal A ρ) c.toCmd (holds Q ρ) (qVal B ρ) := by
@@ -506,26 +563,31 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option ℕ)} (hΓ 
         exact qLe_sound hl₂ (holds_eqElse hs hP (by omega))
     · simp only [decide_eq_false_iff_not] at hb
       exact qLe_sound hl₂ (holds_eqElse hs hP (by omega))
-  | call w f cert =>
+  | call w f inst preCerts cert =>
     intro P A Q B h ρ s hs
     simp only [checkPot] at h
     split at h
-    · next c hc =>
+    · next F hF =>
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨rfl, hle⟩ := h
+      obtain ⟨⟨⟨hpre, rfl⟩, hfree⟩, hle⟩ := h
       have hA := qLe_sound hle hs
-      obtain ⟨hpre, hexec⟩ := hΓ f c hc s
+      rw [qVal_addCall] at hA
+      obtain ⟨hV, hfr⟩ := hΓ f F hF
+      have pre_at : holds F.pre (instEnv inst s) s := by
+        intro e he
+        have := entailsAll_sound hpre hs (e.inst inst) (List.mem_map_of_mem he)
+        rwa [Lin.inst_eval] at this
+      have Hc := valid_call (w := w) (hV (instEnv inst s))
       refine ⟨fun n hn => ?_, fun t n he => ?_⟩
-      · cases hn with
-        | stop => exact Nat.zero_le _
-        | done he =>
-          cases he with
-          | call he => have := (hexec _ _ he).2; omega
-        | call hp => have := hpre _ hp; omega
-      · cases he with
-        | call he =>
-          obtain ⟨rfl, hn⟩ := hexec _ _ he
-          exact ⟨hs, by omega⟩
+      · have := (Hc s pre_at).1 n hn
+        omega
+      · have hn := (Hc s pre_at).1 n (Pre.done he)
+        cases he with
+        | call e =>
+          have hfr' := hfr _ s _ _ pre_at e
+          refine ⟨holds_frameOf hs hfr', ?_⟩
+          rw [qVal_frame hfree hfr']
+          omega
     · simp at h
   | dead cert c _ =>
     intro P A Q B h ρ s hs
@@ -542,7 +604,7 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option ℕ)} (hΓ 
       (fun t ht => ⟨entailsAll_sound hQ ht, by have := qLe_sound hB ht; omega⟩)
 
 /-- Every execution, terminated or not, costs at most the potential at the start. -/
-theorem checkPot_cost_le {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option ℕ)} (hΓ : ContractsOk Φ Γ)
+theorem checkPot_cost_le {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ)
     {P Q : List Lin} {A B : QPot} {c : PCmd}
     (h : checkPot Γ P A c Q B = true) {ρ s : Env} (hP : holds P ρ s) {n : ℕ}
     (hn : Pre Φ c.toCmd s n) : n ≤ qVal A ρ s :=
@@ -555,7 +617,7 @@ theorem qVal_kq (N : ℕ) (ρ s : Env) : qVal (kq N) ρ s = N := by
     potential at the entry is at most `N` (`qLe P 0 A (kq N)`, Farkas certificates, for
     example from ranges of the inputs), every execution from the precondition costs at most
     `N`. -/
-theorem checkPot_num_le {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option ℕ)} (hΓ : ContractsOk Φ Γ)
+theorem checkPot_num_le {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ)
     {P Q : List Lin} {A B : QPot} {c : PCmd}
     (h : checkPot Γ P A c Q B = true) {N : ℕ} {cN : QCert} (hN : qLe P 0 A (kq N) cN = true)
     {ρ s : Env} (hP : holds P ρ s) {n : ℕ} (hn : Pre Φ c.toCmd s n) : n ≤ N := by
@@ -704,33 +766,61 @@ theorem eqPot_rejected :
       (qc (.leaf 1 0 [])) (.skip (qc (.leaf 1 0 []))) (.skip (qc (.leaf 1 0 [])))) [] (kq 0) = false := by
   decide
 
-/-! ### A call of a function with a contract -/
+/-! ### Calls of functions with a summary -/
+
+/-- A contract of constant cost 3 that changes nothing. -/
+def three : FunCert := ⟨[], SB.const 3, [], [], none⟩
 
 /-- `f₀(); f₀()`, each call costing at most 3. -/
 def callPot : PCmd :=
-  .seq (.call 0 0 (qc (.leaf 1 0 []))) [] (kq 3) (.call 0 0 (qc (.leaf 1 0 [])))
+  .seq (.call 0 0 [] [] (qc (.leaf 1 0 []))) [] (kq 3) (.call 0 0 [] [] (qc (.leaf 1 0 [])))
 
-theorem callPot_checks : checkPot [some 3] [] (kq 6) callPot [] (kq 0) = true := by decide
+theorem callPot_checks : checkPot [some three] [] (kq 6) callPot [] (kq 0) = true := by decide
 
-/-- Refused: one unit too little, and without the contract. -/
+/-- Refused: one unit too little, and without the summary. -/
 theorem callPot_rejected :
-    checkPot [some 3] [] (kq 5) callPot [] (kq 0) = false ∧
+    checkPot [some three] [] (kq 5) callPot [] (kq 0) = false ∧
     checkPot [none] [] (kq 6) callPot [] (kq 0) = false ∧
     checkPot [] [] (kq 6) callPot [] (kq 0) = false := by decide
 
 /-- The contract can be met: a body of cost 3 that leaves the state as it is. -/
-theorem callPot_contract : ContractsOk (fun _ => Cmd.atom 3 (fun s t => t = s)) [some 3] := by
-  intro f c h s
-  have hc : c = 3 := by
+theorem callPot_contract : ContractsOk (fun _ => Cmd.atom 3 (fun s t => t = s)) [some three] := by
+  intro f F h
+  have hF : F = three := by
     cases f with
-    | zero => simp at h; omega
+    | zero => simp at h; exact h.symm
     | succ f => simp at h
-  subst hc
-  refine ⟨fun n hn => ?_, fun t n he => ?_⟩
+  subst hF
+  refine ⟨fun ρ s _ => ⟨fun n hn => ?_, fun t n he => ?_⟩, fun ρ s t n _ he x _ => ?_⟩
   · cases hn with
-    | stop => omega
-    | done he => cases he; omega
+    | stop => simp [three, SB.eval, SB.const, dotN]
+    | done he => cases he; simp [three, SB.eval, SB.const, dotN]
+  · cases he; intro e he; simp [three] at he
   · cases he with
-    | atom hr => exact ⟨hr, le_refl _⟩
+    | atom hr => rw [hr]
+
+/-- A callee whose bound is in its argument: `1 + 2·max(0, γ₀)`, it changes `x₁`. -/
+def lin2 : FunCert := ⟨[], ⟨1, [2], []⟩, [], [1], none⟩
+
+/-- The comparison by the sign of `x₀`: where `x₀ ≥ 0`, `A − B = 2·(max(0, x₀) − x₀)` (twice the
+    third fact); where `x₀ ≤ 0`, `A − B = 2·max(0, x₀)` (twice the second fact). -/
+def argTree (k : Nat) : CaseTree := .split ⟨[1], [], 0⟩ (.leaf 1 0 [(k, [2])]) (.leaf 1 0 [(k, [1])])
+
+/-- `f₀(x₀)` from the potential `1 + 2·max(0, x₀)`: the bound at the argument, paid exactly. -/
+def callArg : PCmd := .call 0 0 [⟨[1], 0⟩] [] (qc (argTree 2))
+
+/-- The potential `1 + 2·max(0, x₀)`. -/
+def argPot : QPot := ⟨⟨1, []⟩, [], [(2, [⟨[1], [], 0⟩])]⟩
+
+theorem callArg_checks : checkPot [some lin2] [] argPot callArg [] (kq 0) = true := by decide
+
+/-- Refused: the argument's term paid once instead of twice, and a potential left that mentions
+    `x₁`, which the callee may change. -/
+theorem callArg_rejected :
+    checkPot [some lin2] [] ⟨⟨1, []⟩, [], [(1, [⟨[1], [], 0⟩])]⟩ callArg [] (kq 0) = false ∧
+    checkPot [some lin2] [] ⟨⟨1, []⟩, [], [(1, [⟨[1], [], 0⟩])]⟩ (.call 0 0 [⟨[1], 0⟩] [] (qc (argTree 1)))
+      [] (kq 0) = false ∧
+    checkPot [some lin2] [] ⟨⟨1, [⟨[0, 1], [], 0⟩]⟩, [], [(2, [⟨[1], [], 0⟩])]⟩ callArg []
+      ⟨⟨0, [⟨[0, 1], [], 0⟩]⟩, [], []⟩ = false := by decide
 
 end ImperativeOptimization.Checker
