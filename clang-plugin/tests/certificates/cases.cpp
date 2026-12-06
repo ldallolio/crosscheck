@@ -60,3 +60,20 @@ CROSSCHECK_REALTIME int flagged(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RA
   }
   return c;
 }
+
+// Four cases (two conditions: `x <= y` and the sign of `y`): `x` walks to `y` while `y` walks
+// to 0 (Lean `whileP` with four cases).
+CROSSCHECK_REALTIME int zig(CROSSCHECK_RANGE(-10, 10) int x, CROSSCHECK_RANGE(-10, 10) int y) {
+  int s = 0;
+  while (x != y) {
+    if (x > y) {
+      x--;
+      if (y > 0) y--;
+      else if (y < 0) y++;
+    } else {
+      x++;
+    }
+    s++;
+  }
+  return s;
+}

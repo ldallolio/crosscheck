@@ -701,6 +701,43 @@ TEST(Unsound, StaticLocalCounterGrowsAcrossCalls) {
   EXPECT_NE(f.certificate, "emitted");
 }
 
+// A loop with four cases (two conditions: `x <= y` and the sign of `y`) must not be bounded
+// when it does not end: where `x < y` both grow, so `x - y` never changes.
+TEST(Unsound, FourCasesWithoutDescent) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int x, CROSSCHECK_RANGE(-10, 10) int y) {
+      int s = 0;
+      while (x != y) {
+        if (x > y) { x--; if (y > 0) y--; else if (y < 0) y++; }
+        else { x++; y++; }
+        s++;
+      }
+      return s;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// Four cases: `x` walks to `y` while `y` walks to 0. One condition is not enough (neither the
+// sign of `x - y` nor that of `y` alone gives a potential); the two together do (Lean `whileP`).
+TEST(LoopCases, FourCases) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int x, CROSSCHECK_RANGE(-10, 10) int y) {
+      int s = 0;
+      while (x != y) {
+        if (x > y) { x--; if (y > 0) y--; else if (y < 0) y++; }
+        else { x++; }
+        s++;
+      }
+      return s;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded);
+  EXPECT_EQ(f.certificate, "emitted");
+}
+
 // Size bounds: a loop with at most 100 iterations adds at most 2 to `y` per iteration,
 // so `y <= 300` after it, which bounds the second loop.
 TEST(SizeBounds, AfterALoop) {

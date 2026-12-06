@@ -125,6 +125,19 @@ std::optional<PiecewiseResult> synthesizePiecewise(const SymbolTable& syms, cons
                                                    const std::vector<std::int64_t>& qw, std::int64_t qc,
                                                    bool unbounded = false);
 
+/// A potential per case of several constraints `q_i(x) <= 0` over the slots: one affine piece
+/// per combination of their signs (`2^m` cases for `m` constraints), with the conditions of
+/// `synthesizePiecewise` for every pair of cases. `pieces[c]` is the piece of the case whose
+/// bit `i` is set when `q_i <= 0` fails.
+struct PiecewiseNResult {
+  std::vector<RankingResult> pieces;
+  std::uint64_t bound = 0;
+  bool symbolic = false;
+};
+std::optional<PiecewiseNResult> synthesizePiecewiseN(
+    const SymbolTable& syms, const RankingProblem& problem,
+    const std::vector<std::pair<std::vector<std::int64_t>, std::int64_t>>& qs, bool unbounded = false);
+
 /// A *size potential* problem for a recursive function.
 ///
 /// Each path through the function body performs a (possibly empty) list of

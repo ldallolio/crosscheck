@@ -440,6 +440,9 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
       case Node::WhileNeD:
       case Node::WhileOr:
       case Node::WhileCase: go(*m.c1); go(*m.c2); break;
+      case Node::WhileCases:
+        for (const CaseBody& cb : m.cases) go(*cb.body);
+        break;
       case Node::While:
       case Node::WhileAnd:
       case Node::WhileLog:
@@ -1137,6 +1140,28 @@ std::optional<std::string> asWhileP(const Node& n) {
       return whilePJson(n.w, {A}, n.inv, Pc, {}, n.d, n.k, n.kl, n.j, n.b1, *dsplit(n.a, dleaf(0), dleaf(1)),
                         {LeafSpec{n.c1, preT, n.pre, n.pot, FT}, LeafSpec{n.c2, preF, n.post, n.pot2, FF}});
     }
+    case Node::WhileCases: {
+      // the tree of tests over the forms, the first form at the root; a leaf per case
+      std::vector<Atom> A;
+      if (n.hasNe) A.push_back(Atom{true, n.ne});
+      for (const Atom& a : les(n.gs)) A.push_back(a);
+      const std::size_t m = n.forms.size();
+      if (n.cases.size() != (std::size_t{1} << m)) return std::nullopt;
+      std::vector<LeafSpec> leaves;
+      std::function<std::shared_ptr<DTree>(std::size_t, std::size_t)> tree =
+          [&](std::size_t i, std::size_t bits) -> std::shared_ptr<DTree> {
+        if (i == m) {
+          const CaseBody& cb = n.cases[bits];
+          leaves.push_back(LeafSpec{cb.body, cb.pre, cb.post, cb.pot, cb.F});
+          return dleaf(static_cast<int>(leaves.size()) - 1);
+        }
+        auto t = tree(i + 1, bits);
+        auto f = tree(i + 1, bits | (std::size_t{1} << i));
+        return dsplit(n.forms[i], t, f);
+      };
+      std::shared_ptr<DTree> t = tree(0, 0);
+      return whilePJson(n.w, {A}, n.inv, n.entryP, {}, n.d, n.k, n.kl, n.j, n.b1, *t, leaves);
+    }
     default: return std::nullopt;
   }
 }
@@ -1145,7 +1170,7 @@ std::string node(const Node& n) {
   // The loops with cases are written as `whileP`, the only such node the checker reads; if a
   // certificate of it cannot be found, the node is written under a name the checker refuses.
   if (n.kind == Node::WhileNe || n.kind == Node::WhileNeD || n.kind == Node::WhileOr ||
-      n.kind == Node::WhileCase) {
+      n.kind == Node::WhileCase || n.kind == Node::WhileCases) {
     if (std::optional<std::string> p = asWhileP(n)) return *p;
     return "{\"node\":\"whileP-not-proved\"}";
   }
@@ -1219,7 +1244,8 @@ std::string node(const Node& n) {
     case Node::WhileNe:
     case Node::WhileNeD:
     case Node::WhileOr:
-    case Node::WhileCase: return "";  // written above
+    case Node::WhileCase:
+    case Node::WhileCases: return "";  // written above
     case Node::WhileSz: {
       std::string g = "[";
       for (std::size_t i = 0; i < n.gs.size(); ++i) g += (i ? "," : "") + pexp(n.gs[i]);
