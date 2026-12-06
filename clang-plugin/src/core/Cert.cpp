@@ -847,7 +847,304 @@ std::string klField(const std::vector<std::uint64_t>& kl) {
   return any ? ",\"kl\":" + uvec(kl) : "";
 }
 
+std::string node(const Node& n);
+
+// --- loops with cases (Lean `whileP`) ------------------------------------------------
+// The four special loop nodes (`whileNe`, `whileNeD`, `whileOr`, `whileCase`) are written as
+// the one general node `whileP`. Every certificate it needs is computed here, by the same
+// prover; if one cannot be proved, the old node is written instead. The lists the checker
+// compares by position (`testLins`, `failNegs`, `dispPaths`) are built in the checker's order.
+
+/// An atom of a loop test: `e <= 0`, or `e != 0` (`ne`).
+struct Atom {
+  bool ne = false;
+  PExp e;
+};
+using Test = std::vector<std::vector<Atom>>;
+
+Assn cat(const Assn& a, const Assn& b) {
+  Assn r = a;
+  r.insert(r.end(), b.begin(), b.end());
+  return r;
+}
+
+/// Lean `conjLins`: one linear alternative of each atom, in the checker's order.
+std::vector<Assn> conjLins(const std::vector<Atom>& as, std::size_t i = 0) {
+  if (i == as.size()) return {Assn{}};
+  const std::vector<Assn> rest = conjLins(as, i + 1);
+  std::vector<Assn> mine;
+  if (as[i].ne) mine = {{neLin(as[i].e)}, {neNegLin(as[i].e)}};
+  else mine = {{toLin(as[i].e)}};
+  std::vector<Assn> out;
+  for (const Assn& l : mine)
+    for (const Assn& r : rest) out.push_back(cat(l, r));
+  return out;
+}
+
+/// Lean `testLins`.
+std::vector<Assn> testLins(const Test& t) {
+  std::vector<Assn> out;
+  for (const auto& as : t)
+    for (Assn& l : conjLins(as)) out.push_back(std::move(l));
+  return out;
+}
+
+/// Lean `failNegs`: one failing atom per conjunction.
+std::vector<Assn> failNegs(const Test& t, std::size_t i = 0) {
+  if (i == t.size()) return {Assn{}};
+  const std::vector<Assn> rest = failNegs(t, i + 1);
+  std::vector<Assn> out;
+  for (const Atom& a : t[i]) {
+    const Assn negs = a.ne ? Assn{toLin(a.e), nonnegLin(a.e)} : Assn{negLin(a.e)};
+    for (const Assn& r : rest) out.push_back(cat(negs, r));
+  }
+  return out;
+}
+
+/// `ps |- g`, or `ps` contradictory (Lean `entailsOrNone`).
+std::optional<Farkas> orNone(const Assn& ps, const Lin& g) {
+  if (std::optional<Farkas> f = farkas(ps, g)) return f;
+  return farkas(ps, Lin{{}, {}, 1});
+}
+
+/// The tree of tests of weight 0 that picks the case: a leaf (`leaf` its number) or a test
+/// `g <= 0` with the two subtrees.
+struct DTree {
+  int leaf = -1;
+  PExp g;
+  std::shared_ptr<DTree> t, f;
+};
+std::shared_ptr<DTree> dleaf(int i) {
+  auto d = std::make_shared<DTree>();
+  d->leaf = i;
+  return d;
+}
+std::shared_ptr<DTree> dsplit(const PExp& g, std::shared_ptr<DTree> t, std::shared_ptr<DTree> f) {
+  auto d = std::make_shared<DTree>();
+  d->g = g;
+  d->t = std::move(t);
+  d->f = std::move(f);
+  return d;
+}
+
+/// A case of the loop: its body (an old body node, checked from `pre` to `post`), its
+/// potential, and the facts `F` it is given from the test.
+struct LeafSpec {
+  NodeP body;
+  Assn pre, post;
+  PExp pot;
+  Assn F;
+};
+
+/// Lean `dispPaths`: the path of each leaf, from the left.
+void pathsOf(const DTree& t, const Assn& path, std::vector<Assn>& out) {
+  if (t.leaf >= 0) {
+    out.push_back(path);
+    return;
+  }
+  Assn l = path, r = path;
+  l.insert(l.begin(), toLin(t.g));
+  r.insert(r.begin(), negLin(t.g));
+  pathsOf(*t.t, l, out);
+  pathsOf(*t.f, r, out);
+}
+
+std::string shapeJson(const DTree& t) {
+  if (t.leaf >= 0) return "\"leaf\"";
+  return "{\"split\":[" + shapeJson(*t.t) + "," + shapeJson(*t.f) + "]}";
+}
+
+std::uint64_t& whilePCount() {
+  static std::uint64_t n = 0;
+  return n;
+}
+
+/// The JSON of a `whileP` node, or nothing if a certificate is not found.
+std::optional<std::string> whilePJson(std::uint64_t w, const Test& test, const Assn& inv, const Assn& P,
+                                      const Assn& E, std::uint64_t d, std::int64_t k,
+                                      const std::vector<std::uint64_t>& kl, std::size_t j, const SB& Wb,
+                                      const DTree& tree, const std::vector<LeafSpec>& leaves) {
+  std::vector<Assn> paths;
+  pathsOf(tree, {}, paths);
+  if (paths.size() != leaves.size()) return std::nullopt;
+  const std::vector<Assn> alts = testLins(test);
+  std::vector<Farkas> entryInv;
+  for (const Lin& e : inv) {
+    std::optional<Farkas> f = farkas(P, e);
+    if (!f) return std::nullopt;
+    entryInv.push_back(*f);
+  }
+  std::string exitCerts = "[";
+  const std::vector<Assn> fails = failNegs(test);
+  for (std::size_t q = 0; q < E.size(); ++q) {
+    std::vector<Farkas> cs;
+    for (const Assn& N : fails) {
+      std::optional<Farkas> f = orNone(cat(N, inv), E[q]);
+      if (!f) return std::nullopt;
+      cs.push_back(*f);
+    }
+    exitCerts += (q ? "," : "") + fks(cs);
+  }
+  exitCerts += "]";
+  Vec klv;
+  for (std::uint64_t x : kl) klv.push_back(-static_cast<std::int64_t>(x));
+  std::string cases = "[";
+  std::vector<std::string> leafJson;
+  for (std::size_t i = 0; i < leaves.size(); ++i) {
+    const LeafSpec& L = leaves[i];
+    const Assn base = cat(paths[i], inv);
+    std::string fCerts = "[";
+    for (std::size_t q = 0; q < L.F.size(); ++q) {
+      std::vector<Farkas> cs;
+      for (const Assn& A : alts) {
+        std::optional<Farkas> f = orNone(cat(A, base), L.F[q]);
+        if (!f) return std::nullopt;
+        cs.push_back(*f);
+      }
+      fCerts += (q ? "," : "") + fks(cs);
+    }
+    fCerts += "]";
+    std::optional<Farkas> pos =
+        farkas(cat(L.F, base), Lin{vsmul(-1, L.pot.sv), {}, static_cast<std::int64_t>(d) - L.pot.c});
+    std::optional<Farkas> entry = orNone(cat(paths[i], P), Lin{L.pot.sv, klv, L.pot.c - k});
+    if (!pos || !entry) return std::nullopt;
+    std::vector<Farkas> trans;
+    for (std::size_t q = 0; q < leaves.size(); ++q) {
+      std::optional<Farkas> f = orNone(cat(paths[q], L.post), ghost(leaves[q].pot, j, static_cast<std::int64_t>(d)));
+      if (!f) return std::nullopt;
+      trans.push_back(*f);
+    }
+    Assn pre = cat(L.F, base);
+    pre.insert(pre.begin(), ghost(L.pot, j, 0));
+    std::vector<Farkas> preCerts, postCerts;
+    for (const Lin& e : L.pre) {
+      std::optional<Farkas> f = farkas(pre, e);
+      if (!f) return std::nullopt;
+      preCerts.push_back(*f);
+    }
+    for (const Lin& e : inv) {
+      std::optional<Farkas> f = farkas(L.post, e);
+      if (!f) return std::nullopt;
+      postCerts.push_back(*f);
+    }
+    cases += std::string(i ? "," : "") + "{\"pot\":" + pexp(L.pot) + ",\"F\":" + assn(L.F) +
+             ",\"fCerts\":" + fCerts + ",\"posCert\":" + fk(*pos) + ",\"entry\":" + fk(*entry) +
+             ",\"trans\":" + fks(trans) + "}";
+    leafJson.push_back("{\"node\":\"weaken\",\"P\":" + assn(L.pre) + ",\"preCerts\":" + fks(preCerts) +
+                       ",\"B\":" + sb(Wb) + ",\"Q\":" + assn(L.post) + ",\"postCerts\":" + fks(postCerts) +
+                       ",\"c\":" + node(*L.body) + "}");
+  }
+  cases += "]";
+  std::function<std::string(const DTree&)> body = [&](const DTree& t) -> std::string {
+    if (t.leaf >= 0) return leafJson[static_cast<std::size_t>(t.leaf)];
+    return "{\"node\":\"ite\",\"w\":0,\"g\":" + pexp(t.g) + ",\"B1\":0,\"B2\":0,\"c1\":" + body(*t.t) +
+           ",\"c2\":" + body(*t.f) + "}";
+  };
+  std::string tj = "[";
+  for (std::size_t a = 0; a < test.size(); ++a) {
+    tj += a ? ",[" : "[";
+    for (std::size_t b = 0; b < test[a].size(); ++b)
+      tj += std::string(b ? "," : "") + (test[a][b].ne ? "{\"ne\":" : "{\"le\":") + pexp(test[a][b].e) + "}";
+    tj += "]";
+  }
+  tj += "]";
+  ++whilePCount();
+  return "{\"node\":\"whileP\",\"w\":" + u(w) + ",\"test\":" + tj + ",\"inv\":" + assn(inv) +
+         ",\"cases\":" + cases + ",\"d\":" + u(d) + ",\"k\":" + std::to_string(k) + klField(kl) +
+         ",\"j\":" + u(j) + ",\"entryInv\":" + fks(entryInv) + ",\"E\":" + assn(E) +
+         ",\"exitCerts\":" + exitCerts + ",\"shape\":" + shapeJson(tree) + ",\"Wb\":" + sb(Wb) +
+         ",\"body\":" + body(tree) + "}";
+}
+
+/// An old loop node with cases as a `whileP` node (nothing if it is not one, or a certificate
+/// is missing).
+std::optional<std::string> asWhileP(const Node& n) {
+  auto les = [](const std::vector<PExp>& gs) {
+    std::vector<Atom> as;
+    for (const PExp& g : gs) as.push_back(Atom{false, g});
+    return as;
+  };
+  auto toLins = [](const std::vector<PExp>& gs) {
+    Assn r;
+    for (const PExp& g : gs) r.push_back(toLin(g));
+    return r;
+  };
+  Vec klv;
+  for (std::uint64_t x : n.kl) klv.push_back(-static_cast<std::int64_t>(x));
+  auto entryOf = [&](const PExp& pot) { return Lin{pot.sv, klv, pot.c - n.k}; };
+  auto ghostPre = [&](const PExp& pot, const Assn& facts) {
+    Assn r = cat(facts, n.inv);
+    r.insert(r.begin(), ghost(pot, n.j, 0));
+    return r;
+  };
+  Assn ghostPost{ghost(n.pot, n.j, static_cast<std::int64_t>(n.d))};
+  ghostPost.insert(ghostPost.end(), n.inv.begin(), n.inv.end());
+  Assn P{entryOf(n.pot)};
+  P.insert(P.end(), n.inv.begin(), n.inv.end());
+  switch (n.kind) {
+    case Node::WhileNe: {
+      std::vector<Atom> A{Atom{true, n.ne}};
+      for (const Atom& a : les(n.gs)) A.push_back(a);
+      Assn F{neLin(n.ne)};
+      for (const Lin& l : toLins(n.gs)) F.push_back(l);
+      const Assn E = n.gs.empty() ? Assn{toLin(n.ne)} : Assn{};
+      return whilePJson(n.w, {A}, n.inv, P, E, n.d, n.k, n.kl, n.j, n.b1, *dleaf(0),
+                        {LeafSpec{n.c1, ghostPre(n.pot, F), ghostPost, n.pot, F}});
+    }
+    case Node::WhileNeD: {
+      std::vector<Atom> A{Atom{true, n.ne}};
+      for (const Atom& a : les(n.gs)) A.push_back(a);
+      Assn F1{neLin(n.ne)}, F2{neNegLin(n.ne)};
+      for (const Lin& l : toLins(n.gs)) F1.push_back(l), F2.push_back(l);
+      const PExp nePos{vsmul(-1, n.ne.sv), 1 - n.ne.c};
+      return whilePJson(n.w, {A}, n.inv, P, {}, n.d, n.k, n.kl, n.j, n.b1,
+                        *dsplit(nePos, dleaf(0), dleaf(1)),
+                        {LeafSpec{n.c1, ghostPre(n.pot, F1), ghostPost, n.pot, toLins(n.gs)},
+                         LeafSpec{n.c2, ghostPre(n.pot, F2), ghostPost, n.pot, F2}});
+    }
+    case Node::WhileOr: {
+      // the inner test `gs1` (a conjunction) as a chain of tests: the first body where every
+      // test of `gs1` holds, the second one where one fails
+      std::vector<LeafSpec> leaves;
+      const Assn pre1 = ghostPre(n.pot, toLins(n.gs)), pre2 = ghostPre(n.pot, toLins(n.gs2));
+      std::function<std::shared_ptr<DTree>(std::size_t)> chain = [&](std::size_t i) -> std::shared_ptr<DTree> {
+        if (i == n.gs.size()) {
+          leaves.push_back(LeafSpec{n.c1, pre1, ghostPost, n.pot, {}});
+          return dleaf(static_cast<int>(leaves.size()) - 1);
+        }
+        auto t = chain(i + 1);
+        leaves.push_back(LeafSpec{n.c2, pre2, ghostPost, n.pot, toLins(n.gs2)});
+        auto f = dleaf(static_cast<int>(leaves.size()) - 1);
+        return dsplit(n.gs[i], t, f);
+      };
+      std::shared_ptr<DTree> tree = chain(0);
+      return whilePJson(n.w, {les(n.gs), les(n.gs2)}, n.inv, P, {}, n.d, n.k, n.kl, n.j, n.b1, *tree, leaves);
+    }
+    case Node::WhileCase: {
+      std::vector<Atom> A;
+      if (n.hasNe) A.push_back(Atom{true, n.ne});
+      for (const Atom& a : les(n.gs)) A.push_back(a);
+      auto neF = [&](bool pos) { return n.hasNe ? Assn{pos ? neLin(n.ne) : neNegLin(n.ne)} : Assn{}; };
+      const Assn FT = cat(neF(n.sT), toLins(n.gs)), FF = cat(neF(n.sF), toLins(n.gs));
+      Assn preT = cat(FT, n.inv), preF = cat(FF, n.inv);
+      preT.insert(preT.begin(), toLin(n.a));
+      preT.insert(preT.begin(), ghost(n.pot, n.j, 0));
+      preF.insert(preF.begin(), negLin(n.a));
+      preF.insert(preF.begin(), ghost(n.pot2, n.j, 0));
+      const PExp& start = n.startT ? n.pot : n.pot2;
+      Assn Pc{entryOf(start), n.startT ? toLin(n.a) : negLin(n.a)};
+      Pc.insert(Pc.end(), n.inv.begin(), n.inv.end());
+      return whilePJson(n.w, {A}, n.inv, Pc, {}, n.d, n.k, n.kl, n.j, n.b1, *dsplit(n.a, dleaf(0), dleaf(1)),
+                        {LeafSpec{n.c1, preT, n.pre, n.pot, FT}, LeafSpec{n.c2, preF, n.post, n.pot2, FF}});
+    }
+    default: return std::nullopt;
+  }
+}
+
 std::string node(const Node& n) {
+  if (n.kind == Node::WhileNe || n.kind == Node::WhileNeD || n.kind == Node::WhileOr ||
+      n.kind == Node::WhileCase)
+    if (std::optional<std::string> p = asWhileP(n)) return *p;
   switch (n.kind) {
     case Node::Skip: return "{\"node\":\"skip\"}";
     case Node::Assign:
