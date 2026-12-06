@@ -319,20 +319,25 @@ product: 53 min -> 0.1 s).
 
 The order agreed on 2026-12-06:
 
-1. **Piecewise-linear certificates** (in progress, branch `pl-certs`). One loop node replaces
-   `whileNe`, `whileNeD`, `whileOr` and `whileCase`. The author had dropped a narrower version
-   on 2026-12-01 and chose this one on 2026-12-06. Its parts:
+1. **Piecewise-linear certificates** (done 2026-12-06, branch `pl-certs`). One loop node,
+   `whileP` (a loop with cases), replaced `whileNe`, `whileNeD`, `whileOr` and `whileCase`. The
+   author had dropped a narrower version on 2026-12-01 and chose this one on 2026-12-06. Its parts:
    - the test: any disjunction of conjunctions of `g ≤ 0` and `a ≠ 0`;
    - the body: a tree of tests of weight 0 that picks a case, each case with its own potential
      and its own copy of the body;
    - the proof obligations, each a Farkas certificate or a proof that the situation cannot occur:
      the entry, positivity, every transition from one case to the next, and the exit.
 
-   The cases form a partition (the tree of tests), so no proof of coverage is needed.
+   The cases form a partition (the tree of tests), so no proof of coverage is needed. Lean:
+   `check_sound_cases` (with `checkCases`, mutually recursive with `check`); examples `neCert`,
+   `gcdCert`, `orCert`, `caseCert` rewritten with it. The generator writes its four internal kinds
+   as `whileP` (`asWhileP`, every certificate computed by the prover). GitHub run of 2026-12-06:
+   all 70 special loops of TACLeBench and TPDB converted, every figure unchanged, 0 rejected.
    Reluplex (Katz, Barrett, Dill, Julian, Kochenderfer, CAV 2017) splits the cases of `max(0, x)`
    lazily in the simplex. Its successor's proofs are reported to be the same shape: trees of case
-   splits with Farkas leaves. Both are to be read before they are cited. Later: comparisons of
-   potentials as the same trees, replacing `potLe`'s enumeration of subsets.
+   splits with Farkas leaves. Both are to be read before they are cited. Next in this line:
+   comparisons of potentials as the same trees, replacing `potLe`'s enumeration of subsets; the
+   generator searching for more than two cases.
 2. **Cutting planes**: Chvátal–Gomory proofs of any depth. They would replace the one rounding of
    `entails1`, the gcd rounding of `PolyCert` and the congruence rules of `ThumbDataCore`.
 3. **Growth by a factor**: one theorem for `V' ≤ a·V + b` (logarithmic, linear or exponential

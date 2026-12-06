@@ -210,7 +210,8 @@ read as their statement; 265 on 2026-12-01; 262 of 279 earlier that day, 260 of 
 parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 114 with a
 constant bound, 18 not certified. For 101 of the 152, KoAT2 also reports a linear bound.
 2026-11-29: 238 of 249 (130 + 108), before loops analysed once per case of their entry
-and loops with a potential per case (`whileCase`).
+and loops with a potential per case (`whileCase`; since 2026-12-06 the four special loop
+nodes `whileNe`, `whileNeD`, `whileOr`, `whileCase` are one, `whileP`, and the figures did not change).
 Earlier figures: 159 of 215 (97 + 62) on 2026-11-17; on 2026-11-28, 166 (99 + 67) before
 the size facts in certificates, 172 (99 + 73) before the `assume` node and 195 (112 + 83)
 before the generator lowered loop tests with calls (`while (y <= m && nondet())`: the

@@ -369,31 +369,6 @@ theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
         simp only [nf, ACmd.toCmd, canon_eval, List.all_cons, List.all_nil, Bool.and_true]
         exact ih.while
       | cons g' gs => simp only [nf, ACmd.toCmd, all_canon]; exact ih.while
-  | whileNe w a gs _ _ _ _ _ _ _ _ _ b ih =>
-    simp only [nf, ACmd.toCmd, canon_eval, all_canon]; exact ih.while
-  | whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
-    simp only [nf, ACmd.toCmd, canon_eval, all_canon, nePos_eval]; exact (ih₁.ite ih₂).while
-  | whileOr w gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
-    simp only [nf, ACmd.toCmd, all_canon]; exact (ih₁.ite ih₂).while
-  | whileCase w ne gs c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF ihT ihF =>
-    have hb : CEquiv Φ (if nf bT = nf bF then nf bT
-        else ACmd.ite 0 (canon c) noSB noSB (nf bT) (nf bF)).toCmd
-        (Cmd.ite 0 (fun s => decide (c.eval s ≤ 0)) bT.toCmd bF.toCmd) := by
-      split
-      · next h => exact ite_same ihT (h ▸ ihF)
-      · simp only [ACmd.toCmd, canon_eval]; exact ihT.ite ihF
-    cases ne with
-    | some a => simp only [nf, ACmd.toCmd, neTest, canon_eval, all_canon]; exact hb.while
-    | none =>
-      cases gs with
-      | nil => simp only [nf, ACmd.toCmd, neTest, List.map_nil, Bool.true_and]; exact hb.while
-      | cons g gs =>
-        cases gs with
-        | nil =>
-          simp only [nf, ACmd.toCmd, neTest, canon_eval, List.all_cons, List.all_nil, Bool.and_true,
-            Bool.true_and]
-          exact hb.while
-        | cons g' gs => simp only [nf, ACmd.toCmd, neTest, all_canon, Bool.true_and]; exact hb.while
   | whileP w test _ _ _ _ _ _ _ _ _ _ _ b ih =>
     have hgen : ∀ T : List (List Atom), testHolds T = testHolds test →
         CEquiv Φ (Cmd.while w (testHolds T) (nf b).toCmd) (Cmd.while w (testHolds test) b.toCmd) := by
@@ -692,13 +667,12 @@ def caseCmdCostly : ACmd :=
 
 theorem caseCmd_costly_not_validated : validate [] caseCmdCostly countSrc = false := by decide
 
-/-- The loop of `countSrc` certified with a potential per case of `x₂ ≤ 0` (`whileCase`):
-    its body is two copies of the body of `countSrc`, so it validates against it. Only the
-    program matters here (annotations are not checked by `validate`). -/
+/-- The loop of `countSrc` certified as a loop with cases picked by `x₂ ≤ 0` (`whileP`): its
+    body is a test of weight 0 between two copies of the body of `countSrc`, so it validates
+    against it. Only the program matters here (annotations are not checked by `validate`). -/
 def caseLoopOf (bF : ACmd) : ACmd :=
-  .whileCase 1 none [⟨[1, -1], 1⟩] ⟨[0, 0, 1], 0⟩ [] ⟨[], 0⟩ ⟨[], 0⟩ 1 0 [] 0 true true true
-    (1, []) (1, []) (1, []) (1, []) [] [] [] [] (1, []) (1, []) (1, []) (1, []) noSB
-    (.assign 1 0 ⟨[1], 1⟩) bF
+  .whileP 1 [[.le ⟨[1, -1], 1⟩]] [] [] 1 0 [] 0 [] [] [] (.split .leaf .leaf) noSB
+    (.ite 0 ⟨[0, 0, 1], 0⟩ noSB noSB (.assign 1 0 ⟨[1], 1⟩) bF)
 
 theorem caseLoop_validated :
     validate [] (caseLoopOf (.weaken [] [] noSB [] [] (.assign 1 0 ⟨[1], 1⟩))) countSrc = true := by

@@ -343,9 +343,10 @@ scheme: (1) the precondition is the invariant and the entry bound; (2) the postc
 the invariant (plus what the failed test says, when it is one constraint); (3) in each
 **case** of the test, Farkas multipliers prove the potential positive; (4) each case's body
 takes the potential from `≤ γⱼ` to `+ d ≤ γⱼ`; (5) the bound dominates
-`⌊K/d⌋·(test + body) + test`. The forms differ in their cases: one (a conjunction, or a
-disequality whose sign the invariant fixes), two (the two signs of a disequality, the two
-sides of a disjunction, or two cases each with its own potential, `whileCase`); and in their
+`⌊K/d⌋·(test + body) + test`. The forms differ in their cases: one for an ordinary loop; for a *loop with cases*
+(`whileP`, since 2026-12-06), as many as the free tests at the start of the body pick, each
+with its own potential (this one form covers a test with "≠", a sign that changes, a test
+with "or", and a potential per case); and in their
 measure (Table `tab:measures`): logarithmic, growing, amortised, with size facts. Three of
 the forms, in Lean:
 
@@ -512,7 +513,7 @@ flowchart TD
 
 ## 3.10 Mechanisation and its limits (`sec:mechanization`, `sec:limitations`)
 
-The development for Paper I: about 14 800 lines of Lean 4 over mathlib, 668 theorems, no
+The development for Paper I: about 15 000 lines of Lean 4 over mathlib, 683 theorems, no
 `sorry`, only Lean's three standard axioms. Table `tab:lean` maps every statement to its
 Lean theorems; `formalization/formalization.yaml` is the same table in machine-readable
 form.

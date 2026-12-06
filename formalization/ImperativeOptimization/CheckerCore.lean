@@ -364,49 +364,6 @@ inductive ACmd where
       occur in `inv`, in the `U` or in `Wb`. -/
   | whileSz (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat) (k : Int)
       (j : Nat) (posCert : Nat × List Nat) (szs : List Size) (Wb : SB) (body : ACmd) : ACmd
-  /-- `while (a ≠ 0 ∧ gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) body`: a loop whose test has a
-      **disequality**, with the annotations of `whileAnd` and a Farkas certificate
-      `sgnCert` of `inv ⊢ a ≥ 0`. Under the invariant the test is `a ≥ 1 ∧ gs`, which the
-      body is given; after the loop, if `gs` is empty, `a ≤ 0` (so `a = 0`). -/
-  | whileNe (w : Nat) (a : PExp) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
-      (k : Int) (kl : List Nat) (j : Nat) (sgnCert posCert : Nat × List Nat) (Wb : SB)
-      (body : ACmd) : ACmd
-  /-- `while (a ≠ 0 ∧ gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) { if (a ≥ 1) body₁ else body₂ }`, the inner
-      test of weight 0: a loop whose test has a **disequality whose sign may change** from
-      one iteration to the next. `body₁` is checked given `a ≥ 1`, `body₂` given `a ≤ -1`
-      (the test with `a ≠ 0`), both with the bound `Wb`; the potential is shown positive
-      under each sign (`posCert`, `negCert`); after the loop, the invariant. -/
-  | whileNeD (w : Nat) (a : PExp) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
-      (k : Int) (kl : List Nat) (j : Nat) (posCert negCert : Nat × List Nat) (Wb : SB)
-      (body₁ body₂ : ACmd) : ACmd
-  /-- `while (gs₁ ∨ gs₂) { if (gs₁) body₁ else body₂ }`, the inner test of weight 0, each
-      `gsᵢ` a conjunction `g ≤ 0 ∧ …`: a loop whose test is a **disjunction** of two
-      conjunctions (`x ≥ 0 || y ≥ 0`). `body₁` is checked given `gs₁`, `body₂` given `gs₂`
-      (when the test holds and `gs₁` fails, `gs₂` holds), both with the bound `Wb`; the
-      potential is shown positive under each alternative (`cert₁`, `cert₂`); after the
-      loop, the invariant. `whileNeD` is the case `gs₁ = a ≥ 1 ∧ gs`, `gs₂ = a ≤ -1 ∧ gs`. -/
-  | whileOr (w : Nat) (gs₁ gs₂ : List PExp) (inv : List Lin) (pot : PExp) (d : Nat)
-      (k : Int) (kl : List Nat) (j : Nat) (cert₁ cert₂ : Nat × List Nat) (Wb : SB)
-      (body₁ body₂ : ACmd) : ACmd
-  /-- `while (a ≠ 0 ∧ gs) { if (c ≤ 0) bodyT else bodyF }`, the inner test of weight 0 (no
-      disequality when `ne = none`): a loop with **a potential per case** of the constraint
-      `c ≤ 0`, `potT / d` where it holds and `potF / d` where it fails (`c ≥ 1`); the case may
-      change from one iteration to the next. In each case the disequality has a sign
-      (`sT`, `sF`: `a ≥ 0` or `a ≤ 0`, Farkas certificates `nT`, `nF` from the case and the
-      invariant), so that the body is given `a ≥ 1` or `a ≤ -1`. Each body is checked given
-      its case, with the potential of its case in the logical variable `j`, against a
-      postcondition of its own (`QT`, `QF`) that implies the invariant (`iT`, `iF`); each of
-      the four transitions (case before, case after) is a Farkas certificate that the
-      potential of the case after is below `γⱼ - d`, or that the transition cannot happen
-      (`tTT`, `tTF`, `tFT`, `tFF`); each
-      potential is shown at least `d` in its case (`certT`, `certF`). On entry the loop is in
-      the case `startT`, whose potential is bounded by `k + Σ kl`; after the loop, the
-      invariant. -/
-  | whileCase (w : Nat) (ne : Option PExp) (gs : List PExp) (c : PExp) (inv : List Lin)
-      (potT potF : PExp) (d : Nat) (k : Int) (kl : List Nat) (j : Nat) (startT : Bool)
-      (sT sF : Bool) (nT nF : Nat × List Nat)
-      (certT certF : Nat × List Nat) (QT QF : List Lin) (iT iF : List (Nat × List Nat))
-      (tTT tTF tFT tFF : Nat × List Nat) (Wb : SB) (bodyT bodyF : ACmd) : ACmd
   /-- `while (test) body`, **a loop with cases**: the test is a disjunction of conjunctions of
       atoms (`g ≤ 0`, `a ≠ 0`); the body starts with a tree of tests of weight 0 of shape `sh`
       that picks a case, each case (a leaf) being a `weaken` node around its own copy of the
@@ -486,14 +443,7 @@ def neLin (a : PExp) : Lin := ⟨vsmul (-1) a.sv, [], 1 - a.c⟩
 /-- `a ≤ -1`, as `a + 1 ≤ 0`: the disequality `a ≠ 0` when `a ≤ 0` (`whileNeD`). -/
 def neNegLin (a : PExp) : Lin := ⟨a.sv, [], a.c + 1⟩
 
-/-- The inner test of a `whileNeD` loop, `1 - a ≤ 0` (`a ≥ 1`). -/
-def nePos (a : PExp) : PExp := ⟨vsmul (-1) a.sv, 1 - a.c⟩
 
-/-- What is known after a `whileNe` loop: `a ≤ 0` if the test is the disequality alone. -/
-def neExit (a : PExp) (gs : List PExp) (inv : List Lin) : List Lin :=
-  match gs with
-  | [] => a.toLin :: inv
-  | _ => inv
 
 /-- `k - pot - γⱼ ≤ 0`: the logical variable `j` is at least `k - pot`. -/
 def upLo (pot : PExp) (j : Nat) (k : Int) : Lin :=
@@ -554,10 +504,6 @@ def writes (fs : List FunCert) : ACmd → List Nat
   | .whileGrow _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileUp _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileSz _ _ _ _ _ _ _ _ _ _ body => writes fs body
-  | .whileNe _ _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
-  | .whileNeD _ _ _ _ _ _ _ _ _ _ _ _ b₁ b₂ => writes fs b₁ ++ writes fs b₂
-  | .whileOr _ _ _ _ _ _ _ _ _ _ _ _ b₁ b₂ => writes fs b₁ ++ writes fs b₂
-  | .whileCase _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF => writes fs bT ++ writes fs bF
   | .whileP _ _ _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .weaken _ _ _ _ _ c => writes fs c
   | .dead _ c => writes fs c
@@ -569,23 +515,12 @@ def writes (fs : List FunCert) : ACmd → List Nat
 def frameOf (M : List Nat) (P : List Lin) : List Lin :=
   P.filter (fun e => M.all (fun x => decide (coeff e.sv x = 0)))
 
-/-- What a loop test `a ≠ 0 ∧ gs` gives on `a` in a case where `a` has the sign `pos`:
-    `a ≥ 1` (`pos`) or `a ≤ -1`; nothing without a disequality. -/
-def neFacts : Option PExp → Bool → List Lin
-  | none, _ => []
-  | some a, pos => [if pos then neLin a else neNegLin a]
 
 /-- `ps ⊢ g`, or `ps` contradictory (a transition into a case that cannot follow), by the
     Farkas certificate `cert`. -/
 def entailsOrNone (ps : List Lin) (g : Lin) (cert : Nat × List Nat) : Bool :=
   entails1 ps g cert || entails1 ps ⟨[], [], 1⟩ cert
 
-/-- The sign of `a` in a case, from the constraints `C`: `a ≥ 0` (`pos`) or `a ≤ 0`, by the
-    Farkas certificate `cert`; always true without a disequality. -/
-def neSignOk (ne : Option PExp) (C : List Lin) (pos : Bool) (cert : Nat × List Nat) : Bool :=
-  match ne with
-  | none => true
-  | some a => entails1 C (if pos then nonnegLin a else a.toLin) cert
 
 /-- What the else branch of an equality test `g = 0` is given beyond the precondition:
     `g ≥ 1` (`some true`), `g ≤ -1` (`some false`), or nothing. -/
@@ -738,57 +673,6 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
           (szAfter szs (((k / d).toNat : Int) - 1) ++ (gs.map PExp.toLin ++ inv)))) body Wb
         (ghost pot j d :: (szSteps j szs ++ inv)) &&
       loopBoundOk w d k [] Wb B
-  | .whileNe w a gs inv pot d k kl j sgnCert posCert Wb body, B, Q =>
-      decide (0 < d) &&
-      decide (P = entryLin pot k kl :: inv) &&
-      decide (Q = neExit a gs inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) &&
-      entails1 inv (nonnegLin a) sgnCert &&
-      entails1 ((neLin a :: gs.map PExp.toLin) ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert &&
-      check fs (ghost pot j 0 :: ((neLin a :: gs.map PExp.toLin) ++ inv)) body Wb
-        (ghost pot j d :: inv) &&
-      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
-  | .whileNeD w a gs inv pot d k kl j posCert negCert Wb b₁ b₂, B, Q =>
-      decide (0 < d) &&
-      decide (P = entryLin pot k kl :: inv) &&
-      decide (Q = inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) &&
-      entails1 ((neLin a :: gs.map PExp.toLin) ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert &&
-      entails1 ((neNegLin a :: gs.map PExp.toLin) ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ negCert &&
-      check fs (ghost pot j 0 :: ((neLin a :: gs.map PExp.toLin) ++ inv)) b₁ Wb
-        (ghost pot j d :: inv) &&
-      check fs (ghost pot j 0 :: ((neNegLin a :: gs.map PExp.toLin) ++ inv)) b₂ Wb
-        (ghost pot j d :: inv) &&
-      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
-  | .whileOr w gs₁ gs₂ inv pot d k kl j cert₁ cert₂ Wb b₁ b₂, B, Q =>
-      decide (0 < d) &&
-      decide (P = entryLin pot k kl :: inv) &&
-      decide (Q = inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) &&
-      entails1 (gs₁.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ cert₁ &&
-      entails1 (gs₂.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ cert₂ &&
-      check fs (ghost pot j 0 :: (gs₁.map PExp.toLin ++ inv)) b₁ Wb (ghost pot j d :: inv) &&
-      check fs (ghost pot j 0 :: (gs₂.map PExp.toLin ++ inv)) b₂ Wb (ghost pot j d :: inv) &&
-      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
-  | .whileCase w ne gs c inv potT potF d k kl j st sT sF nT nF certT certF QT QF iT iF
-      tTT tTF tFT tFF Wb bT bF, B, Q =>
-      let GT := c.toLin :: (neFacts ne sT ++ (gs.map PExp.toLin ++ inv))
-      let GF := c.negLin :: (neFacts ne sF ++ (gs.map PExp.toLin ++ inv))
-      decide (0 < d) &&
-      decide (P = entryLin (if st then potT else potF) k kl ::
-        (if st then c.toLin else c.negLin) :: inv) &&
-      decide (Q = inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) &&
-      neSignOk ne (c.toLin :: inv) sT nT && neSignOk ne (c.negLin :: inv) sF nF &&
-      entails1 GT ⟨vsmul (-1) potT.sv, [], d - potT.c⟩ certT &&
-      entails1 GF ⟨vsmul (-1) potF.sv, [], d - potF.c⟩ certF &&
-      check fs (ghost potT j 0 :: GT) bT Wb QT && check fs (ghost potF j 0 :: GF) bF Wb QF &&
-      entailsAll QT inv iT && entailsAll QF inv iF &&
-      entailsOrNone (c.toLin :: QT) (ghost potT j d) tTT &&
-      entailsOrNone (c.negLin :: QT) (ghost potF j d) tTF &&
-      entailsOrNone (c.toLin :: QF) (ghost potT j d) tFT &&
-      entailsOrNone (c.negLin :: QF) (ghost potF j d) tFF &&
-      decide (ncoeff Wb.co j = 0) && qfree Wb.q j && loopBoundOk w d k kl Wb B
   | .whileP w test inv cases d k kl j entryInv E exitCerts sh Wb body, B, Q =>
       match dispPaths sh [] body with
       | none => false

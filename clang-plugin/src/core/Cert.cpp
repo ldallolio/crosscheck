@@ -1142,9 +1142,13 @@ std::optional<std::string> asWhileP(const Node& n) {
 }
 
 std::string node(const Node& n) {
+  // The loops with cases are written as `whileP`, the only such node the checker reads; if a
+  // certificate of it cannot be found, the node is written under a name the checker refuses.
   if (n.kind == Node::WhileNe || n.kind == Node::WhileNeD || n.kind == Node::WhileOr ||
-      n.kind == Node::WhileCase)
+      n.kind == Node::WhileCase) {
     if (std::optional<std::string> p = asWhileP(n)) return *p;
+    return "{\"node\":\"whileP-not-proved\"}";
+  }
   switch (n.kind) {
     case Node::Skip: return "{\"node\":\"skip\"}";
     case Node::Assign:
@@ -1212,51 +1216,10 @@ std::string node(const Node& n) {
              ",\"j\":" + u(n.j) + ",\"posCert\":" + fk(n.posCert) + ",\"Wb\":" + sb(n.b1) +
              ",\"body\":" + node(*n.c1) + "}";
     }
-    case Node::WhileNe: {
-      std::string g = "[";
-      for (std::size_t i = 0; i < n.gs.size(); ++i) g += (i ? "," : "") + pexp(n.gs[i]);
-      g += "]";
-      return "{\"node\":\"whileNe\",\"w\":" + u(n.w) + ",\"a\":" + pexp(n.ne) + ",\"gs\":" + g +
-             ",\"inv\":" + assn(n.inv) + ",\"pot\":" + pexp(n.pot) + ",\"d\":" + u(n.d) + ",\"k\":" +
-             std::to_string(n.k) + klField(n.kl) + ",\"j\":" + u(n.j) + ",\"sgnCert\":" + fk(n.sgnCert) +
-             ",\"posCert\":" + fk(n.posCert) + ",\"Wb\":" + sb(n.b1) + ",\"body\":" + node(*n.c1) + "}";
-    }
-    case Node::WhileNeD: {
-      std::string g = "[";
-      for (std::size_t i = 0; i < n.gs.size(); ++i) g += (i ? "," : "") + pexp(n.gs[i]);
-      g += "]";
-      return "{\"node\":\"whileNeD\",\"w\":" + u(n.w) + ",\"a\":" + pexp(n.ne) + ",\"gs\":" + g +
-             ",\"inv\":" + assn(n.inv) + ",\"pot\":" + pexp(n.pot) + ",\"d\":" + u(n.d) + ",\"k\":" +
-             std::to_string(n.k) + klField(n.kl) + ",\"j\":" + u(n.j) + ",\"posCert\":" + fk(n.posCert) +
-             ",\"negCert\":" + fk(n.negCert) + ",\"Wb\":" + sb(n.b1) + ",\"pos\":" + node(*n.c1) + ",\"neg\":" + node(*n.c2) + "}";
-    }
-    case Node::WhileOr: {
-      auto list = [&](const std::vector<PExp>& gs) {
-        std::string g = "[";
-        for (std::size_t i = 0; i < gs.size(); ++i) g += (i ? "," : "") + pexp(gs[i]);
-        return g + "]";
-      };
-      return "{\"node\":\"whileOr\",\"w\":" + u(n.w) + ",\"gs1\":" + list(n.gs) + ",\"gs2\":" + list(n.gs2) +
-             ",\"inv\":" + assn(n.inv) + ",\"pot\":" + pexp(n.pot) + ",\"d\":" + u(n.d) + ",\"k\":" +
-             std::to_string(n.k) + klField(n.kl) + ",\"j\":" + u(n.j) + ",\"cert1\":" + fk(n.posCert) +
-             ",\"cert2\":" + fk(n.negCert) + ",\"Wb\":" + sb(n.b1) + ",\"body1\":" + node(*n.c1) +
-             ",\"body2\":" + node(*n.c2) + "}";
-    }
-    case Node::WhileCase: {
-      std::string g = "[";
-      for (std::size_t i = 0; i < n.gs.size(); ++i) g += (i ? "," : "") + pexp(n.gs[i]);
-      g += "]";
-      auto b = [](bool x) { return std::string(x ? "true" : "false"); };
-      return "{\"node\":\"whileCase\",\"w\":" + u(n.w) + (n.hasNe ? ",\"ne\":" + pexp(n.ne) : std::string()) +
-             ",\"gs\":" + g + ",\"c\":" + pexp(n.a) + ",\"inv\":" + assn(n.inv) + ",\"potT\":" + pexp(n.pot) +
-             ",\"potF\":" + pexp(n.pot2) + ",\"d\":" + u(n.d) + ",\"k\":" + std::to_string(n.k) + klField(n.kl) +
-             ",\"j\":" + u(n.j) + ",\"startT\":" + b(n.startT) + ",\"sT\":" + b(n.sT) + ",\"sF\":" + b(n.sF) +
-             ",\"nT\":" + fk(n.nT) + ",\"nF\":" + fk(n.nF) + ",\"certT\":" + fk(n.posCert) +
-             ",\"certF\":" + fk(n.negCert) + ",\"QT\":" + assn(n.pre) + ",\"QF\":" + assn(n.post) +
-             ",\"iT\":" + fks(n.iT) + ",\"iF\":" + fks(n.iF) + ",\"tTT\":" + fk(n.tr[0]) +
-             ",\"tTF\":" + fk(n.tr[1]) + ",\"tFT\":" + fk(n.tr[2]) + ",\"tFF\":" + fk(n.tr[3]) +
-             ",\"Wb\":" + sb(n.b1) + ",\"bodyT\":" + node(*n.c1) + ",\"bodyF\":" + node(*n.c2) + "}";
-    }
+    case Node::WhileNe:
+    case Node::WhileNeD:
+    case Node::WhileOr:
+    case Node::WhileCase: return "";  // written above
     case Node::WhileSz: {
       std::string g = "[";
       for (std::size_t i = 0; i < n.gs.size(); ++i) g += (i ? "," : "") + pexp(n.gs[i]);

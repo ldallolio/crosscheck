@@ -2422,42 +2422,6 @@ theorem quiet_of_quietB {nq : ℕ} {G W : List ℕ} : ∀ c : ACmd, quietCmd nq 
   | whileSz w gs _ _ _ _ _ _ _ _ b ih =>
     intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
     exact ⟨fun σ σ' ha => all_indep (fun g hg => indep_of_zeroOn (h.1 g hg)) ha, ih h.2⟩
-  | whileNe w a gs _ _ _ _ _ _ _ _ _ b ih =>
-    intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
-    refine ⟨fun σ σ' ha => ?_, ih h.2⟩
-    dsimp only
-    rw [indep_of_zeroOn h.1.1 σ σ' ha, all_indep (fun g hg => indep_of_zeroOn (h.1.2 g hg)) ha]
-  | whileNeD w a gs _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
-    intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
-    have ia : Indep G a := indep_of_zeroOn h.1.1.1
-    refine ⟨fun σ σ' ha => ?_, ?_⟩
-    · dsimp only
-      rw [ia σ σ' ha, all_indep (fun g hg => indep_of_zeroOn (h.1.1.2 g hg)) ha]
-    · have ip : Indep G (nePos a) := fun σ σ' hs => by
-        have := ia σ σ' hs
-        simp only [PExp.eval, nePos, dot_vsmul] at this ⊢; omega
-      exact quiet_ite (a := noSB) (b := noSB) ip (ih₁ h.1.2) (ih₂ h.2)
-  | whileOr w gs₁ gs₂ _ _ _ _ _ _ _ _ _ b₁ b₂ ih₁ ih₂ =>
-    intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
-    have i₁ := fun σ σ' (ha : Agree G σ σ') =>
-      all_indep (gs := gs₁) (fun g hg => indep_of_zeroOn (h.1.1.1 g hg)) ha
-    have i₂ := fun σ σ' (ha : Agree G σ σ') =>
-      all_indep (gs := gs₂) (fun g hg => indep_of_zeroOn (h.1.1.2 g hg)) ha
-    refine ⟨fun σ σ' ha => ?_, fun σ σ' ha => i₁ σ σ' ha, ih₁ h.1.2, ih₂ h.2⟩
-    dsimp only
-    rw [i₁ σ σ' ha, i₂ σ σ' ha]
-  | whileCase w ne gs c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF ihT ihF =>
-    intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
-    have ic : Indep G c := indep_of_zeroOn h.1.1.1.2
-    refine ⟨fun σ σ' ha => ?_, ?_⟩
-    · dsimp only
-      rw [all_indep (fun g hg => indep_of_zeroOn (h.1.1.2 g hg)) ha]
-      cases ne with
-      | none => rfl
-      | some a =>
-        have ia : Indep G a := indep_of_zeroOn (by simpa using h.1.1.1.1)
-        simp only [neTest, ia σ σ' ha]
-    · exact quiet_ite (w := 0) (a := noSB) (b := noSB) ic (ihT h.1.2) (ihF h.2)
   | whileP w test _ _ _ _ _ _ _ _ _ _ _ b ih =>
     intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
     have hat : ∀ A ∈ test, ∀ a ∈ A, ∀ σ σ', Agree G σ σ' → a.holds σ = a.holds σ' := by
