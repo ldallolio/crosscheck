@@ -31,8 +31,16 @@ std::uint64_t solverCalls();
 /// their answers ("not proved") may depend on the machine.
 std::uint64_t solverTimeouts();
 
-/// The version of the Z3 library in use (for `--version`).
+/// The version of the Z3 library in use (for `--version` and the report).
 std::string solverVersion();
+
+/// The Z3 version the published figures were made with. Another version may answer some queries
+/// differently (another proof, a query given up), so a few bounds or certificates may differ;
+/// soundness does not depend on it (certificates are checked by the Lean checker).
+constexpr const char* kTestedSolver = "5.1.0";
+
+/// A warning if the Z3 library in use is not `kTestedSolver` (major.minor.build), else nothing.
+std::optional<std::string> solverVersionWarning();
 
 /// A closed integer interval with optional ends.
 struct Interval {

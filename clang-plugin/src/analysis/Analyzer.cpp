@@ -499,6 +499,13 @@ class Analyzer {
     errorId_ = d.getCustomDiagID(DiagnosticsEngine::Error, "crosscheck: %0");
     remarkId_ = d.getCustomDiagID(DiagnosticsEngine::Remark, "crosscheck: %0");
     warningId_ = d.getCustomDiagID(DiagnosticsEngine::Warning, "crosscheck: %0");
+    // Once per process, on the error stream but not as a diagnostic, so that -Werror does not
+    // turn it into an error.
+    static const bool versionNoted = [] {
+      if (const std::optional<std::string> w = solverVersionWarning()) llvm::errs() << "crosscheck: warning: " << *w << "\n";
+      return true;
+    }();
+    (void)versionNoted;
     if (!opts.contractsPath.empty()) loadContracts(opts.contractsPath);
   }
 

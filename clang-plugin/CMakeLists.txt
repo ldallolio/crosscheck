@@ -72,14 +72,25 @@ include(GNUInstallDirs)
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
 
 # HiGHS (MIT), a linear-programming solver for the search of polynomial potentials (large linear
-# programs that Z3 solves too slowly): only if asked, downloaded at a pinned release (checked by its
-# SHA-256), built as a static library. Without it, that search is skipped; nothing else changes.
-option(CROSSCHECK_WITH_HIGHS "Download and build HiGHS 1.16.1 for the search of polynomial potentials" OFF)
-if(CROSSCHECK_WITH_HIGHS)
+# programs that Z3 solves too slowly). Required. An installed HiGHS is used if CMake finds one (a
+# distribution's package; a version other than 1.16.1 may find other potentials, with a warning);
+# otherwise HiGHS 1.16.1 is downloaded (checked by its SHA-256) and built as a static library.
+# Without network: -DFETCHCONTENT_SOURCE_DIR_HIGHS=/path/to/HiGHS-1.16.1 (an unpacked copy).
+set(CROSSCHECK_HIGHS_VERSION 1.16.1)
+find_package(highs CONFIG QUIET)
+if(highs_FOUND)
+  set(_crosscheck_highs highs::highs)
+  if(NOT highs_VERSION VERSION_EQUAL CROSSCHECK_HIGHS_VERSION)
+    message(WARNING "HiGHS ${highs_VERSION} found; the figures were made with ${CROSSCHECK_HIGHS_VERSION}: "
+                    "some polynomial bounds may differ")
+  endif()
+  message(STATUS "HiGHS ${highs_VERSION} (installed)")
+else()
   include(FetchContent)
   FetchContent_Declare(highs
     URL https://github.com/ERGO-Code/HiGHS/archive/refs/tags/v1.16.1.tar.gz
-    URL_HASH SHA256=91c2c1ff3e062590f37fbc3e8f37d4107bae6e663fab63e1093bb3d209266a3b)
+    URL_HASH SHA256=91c2c1ff3e062590f37fbc3e8f37d4107bae6e663fab63e1093bb3d209266a3b
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   # only the library: no tests, examples, executable or compression; position-independent, for the
   # plugin module (normal variables, so that CrossCheck's own BUILD_TESTING is not touched)
   set(BUILD_TESTING OFF)
@@ -97,7 +108,8 @@ if(CROSSCHECK_WITH_HIGHS)
   set(ZLIB_FOUND "${_crosscheck_zlib_found}")
   unset(BUILD_TESTING)
   unset(BUILD_SHARED_LIBS)
-  message(STATUS "HiGHS 1.16.1 (downloaded)")
+  set(_crosscheck_highs highs)
+  message(STATUS "HiGHS ${CROSSCHECK_HIGHS_VERSION} (downloaded)")
 endif()
 
 # --- core: affine expressions and the SMT back-end (no Clang dependency) -----
@@ -112,10 +124,7 @@ add_library(crosscheck_core STATIC
 target_include_directories(crosscheck_core PUBLIC src)
 target_include_directories(crosscheck_core SYSTEM PRIVATE ${Z3_CXX_INCLUDE_DIRS})
 target_link_libraries(crosscheck_core PUBLIC z3::libz3)
-if(CROSSCHECK_WITH_HIGHS)
-  target_link_libraries(crosscheck_core PRIVATE highs)
-  target_compile_definitions(crosscheck_core PRIVATE CROSSCHECK_HAVE_HIGHS)
-endif()
+target_link_libraries(crosscheck_core PRIVATE ${_crosscheck_highs})
 
 # --- analysis: the Clang AST walker -----------------------------------------
 add_library(crosscheck_analysis STATIC

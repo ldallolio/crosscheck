@@ -394,8 +394,8 @@ certificate and validates it against the function's mini-C source.
 | higher | 0 | 7 | 17 | 2 |
 | total | 192 | 288 | 288 | 264 |
 
-(GitHub Actions run of 2026-12-05, with the search for products of inputs, which needs the build
-option `CROSSCHECK_WITH_HIGHS`; a program counts in the class of the lower of its two degrees.
+(GitHub Actions run of 2026-12-05, with the search for products of inputs (HiGHS, a required part of
+the build since 2026-12-06); a program counts in the class of the lower of its two degrees.
 "Higher": 4 exponential bounds and 3 polynomials of degree 3 or 4 for CrossCheck.)
 
 - Without ranges, 274 entry functions get a certificate with potentials that the checker
