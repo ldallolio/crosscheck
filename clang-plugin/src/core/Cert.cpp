@@ -1321,20 +1321,10 @@ std::string pexps(const std::vector<PExp>& v) {
   for (std::size_t i = 0; i < v.size(); ++i) s += (i ? "," : "") + pexp(v[i]);
   return s + "]";
 }
-std::string pc(const PotCert& c);
 std::string pc(const QCert& c);
 std::string pcs(const std::vector<QCert>& v) {
   std::string s = "[";
   for (std::size_t i = 0; i < v.size(); ++i) s += (i ? "," : "") + pc(v[i]);
-  return s + "]";
-}
-std::string pc(const PotCert& c) {
-  std::string s = "[";
-  for (std::size_t i = 0; i < c.size(); ++i) {
-    s += std::string(i ? "," : "") + "{\"n\":" + std::to_string(c[i].n) + ",\"m\":[";
-    for (std::size_t j = 0; j < c[i].m.size(); ++j) s += (j ? "," : "") + std::to_string(c[i].m[j]);
-    s += "],\"f\":" + fk(c[i].f) + "}";
-  }
   return s + "]";
 }
 std::string caseTree(const CaseTreeC& t) {
@@ -1358,22 +1348,26 @@ std::string caseTree(const CaseTreeC& t) {
   }
   return "{}";
 }
+/// A certificate that is never checked (in dead code): a tree with an empty leaf.
+std::string unusedTree() { return "{\"leaf\":{\"n\":1,\"cs\":[]}}"; }
+std::string treeOr(const std::shared_ptr<const CaseTreeC>& t) { return t ? caseTree(*t) : unusedTree(); }
+
 std::string pc(const QCert& c) {
   if (c.poly) return "{\"poly\":" + caseTree(*c.poly) + "}";
-  if (c.ex.empty()) return pc(c.base);
+  if (c.ex.empty()) return "{\"poly\":" + treeOr(c.base) + "}";
   std::string x;
   for (std::size_t i = 0; i < c.ex.size(); ++i) {
     const ExCert& t = c.ex[i];
     x += i ? "," : "";
     if (t.cmp)
       x += std::string("{\"cmp\":{\"step\":") + (t.step ? "true" : "false") + ",\"e\":" + fk(t.ce) +
-           ",\"one\":" + fk(t.one) + ",\"p\":" + pc(t.p) + "}}";
+           ",\"one\":" + fk(t.one) + ",\"p\":" + treeOr(t.p) + "}}";
     else
       x += std::string("{\"split\":{\"a\":") + (t.relA ? "true" : "false") + ",\"b\":" +
            (t.relB ? "{\"E\":" + std::to_string(t.relB->first) + ",\"f\":" + fk(t.relB->second) + "}" : "null") +
            "}}";
   }
-  return "{\"base\":" + pc(c.base) + ",\"ex\":[" + x + "]}";
+  return "{\"base\":" + treeOr(c.base) + ",\"ex\":[" + x + "]}";
 }
 }  // namespace
 

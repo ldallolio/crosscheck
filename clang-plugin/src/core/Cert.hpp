@@ -278,25 +278,18 @@ std::string fileJson(const std::vector<std::string>& programs);
 // --- Certificates with potentials (Lean `PCmd`, `checkPot`, theorem `checkPot_sound`) -------
 // Format `crosscheck-potential-certificates`, version 1 (docs/certificate-format.md).
 
-/// Lean `PotCert`: for each sublist of the terms of the smaller potential (Lean `subs`), a
-/// scale, weights of the terms of the larger one, and a Farkas certificate.
-struct PotCase {
-  std::uint64_t n = 1;
-  std::vector<std::uint64_t> m;
-  Farkas f;
-};
-using PotCert = std::vector<PotCase>;
+struct CaseTreeC;
 
 /// Lean `ExCert`: how one exponential term of the smaller potential is compared with the one of
 /// the same rank of the larger. `cmp`: the same base, the same exponent or one step down
 /// (`step`: `e_B <= e_A - 1`, certificate `ce`; `e_A >= 1`, certificate `one`), `p_B <= p_A` or
-/// `p_B <= b p_A` (`p`). Otherwise `split`: `A`'s term counts as its `p` in `A`'s base if `relA`;
+/// `p_B <= b p_A` (`p`, a tree of cases). Otherwise `split`: `A`'s term counts as its `p` in `A`'s base if `relA`;
 /// `B`'s term counts as `b^E p_B` in `B`'s base when `e_B <= E` (`relB`), or is `0`.
 struct ExCert {
   bool cmp = true;
   bool step = false;
   Farkas ce, one;
-  PotCert p;
+  std::shared_ptr<const CaseTreeC> p;
   bool relA = false;
   std::optional<std::pair<std::uint64_t, Farkas>> relB;
 };
@@ -315,14 +308,13 @@ struct CaseTreeC {
 };
 
 /// Lean `QCert`: a comparison of potentials, as polynomials (`poly`), or, with exponential terms,
-/// one comparison per exponential term (`ex`) and the linear parts (`base`).
+/// one comparison per exponential term (`ex`) and the linear parts (`base`, a tree of cases).
 struct QCert {
-  PotCert base;
+  std::shared_ptr<const CaseTreeC> base;
   std::vector<ExCert> ex;  ///< one per exponential term (Lean `QCert.ex`)
   /// The whole potentials compared as polynomials (Lean `QCert.poly`); the other fields then unused.
   std::shared_ptr<const CaseTreeC> poly;
   QCert() = default;
-  QCert(PotCert b) : base(std::move(b)) {}  // NOLINT: linear potentials
 };
 
 struct PNode;
