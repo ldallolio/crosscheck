@@ -23,3 +23,17 @@ CROSSCHECK_REALTIME int count_down(CROSSCHECK_RANGE(0, 100) int n) {
   for (int k = n + 10; --k >= 0;) c++;
   return c;
 }
+
+// A call whose cost depends on its argument: `count_twice` calls `count_up(m)` twice. Its
+// certificate with potentials pays each call by the callee's bound at the argument,
+// `5 + 6·max(0, m)` (Lean `PCmd.call`, `QPot.addCall`): potential `16 + 12·max(0, m)`.
+CROSSCHECK_REALTIME int count_up(CROSSCHECK_RANGE(0, 100) int n) {
+  int s = 0;
+  for (int i = 0; i < n; i++) s++;
+  return s;
+}
+CROSSCHECK_REALTIME int count_twice(CROSSCHECK_RANGE(0, 100) int m) {
+  int a = count_up(m);
+  int b = count_up(m);
+  return a + b;
+}

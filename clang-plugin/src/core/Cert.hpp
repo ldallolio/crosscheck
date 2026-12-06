@@ -281,6 +281,9 @@ struct FunJson {
   /// The function as a mini-C program (JSON of `MiniC.MStmt`), if exported, or why not.
   std::optional<std::string> source;
   std::string sourceRefused;
+  /// The body has a callee's code copied into it (inlined): a certificate with potentials of it
+  /// cannot be compared with its source, which calls the callee.
+  bool inlines = false;
 };
 
 /// JSON of one program certificate (format version 2).
@@ -381,6 +384,15 @@ struct Pot {
   Pot(std::uint64_t k0, std::vector<Lin> l) : k(k0), es(std::move(l)) {}
 };
 
+/// The summary of a callee for certificates with potentials (Lean `FunCert`, as assumed by
+/// `ContractsOk`): its precondition and bound in its logical variables (the values of its
+/// parameters), the variables it may change.
+struct CallSummary {
+  Assn pre;
+  SB bound;
+  std::vector<std::size_t> mods;
+};
+
 /// A node of a certificate with potentials (Lean `PCmd`).
 struct PNode {
   enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Call, Weaken, Dead } kind = Skip;
@@ -398,6 +410,8 @@ struct PNode {
   Pot Ab;                ///< While: the potential of the body
   std::vector<PExp> gs;  ///< HavocC, Assume: the constraints; WhileAnd: the conjuncts
   std::size_t f = 0;     ///< Call: the function, by its index in the list of contracts
+  std::vector<PExp> inst;          ///< Call: the callee's logical variables at the call (arguments)
+  std::vector<Farkas> preCerts;    ///< Call: the callee's precondition at the call
   bool hasNe = false, sT = true;  ///< IteEq: the sign of `g` is known, and is >= 0
   Farkas sgnCert;        ///< IteEq: its proof
   Farkas deadCert;       ///< Dead: the precondition implies `1 <= 0`
@@ -418,7 +432,7 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const Assn& pre, const Pot& potential, const Assn& post,
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source = std::nullopt,
-                               const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts = {},
+                               const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts = {},
                                const std::optional<std::pair<std::uint64_t, QCert>>& numeric = std::nullopt);
 std::string potFileJson(const std::vector<std::string>& certificates);
 

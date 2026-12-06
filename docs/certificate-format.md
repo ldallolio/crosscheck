@@ -341,10 +341,12 @@ must-be-rejected mutations: `formalization/test/pot_nest.py` (Lean CI); the plug
 
 **Producer.** With `--opt=pot-certificates=FILE` the plugin writes certificates with potentials
 (untrusted): for a function with an ordinary certificate, of the same program; for another, of
-the program lowered with loop invariants only (`CertCtx::potMode`). The
-generator writes calls only of functions with a contract of constant cost and no effect on the
-variables (the checker accepts summaries in the arguments, 2026-12-06; the generator does not
-write them yet); the report's `pot_certificate` and the checker list them as assumed.
+the program lowered with loop invariants only (`CertCtx::potMode`). A call
+uses the callee's summary (an assumed contract, or the summary of a function with a certificate
+of its own): the callee's bound at the arguments is paid by the potential (the fixed-term search
+counts it; the other searches give no answer for such a program), linear bounds only. A function
+into which the generator copied a callee's code gets no certificate with potentials (its source
+calls the callee). The report's `pot_certificate` and the checker list the summaries as assumed.
 `clang-plugin/src/core/PotSynth.cpp` finds the potentials as in Carbonneaux, Hoffmann and Shao's
 analysis: straight-line code is computed backwards, the potentials at branches and loops are
 unknown. First a linear program over fixed terms `max(0, t)`, taken from the program's tests and
