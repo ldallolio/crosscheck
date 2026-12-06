@@ -204,9 +204,11 @@ inductive PCmd where
       else branch written once, given the sign of `g` when it is known. -/
   | iteEq (w : Nat) (g : PExp) (sgn : Option Bool) (sgnCert : Nat × List Nat) (A₁ A₂ : QPot)
       (cert₁ cert₂ : QCert) (c₁ c₂ : PCmd) : PCmd
-  /-- A call of the function `f`, at cost `w`, whose contract bounds its cost by a constant and
-      leaves every variable as it is. -/
-  | call (w : Nat) (f : Nat) (cert : QCert) : PCmd
+  /-- A call of the function `f`, at cost `w`, with the callee's summary (Lean `FunCert`):
+      `inst` gives the callee's logical variables (the values of its parameters) as expressions
+      of the program variables, `preCerts` prove the callee's precondition from `P`. The
+      callee's bound at the arguments is paid by the potential, as polynomial terms. -/
+  | call (w : Nat) (f : Nat) (inst : List PExp) (preCerts : List (Nat × List Nat)) (cert : QCert) : PCmd
   /-- Dead code: the precondition implies `1 ≤ 0`. -/
   | dead (cert : Nat × List Nat) (c : PCmd) : PCmd
   /-- Consequence: a stronger precondition with more potential, a weaker postcondition with
@@ -230,9 +232,28 @@ def PCmd.erase : PCmd → ACmd
       .whileAnd w gs [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (SB.const 0) body.erase
   | .iteEq w g _ _ _ _ _ _ c₁ c₂ =>
       .iteEq w g none (1, []) (SB.const 0) (SB.const 0) c₁.erase c₂.erase
-  | .call w f _ => .call w f [] [] [] []
+  | .call w f inst _ _ => .call w f inst [] [] []
   | .dead _ c => c.erase
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
+
+/-- The `j`-th argument of a call as a constraint expression (`0` past the end). -/
+def argLin : List PExp → Nat → Lin
+  | [], _ => Lin.const 0
+  | p :: _, 0 => ⟨p.sv, [], p.c⟩
+  | _ :: ps, j + 1 => argLin ps j
+
+/-- The linear terms of a callee's bound at the arguments: `co[i] · max(0, argument i + j)`. -/
+def coTerms : List Nat → List PExp → Nat → List (Nat × List Lin)
+  | [], _, _ => []
+  | a :: co, inst, j => (a, [argLin inst j]) :: coTerms co inst (j + 1)
+
+/-- The quadratic terms of a callee's bound at the arguments. -/
+def qTerms (q : List (Nat × Nat × Nat)) (inst : List PExp) : List (Nat × List Lin) :=
+  q.map (fun t => (t.1, [argLin inst t.2.1, argLin inst t.2.2]))
+
+/-- `B` plus a callee's bound `b` at the arguments `inst`, as polynomial terms. -/
+def QPot.addCall (B : QPot) (b : SB) (inst : List PExp) : QPot :=
+  ⟨⟨B.base.k + b.c, B.base.es⟩, B.ex, B.po ++ coTerms b.co inst 0 ++ qTerms b.q inst⟩
 
 /-- `qLe` under `P` and the negation of each test. -/
 def exitAll (P : List Lin) (w : Nat) (B A : QPot) : List PExp → List QCert → Bool
@@ -240,9 +261,9 @@ def exitAll (P : List Lin) (w : Nat) (B A : QPot) : List PExp → List QCert →
   | _ :: _, [] => false
   | g :: gs, c :: cs => qLe (g.negLin :: P) w B A c && exitAll P w B A gs cs
 
-/-- The checker: `checkPot Γ P A c Q B`, with the contracts `Γ` (for each function its assumed
-    constant cost, or none), accepts the triple `{P; A} c {Q; B}`. -/
-def checkPot (Γ : List (Option Nat)) (P : List Lin) (A : QPot) :
+/-- The checker: `checkPot Γ P A c Q B`, with the summaries `Γ` of the functions that calls
+    may refer to (none: not callable), accepts the triple `{P; A} c {Q; B}`. -/
+def checkPot (Γ : List (Option FunCert)) (P : List Lin) (A : QPot) :
     PCmd → List Lin → QPot → Bool
   | .skip cert, Q, B => decide (P = Q) && qLe P 0 B A cert
   | .assign w x a cert, Q, B =>
@@ -268,8 +289,11 @@ def checkPot (Γ : List (Option Nat)) (P : List Lin) (A : QPot) :
       eqSignOk P g sgn sgnCert && checkPot Γ (nonnegLin g :: g.toLin :: P) A₁ c₁ Q B &&
         checkPot Γ (eqElse g sgn ++ P) A₂ c₂ Q B &&
         qLe (nonnegLin g :: g.toLin :: P) w A₁ A cert₁ && qLe (eqElse g sgn ++ P) w A₂ A cert₂
-  | .call w f cert, Q, B => match Γ[f]? with
-      | some (some c) => decide (P = Q) && qLe P (w + c) B A cert
+  | .call w f inst preCerts cert, Q, B => match Γ[f]? with
+      | some (some F) =>
+          entailsAll P (F.pre.map (fun e => e.inst inst)) preCerts &&
+          decide (Q = frameOf F.mods P) && F.mods.all (fun x => B.free x) &&
+          qLe P w (B.addCall F.bound inst) A cert
       | _ => false
   | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>

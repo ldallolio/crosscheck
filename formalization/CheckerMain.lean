@@ -1007,7 +1007,15 @@ partial def parsePCmd (j : Json) : Except String PCmd := do
       (← optFarkas j "sgnCert") (← parsePot (← field j "A1")) (← parsePot (← field j "A2"))
       (← parsePotCert (← field j "cert1")) (← parsePotCert (← field j "cert2"))
       (← parsePCmd (← field j "c1")) (← parsePCmd (← field j "c2")))
-  | "call" => pure (.call (← getNat j "w") (← getNat j "f") (← parsePotCert (← field j "cert")))
+  | "call" =>
+      pure (.call (← getNat j "w") (← getNat j "f")
+        (← match j.getObjVal? "inst" with
+          | .ok _ => parseArr j "inst" parsePExp
+          | .error _ => pure [])
+        (← match j.getObjVal? "preCerts" with
+          | .ok _ => parseArr j "preCerts" parseFarkas
+          | .error _ => pure [])
+        (← parsePotCert (← field j "cert")))
   | "dead" => pure (.dead (← parseFarkas (← field j "cert")) (← parsePCmd (← field j "c")))
   | "weaken" => pure (.weaken (← parseArr j "pre" parseLin) (← parsePot (← field j "pot"))
       (← parseArr j "post" parseLin) (← parsePot (← field j "potAfter"))
@@ -1026,8 +1034,9 @@ structure PotCertificate where
   potAfter : QPot
   body : PCmd
   source : Option Source
-  /-- The functions it may call: name and assumed constant cost, or none. -/
-  contracts : List (Option (String × Nat))
+  /-- The functions it may call: name and assumed summary (precondition, bound in the callee's
+      logical variables, modified variables), or none. -/
+  contracts : List (Option (String × FunCert))
   /-- A number: the potential at the entry is at most it under `pre` (theorem
       `checkPot_num_le`). -/
   numeric : Option (Nat × QCert)
@@ -1044,7 +1053,14 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
         | .error _ => pure []
         | .ok _ => parseArr c "contracts" fun k => match k with
           | .null => pure none
-          | k => do pure (some (nameOf k "name", ← getNat k "bound")),
+          | k => do
+            let pre ← match k.getObjVal? "pre" with
+              | .ok _ => parseArr k "pre" parseLin
+              | .error _ => pure []
+            let mods ← match k.getObjVal? "mods" with
+              | .ok v => natList v "mods"
+              | .error _ => pure []
+            pure (some (nameOf k "name", ⟨pre, ← getSB k "bound", [], mods, none⟩)),
       ← match c.getObjVal? "numeric" with
         | .error _ => pure none
         | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert")))⟩
@@ -1056,7 +1072,7 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
   for c in certs do
     let Γ := c.contracts.map (·.map (·.2))
     for k in c.contracts do
-      if let some (name, b) := k then IO.println s!"ASSUMED  contract {name}: bound {b}"
+      if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
     let ok := checkPot Γ c.pre c.pot c.body c.post c.potAfter
     let show1 (p : Pot) : String :=
       let terms := p.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
