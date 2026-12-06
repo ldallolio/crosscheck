@@ -188,6 +188,39 @@ def optFarkas (j : Json) (k : String) : Except String (Nat × List Nat) :=
 def parseSize (j : Json) : Except String Size := do
   pure ⟨← parsePExp (← field j "f"), ← getInt j "h", ← optIntList j "ul", ← getInt j "uc"⟩
 
+/-- A JSON array, each element read by `f`. -/
+def arrOf {α : Type} (v : Json) (what : String) (f : Json → Except String α) :
+    Except String (List α) := do
+  let arr ← match v.getArr? with
+    | .ok a => pure a
+    | .error _ => throw s!"{what} must be an array"
+  arr.toList.mapM f
+
+/-- An atom of a loop test: `{"le": e}` (`e ≤ 0`) or `{"ne": e}` (`e ≠ 0`). -/
+def parseAtom (j : Json) : Except String Atom :=
+  match j.getObjVal? "le", j.getObjVal? "ne" with
+  | .ok g, .error _ => do pure (.le (← parsePExp g))
+  | .error _, .ok a => do pure (.ne (← parsePExp a))
+  | _, _ => .error "an atom is {\"le\": e} or {\"ne\": e}"
+
+/-- The shape of the tree of tests of a loop with cases: `"leaf"` or `{"split": [t, f]}`. -/
+partial def parseShape (j : Json) : Except String Shape :=
+  match j.getStr? with
+  | .ok "leaf" => .ok .leaf
+  | .ok _ => .error "a shape is \"leaf\" or {\"split\": [t, f]}"
+  | .error _ => do
+      let ts ← arrOf (← field j "split") "field 'split'" parseShape
+      match ts with
+      | [t, f] => pure (.split t f)
+      | _ => throw "field 'split' must have two shapes"
+
+/-- The annotations of one case of a loop with cases. -/
+def parsePCase (j : Json) : Except String PCase := do
+  pure ⟨← parsePExp (← field j "pot"), ← parseArr j "F" parseLin,
+    ← parseArr j "fCerts" (fun v => arrOf v "a list of certificates" parseFarkas),
+    ← parseFarkas (← field j "posCert"), ← parseFarkas (← field j "entry"),
+    ← parseArr j "trans" parseFarkas⟩
+
 partial def parseCmd (j : Json) : Except String ACmd := do
   let node ← match (← field j "node").getStr? with
     | .ok s => pure s
@@ -256,6 +289,14 @@ partial def parseCmd (j : Json) : Except String ACmd := do
         (← getInt j "k") (← optNatList j "kl") (← getNat j "j")
         (← parseFarkas (← field j "cert1")) (← parseFarkas (← field j "cert2")) (← getSB j "Wb")
         (← parseCmd (← field j "body1")) (← parseCmd (← field j "body2")))
+  | "whileP" =>
+      pure (.whileP (← getNat j "w")
+        (← parseArr j "test" (fun v => arrOf v "a conjunction of atoms" parseAtom))
+        (← parseArr j "inv" parseLin) (← parseArr j "cases" parsePCase) (← getNat j "d")
+        (← getInt j "k") (← optNatList j "kl") (← getNat j "j")
+        (← parseArr j "entryInv" parseFarkas) (← parseArr j "E" parseLin)
+        (← parseArr j "exitCerts" (fun v => arrOf v "a list of certificates" parseFarkas))
+        (← parseShape (← field j "shape")) (← getSB j "Wb") (← parseCmd (← field j "body")))
   | "whileCase" =>
       pure (.whileCase (← getNat j "w") (← optPExp j "ne") (← parseArr j "gs" parsePExp)
         (← parsePExp (← field j "c")) (← parseArr j "inv" parseLin)
@@ -923,6 +964,16 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
       s!"({showAffine vars pot.sv [] pot.c})/{d} <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; γ{j}; body bound {showSB Wb}]\n" ++
       s!"{ind}  if {conj gs₁} \{\n" ++ showCmd vars (ind ++ "    ") b₁ ++
       s!"{ind}  } else \{\n" ++ showCmd vars (ind ++ "    ") b₂ ++ s!"{ind}  }\n{ind}}\n"
+  | .whileP w test inv cases d k kl j _ _ _ _ Wb body =>
+      let atom := fun (a : Atom) => match a with
+        | .le g => showAffine vars g.sv [] g.c ++ " <= 0"
+        | .ne e => showAffine vars e.sv [] e.c ++ " != 0"
+      let conj := fun (A : List Atom) => "(" ++ " && ".intercalate (A.map atom) ++ ")"
+      s!"{ind}while ({" || ".intercalate (test.map conj)}) \{" ++
+      s!"    [test cost {w}; invariant {showAssn vars inv}; potential per case: " ++
+      ", ".intercalate (cases.map fun cs => s!"({showAffine vars cs.pot.sv [] cs.pot.c})/{d}") ++
+      s!"; on entry <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; γ{j}; body bound {showSB Wb}]\n" ++
+      showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
   | .whileCase w ne gs c inv potT potF d k kl j st _ _ _ _ _ _ _ _ _ _ _ _ _ _ Wb bT bF =>
       s!"{ind}while ({" && ".intercalate ((ne.toList.map fun a => showAffine vars a.sv [] a.c ++ " != 0") ++
           gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++

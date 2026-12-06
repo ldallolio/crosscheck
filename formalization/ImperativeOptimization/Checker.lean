@@ -3280,6 +3280,70 @@ theorem caseCert_sound (s : Env) (hM : 1 ≤ s 1) (hM' : s 1 ≤ 10) (hx : s 1 <
   simp [caseInv, holds, Lin.eval, dot] at this
   omega
 
+/-! ### The same loop as a loop with cases (`whileP`) -/
+
+/-- The certificate of `while (x ≠ M) { if (x ≤ M) x := x + 1 else x := 0 }` (variables
+    `x₀ = x`, `x₁ = M`) as a loop with cases: the test `x - M ≠ 0`; the tree of tests is the
+    inner test `x - M ≤ 0` of weight 0; the first case has the potential `M - x` and is given
+    `x - M ≤ -1` by the test, the second the potential `potF` (`M + 1` for `casePotF`). After
+    the loop, `x - M ≤ 0` (the test failed: `x = M`). From `x ≤ M` with `M - x ≤ k`. -/
+def pcaseCertOf (k : ℤ) (potF : PExp) : ACmd :=
+  let a : PExp := ⟨[1, -1], 0⟩
+  let potT : PExp := ⟨[-1, 1], 0⟩
+  let QT : List Lin := [ghost potT 0 1, a.toLin, ⟨[0, -1], [], 1⟩]
+  let QF : List Lin := [ghost potF 0 0, ⟨[1], [], 0⟩, ⟨[-1], [], 0⟩, ⟨[0, -1], [], 1⟩]
+  let cT : PCase := ⟨potT, [neNegLin a], [[(1, [1, 1, 0]), (1, [1, 0, 0])]], (1, [1, 0, 0]),
+    (1, [0, 1, 0, 0]), [(1, [0, 1, 0, 0]), (1, [1, 0, 1, 0])]⟩
+  let cF : PCase := ⟨potF, [], [], (1, [0, 1]), (1, [1, 0, 1, 0]),
+    [(1, [0, 1, 0, 1, 0]), (1, [1, 0, 1, 0, 1])]⟩
+  .whileP 1 [[.ne a]] caseInv [cT, cF] 1 k [] 0 [(1, [0, 0, 1])] [a.toLin] [[(1, [1, 0, 0])]]
+    (.split .leaf .leaf) (SB.const 1)
+    (.ite 0 a (SB.const 0) (SB.const 0)
+      (.weaken (QT.map (fun l => l.subst 0 ⟨[1], 1⟩))
+        [(1, [1, 0, 0, 0]), (1, [0, 1, 0, 0]), (1, [0, 0, 0, 1])] (SB.const 1) QT
+        [(1, [0, 0, 1])] (.assign 1 0 ⟨[1], 1⟩))
+      (.weaken (QF.map (fun l => l.subst 0 ⟨[], 0⟩))
+        [(1, [1, 0, 0]), (1, []), (1, []), (1, [0, 0, 1])] (SB.const 1) QF
+        [(1, [0, 0, 0, 1])] (.assign 1 0 ⟨[], 0⟩)))
+
+/-- The precondition: `M - x ≤ k`, `x ≤ M`, `M ≥ 1`. -/
+def pcasePre (k : ℤ) : List Lin :=
+  entryLin ⟨[-1, 1], 0⟩ k [] :: (⟨[1, -1], 0⟩ : PExp).toLin :: caseInv
+
+/-- From `x ≤ M` with `M - x ≤ 20`: at most `20` iterations, `20 (1 + 1) + 1 = 41`. -/
+theorem pcaseCert_checks :
+    check [] (pcasePre 20) (pcaseCertOf 20 casePotF) (SB.const 41)
+      ((⟨[1, -1], 0⟩ : PExp).toLin :: caseInv) = true := by
+  decide
+
+/-- The bound `40` is refused. -/
+theorem pcaseCert_40_rejected :
+    check [] (pcasePre 20) (pcaseCertOf 20 casePotF) (SB.const 40)
+      ((⟨[1, -1], 0⟩ : PExp).toLin :: caseInv) = false := by
+  decide
+
+/-- With the potential `M` in the second case, the reset does not lower the potential, and
+    the loop is refused. -/
+theorem pcaseCert_potF_rejected :
+    check [] (pcasePre 20) (pcaseCertOf 20 ⟨[0, 1], 0⟩) (SB.const 41)
+      ((⟨[1, -1], 0⟩ : PExp).toLin :: caseInv) = false := by
+  decide
+
+/-- Every execution from `1 ≤ M` and `x ≤ M ≤ x + 20` ends with `x ≤ M` and `M ≥ 1`, and every
+    execution prefix costs at most `41`. -/
+theorem pcaseCert_sound (s : Env) (hM : 1 ≤ s 1) (hx : s 0 ≤ s 1) (hk : s 1 ≤ s 0 + 20) :
+    (∀ t n, Exec (fun _ => Cmd.skip) (pcaseCertOf 20 casePotF).toCmd s t n →
+      t 0 ≤ t 1 ∧ 1 ≤ t 1) ∧
+    (∀ n, Pre (fun _ => Cmd.skip) (pcaseCertOf 20 casePotF).toCmd s n → n ≤ 41) := by
+  have H := ((check_sound [] (fun _ => Cmd.skip) (by simp) _ _ _ _ pcaseCert_checks
+    (fun _ => 0)).1 s (by
+      simp [pcasePre, caseInv, entryLin, holds, Lin.eval, dot, vsmul, PExp.toLin, PExp.eval]
+      omega))
+  refine ⟨fun t n he => ?_, fun n hp => by simpa using H.1 n hp⟩
+  have := H.2 t n he
+  simp [caseInv, holds, Lin.eval, dot, PExp.toLin] at this
+  omega
+
 /-! ### A loop with a size fact -/
 
 /-- The size fact `y ≤ 0` on entry, `y` growing by at most `h` per iteration. -/
