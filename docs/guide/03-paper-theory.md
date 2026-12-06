@@ -346,7 +346,9 @@ takes the potential from `≤ γⱼ` to `+ d ≤ γⱼ`; (5) the bound dominates
 `⌊K/d⌋·(test + body) + test`. The forms differ in their cases: one for an ordinary loop; for a *loop with cases*
 (`whileP`, since 2026-12-06), as many as the free tests at the start of the body pick, each
 with its own potential (this one form covers a test with "≠", a sign that changes, a test
-with "or", and a potential per case); and in their
+with "or", and a potential per case). When the body ends with an `if`, each branch is an
+*end* of its own: the checker checks the decrease once per branch, with what that branch
+knows, instead of first merging the two branches and losing facts. The forms also differ in their
 measure (Table `tab:measures`): logarithmic, growing, amortised, with size facts. Three of
 the forms, in Lean:
 
