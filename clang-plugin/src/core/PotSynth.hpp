@@ -48,11 +48,11 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
 /// Supported nodes: skip, assignments, unknown values (with constraints), assumptions,
 /// sequences, conditionals (`ite`, `iteEq`), `while`/`whileAnd` loops, weakenings and dead code; anything else
 /// (calls without a constant contract, other loop forms) gives none, with the reason in `why`.
-/// `contracts`: for each function number, the constant cost assumed of it (none: a call of it is
-/// not supported).
+/// `contracts`: for each function number, the summary assumed of it (none: a call of it is not
+/// supported). A call pays the callee's bound at its arguments (Lean `QPot.addCall`).
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
                                               std::string* why = nullptr,
-                                              const std::vector<std::optional<std::uint64_t>>& contracts = {});
+                                              const std::vector<std::optional<CallSummary>>& contracts = {});
 
 }  // namespace crosscheck::cert
 

@@ -1592,7 +1592,13 @@ std::string potNodeJson(const PNode& n) {
              ",\"A1\":" + potj(n.A1) + ",\"A2\":" + potj(n.A2) + ",\"cert1\":" + pc(n.cert) +
              ",\"cert2\":" + pc(n.cert2) + ",\"c1\":" + sub(n.c1) + ",\"c2\":" + sub(n.c2) + "}";
     case PNode::Call:
-      return "{\"node\":\"call\",\"w\":" + u(n.w) + ",\"f\":" + std::to_string(n.f) + ",\"cert\":" + pc(n.cert) + "}";
+    {
+      std::string is = "[";
+      for (std::size_t j = 0; j < n.inst.size(); ++j) is += (j ? "," : "") + pexp(n.inst[j]);
+      is += "]";
+      return "{\"node\":\"call\",\"w\":" + u(n.w) + ",\"f\":" + std::to_string(n.f) + ",\"inst\":" + is +
+             ",\"preCerts\":" + fks(n.preCerts) + ",\"cert\":" + pc(n.cert) + "}";
+    }
     case PNode::While:
       return "{\"node\":\"while\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.g) + ",\"Ab\":" + potj(n.Ab) +
              ",\"certTest\":" + pc(n.cert) + ",\"certExit\":" + pc(n.cert2) + ",\"body\":" + sub(n.c1) + "}";
@@ -1609,13 +1615,21 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const Assn& pre, const Pot& potential, const Assn& post,
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source,
-                               const std::vector<std::optional<std::pair<std::string, std::uint64_t>>>& contracts,
+                               const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
                                const std::optional<std::pair<std::uint64_t, QCert>>& numeric) {
   std::string ks;
-  for (std::size_t i = 0; i < contracts.size(); ++i)
-    ks += (i ? "," : "") + (contracts[i] ? "{\"name\":" + str(contracts[i]->first) + ",\"bound\":" +
-                                               std::to_string(contracts[i]->second) + "}"
-                                         : std::string("null"));
+  for (std::size_t i = 0; i < contracts.size(); ++i) {
+    if (!contracts[i]) {
+      ks += std::string(i ? "," : "") + "null";
+      continue;
+    }
+    const CallSummary& cs = contracts[i]->second;
+    std::string mods = "[";
+    for (std::size_t m = 0; m < cs.mods.size(); ++m) mods += (m ? "," : "") + std::to_string(cs.mods[m]);
+    mods += "]";
+    ks += std::string(i ? "," : "") + "{\"name\":" + str(contracts[i]->first) + ",\"pre\":" + assn(cs.pre) +
+          ",\"bound\":" + sb(cs.bound) + ",\"mods\":" + mods + "}";
+  }
   std::string vs = "[";
   for (std::size_t i = 0; i < variables.size(); ++i) vs += (i ? "," : "") + str(variables[i]);
   vs += "]";

@@ -4032,6 +4032,8 @@ struct Analyzer::CertCtx {
   }
   /// The function whose code is being lowered (the analysed one, or an inlined callee).
   const std::map<const Stmt*, LoopPotential>* potentials = nullptr;
+  /// Calls whose callee's code was copied into the lowering (inlined).
+  std::size_t inlinedCalls = 0;
   /// The potential of one case of a loop split on its entry (`LoopPotential::caseT`).
   std::map<const Stmt*, const LoopPotential*> potOverride;
   const LoopPotential* potFor(const Stmt* loop) const {
@@ -7264,6 +7266,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   if (!b) return fallback();
   CertPiece inlined = seqPiece(acc, *b);
   if (viaSummary && !(inlined.bound.constant() && inlined.bound.c < viaSummary->bound.c)) return fallback();
+  ++cc.inlinedCalls;
   return inlined;
 }
 
@@ -7730,6 +7733,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     pj.name = def->getQualifiedNameAsString();
     pj.pre = pre;
     pj.body = top;
+    pj.inlines = cc.inlinedCalls > 0;
     if (opts_.minic) exportSource(pj);
     potFuns_.push_back(std::move(pj));
     for (const ParmVarDecl* q : info.ghostParams)
@@ -7745,6 +7749,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   fj.bound = bound;
   fj.mods = cert::writes(*top, mods);
   fj.body = top;
+  fj.inlines = cc.inlinedCalls > 0;
   if (opts_.minic) exportSource(fj);
   for (const ParmVarDecl* q : info.ghostParams)
     potGhosts_[def->getQualifiedNameAsString()].push_back(q->getNameAsString());
@@ -7931,11 +7936,12 @@ Report Analyzer::run() {
         certNames_, certFuns_, responses));
   // Certificates with potentials (core/PotSynth): potentials for each certified function's
   // certificate, checked by the checker's `checkPot` (Lean `checkPot_sound`).
-  std::vector<std::optional<std::uint64_t>> potContracts;
+  // The summaries that calls may use (Lean `ContractsOk`: each callee meets its summary): an
+  // assumed contract's, or the summary of a function with a certificate of its own.
+  std::vector<std::optional<cert::CallSummary>> potContracts;
   for (const cert::FunJson& f : certFuns_)
-    potContracts.push_back(!f.body && f.mods.empty() && f.pre.empty() && f.post.empty() && f.bound.constant()
-                               ? std::optional<std::uint64_t>(f.bound.c)
-                               : std::nullopt);
+    potContracts.push_back(f.post.empty() ? std::optional<cert::CallSummary>(cert::CallSummary{f.pre, f.bound, f.mods})
+                                          : std::nullopt);
   if (!opts_.potCertificatesPath.empty())
     for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
     for (const cert::FunJson& f : *fs) {
@@ -7947,14 +7953,17 @@ Report Analyzer::run() {
       std::optional<cert::PotResult> r;
       // Without its source the checker has nothing to compare the program with, and refuses it:
       // no search.
-      if (f.source)
+      if (f.inlines)
+        why = "a callee's code is copied into it (the checker compares the certificate with the source, "
+              "which calls the callee)";
+      else if (f.source)
         r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why, potContracts);
       else
         why = "no source to compare it with" + (f.sourceRefused.empty() ? std::string() : " (" + f.sourceRefused + ")");
       std::string text;
       if (r) {
         // The contracts it calls, at their numbers in the source's calls.
-        std::vector<std::optional<std::pair<std::string, std::uint64_t>>> used;
+        std::vector<std::optional<std::pair<std::string, cert::CallSummary>>> used;
         std::string names;
         for (std::size_t k : r->calls) {
           if (used.size() <= k) used.resize(k + 1);

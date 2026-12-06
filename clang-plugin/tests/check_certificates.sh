@@ -30,6 +30,13 @@ if [ "$accepted" -lt "${MIN_CERTIFICATES:-15}" ]; then echo "only $accepted cert
 # The amortised nest: at most 1604 for a, b <= 100, below the product bound (41204).
 grep -qF -e 'ACCEPTED nest: potential max(0, 12*nest::a + 4*nest::b + 4)' \
   -e 'ACCEPTED nest: potential 4 + max(0, 12*nest::a) + max(0, 4*nest::b)' "$out/result.txt" || { grep nest "$out/result.txt"; echo "amortised nest not certified"; exit 1; }
+# A call whose cost depends on its argument, paid by the potential (Lean `PCmd.call`): the
+# caller's certificate with potentials is accepted and its program is the lowering of its source.
+"$tool" --opt=minic --opt=pot-certificates="$out/calls.pot.json" "$(dirname "$0")/certificates/calls.cpp" \
+  -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || true
+"$checker" "$out/calls.pot.json" > "$out/calls.txt" || true
+grep -qF 'ACCEPTED count_twice: potential 16 + max(0, 12*count_twice::m)' "$out/calls.txt" &&
+  grep -q '^VALIDATED count_twice' "$out/calls.txt" || { cat "$out/calls.txt"; echo "call by argument not certified"; exit 1; }
 # With `minic`, the checker compares it with its source (Lean `potValidated_sound`), and
 # refuses a source with another weight.
 for d in $(printf '%s' "$dirs" | tr ':' ' '); do

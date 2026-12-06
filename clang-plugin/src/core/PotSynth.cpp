@@ -44,12 +44,29 @@ struct Term {
   PExp a;
 };
 
-/// `w + max(0, B) <= max(0, A)` under `prem` (Lean `potLe`).
+/// `w + max(0, B) + extra <= max(0, A)` under `prem` (Lean `potLe`); `extra`: the terms
+/// `q · max(0, e)` of a callee's bound at the arguments of a call (Lean `QPot.addCall`).
 struct Ob {
   Assn prem;
   std::uint64_t w = 0;
   Term B, A;
+  std::vector<std::pair<std::uint64_t, Lin>> extra;
 };
+
+/// The `j`-th argument of a call as a constraint expression (Lean `argLin`).
+Lin argLin(const std::vector<PExp>& inst, std::size_t j) {
+  return j < inst.size() ? Lin{inst[j].sv, {}, inst[j].c} : Lin{{}, {}, 0};
+}
+
+/// A callee's constraint read at the call (Lean `Lin.inst`).
+Lin instLinP(const Lin& e, const std::vector<PExp>& inst) {
+  Lin r{e.sv, {}, e.c};
+  for (std::size_t j = 0; j < e.lv.size() && j < inst.size(); ++j) {
+    r.sv = vadd(r.sv, vsmul(e.lv[j], inst[j].sv));
+    r.c += e.lv[j] * inst[j].c;
+  }
+  return r;
+}
 
 /// The certificate with unknown potentials (slots) and obligations (indices into `obs`).
 struct Skel {
@@ -62,6 +79,8 @@ struct Skel {
   int sMid = -1, sA1 = -1, sA2 = -1, sAb = -1, sPot = -1, sPotAfter = -1;
   int ob1 = -1, ob2 = -1;
   std::size_t f = 0;  // Call
+  std::vector<PExp> inst;          // Call: the arguments
+  std::vector<Farkas> preCerts;    // Call: the callee's precondition
   bool hasNe = false, sT = true;  // IteEq
   std::vector<int> obExit;  // WhileAnd: one per test
   Assn entP, entQ;  // Weaken: the assertions that entail `pre` and the postcondition
@@ -80,7 +99,7 @@ struct Builder {
   std::vector<std::pair<std::size_t, PExp>> assigns;
   static Lin gap(const PExp& g) { return Lin{vsmul(-1, g.sv), {}, 1 - g.c}; }  // >= 1 iff `g <= 0`
   static Lin same(const PExp& g) { return Lin{g.sv, {}, g.c}; }
-  std::vector<std::optional<std::uint64_t>> contracts;
+  std::vector<std::optional<CallSummary>> contracts;
   std::set<std::size_t> calls;
   std::set<std::size_t> ghosts;
   std::vector<Ob> obs;
@@ -123,9 +142,9 @@ struct Builder {
       case Node::Assume: p.kind = PNode::Assume; p.w = n.w; p.gs = n.gs; break;
       case Node::Seq: p.kind = PNode::Seq; p.mid = n.mid; break;
       case Node::Call:
-        if (n.f >= contracts.size() || !contracts[n.f] || !n.inst.empty()) return nullptr;
+        if (n.f >= contracts.size() || !contracts[n.f]) return nullptr;
         calls.insert(n.f);
-        p.kind = PNode::Call; p.w = n.w; p.f = n.f;
+        p.kind = PNode::Call; p.w = n.w; p.f = n.f; p.inst = n.inst;
         break;
       case Node::IteEq: p.kind = PNode::IteEq; p.w = n.w; p.g = n.a; break;
       case Node::Ite: p.kind = PNode::Ite; p.w = n.w; p.g = n.a; break;
@@ -172,14 +191,37 @@ struct Builder {
         zeroSv.push_back({A, n.x});
         s->ob1 = ob(Q, n.w, Term{B}, Term{A});
         return s;
-      case Node::Call:
-        if (n.f >= contracts.size() || !contracts[n.f] || !n.inst.empty())
-          return fail("a call of a function without a constant contract");
-        if (P != Q) return fail("a call that changes what is known of the variables");
+      case Node::Call: {
+        if (n.f >= contracts.size() || !contracts[n.f]) return fail("a call of a function without a summary");
+        const CallSummary& F = *contracts[n.f];
+        if (!F.bound.q.empty()) return fail("a call of a function with a quadratic bound");
+        for (std::size_t j = 0; j < F.bound.co.size(); ++j)
+          if (F.bound.co[j] != 0 && j >= n.inst.size()) return fail("a call without the argument of its bound");
+        // what is known after the call: the facts that mention no variable the callee may change
+        Assn fr;
+        for (const Lin& e : P) {
+          bool keep = true;
+          for (std::size_t x : F.mods) keep = keep && at(e.sv, x) == 0;
+          if (keep) fr.push_back(e);
+        }
+        if (Q != fr) return fail("a call whose postcondition is not the frame of its precondition");
+        std::vector<Farkas> pc;
+        for (const Lin& e : F.pre) {
+          std::optional<Farkas> f = farkas(P, instLinP(e, n.inst));
+          if (!f) return fail("the precondition of a callee at the call");
+          pc.push_back(*f);
+        }
         calls.insert(n.f);
-        s->kind = PNode::Call; s->w = n.w; s->f = n.f;
-        s->ob1 = ob(P, n.w + *contracts[n.f], Term{B}, Term{A});
+        s->kind = PNode::Call; s->w = n.w; s->f = n.f; s->inst = n.inst; s->preCerts = pc;
+        for (std::size_t x : F.mods) zeroSv.push_back({B, x});
+        s->ob1 = ob(P, n.w + F.bound.c, Term{B}, Term{A});
+        for (std::size_t j = 0; j < F.bound.co.size(); ++j)
+          if (F.bound.co[j] != 0) {
+            obs[s->ob1].extra.push_back({F.bound.co[j], argLin(n.inst, j)});
+            testTerms.push_back(argLin(n.inst, j));
+          }
         return s;
+      }
       case Node::Assume:
         s->kind = PNode::Assume; s->w = n.w; s->gs = n.gs;
         s->ob1 = ob(Q, n.w, Term{B}, Term{A});
@@ -411,11 +453,19 @@ std::uint64_t scaled(std::uint64_t work, std::size_t obligations) {
   return work * kSmall / n * kSmall / n;
 }
 
+/// An obligation pays a callee's bound in its arguments (only `solveL` counts such terms).
+bool hasExtra(const Builder& b) {
+  for (const Ob& o : b.obs)
+    if (!o.extra.empty()) return true;
+  return false;
+}
+
 /// The potentials with `T` terms each, by one mixed linear program over the Farkas conditions
 /// of every `potLe`; `fixed`: each sublist matched with the same terms (a linear program),
 /// else the solver chooses the terms.
 std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::size_t n, std::size_t m,
                                       std::size_t T, bool fixed, std::uint64_t& work, std::string* why) {
+  if (hasExtra(b)) return std::nullopt;
   const unsigned all = (1u << T) - 1;
   z3::context ctx;
   z3::solver opt(ctx);
@@ -452,7 +502,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    if (++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot) def[o.A.slot] = static_cast<int>(k);
+    if (++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty()) def[o.A.slot] = static_cast<int>(k);
     else def[o.A.slot] = -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
@@ -659,6 +709,7 @@ struct QSolution {
 };
 std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n, std::size_t m, std::size_t R,
                                 std::uint64_t& work) {
+  if (hasExtra(b)) return std::nullopt;
   const std::size_t C = R + 1;  // component 0: the base
   z3::context ctx;
   z3::solver opt(ctx);
@@ -688,7 +739,7 @@ std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n,
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -935,6 +986,7 @@ std::pair<std::int64_t, Lin> primitive(const Lin& e) {
 std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
                                       const std::vector<Lin>& terms, const std::vector<Lin>& mults,
                                       std::size_t deg, std::string* why) {
+  if (hasExtra(b)) return std::nullopt;
   // the shapes: lists of factors
   std::vector<std::vector<Lin>> shapes;
   auto addShape = [&](std::vector<Lin> fs) {
@@ -950,7 +1002,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -1180,7 +1232,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -1259,6 +1311,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       Comp Bc = sl[o.B.slot][c];
       if (o.B.sub)
         for (Coef& q : Bc.cs) q.t = subst(q.t, o.B.x, o.B.a);
+      if (c == 0)
+        for (const auto& [q, e] : o.extra) Bc.cs.push_back(Coef{e, R_(static_cast<std::int64_t>(q))});
       const Comp& Ac = sl[o.A.slot][c];
       // the sign of each term of B under the assertion: 1 (>= 0), -1 (<= 0), 0 unknown
       std::vector<int> sign;
@@ -1455,6 +1509,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
 std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vector<Lin>& base,
                                 const std::set<std::size_t>& known, const ExpShape& xs, std::uint64_t& work,
                                 bool& none) {
+  if (hasExtra(b)) return std::nullopt;
   struct Coef { Lin t; z3::expr q; int comp; std::size_t j; };
   struct Comp { std::vector<Coef> cs; z3::expr k; Lin e; };
   z3::context ctx;
@@ -1465,7 +1520,7 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -1936,7 +1991,7 @@ std::optional<LSolution> solveEBounded(const Builder& b, int A0, int Bz, const s
 
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
                                               std::string* why,
-                                              const std::vector<std::optional<std::uint64_t>>& contracts) {
+                                              const std::vector<std::optional<CallSummary>>& contracts) {
   const std::uint64_t stopsBefore = clockStops();
   Builder b;
   b.contracts = contracts;
@@ -1953,6 +2008,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   for (const Ob& o : b.obs) {
     for (const Lin& e : o.prem) n = std::max(n, e.sv.size()), m = std::max(m, e.lv.size());
     if (o.B.sub) n = std::max({n, o.B.a.sv.size(), o.B.x + 1});
+    for (const auto& e : o.extra) n = std::max(n, e.second.sv.size());
   }
   for (std::size_t j : b.ghosts) m = std::max(m, j + 1);
   for (const auto& [s, x] : b.zeroSv) n = std::max(n, x + 1);
@@ -2331,6 +2387,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       for (auto& t : Bv.po)
         for (Lin& e : t.second) e = subst(e, o.B.x, o.B.a);
     }
+    // a call: the callee's bound at the arguments, as the checker adds it (Lean `QPot.addCall`)
+    for (const auto& [q, e] : o.extra) Bv.po.push_back({q, {e}});
     Pot Av = flatten(mults, applyTerm(val, o.A));
     const char* pe = std::getenv("CROSSCHECK_POLY_CERTS");
     const bool test = pe && *pe == '1';
@@ -2414,6 +2472,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     switch (s.kind) {
       case PNode::Skip: case PNode::Assign: case PNode::Havoc: case PNode::HavocC: case PNode::Assume: case PNode::Call:
         p.f = s.f;
+        p.inst = s.inst;
+        p.preCerts = s.preCerts;
         p.cert = potCert(s.ob1);
         break;
       case PNode::Seq:
