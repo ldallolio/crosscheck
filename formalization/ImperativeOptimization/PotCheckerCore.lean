@@ -13,8 +13,9 @@ The linear instance of the triples with potentials of `Language` (Paper I
 `def:pot-triple`, `prop:pot-rules`): a program is annotated with assertions and with
 *potentials*, affine expressions `Lin` over the program and the logical variables whose
 value is `max(0, ·)`, plus a constant outside the maximum (`Pot`). Where the rule needs
-`w + B ≤ A` (the command costs `w` and leaves `B` of the potential `A`), Farkas certificates
-prove it under the assertion (`potLe`). A potential
+`w + B ≤ A` (the command costs `w` and leaves `B` of the potential `A`), a tree of cases
+with Farkas or Handelman certificates at its leaves proves it under the assertion
+(`polyCheck`). A potential
 may be left to what follows, which bounds a nest whose inner loop consumes what the outer
 loop provides (an amortised bound, where a bound per iteration multiplied by the number of
 iterations is a product). No mathlib: compiled into the checker program.
@@ -38,42 +39,6 @@ def Pot.subst (p : Pot) (x : Nat) (a : PExp) : Pot := ⟨p.k, p.es.map (fun e =>
 
 /-- `p` does not mention `x`. -/
 def Pot.free (p : Pot) (x : Nat) : Bool := p.es.all (fun e => decide (coeff e.sv x = 0))
-
-/-- The sublists of a list. -/
-def subs : List Lin → List (List Lin)
-  | [] => [[]]
-  | e :: l => subs l ++ (subs l).map (fun S => e :: S)
-
-/-- `Σ e`. -/
-def linSum : List Lin → Lin
-  | [] => Lin.const 0
-  | e :: l => e.add (linSum l)
-
-/-- `Σ mⱼ · eⱼ` (a missing weight is `0`). -/
-def wSum : List Nat → List Lin → Lin
-  | m :: ms, e :: es => (e.smul m).add (wSum ms es)
-  | _, _ => Lin.const 0
-
-/-- For one sublist of the terms of `B`: a scale `n ≥ 1`, a weight `mⱼ ≤ n` for each term of
-    `A`, and a Farkas certificate. -/
-abbrev PotCert := List (Nat × List Nat × (Nat × List Nat))
-
-/-- `n · (Σ_S e + w + B.k - A.k) - Σ mⱼ · Aⱼ`. -/
-def potGoal (n : Nat) (ms : List Nat) (w kB : Nat) (S : List Lin) (A : Pot) : Lin :=
-  (((linSum S).add (Lin.const ((w : Int) + kB - A.k))).smul n).add ((wSum ms A.es).smul (-1))
-
-def potLeAll (P : List Lin) (w kB : Nat) (A : Pot) : List (List Lin) → PotCert → Bool
-  | [], _ => true
-  | _ :: _, [] => false
-  | S :: Ss, (n, ms, f) :: cs =>
-      decide (0 < n) && ms.all (fun m => decide (m ≤ n)) &&
-        entails1 P (potGoal n ms w kB S A) f && potLeAll P w kB A Ss cs
-
-/-- Under `P`, `w + B ≤ A` for potentials. The sum of the positive parts of the terms of `B`
-    is the largest sum of a sublist `S` of them, and `Σ μⱼ Aⱼ ≤ Σ max(0, Aⱼ)` for weights `μⱼ`
-    in `[0, 1]`: for each `S`, `w + B.k + Σ_S e ≤ A.k + Σ μⱼ Aⱼ` with `μⱼ = mⱼ / n`. -/
-def potLe (P : List Lin) (w : Nat) (B A : Pot) (cert : PotCert) : Bool :=
-  potLeAll P w B.k A (subs B.es) cert
 
 /-- `b · p`. -/
 def Pot.smul (b : Nat) (p : Pot) : Pot := ⟨b * p.k, p.es.map (fun e => e.smul b)⟩
@@ -118,28 +83,41 @@ def QPot.subst (p : QPot) (x : Nat) (a : PExp) : QPot :=
 def QPot.free (p : QPot) (x : Nat) : Bool :=
   p.base.free x && p.ex.all (fun t => t.free x) && p.po.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0)))
 
+/-- A potential without exponential terms as a polynomial potential: its base and polynomial
+    terms, each `max(0, ·)` a factor; the terms of coefficient `0` left out (their factors need
+    no sign). -/
+def QPot.toPP (A : QPot) : PPot :=
+  ⟨A.base.k, (A.base.es.map (fun e => (1, [e])) ++ A.po).filter (fun t => t.1 != 0)⟩
+
+/-- A potential `k + Σ max(0, e)` as a polynomial potential. -/
+def Pot.toPP (A : Pot) : PPot := QPot.toPP ⟨A, [], []⟩
+
+/-- Under `P`, `w + B ≤ A` for potentials `k + Σ max(0, e)`, by a tree of cases (`polyCheck`). -/
+def potLeT (P : List Lin) (w : Nat) (B A : Pot) (t : CaseTree) : Bool :=
+  polyCheck P w B.toPP A.toPP [] t
+
 /-- How the `j`-th exponential term of `B` is compared with the `j`-th of `A`.
     `cmp step ce c1 cp`: the same base `b ≥ 1`; `e_B ≤ e_A` (`step` false) or `e_B ≤ e_A - 1`
     and `e_A ≥ 1` (`step` true, certificates `ce`, `c1`); `p_B ≤ p_A`, or `p_B ≤ b · p_A` after a
-    step (`cp`): the term of `B` is at most that of `A`.
+    step (`cp`, a tree of cases): the term of `B` is at most that of `A`.
     `split relA relB`: `A`'s term counts as its `p` in `A`'s base (`relA`; at least that, as
     `b ≥ 1`) or not at all; `B`'s term counts as `b ^ E · p_B` in `B`'s base when `e_B ≤ E`
     (`relB = some (E, ce)`), or is `0` (`p_B = 0`). -/
 inductive ExCert where
-  | cmp (step : Bool) (ce c1 : Nat × List Nat) (cp : PotCert)
+  | cmp (step : Bool) (ce c1 : Nat × List Nat) (cp : CaseTree)
   | split (relA : Bool) (relB : Option (Nat × (Nat × List Nat)))
   deriving Repr
 
 /-- A certificate of `w + B ≤ A`: the comparison of the whole potentials as polynomials
     (`poly`, `polyCheck`), or, with exponential terms, one comparison per exponential term (`ex`)
-    and the comparison of the linear parts (`base`). -/
+    and the comparison of the linear parts (`base`, a tree of cases). -/
 structure QCert where
-  base : PotCert
+  base : CaseTree
   ex : List ExCert
   poly : Option CaseTree
 
-/-- A certificate of linear potentials. -/
-def qc (c : PotCert) : QCert := ⟨c, [], none⟩
+/-- A certificate of potentials without exponential terms: one tree of cases. -/
+def qc (t : CaseTree) : QCert := ⟨t, [], some t⟩
 
 /-- One exponential term of `B` against one of `A`. -/
 def exOne (P : List Lin) (tB tA : ExpTerm) : ExCert → Bool
@@ -147,7 +125,7 @@ def exOne (P : List Lin) (tB tA : ExpTerm) : ExCert → Bool
       decide (tB.b = tA.b) && decide (1 ≤ tA.b) &&
         entails1 P ((tB.e.add (tA.e.smul (-1))).add (Lin.const (if step then 1 else 0))) ce &&
         (!step || entails1 P ((Lin.const 1).add (tA.e.smul (-1))) c1) &&
-        potLe P 0 tB.p (if step then tA.p.smul tA.b else tA.p) cp
+        potLeT P 0 tB.p (if step then tA.p.smul tA.b else tA.p) cp
   | .split relA relB =>
       (!relA || decide (1 ≤ tA.b)) &&
         match relB with
@@ -183,17 +161,11 @@ def exRelB : List ExpTerm → List ExCert → Pot
   | _, [] => ⟨0, []⟩
   | Bs, c :: cs => Pot.add (c.relB (Bs.headD .zero)) (exRelB Bs.tail cs)
 
-/-- A potential without exponential terms as a polynomial potential: its base and polynomial
-    terms, each `max(0, ·)` a factor; the terms of coefficient `0` left out (their factors need
-    no sign). -/
-def QPot.toPP (A : QPot) : PPot :=
-  ⟨A.base.k, (A.base.es.map (fun e => (1, [e])) ++ A.po).filter (fun t => t.1 != 0)⟩
-
 /-- The exponential terms compared one by one, then the linear parts with what the exponential
     terms give to them. -/
 def qLeExp (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
   exLe P B.ex A.ex c.ex &&
-    potLe P w ⟨B.base.k + (exRelB B.ex c.ex).k, B.base.es ++ (exRelB B.ex c.ex).es⟩
+    potLeT P w ⟨B.base.k + (exRelB B.ex c.ex).k, B.base.es ++ (exRelB B.ex c.ex).es⟩
       ⟨A.base.k + (exRelA A.ex c.ex).k, A.base.es ++ (exRelA A.ex c.ex).es⟩ c.base
 
 /-- Under `P`, `w + B ≤ A`: the whole potentials as polynomials (`c.poly`; without exponential
@@ -262,7 +234,7 @@ def PCmd.erase : PCmd → ACmd
   | .dead _ c => c.erase
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
-/-- `potLe` under `P` and the negation of each test. -/
+/-- `qLe` under `P` and the negation of each test. -/
 def exitAll (P : List Lin) (w : Nat) (B A : QPot) : List PExp → List QCert → Bool
   | [], _ => true
   | _ :: _, [] => false

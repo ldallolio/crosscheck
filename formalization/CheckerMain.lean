@@ -929,29 +929,6 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
 
 /-! ### Certificates with potentials (`PotCheckerCore`, theorem `checkPot_sound`) -/
 
-/-- `[{"n": scale, "m": weights, "f": Farkas}, ...]`, one per sublist of the terms (`potLe`). -/
-def parsePotCases (j : Json) : Except String PotCert := do
-  match j.getArr? with
-  | .error _ => throw "a potential certificate must be an array"
-  | .ok a => a.toList.mapM fun c => do
-      pure (← getNat c "n", ← natList (← field c "m") "m", ← parseFarkas (← field c "f"))
-
-/-- The comparison of one exponential term (`ExCert`):
-    `{"cmp": {"step": bool, "e": Farkas, "one": Farkas, "p": cases}}` or
-    `{"split": {"a": bool, "b": null or {"E": n, "f": Farkas}}}`. -/
-def parseExCert (j : Json) : Except String ExCert := do
-  match j.getObjVal? "cmp" with
-  | .ok c =>
-      pure (.cmp (← (← field c "step").getBool?) (← parseFarkas (← field c "e"))
-        (← parseFarkas (← field c "one")) (← parsePotCases (← field c "p")))
-  | .error _ => do
-      let sp ← field j "split"
-      let b ← field sp "b"
-      let relB ← match b with
-        | .null => pure none
-        | _ => pure (some (← getNat b "E", ← parseFarkas (← field b "f")))
-      pure (.split (← (← field sp "a").getBool?) relB)
-
 /-- A certificate of nonnegativity: `{"n": scale, "r": slack (optional), "cs": [{"c": weight, "f": [fact indices]}]}`. -/
 def parseHandelman (j : Json) : Except String (Nat × Nat × List (Nat × List Nat)) := do
   let r ← match j.getObjVal? "r" with
@@ -975,15 +952,29 @@ partial def parseCaseTree (j : Json) : Except String CaseTree := do
     | .ok l => let (n, r, cs) ← parseHandelman l; pure (.leaf n r cs)
     | .error _ => let (n, r, cs) ← parseHandelman (← field j "dead"); pure (.dead n r cs)
 
-/-- The certificate of a comparison: an array (linear potentials), `{"poly": cases}` (a
-    comparison as polynomials) or `{"base", "ex"}` (one per exponential term). -/
+/-- The comparison of one exponential term (`ExCert`):
+    `{"cmp": {"step": bool, "e": Farkas, "one": Farkas, "p": tree of cases}}` or
+    `{"split": {"a": bool, "b": null or {"E": n, "f": Farkas}}}`. -/
+def parseExCert (j : Json) : Except String ExCert := do
+  match j.getObjVal? "cmp" with
+  | .ok c =>
+      pure (.cmp (← (← field c "step").getBool?) (← parseFarkas (← field c "e"))
+        (← parseFarkas (← field c "one")) (← parseCaseTree (← field c "p")))
+  | .error _ => do
+      let sp ← field j "split"
+      let b ← field sp "b"
+      let relB ← match b with
+        | .null => pure none
+        | _ => pure (some (← getNat b "E", ← parseFarkas (← field b "f")))
+      pure (.split (← (← field sp "a").getBool?) relB)
+
+/-- The certificate of a comparison: `{"poly": tree}` (the potentials compared as polynomials,
+    by a tree of cases) or `{"base": tree, "ex": [...]}` (with exponential terms: one comparison
+    per exponential term, and the linear parts by a tree of cases). -/
 def parsePotCert (j : Json) : Except String QCert := do
-  match j.getArr? with
-  | .ok _ => pure (qc (← parsePotCases j))
-  | .error _ =>
-      match j.getObjVal? "poly" with
-      | .ok t => pure ⟨[], [], some (← parseCaseTree t)⟩
-      | .error _ => pure ⟨← parsePotCases (← field j "base"), ← parseArr j "ex" parseExCert, none⟩
+  match j.getObjVal? "poly" with
+  | .ok t => pure (qc (← parseCaseTree t))
+  | .error _ => pure ⟨← parseCaseTree (← field j "base"), ← parseArr j "ex" parseExCert, none⟩
 
 def parsePot1 (j : Json) : Except String Pot := do
   pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩

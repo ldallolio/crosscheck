@@ -286,13 +286,10 @@ provides, where the product of the iteration counts is a looser bound.
   `ExpTerm`, Paper I `prop:pot-exp`).
 
 **Comparisons.** Each node proves `w + B <= A` under the current assertion (Lean `qLe`) in one
-of three ways:
+of two ways (since 2026-12-06; before, potentials without products had a third form, one
+Farkas certificate per sublist of the terms, Lean `potLe`):
 
-1. `[{"n", "m", "f"}, ...]` (a `PotCert`, Lean `potLe`, Paper I `prop:pot-compare`), for
-   potentials with neither `ex` nor `po`: one entry per sublist `S` of the terms of `B` (in the
-   order of Lean `subs`), with a scale `n >= 1`, a weight `m_j <= n` per term of `A`, and a
-   Farkas certificate `f` of `n (sum_S e + w + B.k - A.k) - sum m_j A_j <= 0`.
-2. `{"poly": tree}` (Lean `polyCheck`, Paper I `prop:pot-poly`), for potentials without `ex`:
+1. `{"poly": tree}` (Lean `polyCheck`, Paper I `prop:pot-poly`), for potentials without `ex`:
    the whole potentials as polynomials. `tree` is one of
    - `{"split": {"e": Lin, "pos": tree, "neg": tree}}`: the cases `e >= 0` and `e <= 0`;
    - `{"fix": {"e": Lin, "s": 1 or 0, "c": cert, "t": tree}}`: `cert` proves `e >= 0` (`s = 1`)
@@ -306,15 +303,16 @@ of three ways:
    the signs decided so far (most recent first; `e` or `-e`), then for each factor `a` of `A`, in
    order, `t >= 0` and `t - a >= 0`, where `t` stands for `max(0, a)`. A factor of `B` must have
    its sign decided (`split` or `fix`) where a leaf uses it.
-3. `{"base": PotCert, "ex": [...]}` (Paper I `prop:pot-exp`), for potentials with exponential
+2. `{"base": tree, "ex": [...]}` (Paper I `prop:pot-exp`), for potentials with exponential
    terms and no `po` in `B` (`po` terms of `A` are left out: they are at least `0`): one entry
    per position of the exponential terms (a missing term is `0`), each either
-   `{"cmp": {"step": bool, "e": f, "one": f, "p": PotCert}}` (same base `b >= 1`;
+   `{"cmp": {"step": bool, "e": f, "one": f, "p": tree}}` (same base `b >= 1`;
    `e_B <= e_A`, or with `step` `e_B <= e_A - 1` and `e_A >= 1`; `p_B <= p_A`, or
    `p_B <= b p_A` after a step) or `{"split": {"a": bool, "b": null | {"E": n, "f": f}}}`
    (`A`'s term counts as its `p` in `A`'s base if `a`; `B`'s term counts as `b^E p_B` in `B`'s
    base when `e_B <= E`, or `p_B` must be `0`); `base` then compares the linear parts with
-   what the exponential terms give them.
+   what the exponential terms give them. Both `p` and `base` are trees as in form 1, for
+   potentials `k + sum max(0, e)` (Lean `potLeT`).
 
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |
 |---|---|---|
@@ -326,7 +324,7 @@ of three ways:
 | `while` | `w`, `g`, `Ab`, `certTest`, `certExit`, `body` | `P` is the invariant and `A` its potential; `Q = 1 - g <= 0, P`; `{g <= 0, P; Ab} body {P; A}`; `certTest`: `w + Ab <= A` under `g <= 0, P`; `certExit`: `w + B <= A` under `1 - g <= 0, P` |
 | `havocC` | `w`, `x`, `cs` (PExps), `cert` | `Q = P ++ cs`; no `x` in `P` nor in `A`; `cert`: `w + B <= A` under `Q` |
 | `assume` | `w`, `cs`, `cert` | `Q = P ++ cs`; `cert`: `w + B <= A` under `Q` |
-| `whileAnd` | `w`, `gs` (PExps), `Ab`, `certTest`, `certsExit`, `body` | as `while` with the conjunction `gs` for `g <= 0`; `Q = P`; `certsExit`: one `PotCert` per test, under its negation and `P` |
+| `whileAnd` | `w`, `gs` (PExps), `Ab`, `certTest`, `certsExit`, `body` | as `while` with the conjunction `gs` for `g <= 0`; `Q = P`; `certsExit`: one comparison per test, under its negation and `P` |
 | `iteEq` | `w`, `g`, `sgn`, `sgnCert` (optional), `A1`, `A2`, `cert1`, `cert2`, `c1`, `c2` | `if (g = 0) c1 else c2`: as `ite`, with `-g <= 0, g <= 0` for `c1`; for `c2`, the sign of `g` if `sgn` is given (`sgnCert` proves `g >= 0` or `g <= 0` under `P`), as in ordinary certificates |
 | `call` | `w`, `f`, `cert` | entry `f` of the certificate's `contracts` (`[{"name", "bound"} or null, ...]`) is a contract of bound `c`; `P = Q`; `cert`: `w + c + B <= A` under `P` (Lean `PCmd.call`, `ContractsOk`: the function costs at most `c` and leaves the variables as they are) |
 | `dead` | `cert` (Farkas), `c` | `cert`: `1 <= 0` under `P` |

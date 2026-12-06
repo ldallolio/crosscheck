@@ -2306,48 +2306,12 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
   // The certificate: the potentials found, and the Farkas certificates of every obligation.
   std::string err;
-  auto compare = [&](const Assn& prem, std::uint64_t w, const Pot& Bv, const Pot& Av, int ob, std::size_t comp) {
-    PotCert pc;
-    const unsigned all = (1u << Av.es.size()) - 1;
-    for (unsigned S : sublists(Bv.es.size())) {
-      std::vector<unsigned> tries{S & all, all};
-      if (Av.es.size() <= 6)
-        for (unsigned M = 0; M < all; ++M) tries.push_back(M);
-      bool found = false;
-      // the weights that the linear search found, for this set of terms or a larger or smaller
-      // one (terms of known sign)
-      for (const auto& [key, nm] : lweights) {
-        if (found || std::get<0>(key) != ob || std::get<1>(key) != comp || nm.second.size() != Av.es.size()) continue;
-        Lin g = goalOf(Bv, S, w, Av, 0);
-        const std::int64_t nn = static_cast<std::int64_t>(nm.first);
-        g = Lin{vsmul(nn, g.sv), vsmul(nn, g.lv), nn * g.c};
-        for (std::size_t i = 0; i < Av.es.size(); ++i) {
-          const std::int64_t mi = -static_cast<std::int64_t>(nm.second[i]);
-          g = Lin{vadd(g.sv, vsmul(mi, Av.es[i].sv)), vadd(g.lv, vsmul(mi, Av.es[i].lv)), g.c + mi * Av.es[i].c};
-        }
-        if (auto f = farkas(prem, g)) {
-          PotCase c;
-          c.n = nm.first;
-          c.m = nm.second;
-          c.f = *f;
-          pc.push_back(std::move(c));
-          found = true;
-        }
-      }
-      if (found) continue;
-      if (Av.es.size() > 6) { if (err.empty()) err = "a potential inequality without a Farkas certificate"; continue; }
-      for (unsigned M : tries)
-        if (auto f = farkas(prem, goalOf(Bv, S, w, Av, M))) {
-          PotCase c;
-          for (std::size_t i = 0; i < Av.es.size(); ++i) c.m.push_back(M >> i & 1);
-          c.f = *f;
-          pc.push_back(std::move(c));
-          found = true;
-          break;
-        }
-      if (!found && err.empty()) err = "a potential inequality without a Farkas certificate";
-    }
-    return pc;
+  // `w + B <= A` for potentials `k + sum max(0, e)` (Lean `potLeT`): a tree of cases.
+  auto compare = [&](const Assn& prem, std::uint64_t w, const Pot& Bv, const Pot& Av) -> std::shared_ptr<const CaseTreeC> {
+    std::string why;
+    std::shared_ptr<const CaseTreeC> t = polyCertificate(prem, w, toPP({}, Bv), toPP({}, Av), &why);
+    if (!t && err.empty()) err = "a potential inequality without a certificate (" + why + ")";
+    return t;
   };
   // A comparison (Lean `qLe`): as polynomials (a tree of cases) without exponential terms; with
   // exponential terms, term by term and the linear parts. `CROSSCHECK_POLY_CERTS=1` prints
@@ -2381,10 +2345,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         return qc;
       }
       if (test) std::fprintf(stderr, "POLYSTAT miss %s\n", pwhy.c_str());
-      if (!Av.po.empty() || !Bv.po.empty()) {
-        if (err.empty()) err = "a polynomial comparison without a certificate (" + pwhy + ")";
-        return {};
-      }
+      if (err.empty()) err = "a comparison of potentials without a certificate (" + pwhy + ")";
+      return {};
     }
     if (!Bv.po.empty()) {
       if (err.empty()) err = "exponential and polynomial terms in one comparison";
@@ -2438,13 +2400,13 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
           pA.k *= tA.b;
           for (Lin& e : pA.es) e = Lin{vsmul(m, e.sv), vsmul(m, e.lv), m * e.c};
         }
-        xc.p = compare(o.prem, 0, pB, pA, k, 1);
+        xc.p = compare(o.prem, 0, pB, pA);
       }
       qc.ex.push_back(std::move(xc));
-      qc.base = compare(o.prem, o.w, Bb, Ab, k, 0);
+      qc.base = compare(o.prem, o.w, Bb, Ab);
       return qc;
     }
-    return compare(o.prem, o.w, Bv, Av, k, 0);
+    return {};
   };
   std::function<std::shared_ptr<const PNode>(const Skel&)> inst = [&](const Skel& s) -> std::shared_ptr<const PNode> {
     PNode p;
@@ -2526,7 +2488,7 @@ std::optional<std::int64_t> supOf(const Assn& p, const Lin& e) {
   return upperBound(q, PExp{flat(e), e.c});
 }
 
-constexpr std::size_t kNumericTerms = 12;            ///< terms of one potential (2^12 Farkas certificates)
+constexpr std::size_t kNumericTerms = 12;            ///< terms of one potential (a limit on the cases of its tree)
 constexpr std::int64_t kNumericMax = std::int64_t(1) << 60;
 
 /// `k + sum of max(0, largest value of each term)` under `p`, if every term has one.
@@ -2541,19 +2503,10 @@ std::optional<std::uint64_t> supPot(const Assn& p, const Pot& B) {
   return static_cast<std::uint64_t>(t);
 }
 
-/// Lean `potLe p 0 B ⟨N, []⟩`: one Farkas certificate per sublist of the terms of `B`.
-std::optional<PotCert> belowConstant(const Assn& p, const Pot& B, std::uint64_t N) {
-  if (B.es.size() > kNumericTerms) return std::nullopt;
-  PotCert pc;
-  const Pot top(N, {});
-  for (unsigned S : sublists(B.es.size())) {
-    std::optional<Farkas> f = farkas(p, goalOf(B, S, 0, top, 0));
-    if (!f) return std::nullopt;
-    PotCase c;
-    c.f = *f;
-    pc.push_back(std::move(c));
-  }
-  return pc;
+/// `B <= N` under `p` (Lean `potLeT p 0 B ⟨N, []⟩`): a tree of cases.
+std::shared_ptr<const CaseTreeC> belowConstant(const Assn& p, const Pot& B, std::uint64_t N) {
+  if (B.es.size() > kNumericTerms) return nullptr;
+  return polyCertificate(p, 0, toPP({}, B), toPP({}, Pot(N, {})));
 }
 
 }  // namespace
@@ -2633,9 +2586,10 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
   base.es.insert(base.es.end(), released.es.begin(), released.es.end());  // Lean `exRelB`
   const std::optional<std::uint64_t> N = supPot(pre, base);
   if (!N) return std::nullopt;
-  std::optional<PotCert> c = belowConstant(pre, base, *N);
+  std::shared_ptr<const CaseTreeC> c = belowConstant(pre, base, *N);
   if (!c) return std::nullopt;
-  qc.base = std::move(*c);
+  if (qc.ex.empty()) qc.poly = c;  // no exponential term: the comparison as polynomials
+  else qc.base = c;
   return std::make_pair(*N, std::move(qc));
 }
 
