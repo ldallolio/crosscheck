@@ -659,6 +659,36 @@ std::optional<Farkas> farkas(const Assn& p, const Lin& g) {
   ++z3Calls();
   certStats().work += kQueryWork;
   std::optional<Farkas> r = farkasRaw(p, g);
+  if (!r && p.size() <= 12) {
+    // MEASUREMENT ONLY (not for main): a second rounding. Lemmas: each premise and each small
+    // combination of two premises, rounded; then one more Farkas test over them.
+    Assn lem;
+    auto addL = [&](const Lin& e) {
+      if (std::optional<Lin> t = tightened(e); t && std::find(p.begin(), p.end(), *t) == p.end() &&
+                                                std::find(lem.begin(), lem.end(), *t) == lem.end())
+        lem.push_back(*t);
+    };
+    for (std::size_t i = 0; i < p.size(); ++i) {
+      addL(p[i]);
+      for (std::size_t j = i + 1; j < p.size(); ++j)
+        for (std::int64_t a2 = 1; a2 <= 3; ++a2)
+          for (std::int64_t b2 = 1; b2 <= 3; ++b2) {
+            Lin e{vadd(vsmul(a2, p[i].sv), vsmul(b2, p[j].sv)), vadd(vsmul(a2, p[i].lv), vsmul(b2, p[j].lv)),
+                  a2 * p[i].c + b2 * p[j].c};
+            addL(e);
+          }
+    }
+    if (!lem.empty()) {
+      Assn q = p;
+      q.insert(q.end(), lem.begin(), lem.end());
+      if (std::optional<Farkas> r2 = farkasRaw(q, g)) {
+        static std::uint64_t hits = 0;
+        if (++hits <= 50 || hits % 1000 == 0) fprintf(stderr, "CP2 hit %llu\n", (unsigned long long)hits);
+        r2->lam.resize(p.size());  // not a valid certificate: a measurement
+        r = r2;
+      }
+    }
+  }
   memo<std::optional<Farkas>>().emplace(std::move(k), r);
   return r;
 }
