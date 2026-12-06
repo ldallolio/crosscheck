@@ -20,7 +20,7 @@ jobs:
         with:
           environment-name: crosscheck
           create-args: >-
-            clangdev=18.1.8 llvmdev=18.1.8 libz3=5.1.0 cmake ninja gtest
+            clangdev=18.1.8 llvmdev=18.1.8 libz3=5.1.0 highs=1.16.1 cmake ninja gtest
           cache-environment: true
 
       - name: Packages of the tests
