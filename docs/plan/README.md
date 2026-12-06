@@ -16,7 +16,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 13 as is; 284 with inputs in [-1000, 1000] (279 before the integer rounding, entry facts, disjunctive cases and skipped loops, 276 before the affine-equality candidates and entry-decided cases, 2026-12-01; 249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 265 of them certified (262 and 260 before, 238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 191 certified for all inputs (`symbolic`; 187 and 185 before, 168 before the cases, 147 before); with certificates with potentials (2026-12-04): **275** certified for all inputs (22 bounded by neither KoAT2 nor CoFloCo), and with ranges 319 (35 numbers from potentials) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 13 as is; 285 with inputs in [-1000, 1000] (284 before the loops with four cases, 2026-12-06; 279 before the integer rounding, entry facts, disjunctive cases and skipped loops, 276 before the affine-equality candidates and entry-decided cases, 2026-12-01; 249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 265 of them certified (262 and 260 before, 238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 191 certified for all inputs (`symbolic`; 187 and 185 before, 168 before the cases, 147 before); with certificates with potentials (2026-12-04): **275** certified for all inputs (22 bounded by neither KoAT2 nor CoFloCo), and with ranges 319 (35 numbers from potentials) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
@@ -346,8 +346,14 @@ The order agreed on 2026-12-06:
    The machine-code checker (`ThumbDataCore`) needs no change: it already has cases of the
    invariant (`alt`), a potential per case (`potAlt`) and the case of each successor named in the
    certificate (`pick`), so no coverage proof. Merging the two would only share code across very
-   different data (registers and flags against C variables). Left open: the generator still finds
-   at most two cases per loop, and does not search for cases lazily as Reluplex does.
+   different data (registers and flags against C variables).
+
+   Done the same day: the generator finds loops with four cases (two conditions) where one
+   condition is not enough, and writes every loop with cases through one path (`whileP`). TPDB with
+   ranges: 285 bounded (was 284), nothing lost; certified figures unchanged. Left open: loops
+   whose "or" test has cases (`walk`: `while (x != 0 || y != 0)`), and transitions that the body's
+   lowering loses (`min_rf`, `TelAviv-Amir-Minimum`, `Lobnya-Boolean-Reordered`: bounded, not
+   certified).
 2. **Cutting planes**: Chvátal–Gomory proofs of any depth. They would replace the one rounding of
    `entails1`, the gcd rounding of `PolyCert` and the congruence rules of `ThumbDataCore`.
 3. **Growth by a factor**: one theorem for `V' ≤ a·V + b` (logarithmic, linear or exponential

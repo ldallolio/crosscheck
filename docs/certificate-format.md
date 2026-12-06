@@ -680,6 +680,12 @@ trusted row), excerpt:
   with each case's potential (checked by the ordinary `ite` case); mini-C's normal form
   drops a test of weight 0 whose branches have the same normal form (Lean `MiniC.nf`,
   `ite_same`), so such a certificate is validated against the loop.
+- **Loops with more cases** (2026-12-06): when one condition is not enough, the analyser
+  tries every pair of the same candidate conditions, so four cases (`synthesizePiecewiseN`);
+  conditions that split the states in exactly the same way count as one candidate. The
+  generator writes every loop with cases as one `whileP` node (`Node::WhileCases`), its
+  certificates found while generating (`whilePProblem`). With two or more conditions the loop
+  is not split on its entry case: the bound holds in every case where it can start.
 - **Loops with a potential per case** (2026-11-30): when no case of the entry keeps a
   potential, the analyser (`execLoop`) searches, for each of the same cases `c`, two affine
   potentials `VT`, `VF` such that on every path of the body and for every pair (case at the

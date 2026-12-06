@@ -60,12 +60,12 @@ Programs whose entry function gets a bound:
 | Family | Programs | CrossCheck as is | CrossCheck, inputs in [-1000, 1000] | KoAT2 | CoFloCo |
 |---|---:|---:|---:|---:|---:|
 | Benamram_2025 | 14 | 0 | 3 | 8 | 0 |
-| Flores-Montoya_2017 | 458 | 13 | 265 | 254 | 246 |
+| Flores-Montoya_2017 | 458 | 13 | 266 | 254 | 246 |
 | Lommen_22 | 20 | 0 | 1 | 1 | 1 |
 | Lommen_23 | 15 | 0 | 2 | 6 | 1 |
 | Lommen_24 | 20 | 0 | 0 | 1 | 0 |
 | Sinn_2016 | 26 | 0 | 13 | 18 | 16 |
-| **Total** | **553** | **13** | **284** | **288** | **264** |
+| **Total** | **553** | **13** | **285** | **288** | **264** |
 
 (2026-11-13: 165 with ranges; then one more in `Sinn_2016`; five more in
 `Flores-Montoya_2017` since logarithmic potentials and exact unsigned division, 2026-11-15;
@@ -105,8 +105,8 @@ KoAT2 or CoFloCo bound 305 programs. CrossCheck with ranges against them:
 
 | | KoAT2 or CoFloCo: bound | no bound |
 |---|---:|---:|
-| CrossCheck (ranges): bound | 256 | 28 |
-| no bound | 49 | 220 |
+| CrossCheck (ranges): bound | 257 | 28 |
+| no bound | 48 | 220 |
 
 Reading the results:
 
@@ -204,7 +204,7 @@ python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
     --checker=.lake/build/bin/crosscheck-check
 ```
 
-In the second mode (inputs in [-K, K]), **266 of the 284 bounded entry functions are
+In the second mode (inputs in [-K, K]), **266 of the 285 bounded entry functions are
 certified, all accepted by the checker** (2026-12-04, since labels that no `goto` names are
 read as their statement; 265 on 2026-12-01; 262 of 279 earlier that day, 260 of 276 on 2026-11-30): 152 with a *summary* in their
 parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 114 with a
@@ -420,8 +420,8 @@ the build since 2026-12-06); a program counts in the class of the lower of its t
   `5 + max(0, 8y - 8x) + max(0, 16 - 8x)`, and `PlusSwap`, which swaps `x` and `y - 1`, gets
   `6 + max(0, 8y) + max(0, 8x)`.
 - With the ranges, **39 entry functions that the analysis leaves without a number get one
-  from their potential**, all accepted and validated: 323 programs are bounded either way
-  (284 by the analysis), 279 of them also by KoAT2 or CoFloCo. Among them `Loopus2015_big`,
+  from their potential**, all accepted and validated: 324 programs are bounded either way
+  (285 by the analysis), 280 of them also by KoAT2 or CoFloCo. Among them `Loopus2015_big`,
   `Loopus2011_ex1`, `Loopus2015_ex1`, `ex_paper3`, `Nested`, `CPU2006_XNU`, `CPU2006_load_mems`,
   `GCD3`, `perfect`, `Loopus2014_ex1`, `DivMinus2` (`while (ytmp != 0)` inside a loop: the search
   is given `ytmp <= U*(1 - f)`, `f` the loop's exit flag, so that `ytmp = 0` after it; 35 before
