@@ -43,7 +43,7 @@ z3::context& sharedContext() {
   static thread_local unsigned uses = 0;
   if (!ctx || ++uses > 20000) {
     ctx.reset();
-    ctx = std::make_unique<z3::context>();
+    ctx = z3limits::limitedContext();
     uses = 0;
     lastCount() = 0;
   }
@@ -492,10 +492,7 @@ static bool feasibleRaw(const Assn& p) {
   if (const SmallLp r = multipliers(p, {}, {}, 1); r.kind != SmallLp::GaveUp) return r.kind != SmallLp::Reached;
   try {
     z3::context& ctx = sharedContext();
-    z3::solver s(ctx);
-    z3::params prm(ctx);
-    z3limits::apply(prm);
-    s.set(prm);
+    z3::solver s(ctx, "QF_LRA");  // limits: the context's (`limitedContext`)
     for (const Lin& e : p) s.add(eval(ctx, e) <= 0);
     bool r = z3limits::check(s) != z3::unsat;
     charge(s);
@@ -537,10 +534,7 @@ static std::optional<Farkas> farkasRawMode(const Assn& p, const Lin& g, bool rou
     // integers, so scaled by the common denominator mu the constant is at most mu - 1 and
     // the checker rounds (Lean `entails1`, one Chvatal-Gomory rounding: `2y >= 1` gives `y >= 1`).
     z3::context& ctx = sharedContext();
-    z3::solver s(ctx);
-    z3::params prm(ctx);
-    z3limits::apply(prm);
-    s.set(prm);
+    z3::solver s(ctx, "QF_LRA");  // limits: the context's (`limitedContext`)
     std::vector<z3::expr> lam;
     for (std::size_t i = 0; i < p.size(); ++i) {
       lam.push_back(ctx.real_const(("l" + std::to_string(i)).c_str()));

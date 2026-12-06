@@ -269,7 +269,7 @@ z3::context& sharedContext() {
   static thread_local unsigned uses = 0;
   if (!ctx || ++uses > 20000) {
     ctx.reset();
-    ctx = std::make_unique<z3::context>();
+    ctx = z3limits::limitedContext();
     uses = 0;
   }
   return *ctx;
@@ -289,10 +289,7 @@ bool feasibleClosedRaw(const std::vector<Constraint>& closed) {
   if (const Largest l = largest(closed, LinExpr::constant(0)); l.contradictory || l.point) return !l.contradictory;
   try {
     z3::context& ctx = sharedContext();
-    z3::solver solver(ctx);
-    z3::params p(ctx);
-    z3limits::apply(p);
-    solver.set(p);
+    z3::solver solver(ctx, "QF_LIA");  // limits: the context's (`limitedContext`)
     for (const Constraint& c : closed) solver.add(encodeInt(ctx, c.e) <= 0);
     return z3limits::check(solver) != z3::unsat;
   } catch (const z3::exception&) {
@@ -468,10 +465,7 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
   }
   try {
     z3::context& ctx = sharedContext();
-    z3::solver solver(ctx);
-    z3::params p(ctx);
-    z3limits::apply(p);
-    solver.set(p);
+    z3::solver solver(ctx, "QF_LIA");  // limits: the context's (`limitedContext`)
     for (const Constraint& c : closed) solver.add(encodeInt(ctx, c.e) <= 0);
     solver.add(encodeInt(ctx, goal.e) > 0);
     const z3::check_result res = z3limits::check(solver);
