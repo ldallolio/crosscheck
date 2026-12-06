@@ -250,16 +250,11 @@ partial def parseCmd (j : Json) : Except String ACmd := do
         (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k") (← optNatList j "kl")
         (← getNat j "j") (← parseFarkas (← field j "posCert")) (← getSB j "Wb")
         (← parseCmd (← field j "body")))
-  | "whileLog" =>
-      pure (.whileLog (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
-        (← parsePExp (← field j "pot")) (← getNat j "b") (← getInt j "k")
-        (← getNat j "j") (← parseFarkas (← field j "posCert")) (← getSB j "Wb")
-        (← parseCmd (← field j "body")))
-  | "whileGrow" =>
-      pure (.whileGrow (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
-        (← parsePExp (← field j "pot")) (← getNat j "b") (← getInt j "K")
-        (← getNat j "j") (← parseFarkas (← field j "capCert")) (← getSB j "Wb")
-        (← parseCmd (← field j "body")))
+  | "whileGeo" =>
+      pure (.whileGeo (← (← field j "up").getBool?) (← getNat j "w") (← parseArr j "gs" parsePExp)
+        (← parseArr j "inv" parseLin) (← parsePExp (← field j "pot")) (← getNat j "a")
+        (← getNat j "c") (← getInt j "k") (← getNat j "j") (← parseFarkas (← field j "cert"))
+        (← getSB j "Wb") (← parseCmd (← field j "body")))
   | "whileUp" =>
       pure (.whileUp (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
         (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k")
@@ -433,14 +428,6 @@ def nameOf (j : Json) (k : String) : String :=
   | .ok s => s
   | .error _ => "(unnamed)"
 
-/-- Version 1: a single function, without calls. -/
-def parseCert (j : Json) : Except String Program := do
-  let body ← parseCmd (← field j "program")
-  -- A standalone certificate is not called: its own writes serve as its frame.
-  let F : FunCert := ⟨← parseArr j "pre" parseLin, ← getSB j "bound", ← parseArr j "post" parseLin,
-    writes [] body, some body⟩
-  pure ⟨nameOf j "function", strList j "variables", [(nameOf j "function", F)], [none], []⟩
-
 /-- Version 2: a function of a program certificate; `"contract": true` and no body for an
     assumed contract. -/
 def parseSource (j : Json) : Except String (Option Source) :=
@@ -465,8 +452,7 @@ def parseFile (j : Json) : Except String (List Program) := do
   if fmt != "crosscheck-certificates" then
     throw "not a certificate file (field 'format' must be \"crosscheck-certificates\")"
   let ver ← getNat j "version"
-  if ver == 1 then parseArr j "certificates" parseCert
-  else if ver == 2 then
+  if ver == 2 then
     parseArr j "programs" fun p => do
       let responses ← match p.getObjVal? "responses" with
         | .ok _ => parseArr p "responses" fun r => do
@@ -484,7 +470,7 @@ def parseFile (j : Json) : Except String (List Program) := do
         | .error _ => pure []
       pure ⟨nameOf p "name", strList p "variables", ← parseArr p "functions" parseFun,
         ← parseArr p "functions" parseSource, responses⟩
-  else throw s!"unsupported version {ver} (this checker reads versions 1 and 2)"
+  else throw s!"unsupported version {ver} (this checker reads version 2)"
 
 /-! ### Cycle certificates (`Cycles`) -/
 
@@ -888,15 +874,14 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
       s!"    [test cost {w}; invariant {showAssn vars inv}; potential " ++
       s!"({showAffine vars pot.sv [] pot.c})/{d} <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; γ{j}; body bound {showSB Wb}]\n" ++
       showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
-  | .whileLog w gs inv pot b k j _ Wb body =>
+  | .whileGeo up w gs inv pot a c k j _ Wb body =>
       s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
-      s!"    [test cost {w}; invariant {showAssn vars inv}; logarithmic potential " ++
-      s!"{showAffine vars pot.sv [] pot.c} <= {k}, divided by {b} per iteration ({logIters b k} iterations); γ{j}; body bound {showSB Wb}]\n" ++
-      showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
-  | .whileGrow w gs inv pot b K j _ Wb body =>
-      s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
-      s!"    [test cost {w}; invariant {showAssn vars inv}; growing potential " ++
-      s!"1 <= {showAffine vars pot.sv [] pot.c} <= {K} under the test, multiplied by {b} per iteration ({logIters b K} iterations); γ{j}; body bound {showSB Wb}]\n" ++
+      s!"    [test cost {w}; invariant {showAssn vars inv}; " ++
+      (if up then
+        s!"growing potential 1 <= {showAffine vars pot.sv [] pot.c} <= {k} under the test, at least {a}*p + {c} after an iteration ({upIters a c k} iterations)"
+      else
+        s!"shrinking potential {showAffine vars pot.sv [] pot.c} <= {k}, a*p' + c <= p with a = {a}, c = {c} ({downIters a c k} iterations)") ++
+      s!"; γ{j}; body bound {showSB Wb}]\n" ++
       showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
   | .whileUp w gs inv pot d k j _ Wb body =>
       s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++

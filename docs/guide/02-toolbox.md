@@ -120,7 +120,9 @@ loose (1000 for `x = 1000`). The real number of iterations is `⌊log₂ x⌋ + 
 also proves a **logarithmic potential** rule (`log_ranking_bound`): if a natural-number
 quantity is at least divided by `b ≥ 2` at every iteration, the loop runs at most
 `⌊log_b V⌋ + 1` times. The plugin uses it for loops that divide or multiply a counter by a
-constant (certificate nodes `whileLog`, `whileGrow`).
+constant (certificate node `whileGeo`). The checker's rule is a little more general: each
+iteration may also subtract a constant (`a·V' + c ≤ V`), or, for a growing value, add one
+(`V' ≥ a·V + c`, as a heap index `i = 2i + 1`).
 
 ![halving loop](img/log-potential.svg)
 

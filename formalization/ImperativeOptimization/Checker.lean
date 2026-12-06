@@ -174,6 +174,44 @@ theorem entailsAll_sound {ps gs : List Lin} {certs : List (ℕ × List ℕ)}
       rw [holds_cons]
       exact ⟨entails1_sound h.1 hps, ih h.2⟩
 
+/-- The lemmas of a cutting-plane proof hold wherever the premises hold. -/
+theorem cutsOk_sound {cuts : List (Lin × (ℕ × List ℕ))} :
+    ∀ {ps : List Lin}, cutsOk ps cuts = true → ∀ {ρ s : Env}, holds ps ρ s →
+      holds (ps ++ cuts.map Prod.fst) ρ s := by
+  induction cuts with
+  | nil => intro ps _ ρ s hps; simpa using hps
+  | cons lc rest ih =>
+    obtain ⟨l, c⟩ := lc
+    intro ps h ρ s hps
+    simp only [cutsOk, Bool.and_eq_true] at h
+    have hl : l.eval ρ s ≤ 0 := entails1_sound h.1 hps
+    have hps' : holds (ps ++ [l]) ρ s := by
+      intro e he
+      rcases List.mem_append.mp he with he | he
+      · exact hps e he
+      · simp only [List.mem_singleton] at he; subst he; exact hl
+    have := ih h.2 hps'
+    simpa [List.append_assoc] using this
+
+/-- A cutting-plane proof is sound: the goal holds wherever the premises hold. -/
+theorem entailsCP_sound {ps : List Lin} {cuts : List (Lin × (ℕ × List ℕ))} {g : Lin}
+    {cert : ℕ × List ℕ} (h : entailsCP ps cuts g cert = true) {ρ s : Env} (hps : holds ps ρ s) :
+    g.eval ρ s ≤ 0 := by
+  simp only [entailsCP, Bool.and_eq_true] at h
+  exact entails1_sound h.2 (cutsOk_sound h.1 hps)
+
+/-- Two rounds are needed: from `2x ≤ 1` and `2y ≤ 6x + 1`, first `x ≤ 0`, then `y ≤ 0`. -/
+def cpPrem : List Lin := [⟨[2, 0], [], -1⟩, ⟨[-6, 2], [], -1⟩]
+
+theorem cpCert_checks :
+    entailsCP cpPrem [(⟨[1, 0], [], 0⟩, (2, [1, 0]))] ⟨[0, 1], [], 0⟩ (2, [0, 1, 6]) = true := by
+  decide
+
+/-- Without the lemma `x ≤ 0`, one rounded combination does not give `y ≤ 0` (here: the
+    combination that cancels `x` leaves `4y ≤ 4`). -/
+theorem cpPrem_one_round_rejected : entails1 cpPrem ⟨[0, 1], [], 0⟩ (2, [3, 1]) = false := by
+  decide
+
 /-! ### Symbolic bounds -/
 
 theorem dotN_nadd (l m : List ℕ) (f : Env) : dotN (nadd l m) f = dotN l f + dotN m f := by
@@ -620,9 +658,7 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .while w g _ _ _ _ _ _ _ _ body => Cmd.while w (fun s => decide (g.eval s ≤ 0)) body.toCmd
   | .whileAnd w gs _ _ _ _ _ _ _ _ body =>
       Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd
-  | .whileLog w gs _ _ _ _ _ _ _ body =>
-      Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd
-  | .whileGrow w gs _ _ _ _ _ _ _ body =>
+  | .whileGeo _ w gs _ _ _ _ _ _ _ _ body =>
       Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd
   | .whileUp w gs _ _ _ _ _ _ _ body =>
       Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd
@@ -1118,86 +1154,166 @@ theorem uploop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} 
     have := Nat.mul_le_mul_left c this
     omega
 
-/-! ### Logarithmic loops -/
+/-! ### Facts of loops with a growing potential -/
 
-theorem ilogF_eq (b : ℕ) : ∀ fuel n, n ≤ fuel → ilogF fuel b n = Nat.log b n := by
-  intro fuel
-  induction fuel with
-  | zero =>
-    intro n hn
-    have : n = 0 := by omega
-    subst this; simp [ilogF]
+theorem growEntry_eval (pot : PExp) (ρ s : Env) : (growEntry pot).eval ρ s = 1 - pot.eval s := by
+  simp only [growEntry, Lin.eval, PExp.eval, dot_vsmul, dot]; ring
+
+theorem ghostLow_eval (pot : PExp) (j : ℕ) (ρ s : Env) :
+    (ghostLow pot j).eval ρ s = ρ j - pot.eval s := by
+  simp only [ghostLow, Lin.eval, PExp.eval, dot_vsmul, dot_unit]; ring
+
+/-! ### Loops whose potential shrinks or grows by a factor (`whileGeo`) -/
+
+section Geo
+variable {a c : ℕ}
+
+/-- One step of `v ↦ ⌊(v - c) / a⌋` goes down by at least one from a positive `v`. -/
+theorem geo_step_le (ha : 1 ≤ a) (hac : 2 ≤ a ∨ 1 ≤ c) {v : ℤ} (hv : 1 ≤ v) :
+    (v - c) / (a : ℤ) ≤ v - 1 := by
+  have ha' : (0 : ℤ) < a := by exact_mod_cast ha
+  have h1 : (v - c) / (a : ℤ) * a ≤ v - c := Int.ediv_mul_le _ (by omega)
+  by_contra hx
+  have hxv : v ≤ (v - c) / (a : ℤ) := by omega
+  have : v * (a : ℤ) ≤ (v - c) / (a : ℤ) * a := mul_le_mul_of_nonneg_right hxv ha'.le
+  rcases hac with h2 | h2
+  · have : (2 : ℤ) ≤ a := by exact_mod_cast h2
+    nlinarith
+  · have : (1 : ℤ) ≤ c := by exact_mod_cast h2
+    nlinarith
+
+theorem downF_succ (f : ℕ) (v : ℤ) :
+    downF (f + 1) a c v = if v ≤ 0 then 0 else downF f a c ((v - c) / a) + 1 := rfl
+
+theorem upF_succ (f : ℕ) (K v : ℤ) :
+    upF (f + 1) a c K v = if K < v then 0 else upF f a c K (a * v + c) + 1 := rfl
+
+theorem downF_mono (ha : 1 ≤ a) : ∀ (f : ℕ) (v w : ℤ), v ≤ w → downF f a c v ≤ downF f a c w := by
+  intro f
+  induction f with
+  | zero => intro v w _; simp [downF]
   | succ f ih =>
-    intro n hn
-    simp only [ilogF]
-    split
-    · next h =>
-      have hlt : n / b < n := Nat.div_lt_self (by omega) h.1
-      rw [ih (n / b) (by omega), Nat.log_div_base]
-      have := Nat.log_pos h.1 h.2
-      omega
-    · next h =>
-      symm
-      rw [Nat.log_eq_zero_iff]
-      omega
+    intro v w hvw
+    rw [downF_succ, downF_succ]
+    have := ih ((v - c) / (a : ℤ)) ((w - c) / (a : ℤ))
+      (Int.ediv_le_ediv (by exact_mod_cast ha) (by omega))
+    split_ifs <;> omega
 
-theorem ilog_eq (b n : ℕ) : ilog b n = Nat.log b n := ilogF_eq b n n (le_refl _)
+theorem downF_fuel (ha : 1 ≤ a) (hac : 2 ≤ a ∨ 1 ≤ c) :
+    ∀ (f : ℕ) (v : ℤ), v ≤ (f : ℤ) → downF (f + 1) a c v = downF f a c v := by
+  intro f
+  induction f with
+  | zero =>
+    intro v hv
+    have : v ≤ 0 := by exact_mod_cast hv
+    simp [downF, this]
+  | succ f ih =>
+    intro v hv
+    rw [downF_succ (f + 1) v, downF_succ f v]
+    split_ifs with h
+    · rfl
+    · have hs := geo_step_le ha hac (v := v) (by omega)
+      rw [ih _ (by push_cast at hv ⊢; omega)]
 
-/-- The potential that a logarithmic loop decreases by one per iteration: `0` if
-    `pot ≤ 0`, else `⌊log_b pot⌋ + 1`. -/
-def logPot (b : ℕ) (x : ℤ) : ℕ := if x ≤ 0 then 0 else Nat.log b x.toNat + 1
+/-- The count goes down by one per iteration: `a·v' + c ≤ v` from a positive `v ≤ F`. -/
+theorem downF_step (ha : 1 ≤ a) (hac : 2 ≤ a ∨ 1 ≤ c) {F : ℕ} {v v' : ℤ} (hv : 1 ≤ v)
+    (hF : v ≤ F) (h : (a : ℤ) * v' + c ≤ v) : downF F a c v' + 1 ≤ downF F a c v := by
+  obtain ⟨G, rfl⟩ : ∃ G, F = G + 1 := ⟨F - 1, by omega⟩
+  have ha' : (0 : ℤ) < a := by exact_mod_cast ha
+  have hle : v' ≤ (v - c) / (a : ℤ) := by
+    rw [Int.le_ediv_iff_mul_le ha']; linarith
+  have hs := geo_step_le ha hac hv
+  have hx : (v - c) / (a : ℤ) ≤ G := by push_cast at hF; omega
+  have hv' : v' ≤ G := le_trans hle hx
+  rw [downF_succ G v, downF_fuel ha hac G v' hv']
+  have := downF_mono (c := c) ha G v' _ hle
+  split_ifs <;> omega
 
-theorem logPot_step {b : ℕ} (hb : 1 < b) {x y : ℤ} (hx : 1 ≤ x) (hy : (b : ℤ) * y ≤ x) :
-    logPot b y + 1 ≤ logPot b x := by
-  have hx0 : ¬ x ≤ 0 := by omega
-  simp only [logPot, hx0, ite_false]
-  split_ifs with hy0
-  · omega
-  · have hy1 : 1 ≤ y := by omega
-    have hby : (b : ℤ) ≤ x := by
-      have : (b : ℤ) * 1 ≤ (b : ℤ) * y := mul_le_mul_of_nonneg_left hy1 (by positivity)
-      linarith
-    have hle : y.toNat ≤ x.toNat / b := by
-      rw [Nat.le_div_iff_mul_le (by omega)]
-      have e1 : ((y.toNat : ℕ) : ℤ) = y := Int.toNat_of_nonneg (by omega)
-      have e2 : ((x.toNat : ℕ) : ℤ) = x := Int.toNat_of_nonneg (by omega)
-      have : ((y.toNat * b : ℕ) : ℤ) ≤ ((x.toNat : ℕ) : ℤ) := by
-        push_cast; rw [e1, e2]; linarith
-      exact_mod_cast this
-    have h1 := Nat.log_mono_right (b := b) hle
-    rw [Nat.log_div_base] at h1
-    have hbx : b ≤ x.toNat := by omega
-    have := Nat.log_pos hb hbx
-    omega
+theorem downF_pos {F : ℕ} {v : ℤ} (hv : 1 ≤ v) (hF : v ≤ F) : 1 ≤ downF F a c v := by
+  obtain ⟨G, rfl⟩ : ∃ G, F = G + 1 := ⟨F - 1, by omega⟩
+  rw [downF_succ]
+  split_ifs <;> omega
 
-theorem logPot_le {b : ℕ} {x k : ℤ} (h : x ≤ k) : logPot b x ≤ logIters b k := by
-  unfold logPot logIters
-  split
-  · exact Nat.zero_le _
-  · rw [ite_eq_right (by omega), ilog_eq]
-    have := Nat.log_mono_right (b := b) (show x.toNat ≤ k.toNat by omega)
-    omega
+theorem upF_anti (ha : 1 ≤ a) {K : ℤ} :
+    ∀ (f : ℕ) (v w : ℤ), v ≤ w → upF f a c K w ≤ upF f a c K v := by
+  intro f
+  induction f with
+  | zero => intro v w _; simp [upF]
+  | succ f ih =>
+    intro v w hvw
+    rw [upF_succ, upF_succ]
+    have hm : (a : ℤ) * v + c ≤ a * w + c := by
+      have : (0 : ℤ) ≤ a := by positivity
+      nlinarith
+    have := ih _ _ hm
+    split_ifs <;> omega
 
-theorem ghostMul_eval (pot : PExp) (j b : ℕ) (ρ s : Env) :
-    (ghostMul pot j b).eval ρ s = b * pot.eval s - ρ j := by
-  simp only [ghostMul, Lin.eval, PExp.eval, dot_vsmul, dot_unit]; ring
+/-- One step of `v ↦ a·v + c` goes up by at least one from `v ≥ 1`. -/
+theorem up_step_ge (ha : 1 ≤ a) (hac : 2 ≤ a ∨ 1 ≤ c) {v : ℤ} (hv : 1 ≤ v) :
+    v + 1 ≤ (a : ℤ) * v + c := by
+  rcases hac with h | h
+  · have : (2 : ℤ) ≤ a := by exact_mod_cast h
+    have : (0 : ℤ) ≤ c := by positivity
+    nlinarith
+  · have : (1 : ℤ) ≤ a := by exact_mod_cast ha
+    have : (1 : ℤ) ≤ c := by exact_mod_cast h
+    nlinarith
 
-/-- The loop rule of `whileLog`, from `valid_while` with the potential `logPot b pot`. -/
-theorem logloop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G inv Qe : List Lin}
-    {pot : PExp} {b : ℕ} {k : ℤ} {j : ℕ} {posCert : ℕ × List ℕ} {Wb : SB}
+theorem upF_fuel (ha : 1 ≤ a) (hac : 2 ≤ a ∨ 1 ≤ c) {K : ℤ} :
+    ∀ (f : ℕ) (v : ℤ), 1 ≤ v → K - v + 1 ≤ (f : ℤ) → upF (f + 1) a c K v = upF f a c K v := by
+  intro f
+  induction f with
+  | zero =>
+    intro v _ hf
+    have : K < v := by push_cast at hf; omega
+    simp [upF, this]
+  | succ f ih =>
+    intro v hv hf
+    rw [upF_succ (f + 1) K v, upF_succ f K v]
+    split_ifs with h
+    · rfl
+    · have hs := up_step_ge ha hac hv
+      rw [ih _ (by omega) (by push_cast at hf ⊢; omega)]
+
+/-- The count goes down by one per iteration: `a·v + c ≤ v'` from `1 ≤ v ≤ K`. -/
+theorem upF_step (ha : 1 ≤ a) (hac : 2 ≤ a ∨ 1 ≤ c) {K v v' : ℤ} (hv : 1 ≤ v) (hK : v ≤ K)
+    (h : (a : ℤ) * v + c ≤ v') : upF (K.toNat + 1) a c K v' + 1 ≤ upF (K.toNat + 1) a c K v := by
+  have hs := up_step_ge ha hac hv
+  rw [upF_succ K.toNat K v, ← upF_fuel ha hac K.toNat (a * v + c) (by omega) (by omega)]
+  have := upF_anti (c := c) (K := K) ha (K.toNat + 1) _ _ h
+  split_ifs <;> omega
+
+theorem upF_pos {K v : ℤ} (hK : v ≤ K) : 1 ≤ upF (K.toNat + 1) a c K v := by
+  rw [upF_succ]
+  split_ifs <;> omega
+
+theorem ghostAff_eval (pot : PExp) (j a c : ℕ) (ρ s : Env) :
+    (ghostAff pot j a c).eval ρ s = a * pot.eval s + c - ρ j := by
+  simp only [ghostAff, Lin.eval, PExp.eval, dot_vsmul, dot_unit]; ring
+
+theorem ghostUp_eval (pot : PExp) (j a c : ℕ) (ρ s : Env) :
+    (ghostUp pot j a c).eval ρ s = a * ρ j + c - pot.eval s := by
+  simp only [ghostUp, Lin.eval, PExp.eval, dot_vsmul, dot_unit]; ring
+
+/-- The loop rule of `whileGeo` for a shrinking potential: the test gives `pot ≥ 1`, each
+    iteration gives `a·pot' + c ≤ pot`, and `pot ≤ k` on entry; at most `downIters a c k`
+    iterations (logarithmic for `a ≥ 2`, linear for `a = 1`). From `valid_while` with the
+    count `downF` of the remaining steps. -/
+theorem geoDown_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G inv Qe : List Lin}
+    {pot : PExp} {k : ℤ} {j : ℕ} {posCert : ℕ × List ℕ} {Wb : SB}
     {body : Cmd ℕ Env} {M : List ℕ} (ρ : Env)
-    (hb : 1 < b) (hinv : inv.all (fun e => decide (coeff e.lv j = 0)) = true)
+    (ha : 1 ≤ a) (hac : 2 ≤ a ∨ 1 ≤ c) (hinv : inv.all (fun e => decide (coeff e.lv j = 0)) = true)
     (hWc : Wb.co.all (· = 0) = true) (hWq : Wb.q = [])
     (hG : ∀ s, test s = true → holds G ρ s)
     (hGj : G.all (fun e => decide (coeff e.lv j = 0)) = true)
     (hpos : entails1 (G ++ inv) ⟨vsmul (-1) pot.sv, [], 1 - pot.c⟩ posCert = true)
     (hbody : ∀ ρ', Valid Φ (holds (ghost pot j 0 :: (G ++ inv)) ρ') body (Wb.eval ρ')
-        (holds (ghostMul pot j b :: inv) ρ') ∧
+        (holds (ghostAff pot j a c :: inv) ρ') ∧
       ∀ s t n, holds (ghost pot j 0 :: (G ++ inv)) ρ' s → Exec Φ body s t n →
         ∀ x, x ∉ M → t x = s x)
     (hQ : ∀ t, holds inv ρ t → test t = false → holds Qe ρ t) :
     Valid Φ (holds (entryLin pot k [] :: inv) ρ) (Cmd.while w test body)
-        (logIters b k * (w + Wb.c) + w) (holds Qe ρ) ∧
+        (downIters a c k * (w + Wb.c) + w) (holds Qe ρ) ∧
       ∀ s t n, holds (entryLin pot k [] :: inv) ρ s → Exec Φ (Cmd.while w test body) s t n →
         ∀ x, x ∉ M → t x = s x := by
   have hWeval : ∀ ρ', Wb.eval ρ' = Wb.c := by
@@ -1210,24 +1326,42 @@ theorem logloop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool}
     · exact hB e h
   have hGinv : (G ++ inv).all (fun e => decide (coeff e.lv j = 0)) = true := by
     simp only [List.all_append, Bool.and_eq_true]; exact ⟨hGj, hinv⟩
-  have body_at : ∀ s, holds inv ρ s → test s = true →
+  let I : Env → Prop := fun s => holds inv ρ s ∧ pot.eval s ≤ k
+  have body_at : ∀ s, I s → test s = true →
       Valid Φ (holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s))) body
-        Wb.c (holds (ghostMul pot j b :: inv) (Function.update ρ j (pot.eval s))) ∧
+        Wb.c (holds (ghostAff pot j a c :: inv) (Function.update ρ j (pot.eval s))) ∧
       holds (ghost pot j 0 :: (G ++ inv)) (Function.update ρ j (pot.eval s)) s := by
     intro s hI hbt
     refine ⟨?_, ?_⟩
     · have := (hbody (Function.update ρ j (pot.eval s))).1
       rwa [hWeval] at this
     · rw [holds_cons, ghost_eval, holds_update_logical hGinv]
-      exact ⟨by simp, happ s (hG s hbt) hI⟩
-  have pos : ∀ s, holds inv ρ s → test s = true → 1 ≤ pot.eval s := by
+      exact ⟨by simp, happ s (hG s hbt) hI.1⟩
+  have pos : ∀ s, I s → test s = true → 1 ≤ pot.eval s := by
     intro s hI hbt
-    have := entails1_sound hpos (ρ := ρ) (s := s) (happ s (hG s hbt) hI)
+    have := entails1_sound hpos (ρ := ρ) (s := s) (happ s (hG s hbt) hI.1)
     simp only [Lin.eval, dot, dot_vsmul] at this
     simp only [PExp.eval]; linarith
-  have key := valid_while (Φ := Φ) (I := holds inv ρ) (C := fun s => pot.eval s ≤ k)
+  have ha' : (1 : ℤ) ≤ a := by exact_mod_cast ha
+  have hc' : (0 : ℤ) ≤ c := by positivity
+  -- after an iteration: `a·pot' + c ≤ pot`, so `pot'` is at most `pot`
+  have after : ∀ s t, I s → test s = true →
+      holds (ghostAff pot j a c :: inv) (Function.update ρ j (pot.eval s)) t →
+      holds inv ρ t ∧ (a : ℤ) * pot.eval t + c ≤ pot.eval s ∧ pot.eval t ≤ k := by
+    intro s t hI hbt ht
+    rw [holds_cons, ghostAff_eval, holds_update_logical hinv, Function.update_self] at ht
+    have h1 : (a : ℤ) * pot.eval t + c ≤ pot.eval s := by linarith [ht.1]
+    have hp := pos s hI hbt
+    refine ⟨ht.2, h1, ?_⟩
+    have : pot.eval t ≤ pot.eval s := by
+      rcases le_or_gt (pot.eval t) 0 with h | h
+      · linarith
+      · nlinarith
+    linarith [hI.2]
+  let V : Env → ℕ := fun s => downF k.toNat a c (pot.eval s)
+  have key := valid_while (Φ := Φ) (I := I) (C := fun s => pot.eval s ≤ k)
     (w := w) (b := test) (c := body) (Wb := Wb.c)
-    (fun s => ((logPot b (pot.eval s) : ℕ) : ℚ)) ((logIters b k : ℕ) : ℚ) ?_ ?_ ?_
+    (fun s => ((V s : ℕ) : ℚ)) ((downIters a c k : ℕ) : ℚ) ?_ ?_ ?_
   · rw [Nat.floor_natCast] at key
     refine ⟨?_, ?_⟩
     · refine valid_conseq ?_ key (le_refl _) ?_
@@ -1235,90 +1369,55 @@ theorem logloop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool}
         rw [holds_cons, entryLin_eval] at hP
         have h1 := hP.1
         simp only [List.map_nil, dot, add_zero] at h1
-        exact ⟨hP.2, by linarith⟩
-      · rintro t ⟨hI, hbt⟩; exact hQ t hI hbt
+        exact ⟨⟨hP.2, by linarith⟩, by linarith⟩
+      · rintro t ⟨hI, hbt⟩; exact hQ t hI.1 hbt
     · intro s t n hP he
-      rw [holds_cons] at hP
-      refine while_frame (I := holds inv ρ) (fun s' hI hbt t' n' e => ?_) hP.2 he
+      rw [holds_cons, entryLin_eval] at hP
+      have h1 := hP.1
+      simp only [List.map_nil, dot, add_zero] at h1
+      refine while_frame (I := I) (fun s' hI hbt t' n' e => ?_) ⟨hP.2, by linarith⟩ he
       obtain ⟨hv, hpre⟩ := body_at s' hI hbt
       have ht := (hv s' hpre).2 t' n' e
-      rw [holds_cons, holds_update_logical hinv] at ht
-      exact ⟨ht.2, (hbody _).2 s' t' n' hpre e⟩
+      obtain ⟨h1, _, h3⟩ := after s' t' hI hbt ht
+      exact ⟨⟨h1, h3⟩, (hbody _).2 s' t' n' hpre e⟩
   · intro v s hs
     obtain ⟨hI, hbt, hv⟩ := hs
     obtain ⟨H, hpre⟩ := body_at s hI hbt
     refine ⟨(H s hpre).1, fun t n he => ?_⟩
     have ht := (H s hpre).2 t n he
-    rw [holds_cons, ghostMul_eval, holds_update_logical hinv] at ht
-    refine ⟨ht.2, ?_⟩
-    have h1 : (b : ℤ) * pot.eval t ≤ pot.eval s := by
-      have := ht.1; rw [Function.update_self] at this; linarith
-    have h2 := logPot_step hb (pos s hI hbt) h1
+    obtain ⟨h1, h2, h3⟩ := after s t hI hbt ht
+    refine ⟨⟨h1, h3⟩, ?_⟩
+    have hk : pot.eval s ≤ (k.toNat : ℤ) := by have := hI.2; omega
+    have := downF_step ha hac (pos s hI hbt) hk h2
     rw [← hv]
-    have : ((logPot b (pot.eval t) : ℕ) : ℚ) + 1 ≤ ((logPot b (pot.eval s) : ℕ) : ℚ) := by
-      exact_mod_cast h2
+    have : ((V t : ℕ) : ℚ) + 1 ≤ ((V s : ℕ) : ℚ) := by exact_mod_cast this
     linarith
   · intro s hI hbt
-    have h1 := pos s hI hbt
-    have : 1 ≤ logPot b (pot.eval s) := by
-      unfold logPot; rw [ite_eq_right (by omega)]; omega
-    show (1 : ℚ) ≤ ((logPot b (pot.eval s) : ℕ) : ℚ)
-    exact_mod_cast this
+    have hk : pot.eval s ≤ (k.toNat : ℤ) := by have := hI.2; omega
+    show (1 : ℚ) ≤ ((V s : ℕ) : ℚ)
+    exact_mod_cast downF_pos (pos s hI hbt) hk
   · intro s hs
-    show ((logPot b (pot.eval s) : ℕ) : ℚ) ≤ ((logIters b k : ℕ) : ℚ)
-    exact_mod_cast logPot_le (b := b) hs
+    show ((V s : ℕ) : ℚ) ≤ ((downIters a c k : ℕ) : ℚ)
+    exact_mod_cast downF_mono ha k.toNat _ _ hs
 
-/-! ### Growing logarithmic loops -/
-
-theorem growEntry_eval (pot : PExp) (ρ s : Env) : (growEntry pot).eval ρ s = 1 - pot.eval s := by
-  simp only [growEntry, Lin.eval, PExp.eval, dot_vsmul, dot]; ring
-
-theorem ghostLow_eval (pot : PExp) (j : ℕ) (ρ s : Env) :
-    (ghostLow pot j).eval ρ s = ρ j - pot.eval s := by
-  simp only [ghostLow, Lin.eval, PExp.eval, dot_vsmul, dot_unit]; ring
-
-theorem ghostGrow_eval (pot : PExp) (j b : ℕ) (ρ s : Env) :
-    (ghostGrow pot j b).eval ρ s = b * ρ j - pot.eval s := by
-  simp only [ghostGrow, Lin.eval, PExp.eval, dot_vsmul, dot_unit]; ring
-
-/-- One growth step increases `⌊log_b⌋` by at least one. -/
-theorem log_grow {b : ℕ} (hb : 1 < b) {x y : ℤ} (hx : 1 ≤ x) (hy : (b : ℤ) * x ≤ y) :
-    Nat.log b x.toNat + 1 ≤ Nat.log b y.toNat := by
-  have hle : x.toNat ≤ y.toNat / b := by
-    rw [Nat.le_div_iff_mul_le (by omega)]
-    have e1 : ((x.toNat : ℕ) : ℤ) = x := Int.toNat_of_nonneg (by omega)
-    have hy0 : 0 ≤ y := by
-      have : (0 : ℤ) ≤ (b : ℤ) * x := by positivity
-      linarith
-    have e2 : ((y.toNat : ℕ) : ℤ) = y := Int.toNat_of_nonneg hy0
-    have : ((x.toNat * b : ℕ) : ℤ) ≤ ((y.toNat : ℕ) : ℤ) := by
-      push_cast; rw [e1, e2]; linarith
-    exact_mod_cast this
-  have h1 := Nat.log_mono_right (b := b) hle
-  rw [Nat.log_div_base] at h1
-  have hby : b ≤ y.toNat := by
-    have : (b : ℤ) * 1 ≤ (b : ℤ) * x := mul_le_mul_of_nonneg_left hx (by positivity)
-    omega
-  have := Nat.log_pos hb hby
-  omega
-
-/-- The loop rule of `whileGrow`, from `valid_while` with the potential
-    `logIters b K - ⌊log_b pot⌋`. -/
-theorem growloop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G inv Qe : List Lin}
-    {pot : PExp} {b : ℕ} {K : ℤ} {j : ℕ} {capCert : ℕ × List ℕ} {Wb : SB}
+/-- The loop rule of `whileGeo` for a growing potential: `pot ≥ 1` on entry, the test gives
+    `pot ≤ K`, each iteration gives `a·pot + c ≤ pot'`; at most `upIters a c K` iterations.
+    From `valid_while` with the count `upF` of the remaining steps. -/
+theorem geoUp_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool} {G inv Qe : List Lin}
+    {pot : PExp} {K : ℤ} {j : ℕ} {capCert : ℕ × List ℕ} {Wb : SB}
     {body : Cmd ℕ Env} {M : List ℕ} (ρ : Env)
-    (hb : 1 < b) (hinv : inv.all (fun e => decide (coeff e.lv j = 0)) = true)
+    (ha : 1 ≤ a) (hac : 2 ≤ a ∨ 1 ≤ c) (hinv : inv.all (fun e => decide (coeff e.lv j = 0)) = true)
     (hWc : Wb.co.all (· = 0) = true) (hWq : Wb.q = [])
     (hG : ∀ s, test s = true → holds G ρ s)
     (hGj : G.all (fun e => decide (coeff e.lv j = 0)) = true)
     (hcap : entails1 (G ++ inv) ⟨pot.sv, [], pot.c - K⟩ capCert = true)
     (hbody : ∀ ρ', Valid Φ (holds (ghostLow pot j :: growEntry pot :: (G ++ inv)) ρ') body
-        (Wb.eval ρ') (holds (ghostGrow pot j b :: inv) ρ') ∧
+        (Wb.eval ρ') (holds (ghostUp pot j a c :: inv) ρ') ∧
       ∀ s t n, holds (ghostLow pot j :: growEntry pot :: (G ++ inv)) ρ' s → Exec Φ body s t n →
         ∀ x, x ∉ M → t x = s x)
     (hQ : ∀ t, holds inv ρ t → test t = false → holds Qe ρ t) :
     Valid Φ (holds (growEntry pot :: inv) ρ) (Cmd.while w test body)
-        (logIters b K * (w + Wb.c) + w) (holds Qe ρ) ∧
+        (upIters a c K * (w + Wb.c) + w) (holds Qe ρ) ∧
       ∀ s t n, holds (growEntry pot :: inv) ρ s → Exec Φ (Cmd.while w test body) s t n →
         ∀ x, x ∉ M → t x = s x := by
   have hWeval : ∀ ρ', Wb.eval ρ' = Wb.c := by
@@ -1337,7 +1436,7 @@ theorem growloop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool
   let I : Env → Prop := fun s => holds inv ρ s ∧ 1 ≤ pot.eval s
   have body_at : ∀ s, I s → test s = true →
       Valid Φ (holds (ghostLow pot j :: growEntry pot :: (G ++ inv)) (Function.update ρ j (pot.eval s)))
-        body Wb.c (holds (ghostGrow pot j b :: inv) (Function.update ρ j (pot.eval s))) ∧
+        body Wb.c (holds (ghostUp pot j a c :: inv) (Function.update ρ j (pot.eval s))) ∧
       holds (ghostLow pot j :: growEntry pot :: (G ++ inv)) (Function.update ρ j (pot.eval s)) s := by
     intro s hI hbt
     refine ⟨?_, ?_⟩
@@ -1350,65 +1449,52 @@ theorem growloop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool
     have := entails1_sound hcap (ρ := ρ) (s := s) (happ s (hG s hbt) hI.1)
     simp only [Lin.eval, dot, PExp.eval] at this ⊢
     linarith
-  let V : Env → ℕ := fun s => logIters b K - Nat.log b (pot.eval s).toNat
-  have key := valid_while (Φ := Φ) (I := I) (C := fun _ => True)
+  -- after an iteration: `a·pot + c ≤ pot'`, so `pot' ≥ pot + 1 ≥ 1`
+  have after : ∀ s t, I s → test s = true →
+      holds (ghostUp pot j a c :: inv) (Function.update ρ j (pot.eval s)) t →
+      holds inv ρ t ∧ (a : ℤ) * pot.eval s + c ≤ pot.eval t ∧ 1 ≤ pot.eval t := by
+    intro s t hI hbt ht
+    rw [holds_cons, ghostUp_eval, holds_update_logical hinv, Function.update_self] at ht
+    have h1 : (a : ℤ) * pot.eval s + c ≤ pot.eval t := by linarith [ht.1]
+    have := up_step_ge ha hac hI.2
+    exact ⟨ht.2, h1, by linarith [hI.2]⟩
+  let V : Env → ℕ := fun s => upF (K.toNat + 1) a c K (pot.eval s)
+  have key := valid_while (Φ := Φ) (I := I) (C := fun s => 1 ≤ pot.eval s)
     (w := w) (b := test) (c := body) (Wb := Wb.c)
-    (fun s => ((V s : ℕ) : ℚ)) ((logIters b K : ℕ) : ℚ) ?_ ?_ ?_
+    (fun s => ((V s : ℕ) : ℚ)) ((upIters a c K : ℕ) : ℚ) ?_ ?_ ?_
   · rw [Nat.floor_natCast] at key
     refine ⟨?_, ?_⟩
     · refine valid_conseq ?_ key (le_refl _) ?_
       · intro s hP
         rw [holds_cons, growEntry_eval] at hP
-        exact ⟨⟨hP.2, by linarith [hP.1]⟩, trivial⟩
+        exact ⟨⟨hP.2, by linarith [hP.1]⟩, by linarith [hP.1]⟩
       · rintro t ⟨hI, hbt⟩; exact hQ t hI.1 hbt
     · intro s t n hP he
       rw [holds_cons, growEntry_eval] at hP
       refine while_frame (I := I) (fun s' hI hbt t' n' e => ?_) ⟨hP.2, by linarith [hP.1]⟩ he
       obtain ⟨hv, hpre⟩ := body_at s' hI hbt
       have ht := (hv s' hpre).2 t' n' e
-      rw [holds_cons, ghostGrow_eval, holds_update_logical hinv, Function.update_self] at ht
-      have h1 := hI.2
-      refine ⟨⟨ht.2, ?_⟩, (hbody _).2 s' t' n' hpre e⟩
-      have : (b : ℤ) * 1 ≤ (b : ℤ) * pot.eval s' := mul_le_mul_of_nonneg_left h1 (by positivity)
-      have : (1 : ℤ) ≤ b := by exact_mod_cast hb.le
-      linarith [ht.1]
+      obtain ⟨h1, _, h3⟩ := after s' t' hI hbt ht
+      exact ⟨⟨h1, h3⟩, (hbody _).2 s' t' n' hpre e⟩
   · intro v s hs
     obtain ⟨hI, hbt, hv⟩ := hs
     obtain ⟨H, hpre⟩ := body_at s hI hbt
     refine ⟨(H s hpre).1, fun t n he => ?_⟩
     have ht := (H s hpre).2 t n he
-    rw [holds_cons, ghostGrow_eval, holds_update_logical hinv, Function.update_self] at ht
-    have hgrow : (b : ℤ) * pot.eval s ≤ pot.eval t := by linarith [ht.1]
-    have h1 := hI.2
-    have hpt : 1 ≤ pot.eval t := by
-      have : (b : ℤ) * 1 ≤ (b : ℤ) * pot.eval s := mul_le_mul_of_nonneg_left h1 (by positivity)
-      have : (1 : ℤ) ≤ b := by exact_mod_cast hb.le
-      linarith
-    refine ⟨⟨ht.2, hpt⟩, ?_⟩
-    have hl := log_grow hb h1 hgrow
-    -- V s ≥ 1 (the test holds at s)
-    have hK := cap s hI hbt
-    have hKpos : 1 ≤ K := le_trans h1 hK
-    have hmono := Nat.log_mono_right (b := b) (show (pot.eval s).toNat ≤ K.toNat by omega)
-    have hL : logIters b K = Nat.log b K.toNat + 1 := by
-      simp only [logIters, ilog_eq]; rw [ite_eq_right (by omega)]
-    have : V t + 1 ≤ V s := by
-      simp only [V, hL]; omega
+    obtain ⟨h1, h2, h3⟩ := after s t hI hbt ht
+    refine ⟨⟨h1, h3⟩, ?_⟩
+    have := upF_step ha hac hI.2 (cap s hI hbt) h2
     rw [← hv]
     have : ((V t : ℕ) : ℚ) + 1 ≤ ((V s : ℕ) : ℚ) := by exact_mod_cast this
     linarith
   · intro s hI hbt
-    have hK := cap s hI hbt
-    have hKpos : 1 ≤ K := le_trans hI.2 hK
-    have hmono := Nat.log_mono_right (b := b) (show (pot.eval s).toNat ≤ K.toNat by omega)
-    have hL : logIters b K = Nat.log b K.toNat + 1 := by
-      simp only [logIters, ilog_eq]; rw [ite_eq_right (by omega)]
-    have : 1 ≤ V s := by simp only [V, hL]; omega
     show (1 : ℚ) ≤ ((V s : ℕ) : ℚ)
-    exact_mod_cast this
-  · intro s _
-    show ((V s : ℕ) : ℚ) ≤ ((logIters b K : ℕ) : ℚ)
-    exact_mod_cast Nat.sub_le _ _
+    exact_mod_cast upF_pos (a := a) (c := c) (cap s hI hbt)
+  · intro s hs
+    show ((V s : ℕ) : ℚ) ≤ ((upIters a c K : ℕ) : ℚ)
+    exact_mod_cast upF_anti (c := c) (K := K) ha (K.toNat + 1) _ _ hs
+
+end Geo
 
 /-! ### Loops with size facts (`whileSz`) -/
 
@@ -2348,64 +2434,48 @@ theorem check_sound_cases (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
         (fun s _ hb => hG s hb) hGj hpos (fun ρ' => ih _ _ _ hbody ρ') hB (fun t hI _ => hI)
     · exact triloop_sound (G := gs.map PExp.toLin) (M := writes fs body) ρ hd hinv hG
         hGj hpos (fun ρ' => ih _ _ _ hbody ρ') hB (fun t hI _ => hI)
-  | whileLog w gs inv pot b k j posCert Wb body ih' =>
+  | whileGeo up w gs inv pot a c k j cert Wb body ih' =>
     have ih := ih'.1
     refine ⟨?_, ?_, end_none (fun _ _ _ => by simp [checkEnd])⟩
     on_goal 2 => exact leaf_only_cases_sound (end_none (fun _ _ _ => by simp [checkEnd])) (fun _ _ _ _ _ => by simp [checkCases])
     intro P Q B h ρ
-    simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨hb, rfl⟩, rfl⟩, hinv⟩, hWc⟩, hWq⟩, hpos⟩, hbody⟩, hB⟩ := h
     have hGj : (gs.map PExp.toLin).all (fun e => decide (coeff e.lv j = 0)) = true := by
       simp [List.all_map, PExp.toLin, coeff]
-    have H := logloop_sound (Φ := Φ) (w := w) (test := fun s => gs.all (fun e => decide (e.eval s ≤ 0)))
-      (body := body.toCmd) (G := gs.map PExp.toLin) (M := writes fs body) (k := k) ρ hb hinv hWc hWq
-      (fun s hs e he => by
-        simp only [List.all_eq_true, decide_eq_true_eq] at hs
-        obtain ⟨g, hg, rfl⟩ := List.mem_map.mp he
-        rw [PExp.toLin_eval]
-        exact hs g hg)
-      hGj hpos (fun ρ' => ih _ _ _ hbody ρ')
-      (Qe := logExit gs inv)
-      (fun t hI hbt => by
-        unfold logExit
-        split
-        · next g =>
-          rw [holds_cons, PExp.negLin_eval]
-          simp at hbt
-          exact ⟨by omega, hI⟩
-        · exact hI)
-    exact ⟨valid_conseq (fun s hs => hs) H.1 (by
-        have := SB.le_eval hB ρ
-        simpa [SB.eval, SB.const, dotN] using this) (fun _ h => h), H.2⟩
-  | whileGrow w gs inv pot b K j capCert Wb body ih' =>
-    have ih := ih'.1
-    refine ⟨?_, ?_, end_none (fun _ _ _ => by simp [checkEnd])⟩
-    on_goal 2 => exact leaf_only_cases_sound (end_none (fun _ _ _ => by simp [checkEnd])) (fun _ _ _ _ _ => by simp [checkCases])
-    intro P Q B h ρ
-    simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨hb, rfl⟩, rfl⟩, hinv⟩, hWc⟩, hWq⟩, hcap⟩, hbody⟩, hB⟩ := h
-    have hGj : (gs.map PExp.toLin).all (fun e => decide (coeff e.lv j = 0)) = true := by
-      simp [List.all_map, PExp.toLin, coeff]
-    have H := growloop_sound (Φ := Φ) (w := w) (test := fun s => gs.all (fun e => decide (e.eval s ≤ 0)))
-      (body := body.toCmd) (G := gs.map PExp.toLin) (M := writes fs body) (K := K) ρ hb hinv hWc hWq
-      (fun s hs e he => by
-        simp only [List.all_eq_true, decide_eq_true_eq] at hs
-        obtain ⟨g, hg, rfl⟩ := List.mem_map.mp he
-        rw [PExp.toLin_eval]
-        exact hs g hg)
-      hGj hcap (fun ρ' => ih _ _ _ hbody ρ')
-      (Qe := logExit gs inv)
-      (fun t hI hbt => by
-        unfold logExit
-        split
-        · next g =>
-          rw [holds_cons, PExp.negLin_eval]
-          simp at hbt
-          exact ⟨by omega, hI⟩
-        · exact hI)
-    exact ⟨valid_conseq (fun s hs => hs) H.1 (by
-        have := SB.le_eval hB ρ
-        simpa [SB.eval, SB.const, dotN] using this) (fun _ h => h), H.2⟩
+    have htest : ∀ s, (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) s = true →
+        holds (gs.map PExp.toLin) ρ s := fun s hs e he => by
+      simp only [List.all_eq_true, decide_eq_true_eq] at hs
+      obtain ⟨g, hg, rfl⟩ := List.mem_map.mp he
+      rw [PExp.toLin_eval]
+      exact hs g hg
+    have hexit : ∀ t, holds inv ρ t → (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) t = false →
+        holds (logExit gs inv) ρ t := fun t hI hbt => by
+      unfold logExit
+      split
+      · next g =>
+        rw [holds_cons, PExp.negLin_eval]
+        simp at hbt
+        exact ⟨by omega, hI⟩
+      · exact hI
+    cases up with
+    | false =>
+      simp only [check, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.false_eq_true,
+        ite_false] at h
+      obtain ⟨⟨⟨⟨⟨⟨ha, hac⟩, rfl⟩, hinv⟩, hWc⟩, hWq⟩, ⟨⟨⟨rfl, hpos⟩, hbody⟩, hB⟩⟩ := h
+      have H := geoDown_sound (Φ := Φ) (w := w) (test := fun s => gs.all (fun e => decide (e.eval s ≤ 0)))
+        (body := body.toCmd) (G := gs.map PExp.toLin) (M := writes fs body) (k := k) ρ ha hac hinv
+        hWc hWq htest hGj hpos (fun ρ' => ih _ _ _ hbody ρ') (Qe := logExit gs inv) hexit
+      exact ⟨valid_conseq (fun s hs => hs) H.1 (by
+          have := SB.le_eval hB ρ
+          simpa [SB.eval, SB.const, dotN] using this) (fun _ h => h), H.2⟩
+    | true =>
+      simp only [check, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, ite_true] at h
+      obtain ⟨⟨⟨⟨⟨⟨ha, hac⟩, rfl⟩, hinv⟩, hWc⟩, hWq⟩, ⟨⟨⟨rfl, hcap⟩, hbody⟩, hB⟩⟩ := h
+      have H := geoUp_sound (Φ := Φ) (w := w) (test := fun s => gs.all (fun e => decide (e.eval s ≤ 0)))
+        (body := body.toCmd) (G := gs.map PExp.toLin) (M := writes fs body) (K := k) ρ ha hac hinv
+        hWc hWq htest hGj hcap (fun ρ' => ih _ _ _ hbody ρ') (Qe := logExit gs inv) hexit
+      exact ⟨valid_conseq (fun s hs => hs) H.1 (by
+          have := SB.le_eval hB ρ
+          simpa [SB.eval, SB.const, dotN] using this) (fun _ h => h), H.2⟩
   | whileUp w gs inv pot d k j posCert Wb body ih' =>
     have ih := ih'.1
     refine ⟨?_, ?_, end_none (fun _ _ _ => by simp [checkEnd])⟩
@@ -2640,7 +2710,7 @@ theorem program_sound (fs : List FunCert) (h : checkProgram fs = true) (Φ : ℕ
     at most `⌊log₂ 1000⌋ + 1 = 10` iterations, bound `10·(1 + 1) + 1 = 21`. The body proves
     `2·n ≤ γ₀` after it from `n ≤ γ₀`, `n ≥ 1` before it. -/
 def logCert : ACmd :=
-  .whileLog 1 [⟨[-1], 1⟩] [] ⟨[1], 0⟩ 2 1000 0 (1, [1]) (SB.const 1)
+  .whileGeo false 1 [⟨[-1], 1⟩] [] ⟨[1], 0⟩ 2 0 1000 0 (1, [1]) (SB.const 1)
     (.weaken [⟨[0], [-1], 1⟩, ⟨[0], [], 0⟩] [(1, [1, 1]), (1, [0, 0])] (SB.const 1)
       [⟨[], [-1], 1⟩, ⟨[1], [], 0⟩] [(1, [1, 2])]
       (.assign 1 0 ⟨[], 0⟩))
@@ -2652,10 +2722,10 @@ theorem logCert_checks :
 theorem logCert_rejected :
     check [] [⟨[1], [], -1000⟩] logCert (SB.const 20) [⟨[1], [], 0⟩] = false := by decide
 
-/-- A base of 1 is rejected (no division). -/
+/-- A factor of 1 with nothing subtracted is rejected (no descent). -/
 theorem logCert_base1_rejected :
     check [] [⟨[1], [], -1000⟩]
-      (.whileLog 1 [⟨[-1], 1⟩] [] ⟨[1], 0⟩ 1 1000 0 (1, [1]) (SB.const 1) (.assign 1 0 ⟨[], 0⟩))
+      (.whileGeo false 1 [⟨[-1], 1⟩] [] ⟨[1], 0⟩ 1 0 1000 0 (1, [1]) (SB.const 1) (.assign 1 0 ⟨[], 0⟩))
       (SB.const 100000) [⟨[1], [], 0⟩] = false := by decide
 
 /-- What the accepted certificate gives, for every procedure environment. -/
@@ -2672,7 +2742,7 @@ theorem logCert_cost (Φ : ℕ → Cmd ℕ Env) {s : Env} (hs : s 0 ≤ 1000) {n
 /-- `while (len ≤ 100) len := 2·len` from `len ≥ 1`: a growing potential, base 2, at most
     `⌊log₂ 100⌋ + 1 = 7` iterations (from `len = 1`: 1, 2, …, 64), bound `7·2 + 1 = 15`. -/
 def growCert : ACmd :=
-  .whileGrow 1 [⟨[1], -100⟩] [] ⟨[1], 0⟩ 2 100 0 (1, [1]) (SB.const 1)
+  .whileGeo true 1 [⟨[1], -100⟩] [] ⟨[1], 0⟩ 2 0 100 0 (1, [1]) (SB.const 1)
     (.weaken [⟨[-2], [2], 0⟩] [(1, [2, 0, 0])] (SB.const 1) [⟨[-1], [2], 0⟩] [(1, [1])]
       (.assign 1 0 ⟨[2], 0⟩))
 
@@ -2696,6 +2766,21 @@ theorem growCert_cost (Φ : ℕ → Cmd ℕ Env) {s : Env} (hs : 1 ≤ s 0) {n :
     simp [Lin.eval, dot]
     omega) hp
   simpa [SB.eval, SB.const, dotN] using this
+
+/-- `while (i ≤ 100) i := 2·i + 1` from `i ≥ 1` (a heap index going to a child): the potential
+    grows to at least `2·i + 1`, so at most 6 iterations (1, 3, 7, 15, 31, 63), bound
+    `6·2 + 1 = 13`. With `c = 0` the count would be 7: the `+ 1` is used. -/
+def heapCert : ACmd :=
+  .whileGeo true 1 [⟨[1], -100⟩] [] ⟨[1], 0⟩ 2 1 100 0 (1, [1]) (SB.const 1)
+    (.weaken [⟨[-2], [2], 0⟩] [(1, [2, 0, 0])] (SB.const 1) [⟨[-1], [2], 1⟩] [(1, [1])]
+      (.assign 1 0 ⟨[2], 1⟩))
+
+theorem heapCert_checks :
+    check [] [⟨[-1], [], 1⟩] heapCert (SB.const 13) [⟨[-1], [], 101⟩] = true := by decide
+
+/-- One less than the bound is rejected. -/
+theorem heapCert_12_rejected :
+    check [] [⟨[-1], [], 1⟩] heapCert (SB.const 12) [⟨[-1], [], 101⟩] = false := by decide
 
 /-! ### An example certificate -/
 

@@ -95,6 +95,19 @@ def entails1 (ps : List Lin) (g : Lin) (cert : Nat × List Nat) : Bool :=
   let r := (g.smul cert.1).add ((comb cert.2 ps).smul (-1))
   decide (0 < cert.1) && isZero r.sv && isZero r.lv && decide (r.c < cert.1)
 
+/-- A cutting-plane proof (Chvátal–Gomory proofs of any depth, Schrijver Section 23.2): the
+    lemmas `l` derived in order, each by `entails1` (one rounded combination) from the premises
+    and the lemmas before it. -/
+def cutsOk : List Lin → List (Lin × (Nat × List Nat)) → Bool
+  | _, [] => true
+  | ps, (l, c) :: rest => entails1 ps l c && cutsOk (ps ++ [l]) rest
+
+/-- `ps ⊢ g` by a cutting-plane proof: the lemmas `cuts`, then `g` from the premises and the
+    lemmas. With no lemma it is `entails1`. -/
+def entailsCP (ps : List Lin) (cuts : List (Lin × (Nat × List Nat))) (g : Lin)
+    (cert : Nat × List Nat) : Bool :=
+  cutsOk ps cuts && entails1 (ps ++ cuts.map Prod.fst) g cert
+
 /-- One certificate per goal. -/
 def entailsAll (ps : List Lin) : List Lin → List (Nat × List Nat) → Bool
   | [], [] => true
@@ -336,23 +349,20 @@ inductive ACmd where
       of a conjunction is not a conjunction). -/
   | whileAnd (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat) (k : Int)
       (kl : List Nat) (j : Nat) (posCert : Nat × List Nat) (Wb : SB) (body : ACmd) : ACmd
-  /-- `while (gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) body` with a **logarithmic** potential: the test
-      implies `pot ≥ 1`, each iteration divides the potential by at least `b ≥ 2`
-      (`b·pot` after the body is at most `pot` before it), and `pot ≤ k` on entry, so the
-      body runs at most `⌊log_b k⌋ + 1` times. The body bound `Wb` must be constant. -/
-  | whileLog (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (b : Nat) (k : Int)
-      (j : Nat) (posCert : Nat × List Nat) (Wb : SB) (body : ACmd) : ACmd
-  /-- `while (gs) body` with a **growing** logarithmic potential: `pot ≥ 1` on entry, the
-      test implies `pot ≤ K`, and each iteration multiplies the potential by at least
-      `b ≥ 2` (`b·pot` before the body is at most `pot` after it), so the body runs at
-      most `⌊log_b K⌋ + 1` times. The body bound `Wb` must be constant. -/
-  | whileGrow (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (b : Nat) (K : Int)
-      (j : Nat) (capCert : Nat × List Nat) (Wb : SB) (body : ACmd) : ACmd
+  /-- `while (gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) body` whose potential **shrinks or grows by a factor**
+      (`a ≥ 1`, `c ≥ 0`, `a ≥ 2` or `c ≥ 1`). Shrinking (`up = false`): the test implies
+      `pot ≥ 1`, each iteration gives `a·pot' + c ≤ pot`, and `pot ≤ k` on entry, so the body
+      runs at most `downIters a c k` times (`⌊log_a k⌋ + 1` for `c = 0`). Growing
+      (`up = true`): `pot ≥ 1` on entry, the test implies `pot ≤ k`, and each iteration gives
+      `a·pot + c ≤ pot'`, so at most `upIters a c k` times. `cert` proves `pot ≥ 1` (shrinking)
+      or `pot ≤ k` (growing) from the test. The body bound `Wb` must be constant. -/
+  | whileGeo (up : Bool) (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (a c : Nat)
+      (k : Int) (j : Nat) (cert : Nat × List Nat) (Wb : SB) (body : ACmd)
   /-- `while (gs) body` with an affine potential `pot / d` bounded by the constant `k` on
       entry, whose body may cost more as the potential falls: in the body the logical
       variable `j` is `k - pot` (the potential read before the body), so that a body bound
       `a + c·γⱼ` pays each iteration by what has been spent before it (an inner loop from
-      `0` to the outer counter). After the loop: as for `whileLog`. -/
+      `0` to the outer counter). After the loop: as for `whileGeo`. -/
   | whileUp (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat) (k : Int)
       (j : Nat) (posCert : Nat × List Nat) (Wb : SB) (body : ACmd) : ACmd
   /-- `while (gs) body` with an affine potential `pot / d` bounded by the constant `k` on
@@ -401,32 +411,40 @@ structure FunCert where
   mods : List Nat
   body : Option ACmd
 
-/-- `⌊log_b n⌋` with at most `fuel` divisions. -/
-def ilogF : Nat → Nat → Nat → Nat
-  | 0, _, _ => 0
-  | fuel + 1, b, n => if 1 < b ∧ b ≤ n then ilogF fuel b (n / b) + 1 else 0
+/-- Iterations of `v ↦ ⌊(v - c) / a⌋` from `v` until `v ≤ 0`, with at most `fuel` steps. -/
+def downF : Nat → Nat → Nat → Int → Nat
+  | 0, _, _, _ => 0
+  | f + 1, a, c, v => if v ≤ 0 then 0 else downF f a c ((v - c) / a) + 1
 
-/-- `⌊log_b n⌋` (0 for `n < b` or `b ≤ 1`); structural, so that `decide` evaluates it. -/
-def ilog (b n : Nat) : Nat := ilogF n b n
+/-- The number of iterations of a loop whose potential, at most `k` on entry, becomes at most
+    `(pot - c) / a` in each iteration (`a ≥ 1`, `c ≥ 0`, `a ≥ 2` or `c ≥ 1`): logarithmic
+    for `a ≥ 2`, linear for `a = 1`. -/
+def downIters (a c : Nat) (k : Int) : Nat := downF k.toNat a c k
 
-/-- The number of iterations of a logarithmic loop whose potential is at most `k`. -/
-def logIters (b : Nat) (k : Int) : Nat := if k ≤ 0 then 0 else ilog b k.toNat + 1
+/-- Iterations of `v ↦ a·v + c` from `v` while `v ≤ K`, with at most `fuel` steps. -/
+def upF : Nat → Nat → Nat → Int → Int → Nat
+  | 0, _, _, _, _ => 0
+  | f + 1, a, c, K, v => if K < v then 0 else upF f a c K (a * v + c) + 1
 
-/-- `b·pot - γⱼ ≤ 0`: the potential after an iteration, times `b`, is at most its value
-    before (the logical variable `j`). -/
-def ghostMul (pot : PExp) (j : Nat) (b : Nat) : Lin :=
-  ⟨vsmul b pot.sv, vsmul (-1) (unit j), b * pot.c⟩
+/-- The number of iterations of a loop whose potential, at least `1` on entry and at most `K`
+    where the test holds, becomes at least `a·pot + c` in each iteration. -/
+def upIters (a c : Nat) (K : Int) : Nat := upF (K.toNat + 1) a c K 1
+
+/-- `a·pot + c - γⱼ ≤ 0`: after an iteration, `a` times the potential plus `c` is at most its
+    value before (the logical variable `j`). -/
+def ghostAff (pot : PExp) (j : Nat) (a c : Nat) : Lin :=
+  ⟨vsmul a pot.sv, vsmul (-1) (unit j), a * pot.c + c⟩
+
+/-- `a·γⱼ + c - pot ≤ 0`: after an iteration, the potential is at least `a` times its value
+    before it plus `c`. -/
+def ghostUp (pot : PExp) (j : Nat) (a c : Nat) : Lin :=
+  ⟨vsmul (-1) pot.sv, vsmul a (unit j), (c : Int) - pot.c⟩
 
 /-- `1 - pot ≤ 0`. -/
 def growEntry (pot : PExp) : Lin := ⟨vsmul (-1) pot.sv, [], 1 - pot.c⟩
 
 /-- `γⱼ - pot ≤ 0`: the potential is at least its value before the iteration. -/
 def ghostLow (pot : PExp) (j : Nat) : Lin := ⟨vsmul (-1) pot.sv, unit j, -pot.c⟩
-
-/-- `b·γⱼ - pot ≤ 0`: after an iteration, the potential is at least `b` times its value
-    before it. -/
-def ghostGrow (pot : PExp) (j : Nat) (b : Nat) : Lin :=
-  ⟨vsmul (-1) pot.sv, vsmul b (unit j), -pot.c⟩
 
 /-- What is known after a logarithmic loop: the negated test if there is one test. -/
 def logExit (gs : List PExp) (inv : List Lin) : List Lin :=
@@ -500,8 +518,7 @@ def writes (fs : List FunCert) : ACmd → List Nat
   | .iteEq _ _ _ _ _ _ c₁ c₂ => writes fs c₁ ++ writes fs c₂
   | .while _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileAnd _ _ _ _ _ _ _ _ _ _ body => writes fs body
-  | .whileLog _ _ _ _ _ _ _ _ _ body => writes fs body
-  | .whileGrow _ _ _ _ _ _ _ _ _ body => writes fs body
+  | .whileGeo _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileUp _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileSz _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileP _ _ _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
@@ -642,23 +659,21 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
       entails1 (gs.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert &&
       check fs (ghost pot j 0 :: (gs.map PExp.toLin ++ inv)) body Wb (ghost pot j d :: inv) &&
       loopOk w d k kl j Wb B
-  | .whileLog w gs inv pot b k j posCert Wb body, B, Q =>
-      decide (1 < b) &&
-      decide (P = entryLin pot k [] :: inv) &&
+  | .whileGeo up w gs inv pot a c k j cert Wb body, B, Q =>
+      decide (1 ≤ a) && (decide (2 ≤ a) || decide (1 ≤ c)) &&
       decide (Q = logExit gs inv) &&
       inv.all (fun e => decide (coeff e.lv j = 0)) && Wb.co.all (· = 0) && decide (Wb.q = []) &&
-      entails1 (gs.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], 1 - pot.c⟩ posCert &&
-      check fs (ghost pot j 0 :: (gs.map PExp.toLin ++ inv)) body Wb (ghostMul pot j b :: inv) &&
-      SB.le (SB.const (logIters b k * (w + Wb.c) + w)) B
-  | .whileGrow w gs inv pot b K j capCert Wb body, B, Q =>
-      decide (1 < b) &&
-      decide (P = growEntry pot :: inv) &&
-      decide (Q = logExit gs inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) && Wb.co.all (· = 0) && decide (Wb.q = []) &&
-      entails1 (gs.map PExp.toLin ++ inv) ⟨pot.sv, [], pot.c - K⟩ capCert &&
-      check fs (ghostLow pot j :: growEntry pot :: (gs.map PExp.toLin ++ inv)) body Wb
-        (ghostGrow pot j b :: inv) &&
-      SB.le (SB.const (logIters b K * (w + Wb.c) + w)) B
+      (if up then
+        decide (P = growEntry pot :: inv) &&
+        entails1 (gs.map PExp.toLin ++ inv) ⟨pot.sv, [], pot.c - k⟩ cert &&
+        check fs (ghostLow pot j :: growEntry pot :: (gs.map PExp.toLin ++ inv)) body Wb
+          (ghostUp pot j a c :: inv) &&
+        SB.le (SB.const (upIters a c k * (w + Wb.c) + w)) B
+      else
+        decide (P = entryLin pot k [] :: inv) &&
+        entails1 (gs.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], 1 - pot.c⟩ cert &&
+        check fs (ghost pot j 0 :: (gs.map PExp.toLin ++ inv)) body Wb (ghostAff pot j a c :: inv) &&
+        SB.le (SB.const (downIters a c k * (w + Wb.c) + w)) B)
   | .whileUp w gs inv pot d k j posCert Wb body, B, Q =>
       decide (0 < d) &&
       decide (P = entryLin pot k [] :: inv) &&

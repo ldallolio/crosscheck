@@ -112,7 +112,8 @@ Lin szLin(const Size& z, std::int64_t t);  ///< `f - U - t <= 0` (Lean `szLin`)
 std::optional<Assn> szAfter(const std::vector<Size>& szs, std::int64_t n);
 Assn szGhosts(std::size_t j, const std::vector<Size>& szs);  ///< `f_i - gamma_{j+1+i} <= 0`
 Assn szSteps(std::size_t j, const std::vector<Size>& szs);   ///< `f_i - gamma_{j+1+i} - h_i <= 0`
-/// floor(log_b n) (Lean `ilog`) and the iterations of a logarithmic loop (Lean `logIters`).
+/// floor(log_b n) and the iterations of a loop whose potential is divided or multiplied by b (Lean
+/// `downIters b 0 k`, `upIters b 0 k`, both equal to this count for c = 0).
 std::uint64_t ilog(std::uint64_t b, std::uint64_t n);
 std::uint64_t logIters(std::uint64_t b, std::int64_t k);
 
