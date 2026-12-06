@@ -6,6 +6,7 @@
 #include "SmallLp.hpp"
 #include "Z3Limits.hpp"
 
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -91,21 +92,28 @@ std::vector<Constraint> closePremises(const SymbolTable& syms,
 // it grows large.
 constexpr std::size_t kCacheLimit = 1u << 20;
 
+/// A number appended to a key as its 8 bytes (faster than decimal); every part has a fixed
+/// size or a count before it, so different queries have different keys.
+void keyNum(std::string& k, std::int64_t v) {
+  char b[sizeof v];
+  std::memcpy(b, &v, sizeof v);
+  k.append(b, sizeof v);
+}
+
 void keyOf(std::string& k, const LinExpr& e) {
-  k += std::to_string(e.constantTerm());
+  keyNum(k, e.constantTerm());
+  keyNum(k, static_cast<std::int64_t>(e.terms().size()));
   for (const auto& [s, c] : e.terms()) {
-    k += ' ';
-    k += std::to_string(s);
-    k += '*';
-    k += std::to_string(c);
+    keyNum(k, static_cast<std::int64_t>(s));
+    keyNum(k, c);
   }
-  k += ';';
 }
 
 std::string keyOf(char kind, const std::vector<Constraint>& closed, const LinExpr* goal) {
   std::string k(1, kind);
+  keyNum(k, static_cast<std::int64_t>(closed.size()));
   for (const Constraint& c : closed) keyOf(k, c.e);
-  k += '|';
+  k += goal ? 'g' : '-';
   if (goal) keyOf(k, *goal);
   return k;
 }
@@ -269,7 +277,7 @@ z3::context& sharedContext() {
   static thread_local unsigned uses = 0;
   if (!ctx || ++uses > 20000) {
     ctx.reset();
-    ctx = std::make_unique<z3::context>();
+    ctx = z3limits::limitedContext();
     uses = 0;
   }
   return *ctx;
@@ -289,10 +297,7 @@ bool feasibleClosedRaw(const std::vector<Constraint>& closed) {
   if (const Largest l = largest(closed, LinExpr::constant(0)); l.contradictory || l.point) return !l.contradictory;
   try {
     z3::context& ctx = sharedContext();
-    z3::solver solver(ctx);
-    z3::params p(ctx);
-    z3limits::apply(p);
-    solver.set(p);
+    z3::solver solver(ctx, "QF_LIA");  // limits: the context's (`limitedContext`)
     for (const Constraint& c : closed) solver.add(encodeInt(ctx, c.e) <= 0);
     return z3limits::check(solver) != z3::unsat;
   } catch (const z3::exception&) {
@@ -468,10 +473,7 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
   }
   try {
     z3::context& ctx = sharedContext();
-    z3::solver solver(ctx);
-    z3::params p(ctx);
-    z3limits::apply(p);
-    solver.set(p);
+    z3::solver solver(ctx, "QF_LIA");  // limits: the context's (`limitedContext`)
     for (const Constraint& c : closed) solver.add(encodeInt(ctx, c.e) <= 0);
     solver.add(encodeInt(ctx, goal.e) > 0);
     const z3::check_result res = z3limits::check(solver);

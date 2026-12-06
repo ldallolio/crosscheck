@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <cstring>
 #include <map>
 #include <set>
 #include <sstream>
@@ -43,7 +44,7 @@ z3::context& sharedContext() {
   static thread_local unsigned uses = 0;
   if (!ctx || ++uses > 20000) {
     ctx.reset();
-    ctx = std::make_unique<z3::context>();
+    ctx = z3limits::limitedContext();
     uses = 0;
     lastCount() = 0;
   }
@@ -55,31 +56,35 @@ z3::context& sharedContext() {
 /// exact query (premises in order, since multipliers are indexed by premise; trailing
 /// zero coefficients dropped), so a cached answer is the one the query would get.
 /// Cleared when it grows large, so that memory stays bounded.
+/// A number appended to a key as its 8 bytes (not in decimal: writing the keys' numbers out
+/// in decimal took a third of the generator's time on `statemate`). Every part of a key has a
+/// fixed size or a count before it, so different queries have different keys.
+void keyNum(std::string& k, std::int64_t v) {
+  char b[sizeof v];
+  std::memcpy(b, &v, sizeof v);
+  k.append(b, sizeof v);
+}
 void keyVec(std::string& k, const Vec& v) {
   std::size_t n = v.size();
   while (n > 0 && v[n - 1] == 0) --n;
-  k += std::to_string(n);
-  k += ':';
-  for (std::size_t i = 0; i < n; ++i) {
-    k += std::to_string(v[i]);
-    k += ',';
-  }
+  keyNum(k, static_cast<std::int64_t>(n));
+  for (std::size_t i = 0; i < n; ++i) keyNum(k, v[i]);
 }
 void keyLin(std::string& k, const Lin& e) {
   keyVec(k, e.sv);
-  k += '|';
   keyVec(k, e.lv);
-  k += std::to_string(e.c);
-  k += ';';
+  keyNum(k, e.c);
 }
 std::string keyOf(char kind, const Assn& p, const Lin* g, const PExp* e) {
   std::string k(1, kind);
+  keyNum(k, static_cast<std::int64_t>(p.size()));
   for (const Lin& x : p) keyLin(k, x);
-  k += '#';
+  k += g ? 'g' : '-';
   if (g) keyLin(k, *g);
+  k += e ? 'e' : '-';
   if (e) {
     keyVec(k, e->sv);
-    k += std::to_string(e->c);
+    keyNum(k, e->c);
   }
   return k;
 }
@@ -492,10 +497,7 @@ static bool feasibleRaw(const Assn& p) {
   if (const SmallLp r = multipliers(p, {}, {}, 1); r.kind != SmallLp::GaveUp) return r.kind != SmallLp::Reached;
   try {
     z3::context& ctx = sharedContext();
-    z3::solver s(ctx);
-    z3::params prm(ctx);
-    z3limits::apply(prm);
-    s.set(prm);
+    z3::solver s(ctx, "QF_LRA");  // limits: the context's (`limitedContext`)
     for (const Lin& e : p) s.add(eval(ctx, e) <= 0);
     bool r = z3limits::check(s) != z3::unsat;
     charge(s);
@@ -537,10 +539,7 @@ static std::optional<Farkas> farkasRawMode(const Assn& p, const Lin& g, bool rou
     // integers, so scaled by the common denominator mu the constant is at most mu - 1 and
     // the checker rounds (Lean `entails1`, one Chvatal-Gomory rounding: `2y >= 1` gives `y >= 1`).
     z3::context& ctx = sharedContext();
-    z3::solver s(ctx);
-    z3::params prm(ctx);
-    z3limits::apply(prm);
-    s.set(prm);
+    z3::solver s(ctx, "QF_LRA");  // limits: the context's (`limitedContext`)
     std::vector<z3::expr> lam;
     for (std::size_t i = 0; i < p.size(); ++i) {
       lam.push_back(ctx.real_const(("l" + std::to_string(i)).c_str()));

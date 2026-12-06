@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <memory>
 #include <string>
 
 namespace crosscheck::z3limits {
@@ -35,6 +36,17 @@ inline std::uint64_t& timeouts() {
 inline void apply(z3::params& p) {
   p.set("rlimit", kRlimit);
   p.set("timeout", kBackstopMs);
+}
+
+/// A context whose solvers have these limits by default (Z3's context parameters `rlimit` and
+/// `timeout`, the defaults of each check). A solver of it then needs no `set`: setting
+/// parameters on a solver configures each of the default solver's preprocessing tactics by
+/// name, which took most of the analyser's time on small queries.
+inline std::unique_ptr<z3::context> limitedContext() {
+  z3::config cfg;
+  cfg.set("rlimit", std::to_string(kRlimit).c_str());
+  cfg.set("timeout", std::to_string(kBackstopMs).c_str());
+  return std::make_unique<z3::context>(cfg);
 }
 
 inline std::string reasonUnknown(z3::solver& s) { return s.reason_unknown(); }
