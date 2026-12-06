@@ -96,6 +96,9 @@ def main():
                     fn.pop("source", None)  # validation is tested elsewhere
                     fn.pop("jsource", None)
                 if not accepted(a.checker, program, tmp):
+                    # a sample the checker cannot read or rejects tests nothing: a failure
+                    print(f"FAILURE (unchanged certificate not accepted) {path}: {program.get('name')}")
+                    failures += 1
                     continue
                 for i in range(len(program["functions"])):
                     v = cert_interp.violation(program, i, rng, a.runs, a.seconds)

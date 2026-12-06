@@ -3961,6 +3961,11 @@ struct Analyzer::CertCtx {
   /// keeps its branches apart (each an end of the case, Lean `checkEnd`) instead of joining
   /// their postconditions.
   bool endTail = false;
+  /// A loop with cases whose entry cases have no common bound: the forms of its cases, so that
+  /// `certLoop` lowers it once per case of its entry (`if_0 (form <= 0) L else L`, then the
+  /// next form), each copy with the bound of the cases it can start in.
+  std::vector<cert::PExp> caseEntryForms;
+  std::size_t caseEntryDepth = 0;  ///< the forms already split on, around the loop being lowered
   std::map<const VarDecl*, std::size_t> var;
   std::vector<std::string> names;
   std::size_t choice = 0;  ///< the variable of nondeterministic tests
@@ -5444,7 +5449,30 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
     if (o) return o;
     cc.fail = failBefore;
   }
+  const std::size_t entryDepth = cc.caseEntryDepth;
+  cc.caseEntryDepth = 0;  // not for the loops of the body
+  cc.caseEntryForms.clear();
   std::optional<CertPiece> l = certLoopCore(cc, loop, cond, body, inc, pre);
+  cc.caseEntryDepth = entryDepth;
+  if (!l && entryDepth < cc.caseEntryForms.size() && !cc.inDead && !cc.potMode) {
+    // The entry cases of a loop with cases have no common bound: the loop once per side of the
+    // next form (the same program, a test of weight 0, dropped by mini-C's normal form), each
+    // copy bounded from the cases it can start in; the bound of the two is their maximum.
+    const PExp g = cc.caseEntryForms[entryDepth];
+    const std::string failSplit = cc.fail;
+    cc.fail = failBefore;
+    auto copy = [&, entryDepth](const Assn& q) -> std::optional<CertPiece> {
+      cc.caseEntryDepth = entryDepth + 1;
+      std::optional<CertPiece> r = certLoop(cc, loop, cond, body, inc, q);
+      cc.caseEntryDepth = entryDepth;
+      return r;
+    };
+    std::optional<CertPiece> split = certIfThen(cc, g, 0, copy, copy, pre);
+    cc.caseEntryForms.clear();
+    if (split) return split;
+    cc.fail = failSplit;
+  }
+  cc.caseEntryForms.clear();
   const std::optional<PExp> unsignedDiff = l ? std::nullopt : cc.neUnsigned;
   const std::string failFirst = cc.fail;
   bool splitTried = false;
@@ -6462,6 +6490,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
         kk = *e0.k;
         for (const EntryBound& e : ebs) kk = std::max(kk, *e.k);
       } else {
+        cc.caseEntryForms = forms;
         return cc.failed("the entry cases of a loop with cases have no common bound"), std::nullopt;
       }
     }

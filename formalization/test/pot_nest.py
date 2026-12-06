@@ -15,7 +15,14 @@ import copy, json, pathlib, subprocess, sys
 def lin(sv, c, lv=()): return {"sv": [0, 0, *sv] if sv else [], "lv": list(lv), "c": c}
 def pexp(sv, c): return {"sv": [0, 0, *sv], "c": c}
 def fk(mu, lam): return {"mu": mu, "lam": list(lam)}
-def pc(le, fl): return [{"n": 1, "m": [1], "f": fk(*fl)}, {"n": 1, "m": [1], "f": fk(*le)}]
+# A comparison of potentials is a tree of cases (Lean `CaseTree`, `potLeT`), as in Lean
+# `PotChecker.nestCert`: `fix` a sign proved by a certificate, then a `leaf` certificate; a
+# certificate is `n * f + r = sum c * product of facts` (`cs`: weight, fact indices).
+def hc(cs): return {"n": 1, "r": 0, "cs": [{"c": c, "f": list(f)} for c, f in cs]}
+def L(sv, c): return {"sv": [0, 0, *sv] if sv else [], "lv": [], "c": c}
+def fix(sv, c, cs, t): return {"fix": {"e": L(sv, c), "s": 1, "c": hc(cs), "t": t}}
+def leaf(cs): return {"leaf": hc(cs)}
+def qc(t): return {"poly": t}
 INV = [lin([-1, 0], 0), lin([0, -1], 0)]
 def pot(e): return {"k": 0, "es": [e]}
 def P(c): return pot(lin([5, 2], c))
@@ -29,34 +36,34 @@ SOURCE = {"ret": 9, "body": {"j": "seq", "js": [
     loop(2, [assign(1, 2, "sub"), assign(0, 3, "add"), loop(3, [assign(1, 3, "sub")])])]}}
 
 inner = {"node": "while", "w": 1, "g": pexp([0, -1], 1), "Ab": P(1),
-         "certTest": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
-         "certExit": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
+         "certTest": qc(fix([5, 2], 1, [(2, [0]), (5, [1]), (3, [])], fix([5, 2], 2, [(1, [3]), (1, [])], leaf([(1, [6])])))),
+         "certExit": qc(fix([5, 2], 1, [(5, [1]), (2, [2]), (1, [])], fix([5, 2], 2, [(1, [3]), (1, [])], leaf([(1, [6])])))),
          "body": {"node": "weaken", "pre": [lin([-1, 0], 0), lin([0, -1], 1)], "pot": P(1),
                   "post": INV, "potAfter": P(2),
                   "certsPre": [fk(1, [0, 1, 0]), fk(1, [1, 0, 0])],
-                  "certPot": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
+                  "certPot": qc(fix([5, 2], 1, [(2, [0]), (5, [1]), (3, [])], leaf([(1, [5])]))),
                   "certsPost": [fk(1, [1, 0]), fk(1, [0, 1])],
-                  "certPotAfter": pc((1, [0, 0]), (1, [5, 2])),
+                  "certPotAfter": qc(fix([5, 2], 2, [(5, [0]), (2, [1]), (2, [])], leaf([(1, [4])]))),
                   "c": {"node": "assign", "w": 1, "x": 3, "a": pexp([0, 1], -1),
-                        "cert": pc((1, [0, 0]), (1, [5, 2]))}}}
+                        "cert": qc(fix([5, 2], 0, [(5, [0]), (2, [1]), (2, [])], fix([5, 2], 1, [(1, [2]), (1, [])], leaf([(1, [5])]))))}}}
 outer = {"node": "while", "w": 1, "g": pexp([-1, 0], 1), "Ab": P(0),
-         "certTest": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
-         "certExit": pc((1, [0, 5, 2]), (1, [0, 5, 2])),
+         "certTest": qc(fix([5, 2], 0, [(5, [0]), (2, [2]), (5, [])], fix([5, 2], 1, [(1, [3]), (1, [])], leaf([(1, [6])])))),
+         "certExit": qc(fix([], 0, [], fix([5, 2], 1, [(5, [1]), (2, [2]), (1, [])], leaf([(1, [6]), (5, [1]), (2, [2])])))),
          "body": {"node": "seq",
                   "c1": {"node": "assign", "w": 1, "x": 2, "a": pexp([1], -1),
-                         "cert": pc((1, [0, 0, 0]), (1, [5, 0, 2]))},
+                         "cert": qc(fix([5, 2], -1, [(5, [0]), (2, [2]), (4, [])], fix([5, 2], 0, [(1, [3]), (1, [])], leaf([(1, [6])]))))},
                   "mid": [lin([-1, 0], 0), lin([-1, 0], -1), lin([0, -1], 0)], "midPot": P(4),
                   "c2": {"node": "seq",
                          "c1": {"node": "assign", "w": 0, "x": 3, "a": pexp([0, 1], 1),
-                                "cert": pc((1, [0, 0, 0]), (1, [5, 0, 2]))},
+                                "cert": qc(fix([5, 2], 4, [(5, [0]), (2, [2]), (4, [])], leaf([(1, [5])])))},
                          "mid": [lin([-1, 0], 0), lin([-1, 0], -1), lin([0, -1], 1)],
                          "midPot": P(2),
                          "c2": {"node": "weaken", "pre": INV, "pot": P(2),
                                 "post": [lin([0, 1], 0)] + INV, "potAfter": P(1),
                                 "certsPre": [fk(1, [1, 0, 0]), fk(1, [0, 0, 1])],
-                                "certPot": pc((1, [0, 0, 0]), (1, [5, 0, 2])),
+                                "certPot": qc(fix([5, 2], 2, [(5, [0]), (2, [2]), (4, [])], leaf([(1, [5])]))),
                                 "certsPost": [fk(1, [0, 1, 0]), fk(1, [0, 0, 1])],
-                                "certPotAfter": pc((1, [0, 0, 0]), (1, [0, 5, 2])),
+                                "certPotAfter": qc(fix([5, 2], 1, [(5, [1]), (2, [2]), (1, [])], leaf([(1, [5])]))),
                                 "c": inner}}}}
 cert = {"function": "nest", "variables": ["?choice", "?cost", "a", "b"], "pre": INV, "potential": P(1),
         "post": [lin([1, 0], 0)] + INV, "potential_after": {"k": 0, "es": []}, "program": outer,
@@ -69,10 +76,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     small = copy.deepcopy(cert); small["potential"] = pot(lin([4, 2], 1))
     leak = copy.deepcopy(cert)
-    leak["program"]["body"]["c2"]["c2"]["c"]["certExit"] = pc((1, [0, 0, 0]), (1, [0, 5, 2]))
     leak["program"]["body"]["c2"]["c2"]["potAfter"] = P(3)
-    weight = copy.deepcopy(cert); weight["program"]["certTest"][1]["m"] = [2]
-    missing = copy.deepcopy(cert); missing["program"]["certTest"].pop()
+    # a weight changed, a product left out, in the outer loop's test
+    weight = copy.deepcopy(cert); weight["program"]["certTest"]["poly"]["fix"]["c"]["cs"][0]["c"] = 4
+    missing = copy.deepcopy(cert); missing["program"]["certTest"]["poly"]["fix"]["c"]["cs"].pop(0)
     nosource = copy.deepcopy(cert); del nosource["jsource"]
     other = copy.deepcopy(cert); other["jsource"]["body"]["js"][0]["cs"][0]["op"] = ">="
     cases = {"pot_nest_nosource.json": (nosource, 1), "pot_nest_other.json": (other, 1),

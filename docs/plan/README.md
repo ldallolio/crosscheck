@@ -16,7 +16,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 |---|---|---|---|
 | TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
-| TPDB `Complexity_C_Integer`, 553 programs | 13 as is; 285 with inputs in [-1000, 1000] (284 before the loops with four cases, 2026-12-06; 279 before the integer rounding, entry facts, disjunctive cases and skipped loops, 276 before the affine-equality candidates and entry-decided cases, 2026-12-01; 249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 269 of them certified (266 before the ends of a body checked per path, 2026-12-06; 265, 262 and 260 before, 238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 194 certified for all inputs (`symbolic`; 192, 191, 187 and 185 before, 168 before the cases, 147 before); with certificates with potentials (2026-12-04): **275** certified for all inputs (22 bounded by neither KoAT2 nor CoFloCo), and with ranges 319 (35 numbers from potentials) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
+| TPDB `Complexity_C_Integer`, 553 programs | 13 as is; 285 with inputs in [-1000, 1000] (284 before the loops with four cases, 2026-12-06; 279 before the integer rounding, entry facts, disjunctive cases and skipped loops, 276 before the affine-equality candidates and entry-decided cases, 2026-12-01; 249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 269 of them certified (266 before the ends of a body checked per path, 2026-12-06; 265, 262 and 260 before, 238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 195 certified for all inputs (`symbolic`; 194, 192, 191, 187 and 185 before, 168 before the cases, 147 before); with certificates with potentials (2026-12-04): **275** certified for all inputs (22 bounded by neither KoAT2 nor CoFloCo), and with ranges 319 (35 numbers from potentials) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |
 | Processors with caches and pipelines | Cortex-M0 model only; Cortex-M4/M7 through OTAWA, uncertified | aiT, OTAWA | — |
 
@@ -352,9 +352,9 @@ The order agreed on 2026-12-06:
    points): a body that ends in a conditional now has one *end* per branch (`checkEnd`), where the
    checker proves the decrease on that path, so the lowering no longer loses what a branch knows
    (`min_rf`, `TelAviv-Amir-Minimum`, `Lobnya-Boolean-Reordered` certified); and an "or" test of
-   disequalities is a loop with cases whose test has two parts (`walk`). Still open:
-   `Lobnya-Boolean-Reordered` for all inputs (its starting cases have no common bound in the
-   parameters).
+   disequalities is a loop with cases whose test has two parts (`walk`). `Lobnya-Boolean-Reordered` for all inputs
+   followed the same day: when the starting cases have no common bound, the loop is certified once
+   per starting case (`if_0 (form <= 0) L else L`).
 2. **Cutting planes**: Chvátal–Gomory proofs of any depth. They would replace the one rounding of
    `entails1`, the gcd rounding of `PolyCert` and the congruence rules of `ThumbDataCore`.
 3. **Growth by a factor**: one theorem for `V' ≤ a·V + b` (logarithmic, linear or exponential
