@@ -219,7 +219,13 @@ struct Node {
   // precondition of the loop.
   std::vector<PExp> forms;
   std::vector<CaseBody> cases;
+  /// WhileCases with a test `a || b`: each alternative, its comparisons `g <= 0` and possibly a
+  /// disequality `e != 0` (then `gs` and `ne` are not used).
+  std::vector<std::pair<std::vector<PExp>, std::optional<PExp>>> orTest;
   std::vector<Lin> entryP;
+  /// Weaken: an end of the body of a case of a loop with cases (Lean `checkEnd`): the writer
+  /// proves the invariant and the transitions from its postcondition.
+  bool isEnd = false;
   NodeP c1, c2;                 // children (Seq, Ite, IteEq: both; While, Weaken, Dead: c1; WhileNeD:
                                 // the bodies given `ne >= 1` (c1) and `ne <= -1` (c2))
 };
@@ -260,6 +266,9 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
 /// For a loop with cases (written as Lean `whileP`): nothing if every certificate of the node is
 /// found, else what is missing.
 std::optional<std::string> whilePProblem(const Node& n);
+/// The program ends in ends of a case (`Node::isEnd`): an end, a sequence whose last part has
+/// ends, or a conditional whose branches have ends or are dead code (at least one with ends).
+bool hasEnds(const Node& n);
 
 /// A function of a program certificate (Lean `FunCert`); no body: an assumed contract.
 struct FunJson {

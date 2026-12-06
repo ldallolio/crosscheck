@@ -285,16 +285,16 @@ def Shape.size : Shape → Nat
       alternative, the path of the case and the invariant, or the alternative cannot hold here;
     - `posCert`: `pot ≥ d` from `F`, the path and the invariant;
     - `entry`: `pot ≤ k + Σ kl[i] γᵢ` from the loop's precondition and the path (or the loop
-      cannot start in this case);
-    - `trans`: one certificate per case `c'`: after the body, in the case `c'`, the potential of
-      `c'` is at most `γⱼ - d` (the potential before the body, lowered), or `c'` cannot follow. -/
+      cannot start in this case).
+    The body of a case ends in one or more `weaken` nodes (its *ends*, `checkEnd`), whose
+    certificates prove the invariant and, for every case `c'`, that the potential of `c'` is at
+    most `γⱼ - d` (the potential before the body, lowered), or that `c'` cannot follow. -/
 structure PCase where
   pot : PExp
   F : List Lin
   fCerts : List (List (Nat × List Nat))
   posCert : Nat × List Nat
   entry : Nat × List Nat
-  trans : List (Nat × List Nat)
   deriving DecidableEq, Repr
 
 /-- An annotated program: the program together with everything the checker needs. -/
@@ -587,6 +587,12 @@ def transOk (Q : List Lin) (paths : List (List Lin)) (cases : List PCase) (j d :
   decide (certs.length = paths.length) && decide (cases.length = paths.length) &&
     ((paths.zip cases).zip certs).all (fun pcc => entailsOrNone (pcc.1.1 ++ Q) (ghost pcc.1.2.pot j d) pcc.2)
 
+/-- At an end of the body of a case, with the postcondition `Q`: the certificates `certs` prove
+    the invariant (the first ones) and every transition (the others, one per case). -/
+def endFacts (Q : List Lin) (inv : List Lin) (paths : List (List Lin)) (cases : List PCase) (j d : Nat)
+    (certs : List (Nat × List Nat)) : Bool :=
+  entailsAll Q inv (certs.take inv.length) && transOk Q paths cases j d (certs.drop inv.length)
+
 /-- What the checker of a loop with cases knows while it walks the tree of tests. -/
 structure PCtx where
   P : List Lin
@@ -708,18 +714,42 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
 def checkCases (fs : List FunCert) (X : PCtx) : Shape → Nat → List Lin → ACmd → Bool
   | .split t f, idx, path, .ite 0 g _ _ a b =>
       checkCases fs X t idx (g.toLin :: path) a && checkCases fs X f (idx + t.size) (g.negLin :: path) b
-  | .leaf, idx, path, .weaken P' preCerts B' Q' postCerts c =>
+  | .leaf, idx, path, c =>
       match X.cases[idx]? with
       | none => false
       | some cs =>
+          let pre := ghost cs.pot X.j 0 :: (cs.F ++ (path ++ X.inv))
           cs.F.all (fun e => decide (coeff e.lv X.j = 0)) &&
           factsOk (X.alts.map (· ++ (path ++ X.inv))) cs.F cs.fCerts &&
           entails1 (cs.F ++ (path ++ X.inv)) ⟨vsmul (-1) cs.pot.sv, [], X.d - cs.pot.c⟩ cs.posCert &&
           entailsOrNone (path ++ X.P) (entryLin cs.pot X.k X.kl) cs.entry &&
-          entailsAll (ghost cs.pot X.j 0 :: (cs.F ++ (path ++ X.inv))) P' preCerts &&
-          check fs P' c B' Q' && SB.le B' X.Wb && entailsAll Q' X.inv postCerts &&
-          transOk Q' X.paths X.cases X.j X.d cs.trans
+          -- the body from `pre`, bounded by `Wb` (as `checkEnd fs X pre c X.Wb`, written out so
+          -- that the recursion stays structural)
+          match c with
+          | .weaken P' preCerts B' Q' postCerts c' =>
+              entailsAll pre P' preCerts && check fs P' c' B' Q' && SB.le B' X.Wb &&
+                endFacts Q' X.inv X.paths X.cases X.j X.d postCerts
+          | .seq c₁ mid B₁ B₂ c₂ =>
+              check fs pre c₁ B₁ mid && checkEnd fs X mid c₂ B₂ && SB.le (B₁.add B₂) X.Wb
+          | .ite w g B₁ B₂ c₁ c₂ =>
+              checkEnd fs X (g.toLin :: pre) c₁ B₁ && checkEnd fs X (g.negLin :: pre) c₂ B₂ &&
+                SB.le ((SB.const w).add B₁) X.Wb && SB.le ((SB.const w).add B₂) X.Wb
+          | _ => false
   | _, _, _, _ => false
+
+/-- The end of the body of a case of a loop with cases, from `P` with the bound `B`: a sequence
+    whose last part is an end, a conditional whose branches are ends, or a `weaken` node whose
+    postcondition proves the invariant and every transition (`endFacts`). The transitions are
+    thus proved on each path that ends in its own node, not after the paths are joined. -/
+def checkEnd (fs : List FunCert) (X : PCtx) (P : List Lin) : ACmd → SB → Bool
+  | .weaken P' preCerts B' Q' postCerts c, B =>
+      entailsAll P P' preCerts && check fs P' c B' Q' && SB.le B' B &&
+        endFacts Q' X.inv X.paths X.cases X.j X.d postCerts
+  | .seq c₁ mid B₁ B₂ c₂, B => check fs P c₁ B₁ mid && checkEnd fs X mid c₂ B₂ && SB.le (B₁.add B₂) B
+  | .ite w g B₁ B₂ c₁ c₂, B =>
+      checkEnd fs X (g.toLin :: P) c₁ B₁ && checkEnd fs X (g.negLin :: P) c₂ B₂ &&
+        SB.le ((SB.const w).add B₁) B && SB.le ((SB.const w).add B₂) B
+  | _, _ => false
 end
 
 /-- **A program certificate** is a list of functions; each body is checked against its

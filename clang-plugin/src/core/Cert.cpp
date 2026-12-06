@@ -1022,31 +1022,88 @@ std::optional<std::string> whilePJson(std::uint64_t w, const Test& test, const A
     std::optional<Farkas> entry = orNone(cat(paths[i], P), Lin{L.pot.sv, klv, L.pot.c - k});
     if (!pos) return whilePFail("the potential of a case is not shown positive");
     if (!entry) return whilePFail("the potential of a case on entry");
-    std::vector<Farkas> trans;
-    for (std::size_t q = 0; q < leaves.size(); ++q) {
-      std::optional<Farkas> f = orNone(cat(paths[q], L.post), ghost(leaves[q].pot, j, static_cast<std::int64_t>(d)));
-      if (!f) return whilePFail("a transition between the cases does not lower the potential");
-      trans.push_back(*f);
-    }
+    // At an end with the postcondition `Q`: the invariant, then every transition (Lean
+    // `endFacts`).
+    auto endCerts = [&](const Assn& Q) -> std::optional<std::vector<Farkas>> {
+      std::vector<Farkas> cs;
+      for (const Lin& e : inv) {
+        std::optional<Farkas> f = farkas(Q, e);
+        if (!f) return whilePFail("the invariant after the body of a case");
+        cs.push_back(*f);
+      }
+      for (std::size_t q = 0; q < leaves.size(); ++q) {
+        std::optional<Farkas> f = orNone(cat(paths[q], Q), ghost(leaves[q].pot, j, static_cast<std::int64_t>(d)));
+        if (!f) return whilePFail("a transition between the cases does not lower the potential");
+        cs.push_back(*f);
+      }
+      return cs;
+    };
+    // The body of the case from `pre` (Lean `checkEnd`): its ends, or one end around it.
+    std::function<std::optional<std::string>(const Node&, const Assn&)> endJson =
+        [&](const Node& n, const Assn& P) -> std::optional<std::string> {
+      auto weakenJson = [&](const Assn& Pn, const SB& B, const Assn& Q, const std::string& c) -> std::optional<std::string> {
+        std::vector<Farkas> pcs;
+        for (const Lin& e : Pn) {
+          std::optional<Farkas> f = farkas(P, e);
+          if (!f) return whilePFail("the precondition of the body of a case");
+          pcs.push_back(*f);
+        }
+        std::optional<std::vector<Farkas>> ec = endCerts(Q);
+        if (!ec) return std::nullopt;
+        return "{\"node\":\"weaken\",\"P\":" + assn(Pn) + ",\"preCerts\":" + fks(pcs) + ",\"B\":" + sb(B) +
+               ",\"Q\":" + assn(Q) + ",\"postCerts\":" + fks(*ec) + ",\"c\":" + c + "}";
+      };
+      if (n.kind == Node::Weaken && n.isEnd) return weakenJson(n.pre, n.bound, n.post, node(*n.c1));
+      if (n.kind == Node::Dead) {
+        // code that is not reached: any postcondition, here the invariant and the transitions
+        // themselves
+        Assn Q = inv;
+        for (const LeafSpec& Lq : leaves) Q.push_back(ghost(Lq.pot, j, static_cast<std::int64_t>(d)));
+        return weakenJson(P, SB{}, Q, node(n));
+      }
+      if (n.kind == Node::Seq && n.c2 && hasEnds(*n.c2)) {
+        std::optional<std::string> r = endJson(*n.c2, n.mid);
+        if (!r) return std::nullopt;
+        return "{\"node\":\"seq\",\"c1\":" + node(*n.c1) + ",\"mid\":" + assn(n.mid) + ",\"B1\":" + sb(n.b1) +
+               ",\"B2\":" + sb(n.b2) + ",\"c2\":" + *r + "}";
+      }
+      if (n.kind == Node::Ite && hasEnds(n)) {
+        Assn P1 = P, P2 = P;
+        P1.insert(P1.begin(), toLin(n.a));
+        P2.insert(P2.begin(), negLin(n.a));
+        std::optional<std::string> r1 = endJson(*n.c1, P1);
+        if (!r1) return std::nullopt;
+        std::optional<std::string> r2 = endJson(*n.c2, P2);
+        if (!r2) return std::nullopt;
+        return "{\"node\":\"ite\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.a) + ",\"B1\":" + sb(n.b1) +
+               ",\"B2\":" + sb(n.b2) + ",\"c1\":" + *r1 + ",\"c2\":" + *r2 + "}";
+      }
+      return whilePFail("internal: an end of a case");
+    };
     Assn pre = cat(L.F, base);
     pre.insert(pre.begin(), ghost(L.pot, j, 0));
-    std::vector<Farkas> preCerts, postCerts;
-    for (const Lin& e : L.pre) {
-      std::optional<Farkas> f = farkas(pre, e);
-      if (!f) return whilePFail("the precondition of the body of a case");
-      preCerts.push_back(*f);
-    }
-    for (const Lin& e : inv) {
-      std::optional<Farkas> f = farkas(L.post, e);
-      if (!f) return whilePFail("the invariant after the body of a case");
-      postCerts.push_back(*f);
-    }
     cases += std::string(i ? "," : "") + "{\"pot\":" + pexp(L.pot) + ",\"F\":" + assn(L.F) +
-             ",\"fCerts\":" + fCerts + ",\"posCert\":" + fk(*pos) + ",\"entry\":" + fk(*entry) +
-             ",\"trans\":" + fks(trans) + "}";
-    leafJson.push_back("{\"node\":\"weaken\",\"P\":" + assn(L.pre) + ",\"preCerts\":" + fks(preCerts) +
-                       ",\"B\":" + sb(Wb) + ",\"Q\":" + assn(L.post) + ",\"postCerts\":" + fks(postCerts) +
-                       ",\"c\":" + node(*L.body) + "}");
+             ",\"fCerts\":" + fCerts + ",\"posCert\":" + fk(*pos) + ",\"entry\":" + fk(*entry) + "}";
+    if (hasEnds(*L.body)) {
+      // the body was lowered from the checker's precondition of the case, so that its first
+      // parts are checked from it as they are
+      if (L.pre != pre) return whilePFail("internal: the precondition of a case with ends");
+      std::optional<std::string> r = endJson(*L.body, pre);
+      if (!r) return std::nullopt;
+      leafJson.push_back(*r);
+    } else {
+      std::vector<Farkas> preCerts;
+      for (const Lin& e : L.pre) {
+        std::optional<Farkas> f = farkas(pre, e);
+        if (!f) return whilePFail("the precondition of the body of a case");
+        preCerts.push_back(*f);
+      }
+      std::optional<std::vector<Farkas>> ec = endCerts(L.post);
+      if (!ec) return std::nullopt;
+      leafJson.push_back("{\"node\":\"weaken\",\"P\":" + assn(L.pre) + ",\"preCerts\":" + fks(preCerts) +
+                         ",\"B\":" + sb(Wb) + ",\"Q\":" + assn(L.post) + ",\"postCerts\":" + fks(*ec) +
+                         ",\"c\":" + node(*L.body) + "}");
+    }
   }
   cases += "]";
   std::function<std::string(const DTree&)> body = [&](const DTree& t) -> std::string {
@@ -1153,9 +1210,19 @@ std::optional<std::string> asWhileP(const Node& n) {
     }
     case Node::WhileCases: {
       // the tree of tests over the forms, the first form at the root; a leaf per case
-      std::vector<Atom> A;
-      if (n.hasNe) A.push_back(Atom{true, n.ne});
-      for (const Atom& a : les(n.gs)) A.push_back(a);
+      Test test;
+      if (n.orTest.empty()) {
+        std::vector<Atom> A;
+        if (n.hasNe) A.push_back(Atom{true, n.ne});
+        for (const Atom& a : les(n.gs)) A.push_back(a);
+        test.push_back(A);
+      } else
+        for (const auto& [g, ne] : n.orTest) {
+          std::vector<Atom> A;
+          if (ne) A.push_back(Atom{true, *ne});
+          for (const Atom& a : les(g)) A.push_back(a);
+          test.push_back(A);
+        }
       const std::size_t m = n.forms.size();
       if (n.cases.size() != (std::size_t{1} << m)) return std::nullopt;
       std::vector<LeafSpec> leaves;
@@ -1171,13 +1238,25 @@ std::optional<std::string> asWhileP(const Node& n) {
         return dsplit(n.forms[i], t, f);
       };
       std::shared_ptr<DTree> t = tree(0, 0);
-      return whilePJson(n.w, {A}, n.inv, n.entryP, {}, n.d, n.k, n.kl, n.j, n.b1, *t, leaves);
+      return whilePJson(n.w, test, n.inv, n.entryP, {}, n.d, n.k, n.kl, n.j, n.b1, *t, leaves);
     }
     default: return std::nullopt;
   }
 }
 
 }  // namespace
+
+bool hasEnds(const Node& n) {
+  switch (n.kind) {
+    case Node::Weaken: return n.isEnd;
+    case Node::Seq: return n.c2 && hasEnds(*n.c2);
+    case Node::Ite: {
+      auto endable = [](const NodeP& b) { return b && (b->kind == Node::Dead || hasEnds(*b)); };
+      return endable(n.c1) && endable(n.c2) && (hasEnds(*n.c1) || hasEnds(*n.c2));
+    }
+    default: return false;
+  }
+}
 
 std::optional<std::string> whilePProblem(const Node& n) {
   whilePWhy().clear();

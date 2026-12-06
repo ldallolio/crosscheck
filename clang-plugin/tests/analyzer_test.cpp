@@ -738,6 +738,69 @@ TEST(LoopCases, FourCases) {
   EXPECT_EQ(f.certificate, "emitted");
 }
 
+// A test `a || b` of disequalities: certified as a loop with cases whose test has two
+// alternatives (Lean `whileP`).
+TEST(LoopCases, OrOfDisequalities) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int x, CROSSCHECK_RANGE(-10, 10) int y) {
+      int s = 0;
+      while (x != 0 || y != 0) {
+        if (x > 0) x--;
+        else if (x < 0) x++;
+        else if (y > 0) y--;
+        else y++;
+        s++;
+      }
+      return s;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded);
+  EXPECT_EQ(f.certificate, "emitted");
+}
+
+// The same loop where `y` moves away from 0 when it is negative: it never ends.
+TEST(Unsound, OrOfDisequalitiesWithoutDescent) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-10, 10) int x, CROSSCHECK_RANGE(-10, 10) int y) {
+      int s = 0;
+      while (x != 0 || y != 0) {
+        if (x > 0) x--;
+        else if (x < 0) x++;
+        else if (y > 0) y--;
+        else y--;
+        s++;
+      }
+      return s;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// A body that ends in a conditional whose branches leave different facts: each branch is an
+// end of the case (Lean `checkEnd`); joined, the decrease is not provable.
+TEST(LoopCases, EndsPerPath) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_COST(1) extern int choose(void);
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(-100, 100) int y) {
+      int z = 0;
+      while (y > 0 && x > 0) {
+        if (x > y) z = y;
+        else z = x;
+        if (choose() != 0) { y = y + x; x = z - 1; }
+        else { x = y + x; y = z - 1; }
+      }
+      return z;
+    })", o);
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded);
+  EXPECT_EQ(f.certificate, "emitted");
+}
+
 // Size bounds: a loop with at most 100 iterations adds at most 2 to `y` per iteration,
 // so `y <= 300` after it, which bounds the second loop.
 TEST(SizeBounds, AfterALoop) {

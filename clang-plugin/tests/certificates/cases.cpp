@@ -77,3 +77,31 @@ CROSSCHECK_REALTIME int zig(CROSSCHECK_RANGE(-10, 10) int x, CROSSCHECK_RANGE(-1
   }
   return s;
 }
+
+// A test `a || b` whose parts are disequalities (Lean `whileP`, a test of two alternatives):
+// x and y walk to 0, the potential |x| + |y| fixed by the case of the entry.
+CROSSCHECK_REALTIME int walk(CROSSCHECK_RANGE(-10, 10) int x, CROSSCHECK_RANGE(-10, 10) int y) {
+  int s = 0;
+  while (x != 0 || y != 0) {
+    if (x > 0) x--;
+    else if (x < 0) x++;
+    else if (y > 0) y--;
+    else y++;
+    s++;
+  }
+  return s;
+}
+
+// The body ends in a conditional whose branches leave different facts: each branch is an end
+// of its own (Lean `checkEnd`), where the decrease is proved on that path only.
+CROSSCHECK_COST(1) extern int choose(void);
+CROSSCHECK_REALTIME int minStep(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(-100, 100) int y) {
+  int z = 0;
+  while (y > 0 && x > 0) {
+    if (x > y) z = y;
+    else z = x;
+    if (choose() != 0) { y = y + x; x = z - 1; }
+    else { x = y + x; y = z - 1; }
+  }
+  return z;
+}
