@@ -329,6 +329,7 @@ TEST(Bounds, VariableNoPremiseMentions) {
 // --- certificates (the checker's own operations, src/core/Cert.hpp) -------------
 
 #include "core/Cert.hpp"
+#include "core/PolyCert.hpp"
 #include "core/PotSynth.hpp"
 
 namespace {
@@ -404,39 +405,47 @@ TEST(PotCert, NestJson) {
   auto L = [&](Vec sv, std::int64_t c) { return Lin{sh(std::move(sv)), {}, c}; };
   auto E = [&](Vec sv, std::int64_t c) { return PExp{sh(std::move(sv)), c}; };
   auto F = [](std::uint64_t mu, std::vector<std::uint64_t> lam) { return Farkas{mu, std::move(lam)}; };
-  auto C = [&](Farkas le, Farkas fl) { return PotCert{{1, {1}, std::move(fl)}, {1, {1}, std::move(le)}}; };
   auto P = [&](std::int64_t c) { return L({5, 2}, c); };
+  // a comparison `w + B <= A` under `prem`, certified by a tree of cases (Lean `potLeT`)
+  auto C = [&](const Assn& prem, std::uint64_t w, const Lin& B, const Lin& A) {
+    QCert q;
+    q.poly = polyCertificate(prem, w, toPP({}, Pot(B)), toPP({}, Pot(A)));
+    EXPECT_TRUE(q.poly != nullptr);
+    return q;
+  };
+  const Lin x1 = L({-1, 0}, 1), x0 = L({-1, 0}, 0), y0 = L({0, -1}, 0), y1 = L({0, -1}, 1);
+  const Lin xm = L({-1, 0}, -1), yp = L({0, 1}, 0), xp = L({1, 0}, 0);
   const Assn inv{L({-1, 0}, 0), L({0, -1}, 0)};
   auto mk = [](PNode n) { return std::make_shared<const PNode>(std::move(n)); };
 
   PNode innerAssign{PNode::Assign};
   innerAssign.w = 1; innerAssign.x = 3; innerAssign.a = E({0, 1}, -1);
-  innerAssign.cert = C(F(1, {0, 0}), F(1, {5, 2}));
+  innerAssign.cert = C({x0, y1}, 1, P(0), P(1));
   PNode innerBody{PNode::Weaken};
   innerBody.pre = {L({-1, 0}, 0), L({0, -1}, 1)}; innerBody.pot = P(1);
   innerBody.post = inv; innerBody.potAfter = P(2);
   innerBody.certsPre = {F(1, {0, 1, 0}), F(1, {1, 0, 0})};
-  innerBody.cert = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
+  innerBody.cert = C({y1, x0, y0}, 0, P(1), P(1));
   innerBody.certsPost = {F(1, {1, 0}), F(1, {0, 1})};
-  innerBody.cert2 = C(F(1, {0, 0}), F(1, {5, 2}));
+  innerBody.cert2 = C({x0, y0}, 0, P(2), P(2));
   innerBody.c1 = mk(innerAssign);
   PNode inner{PNode::While};
   inner.w = 1; inner.g = E({0, -1}, 1); inner.Ab = P(1);
-  inner.cert = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
-  inner.cert2 = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
+  inner.cert = C({y1, x0, y0}, 1, P(1), P(2));
+  inner.cert2 = C({yp, x0, y0}, 1, P(1), P(2));
   inner.c1 = mk(innerBody);
   PNode innerW{PNode::Weaken};
   innerW.pre = inv; innerW.pot = P(2);
   innerW.post = {L({0, 1}, 0), L({-1, 0}, 0), L({0, -1}, 0)}; innerW.potAfter = P(1);
   innerW.certsPre = {F(1, {1, 0, 0}), F(1, {0, 0, 1})};
-  innerW.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
+  innerW.cert = C({x0, xm, y1}, 0, P(2), P(2));
   innerW.certsPost = {F(1, {0, 1, 0}), F(1, {0, 0, 1})};
-  innerW.cert2 = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
+  innerW.cert2 = C({yp, x0, y0}, 0, P(1), P(1));
   innerW.c1 = mk(inner);
   PNode decA{PNode::Assign};
-  decA.w = 1; decA.x = 2; decA.a = E({1}, -1); decA.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
+  decA.w = 1; decA.x = 2; decA.a = E({1}, -1); decA.cert = C({x1, x0, y0}, 1, P(-1), P(0));
   PNode incB{PNode::Assign};
-  incB.w = 0; incB.x = 3; incB.a = E({0, 1}, 1); incB.cert = C(F(1, {0, 0, 0}), F(1, {5, 0, 2}));
+  incB.w = 0; incB.x = 3; incB.a = E({0, 1}, 1); incB.cert = C({x0, xm, y0}, 0, P(4), P(4));
   PNode seq2{PNode::Seq};
   seq2.c1 = mk(incB); seq2.mid = {L({-1, 0}, 0), L({-1, 0}, -1), L({0, -1}, 1)}; seq2.midPot = P(2);
   seq2.c2 = mk(innerW);
@@ -445,8 +454,8 @@ TEST(PotCert, NestJson) {
   seq1.c2 = mk(seq2);
   PNode outer{PNode::While};
   outer.w = 1; outer.g = E({-1, 0}, 1); outer.Ab = P(0);
-  outer.cert = C(F(1, {0, 0, 0}), F(1, {0, 5, 2}));
-  outer.cert2 = C(F(1, {0, 5, 2}), F(1, {0, 5, 2}));
+  outer.cert = C({x1, x0, y0}, 1, P(0), P(1));
+  outer.cert2 = C({xp, x0, y0}, 1, L({}, 0), P(1));
   outer.c1 = mk(seq1);
 
   const std::string json = potFileJson({potCertificateJson(
@@ -468,7 +477,7 @@ TEST(PotCert, NumericBound) {
   auto r = numericBound(range, Pot(Lin{{5, 2}, {}, 1}));
   ASSERT_TRUE(r.has_value());
   EXPECT_EQ(r->first, 71u);
-  EXPECT_EQ(r->second.base.size(), 2u);  // one Farkas certificate per sublist of the terms
+  EXPECT_TRUE(r->second.poly != nullptr);  // a tree of cases
   // without an upper bound on b: no number
   EXPECT_FALSE(numericBound({range[0], range[2], range[3]}, Pot(Lin{{5, 2}, {}, 1})).has_value());
   // a product g0 * b, at most 3 * 10 = 30, proved as polynomials
