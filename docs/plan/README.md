@@ -355,8 +355,13 @@ The order agreed on 2026-12-06:
    disequalities is a loop with cases whose test has two parts (`walk`). `Lobnya-Boolean-Reordered` for all inputs
    followed the same day: when the starting cases have no common bound, the loop is certified once
    per starting case (`if_0 (form <= 0) L else L`).
-2. **Cutting planes**: Chvátal–Gomory proofs of any depth. They would replace the one rounding of
-   `entails1`, the gcd rounding of `PolyCert` and the congruence rules of `ThumbDataCore`.
+2. **Cutting planes** (2026-12-06, done in part): Chvátal–Gomory proofs of any depth were already
+   accepted, as nested `weaken` nodes, each step one rounding of `entails1`; stated and proved
+   (`entailsCP_sound`, example `cpCert_checks`) and written in Paper I. Not done, on purpose:
+   the gcd rounding of `PolyCert` is already that same single rounding, and the congruence rules
+   of `ThumbDataCore` (a value is a multiple of 4) are not inequalities, so cutting planes
+   cannot replace them (that would need Presburger arithmetic). Left as an experiment: a
+   generator search for deeper roundings, only if a measurement shows programs that gain.
 3. **Growth by a factor**: one theorem for `V' ≤ a·V + b` (logarithmic, linear or exponential
    bounds). It would replace `whileLog`, `whileGrow`, the logarithmic potentials of machine code
    and part of the exponential terms.

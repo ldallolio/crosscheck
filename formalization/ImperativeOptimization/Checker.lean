@@ -174,6 +174,44 @@ theorem entailsAll_sound {ps gs : List Lin} {certs : List (ℕ × List ℕ)}
       rw [holds_cons]
       exact ⟨entails1_sound h.1 hps, ih h.2⟩
 
+/-- The lemmas of a cutting-plane proof hold wherever the premises hold. -/
+theorem cutsOk_sound {cuts : List (Lin × (ℕ × List ℕ))} :
+    ∀ {ps : List Lin}, cutsOk ps cuts = true → ∀ {ρ s : Env}, holds ps ρ s →
+      holds (ps ++ cuts.map Prod.fst) ρ s := by
+  induction cuts with
+  | nil => intro ps _ ρ s hps; simpa using hps
+  | cons lc rest ih =>
+    obtain ⟨l, c⟩ := lc
+    intro ps h ρ s hps
+    simp only [cutsOk, Bool.and_eq_true] at h
+    have hl : l.eval ρ s ≤ 0 := entails1_sound h.1 hps
+    have hps' : holds (ps ++ [l]) ρ s := by
+      intro e he
+      rcases List.mem_append.mp he with he | he
+      · exact hps e he
+      · simp only [List.mem_singleton] at he; subst he; exact hl
+    have := ih h.2 hps'
+    simpa [List.append_assoc] using this
+
+/-- A cutting-plane proof is sound: the goal holds wherever the premises hold. -/
+theorem entailsCP_sound {ps : List Lin} {cuts : List (Lin × (ℕ × List ℕ))} {g : Lin}
+    {cert : ℕ × List ℕ} (h : entailsCP ps cuts g cert = true) {ρ s : Env} (hps : holds ps ρ s) :
+    g.eval ρ s ≤ 0 := by
+  simp only [entailsCP, Bool.and_eq_true] at h
+  exact entails1_sound h.2 (cutsOk_sound h.1 hps)
+
+/-- Two rounds are needed: from `2x ≤ 1` and `2y ≤ 6x + 1`, first `x ≤ 0`, then `y ≤ 0`. -/
+def cpPrem : List Lin := [⟨[2, 0], [], -1⟩, ⟨[-6, 2], [], -1⟩]
+
+theorem cpCert_checks :
+    entailsCP cpPrem [(⟨[1, 0], [], 0⟩, (2, [1, 0]))] ⟨[0, 1], [], 0⟩ (2, [0, 1, 6]) = true := by
+  decide
+
+/-- Without the lemma `x ≤ 0`, one rounded combination does not give `y ≤ 0` (here: the
+    combination that cancels `x` leaves `4y ≤ 4`). -/
+theorem cpPrem_one_round_rejected : entails1 cpPrem ⟨[0, 1], [], 0⟩ (2, [3, 1]) = false := by
+  decide
+
 /-! ### Symbolic bounds -/
 
 theorem dotN_nadd (l m : List ℕ) (f : Env) : dotN (nadd l m) f = dotN l f + dotN m f := by

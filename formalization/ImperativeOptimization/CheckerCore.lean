@@ -95,6 +95,19 @@ def entails1 (ps : List Lin) (g : Lin) (cert : Nat × List Nat) : Bool :=
   let r := (g.smul cert.1).add ((comb cert.2 ps).smul (-1))
   decide (0 < cert.1) && isZero r.sv && isZero r.lv && decide (r.c < cert.1)
 
+/-- A cutting-plane proof (Chvátal–Gomory proofs of any depth, Schrijver Section 23.2): the
+    lemmas `l` derived in order, each by `entails1` (one rounded combination) from the premises
+    and the lemmas before it. -/
+def cutsOk : List Lin → List (Lin × (Nat × List Nat)) → Bool
+  | _, [] => true
+  | ps, (l, c) :: rest => entails1 ps l c && cutsOk (ps ++ [l]) rest
+
+/-- `ps ⊢ g` by a cutting-plane proof: the lemmas `cuts`, then `g` from the premises and the
+    lemmas. With no lemma it is `entails1`. -/
+def entailsCP (ps : List Lin) (cuts : List (Lin × (Nat × List Nat))) (g : Lin)
+    (cert : Nat × List Nat) : Bool :=
+  cutsOk ps cuts && entails1 (ps ++ cuts.map Prod.fst) g cert
+
 /-- One certificate per goal. -/
 def entailsAll (ps : List Lin) : List Lin → List (Nat × List Nat) → Bool
   | [], [] => true
