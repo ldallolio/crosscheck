@@ -963,18 +963,28 @@ std::uint64_t& whilePCount() {
 }
 
 /// The JSON of a `whileP` node, or nothing if a certificate is not found.
+/// Why the last `whilePJson` failed (for the generator's message).
+std::string& whilePWhy() {
+  static thread_local std::string w;
+  return w;
+}
+std::nullopt_t whilePFail(const char* why) {
+  whilePWhy() = why;
+  return std::nullopt;
+}
+
 std::optional<std::string> whilePJson(std::uint64_t w, const Test& test, const Assn& inv, const Assn& P,
                                       const Assn& E, std::uint64_t d, std::int64_t k,
                                       const std::vector<std::uint64_t>& kl, std::size_t j, const SB& Wb,
                                       const DTree& tree, const std::vector<LeafSpec>& leaves) {
   std::vector<Assn> paths;
   pathsOf(tree, {}, paths);
-  if (paths.size() != leaves.size()) return std::nullopt;
+  if (paths.size() != leaves.size()) return whilePFail("internal: the tree of cases");
   const std::vector<Assn> alts = testLins(test);
   std::vector<Farkas> entryInv;
   for (const Lin& e : inv) {
     std::optional<Farkas> f = farkas(P, e);
-    if (!f) return std::nullopt;
+    if (!f) return whilePFail("the invariant on entry");
     entryInv.push_back(*f);
   }
   std::string exitCerts = "[";
@@ -983,7 +993,7 @@ std::optional<std::string> whilePJson(std::uint64_t w, const Test& test, const A
     std::vector<Farkas> cs;
     for (const Assn& N : fails) {
       std::optional<Farkas> f = orNone(cat(N, inv), E[q]);
-      if (!f) return std::nullopt;
+      if (!f) return whilePFail("a fact after the loop");
       cs.push_back(*f);
     }
     exitCerts += (q ? "," : "") + fks(cs);
@@ -1001,7 +1011,7 @@ std::optional<std::string> whilePJson(std::uint64_t w, const Test& test, const A
       std::vector<Farkas> cs;
       for (const Assn& A : alts) {
         std::optional<Farkas> f = orNone(cat(A, base), L.F[q]);
-        if (!f) return std::nullopt;
+        if (!f) return whilePFail("a fact that the test gives to a case");
         cs.push_back(*f);
       }
       fCerts += (q ? "," : "") + fks(cs);
@@ -1010,11 +1020,12 @@ std::optional<std::string> whilePJson(std::uint64_t w, const Test& test, const A
     std::optional<Farkas> pos =
         farkas(cat(L.F, base), Lin{vsmul(-1, L.pot.sv), {}, static_cast<std::int64_t>(d) - L.pot.c});
     std::optional<Farkas> entry = orNone(cat(paths[i], P), Lin{L.pot.sv, klv, L.pot.c - k});
-    if (!pos || !entry) return std::nullopt;
+    if (!pos) return whilePFail("the potential of a case is not shown positive");
+    if (!entry) return whilePFail("the potential of a case on entry");
     std::vector<Farkas> trans;
     for (std::size_t q = 0; q < leaves.size(); ++q) {
       std::optional<Farkas> f = orNone(cat(paths[q], L.post), ghost(leaves[q].pot, j, static_cast<std::int64_t>(d)));
-      if (!f) return std::nullopt;
+      if (!f) return whilePFail("a transition between the cases does not lower the potential");
       trans.push_back(*f);
     }
     Assn pre = cat(L.F, base);
@@ -1022,12 +1033,12 @@ std::optional<std::string> whilePJson(std::uint64_t w, const Test& test, const A
     std::vector<Farkas> preCerts, postCerts;
     for (const Lin& e : L.pre) {
       std::optional<Farkas> f = farkas(pre, e);
-      if (!f) return std::nullopt;
+      if (!f) return whilePFail("the precondition of the body of a case");
       preCerts.push_back(*f);
     }
     for (const Lin& e : inv) {
       std::optional<Farkas> f = farkas(L.post, e);
-      if (!f) return std::nullopt;
+      if (!f) return whilePFail("the invariant after the body of a case");
       postCerts.push_back(*f);
     }
     cases += std::string(i ? "," : "") + "{\"pot\":" + pexp(L.pot) + ",\"F\":" + assn(L.F) +
@@ -1165,6 +1176,16 @@ std::optional<std::string> asWhileP(const Node& n) {
     default: return std::nullopt;
   }
 }
+
+}  // namespace
+
+std::optional<std::string> whilePProblem(const Node& n) {
+  whilePWhy().clear();
+  if (asWhileP(n)) return std::nullopt;
+  return whilePWhy().empty() ? std::string("a certificate of the loop with cases") : whilePWhy();
+}
+
+namespace {
 
 std::string node(const Node& n) {
   // The loops with cases are written as `whileP`, the only such node the checker reads; if a

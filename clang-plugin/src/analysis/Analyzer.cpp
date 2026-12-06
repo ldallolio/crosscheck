@@ -2900,23 +2900,24 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     // { if (x <= 50) y++; else y--; x++; }`).
     std::vector<Constraint> entryDecided;
     const std::size_t maxCases = fc.caseDepth == 0 ? 4 : 2;
-    // Two conditions on the same line (the same variable part up to a factor, whatever the
-    // constant: `x - y <= 0`, `y - x + 1 <= 0`, `2y - 2x <= 0`) split the states in the same
-    // way, so only the first one is a candidate: the limited slots go to different conditions.
+    // Two conditions that split the states in exactly the same way (`x - y <= 0` and
+    // `2x - 2y <= 0`, or its complement over the integers `y - x + 1 <= 0`) count as one
+    // candidate, so that the limited slots go to different splits. Conditions on the same line
+    // with other constants (`d <= 1` and `d >= 1`) split differently and are both kept.
     auto sameLine = [](const LinExpr& a, const LinExpr& b) {
       const auto& ta = a.terms();
       const auto& tb = b.terms();
       if (ta.size() != tb.size() || ta.empty()) return false;
-      const std::int64_t a0 = ta.begin()->second;
       auto ib = tb.find(ta.begin()->first);
       if (ib == tb.end()) return false;
-      const std::int64_t b0 = ib->second;
+      const __int128 a0 = ta.begin()->second, b0 = ib->second;  // b = (b0 / a0) * a on the terms
       for (const auto& [id, co] : ta) {
         auto it = tb.find(id);
-        if (it == tb.end()) return false;
-        if (static_cast<__int128>(co) * b0 != static_cast<__int128>(it->second) * a0) return false;
+        if (it == tb.end() || static_cast<__int128>(co) * b0 != static_cast<__int128>(it->second) * a0) return false;
       }
-      return true;
+      const __int128 ca = a.constantTerm(), cb = b.constantTerm();
+      if ((a0 > 0) == (b0 > 0)) return cb * a0 == ca * b0;  // the same half: b = k a, k > 0
+      return cb * a0 == (ca - 1) * b0;                      // the complement: b = k (1 - a), k > 0
     };
     auto addCase = [&](const Constraint& c) {
       if (c.e.poisoned() || c.e.isConstant() || cases.size() + entryDecided.size() >= maxCases) return;
@@ -6369,6 +6370,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (pwStart) pw.insert(pw.begin(), (*pwStart) ? cert::toLin(forms[0]) : cert::negLin(forms[0]));
     for (const Lin& l : entry) pw.push_back(l);
     wn.entryP = pw;
+    // every certificate of the loop with cases, found now (the writer only writes them)
+    if (std::optional<std::string> why = cert::whilePProblem(wn)) return cc.failed("loop with cases: " + *why), std::nullopt;
     std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
     if (!pc) return cc.failed("internal: loop entry (loop with cases)"), std::nullopt;
     const Assn qw = inv;

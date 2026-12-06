@@ -257,6 +257,9 @@ std::int64_t symbolicScale(const Assn& p, const PExp& e, std::size_t t, std::siz
 /// The variables a certificate's program may modify (Lean `writes`); `mods[f]` are the
 /// declared variables of function `f`.
 std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std::size_t>>& mods);
+/// For a loop with cases (written as Lean `whileP`): nothing if every certificate of the node is
+/// found, else what is missing.
+std::optional<std::string> whilePProblem(const Node& n);
 
 /// A function of a program certificate (Lean `FunCert`); no body: an assumed contract.
 struct FunJson {
