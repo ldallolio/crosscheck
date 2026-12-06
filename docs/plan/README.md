@@ -315,6 +315,39 @@ many as KoAT2: textbook_ex3 (degree 4), jama_ex6 (degree 3), jama_ex4, CPU2006_x
 The checker needed a speed-up for these certificates (zero terms dropped, terms merged after each
 product: 53 min -> 0.1 s).
 
+## General theorems instead of special cases (chosen by the author on 2026-12-06)
+
+The order agreed on 2026-12-06:
+
+1. **Piecewise-linear certificates** (in progress, branch `pl-certs`). One loop node replaces
+   `whileNe`, `whileNeD`, `whileOr` and `whileCase`. The author had dropped a narrower version
+   on 2026-12-01 and chose this one on 2026-12-06. Its parts:
+   - the test: any disjunction of conjunctions of `g ≤ 0` and `a ≠ 0`;
+   - the body: a tree of tests of weight 0 that picks a case, each case with its own potential
+     and its own copy of the body;
+   - the proof obligations, each a Farkas certificate or a proof that the situation cannot occur:
+     the entry, positivity, every transition from one case to the next, and the exit.
+
+   The cases form a partition (the tree of tests), so no proof of coverage is needed.
+   Reluplex (Katz, Barrett, Dill, Julian, Kochenderfer, CAV 2017) splits the cases of `max(0, x)`
+   lazily in the simplex. Its successor's proofs are reported to be the same shape: trees of case
+   splits with Farkas leaves. Both are to be read before they are cited. Later: comparisons of
+   potentials as the same trees, replacing `potLe`'s enumeration of subsets.
+2. **Cutting planes**: Chvátal–Gomory proofs of any depth. They would replace the one rounding of
+   `entails1`, the gcd rounding of `PolyCert` and the congruence rules of `ThumbDataCore`.
+3. **Growth by a factor**: one theorem for `V' ≤ a·V + b` (logarithmic, linear or exponential
+   bounds). It would replace `whileLog`, `whileGrow`, the logarithmic potentials of machine code
+   and part of the exponential terms.
+4. **One checker**: potentials only. It would replace `whileUp`, `whileSz`, `triOk` and the
+   quadratic terms of `SB`. It needs summaries of callees in their arguments (resource
+   polymorphism, after Hoffmann).
+5. **Loops as recursion** (`cor:unary`), so that the checker also covers recursion.
+
+Domains: loops bounded by the contents of arrays (sparse matrices, strings, fields of
+structures; the main blocker of CMSIS-DSP), and the cost of CMSIS-NN inference. Also a Lean
+checker for the proofs of neural-network verifiers (Marabou), with exact arithmetic. That would
+certify the network with exact numbers, not its floating-point computation; this gap is open.
+
 ## Other directions, by expected effect on the comparisons
 
 - **Across calls** (Infer bounds 25 more TACLeBench functions): summaries in the parameters.
