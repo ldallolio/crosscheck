@@ -105,3 +105,16 @@ CROSSCHECK_REALTIME int minStep(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RA
   }
   return z;
 }
+
+// Cases whose bounds on entry have nothing in common (x + 1, -b, -x): the loop is certified
+// once per case of its entry (`if_0 (form <= 0) L else L`), each copy with its own entry bound
+// (with the option `symbolic`; here, with ranges, one constant bound serves; Lean `whileP`).
+CROSSCHECK_REALTIME int lobnya(CROSSCHECK_RANGE(-100, 100) int x, CROSSCHECK_RANGE(-100, 100) int b) {
+  while (b != 0) {
+    b = choose();
+    x = x - 1;
+    if (x >= 0) b = 1;
+    else b = 0;
+  }
+  return x;
+}

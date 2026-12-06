@@ -778,6 +778,47 @@ TEST(Unsound, OrOfDisequalitiesWithoutDescent) {
   EXPECT_FALSE(fn(r, "f").bounded);
 }
 
+// Cases whose bounds on entry have no common form: the loop is certified once per case of its
+// entry, with a bound for all inputs (option `symbolic`).
+TEST(LoopCases, EntryCasesSplit) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  ASSERT_TRUE(o.parse("symbolic"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_COST(1) extern int choose(void);
+    CROSSCHECK_REALTIME int f(int x, int b) {
+      while (b != 0) {
+        b = choose();
+        x = x - 1;
+        if (x >= 0) b = 1;
+        else b = 0;
+      }
+      return x;
+    })", o);
+  EXPECT_EQ(fn(r, "f").certificate, "emitted");
+}
+
+// The same loop where `b` stays 1 once `x` is negative: it never ends.
+TEST(Unsound, EntryCasesSplitWithoutDescent) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  ASSERT_TRUE(o.parse("symbolic"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_COST(1) extern int choose(void);
+    CROSSCHECK_REALTIME int f(int x, int b) {
+      while (b != 0) {
+        b = choose();
+        x = x - 1;
+        if (x >= 0) b = 1;
+        else b = 1;
+      }
+      return x;
+    })", o);
+  EXPECT_NE(fn(r, "f").certificate, "emitted");
+}
+
 // A body that ends in a conditional whose branches leave different facts: each branch is an
 // end of the case (Lean `checkEnd`); joined, the decrease is not provable.
 TEST(LoopCases, EndsPerPath) {
