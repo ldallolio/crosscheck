@@ -1,0 +1,2505 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://github.com/ldallolio/crosscheck/docs/certificate-format.schema.json",
+ "title": "CrossCheck cost certificates, version 2",
+ "description": "The files read by crosscheck-check (format crosscheck-certificates). The reader is formalization/CheckerMain.lean; this schema describes the shape of a file, the verified checker (Lean check, checkProgram) decides whether its certificates hold. See docs/certificate-format.md.",
+ "type": "object",
+ "properties": {
+  "format": {
+   "const": "crosscheck-certificates"
+  },
+  "version": {
+   "const": 2
+  },
+  "programs": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/Program"
+   }
+  },
+  "comment": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "format",
+  "version",
+  "programs"
+ ],
+ "additionalProperties": false,
+ "$defs": {
+  "Lin": {
+   "type": "object",
+   "properties": {
+    "c": {
+     "type": "integer"
+    },
+    "sv": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     }
+    },
+    "lv": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     }
+    }
+   },
+   "required": [
+    "c"
+   ],
+   "additionalProperties": false,
+   "description": "A linear constraint sv·x + lv·γ + c ≤ 0 (Lean Lin); missing sv/lv are empty."
+  },
+  "PExp": {
+   "type": "object",
+   "properties": {
+    "c": {
+     "type": "integer"
+    },
+    "sv": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     }
+    }
+   },
+   "required": [
+    "c"
+   ],
+   "additionalProperties": false,
+   "description": "An affine expression sv·x + c over the program variables (Lean PExp)."
+  },
+  "Farkas": {
+   "type": "object",
+   "properties": {
+    "mu": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "lam": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     }
+    }
+   },
+   "required": [
+    "mu",
+    "lam"
+   ],
+   "additionalProperties": false,
+   "description": "Farkas multipliers (Lean entails1): mu·goal − Σ lam[i]·premise[i] is a constant at most mu − 1."
+  },
+  "Bound": {
+   "description": "A symbolic bound (Lean SB): a natural number, or c + Σ co[j]·max(0,γj) + Σ a·max(0,γi)·max(0,γj) for q = [[a,i,j]...].",
+   "oneOf": [
+    {
+     "type": "integer",
+     "minimum": 0
+    },
+    {
+     "type": "object",
+     "properties": {
+      "c": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "co": {
+       "type": "array",
+       "items": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "q": {
+       "type": "array",
+       "items": {
+        "type": "array",
+        "items": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "minItems": 3,
+        "maxItems": 3
+       }
+      }
+     },
+     "required": [
+      "c"
+     ],
+     "additionalProperties": false
+    }
+   ]
+  },
+  "Atom": {
+   "description": "An atom of a loop test: e ≤ 0 or e ≠ 0.",
+   "oneOf": [
+    {
+     "type": "object",
+     "properties": {
+      "le": {
+       "$ref": "#/$defs/PExp"
+      }
+     },
+     "required": [
+      "le"
+     ],
+     "additionalProperties": false
+    },
+    {
+     "type": "object",
+     "properties": {
+      "ne": {
+       "$ref": "#/$defs/PExp"
+      }
+     },
+     "required": [
+      "ne"
+     ],
+     "additionalProperties": false
+    }
+   ]
+  },
+  "Shape": {
+   "description": "The tree of tests of a loop with cases.",
+   "oneOf": [
+    {
+     "const": "leaf"
+    },
+    {
+     "type": "object",
+     "properties": {
+      "split": {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/Shape"
+       },
+       "minItems": 2,
+       "maxItems": 2
+      }
+     },
+     "required": [
+      "split"
+     ],
+     "additionalProperties": false
+    }
+   ]
+  },
+  "PCase": {
+   "type": "object",
+   "properties": {
+    "pot": {
+     "$ref": "#/$defs/PExp"
+    },
+    "F": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Lin"
+     }
+    },
+    "fCerts": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/Farkas"
+      }
+     }
+    },
+    "posCert": {
+     "$ref": "#/$defs/Farkas"
+    },
+    "entry": {
+     "$ref": "#/$defs/Farkas"
+    }
+   },
+   "required": [
+    "pot",
+    "F",
+    "fCerts",
+    "posCert",
+    "entry"
+   ],
+   "additionalProperties": false,
+   "description": "One case of a loop with cases (Lean PCase)."
+  },
+  "Size": {
+   "type": "object",
+   "properties": {
+    "f": {
+     "$ref": "#/$defs/PExp"
+    },
+    "h": {
+     "type": "integer"
+    },
+    "uc": {
+     "type": "integer"
+    },
+    "ul": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     }
+    }
+   },
+   "required": [
+    "f",
+    "h",
+    "uc"
+   ],
+   "additionalProperties": false,
+   "description": "A size fact of whileSz."
+  },
+  "Node": {
+   "description": "A node of an annotated program (Lean ACmd); the checker's conditions are those of Lean check.",
+   "type": "object",
+   "required": [
+    "node"
+   ],
+   "properties": {
+    "node": {
+     "enum": [
+      "skip",
+      "assign",
+      "havoc",
+      "havocC",
+      "assume",
+      "seq",
+      "ite",
+      "iteEq",
+      "while",
+      "whileAnd",
+      "whileGeo",
+      "whileUp",
+      "whileSz",
+      "whileP",
+      "weaken",
+      "dead",
+      "call"
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "skip"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "skip"
+       }
+      },
+      "required": [
+       "node"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "assign"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "assign"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "x": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "a": {
+        "$ref": "#/$defs/PExp"
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "x",
+       "a"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "havoc"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "havoc"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "x": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "x"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "havocC"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "havocC"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "x": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "cs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/PExp"
+        }
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "x",
+       "cs"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "assume"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "assume"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "cs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/PExp"
+        }
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "cs"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "seq"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "seq"
+       },
+       "c1": {
+        "$ref": "#/$defs/Node"
+       },
+       "mid": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "B1": {
+        "$ref": "#/$defs/Bound"
+       },
+       "B2": {
+        "$ref": "#/$defs/Bound"
+       },
+       "c2": {
+        "$ref": "#/$defs/Node"
+       }
+      },
+      "required": [
+       "node",
+       "c1",
+       "mid",
+       "B1",
+       "B2",
+       "c2"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "ite"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "ite"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "g": {
+        "$ref": "#/$defs/PExp"
+       },
+       "B1": {
+        "$ref": "#/$defs/Bound"
+       },
+       "B2": {
+        "$ref": "#/$defs/Bound"
+       },
+       "c1": {
+        "$ref": "#/$defs/Node"
+       },
+       "c2": {
+        "$ref": "#/$defs/Node"
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "g",
+       "B1",
+       "B2",
+       "c1",
+       "c2"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "iteEq"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "iteEq"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "g": {
+        "$ref": "#/$defs/PExp"
+       },
+       "B1": {
+        "$ref": "#/$defs/Bound"
+       },
+       "B2": {
+        "$ref": "#/$defs/Bound"
+       },
+       "c1": {
+        "$ref": "#/$defs/Node"
+       },
+       "c2": {
+        "$ref": "#/$defs/Node"
+       },
+       "sgn": {
+        "type": "boolean"
+       },
+       "sgnCert": {
+        "$ref": "#/$defs/Farkas"
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "g",
+       "B1",
+       "B2",
+       "c1",
+       "c2"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "while"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "while"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "inv": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "pot": {
+        "$ref": "#/$defs/PExp"
+       },
+       "j": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "Wb": {
+        "$ref": "#/$defs/Bound"
+       },
+       "body": {
+        "$ref": "#/$defs/Node"
+       },
+       "g": {
+        "$ref": "#/$defs/PExp"
+       },
+       "d": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "k": {
+        "type": "integer"
+       },
+       "posCert": {
+        "$ref": "#/$defs/Farkas"
+       },
+       "kl": {
+        "type": "array",
+        "items": {
+         "type": "integer",
+         "minimum": 0
+        }
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "inv",
+       "pot",
+       "j",
+       "Wb",
+       "body",
+       "g",
+       "d",
+       "k",
+       "posCert"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "whileAnd"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "whileAnd"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "inv": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "pot": {
+        "$ref": "#/$defs/PExp"
+       },
+       "j": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "Wb": {
+        "$ref": "#/$defs/Bound"
+       },
+       "body": {
+        "$ref": "#/$defs/Node"
+       },
+       "gs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/PExp"
+        }
+       },
+       "d": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "k": {
+        "type": "integer"
+       },
+       "posCert": {
+        "$ref": "#/$defs/Farkas"
+       },
+       "kl": {
+        "type": "array",
+        "items": {
+         "type": "integer",
+         "minimum": 0
+        }
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "inv",
+       "pot",
+       "j",
+       "Wb",
+       "body",
+       "gs",
+       "d",
+       "k",
+       "posCert"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "whileGeo"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "whileGeo"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "inv": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "pot": {
+        "$ref": "#/$defs/PExp"
+       },
+       "j": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "Wb": {
+        "$ref": "#/$defs/Bound"
+       },
+       "body": {
+        "$ref": "#/$defs/Node"
+       },
+       "up": {
+        "type": "boolean"
+       },
+       "gs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/PExp"
+        }
+       },
+       "a": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "c": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "k": {
+        "type": "integer"
+       },
+       "cert": {
+        "$ref": "#/$defs/Farkas"
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "inv",
+       "pot",
+       "j",
+       "Wb",
+       "body",
+       "up",
+       "gs",
+       "a",
+       "c",
+       "k",
+       "cert"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "whileUp"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "whileUp"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "inv": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "pot": {
+        "$ref": "#/$defs/PExp"
+       },
+       "j": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "Wb": {
+        "$ref": "#/$defs/Bound"
+       },
+       "body": {
+        "$ref": "#/$defs/Node"
+       },
+       "gs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/PExp"
+        }
+       },
+       "d": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "k": {
+        "type": "integer"
+       },
+       "posCert": {
+        "$ref": "#/$defs/Farkas"
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "inv",
+       "pot",
+       "j",
+       "Wb",
+       "body",
+       "gs",
+       "d",
+       "k",
+       "posCert"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "whileSz"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "whileSz"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "inv": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "pot": {
+        "$ref": "#/$defs/PExp"
+       },
+       "j": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "Wb": {
+        "$ref": "#/$defs/Bound"
+       },
+       "body": {
+        "$ref": "#/$defs/Node"
+       },
+       "gs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/PExp"
+        }
+       },
+       "d": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "k": {
+        "type": "integer"
+       },
+       "posCert": {
+        "$ref": "#/$defs/Farkas"
+       },
+       "szs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Size"
+        }
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "inv",
+       "pot",
+       "j",
+       "Wb",
+       "body",
+       "gs",
+       "d",
+       "k",
+       "posCert",
+       "szs"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "whileP"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "whileP"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "test": {
+        "type": "array",
+        "items": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/Atom"
+         }
+        }
+       },
+       "inv": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "cases": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/PCase"
+        }
+       },
+       "d": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "k": {
+        "type": "integer"
+       },
+       "j": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "entryInv": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Farkas"
+        }
+       },
+       "E": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "exitCerts": {
+        "type": "array",
+        "items": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/Farkas"
+         }
+        }
+       },
+       "shape": {
+        "$ref": "#/$defs/Shape"
+       },
+       "Wb": {
+        "$ref": "#/$defs/Bound"
+       },
+       "body": {
+        "$ref": "#/$defs/Node"
+       },
+       "kl": {
+        "type": "array",
+        "items": {
+         "type": "integer",
+         "minimum": 0
+        }
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "test",
+       "inv",
+       "cases",
+       "d",
+       "k",
+       "j",
+       "entryInv",
+       "E",
+       "exitCerts",
+       "shape",
+       "Wb",
+       "body"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "weaken"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "weaken"
+       },
+       "P": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "preCerts": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Farkas"
+        }
+       },
+       "B": {
+        "$ref": "#/$defs/Bound"
+       },
+       "Q": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Lin"
+        }
+       },
+       "postCerts": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Farkas"
+        }
+       },
+       "c": {
+        "$ref": "#/$defs/Node"
+       }
+      },
+      "required": [
+       "node",
+       "P",
+       "preCerts",
+       "B",
+       "Q",
+       "postCerts",
+       "c"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "dead"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "dead"
+       },
+       "cert": {
+        "$ref": "#/$defs/Farkas"
+       },
+       "c": {
+        "$ref": "#/$defs/Node"
+       }
+      },
+      "required": [
+       "node",
+       "cert",
+       "c"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "call"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "call"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "f": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "inst": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/PExp"
+        }
+       },
+       "preCerts": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Farkas"
+        }
+       },
+       "ubs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Bound"
+        }
+       },
+       "ubCerts": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/Farkas"
+        }
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "f",
+       "inst",
+       "preCerts",
+       "ubs",
+       "ubCerts"
+      ],
+      "additionalProperties": false
+     }
+    }
+   ]
+  },
+  "MExp": {
+   "description": "A mini-C expression (Lean MExp).",
+   "type": "object",
+   "required": [
+    "e"
+   ],
+   "properties": {
+    "e": {
+     "enum": [
+      "var",
+      "lit",
+      "add",
+      "sub",
+      "mul",
+      "neg",
+      "other"
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "e": {
+        "const": "var"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "e": {
+        "const": "var"
+       },
+       "x": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "e",
+       "x"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "e": {
+        "const": "lit"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "e": {
+        "const": "lit"
+       },
+       "k": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "e",
+       "k"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "e": {
+        "const": "add"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "e": {
+        "const": "add"
+       },
+       "a": {
+        "$ref": "#/$defs/MExp"
+       },
+       "b": {
+        "$ref": "#/$defs/MExp"
+       }
+      },
+      "required": [
+       "e",
+       "a",
+       "b"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "e": {
+        "const": "sub"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "e": {
+        "const": "sub"
+       },
+       "a": {
+        "$ref": "#/$defs/MExp"
+       },
+       "b": {
+        "$ref": "#/$defs/MExp"
+       }
+      },
+      "required": [
+       "e",
+       "a",
+       "b"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "e": {
+        "const": "mul"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "e": {
+        "const": "mul"
+       },
+       "a": {
+        "$ref": "#/$defs/MExp"
+       },
+       "b": {
+        "$ref": "#/$defs/MExp"
+       }
+      },
+      "required": [
+       "e",
+       "a",
+       "b"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "e": {
+        "const": "neg"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "e": {
+        "const": "neg"
+       },
+       "a": {
+        "$ref": "#/$defs/MExp"
+       }
+      },
+      "required": [
+       "e",
+       "a"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "e": {
+        "const": "other"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "e": {
+        "const": "other"
+       }
+      },
+      "required": [
+       "e"
+      ],
+      "additionalProperties": false
+     }
+    }
+   ]
+  },
+  "MCond": {
+   "description": "A mini-C test (Lean MCond).",
+   "type": "object",
+   "required": [
+    "c"
+   ],
+   "properties": {
+    "c": {
+     "enum": [
+      "cmp",
+      "not",
+      "and",
+      "or",
+      "other"
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "c": {
+        "const": "cmp"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "c": {
+        "const": "cmp"
+       },
+       "op": {
+        "enum": [
+         "<",
+         "<=",
+         ">",
+         ">="
+        ]
+       },
+       "a": {
+        "$ref": "#/$defs/MExp"
+       },
+       "b": {
+        "$ref": "#/$defs/MExp"
+       }
+      },
+      "required": [
+       "c",
+       "op",
+       "a",
+       "b"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "c": {
+        "const": "not"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "c": {
+        "const": "not"
+       },
+       "a": {
+        "$ref": "#/$defs/MCond"
+       }
+      },
+      "required": [
+       "c",
+       "a"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "c": {
+        "const": "and"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "c": {
+        "const": "and"
+       },
+       "a": {
+        "$ref": "#/$defs/MCond"
+       },
+       "b": {
+        "$ref": "#/$defs/MCond"
+       }
+      },
+      "required": [
+       "c",
+       "a",
+       "b"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "c": {
+        "const": "or"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "c": {
+        "const": "or"
+       },
+       "a": {
+        "$ref": "#/$defs/MCond"
+       },
+       "b": {
+        "$ref": "#/$defs/MCond"
+       }
+      },
+      "required": [
+       "c",
+       "a",
+       "b"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "c": {
+        "const": "other"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "c": {
+        "const": "other"
+       }
+      },
+      "required": [
+       "c"
+      ],
+      "additionalProperties": false
+     }
+    }
+   ]
+  },
+  "MStmt": {
+   "description": "A mini-C statement (Lean MStmt).",
+   "type": "object",
+   "required": [
+    "s"
+   ],
+   "properties": {
+    "s": {
+     "enum": [
+      "skip",
+      "assign",
+      "cost",
+      "call",
+      "assignU",
+      "div",
+      "seq",
+      "if",
+      "while",
+      "for"
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "skip"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "skip"
+       }
+      },
+      "required": [
+       "s"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "assign"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "assign"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "x": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "e": {
+        "$ref": "#/$defs/MExp"
+       }
+      },
+      "required": [
+       "s",
+       "w",
+       "x",
+       "e"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "cost"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "cost"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "s",
+       "w"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "call"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "call"
+       },
+       "f": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "args": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "x": {
+           "type": "integer",
+           "minimum": 0
+          },
+          "e": {
+           "$ref": "#/$defs/MExp"
+          },
+          "hi": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "x",
+          "e"
+         ],
+         "additionalProperties": false
+        }
+       }
+      },
+      "required": [
+       "s",
+       "f",
+       "args"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "assignU"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "assignU"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "x": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "hi": {
+        "type": "integer"
+       },
+       "e": {
+        "$ref": "#/$defs/MExp"
+       }
+      },
+      "required": [
+       "s",
+       "w",
+       "x",
+       "hi",
+       "e"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "div"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "div"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "x": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "op": {
+        "enum": [
+         "div",
+         "rem",
+         "and"
+        ]
+       },
+       "y": {
+        "$ref": "#/$defs/MExp"
+       },
+       "c": {
+        "type": "integer"
+       },
+       "old": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "s",
+       "w",
+       "x",
+       "op",
+       "y",
+       "c"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "seq"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "seq"
+       },
+       "ss": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/MStmt"
+        }
+       }
+      },
+      "required": [
+       "s",
+       "ss"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "if"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "if"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "c": {
+        "$ref": "#/$defs/MCond"
+       },
+       "a": {
+        "$ref": "#/$defs/MStmt"
+       },
+       "b": {
+        "$ref": "#/$defs/MStmt"
+       }
+      },
+      "required": [
+       "s",
+       "w",
+       "c",
+       "a",
+       "b"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "while"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "while"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "cs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/MCond"
+        }
+       },
+       "body": {
+        "$ref": "#/$defs/MStmt"
+       }
+      },
+      "required": [
+       "s",
+       "w",
+       "cs",
+       "body"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "for"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "for"
+       },
+       "init": {
+        "$ref": "#/$defs/MStmt"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "cs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/MCond"
+        }
+       },
+       "inc": {
+        "$ref": "#/$defs/MStmt"
+       },
+       "body": {
+        "$ref": "#/$defs/MStmt"
+       }
+      },
+      "required": [
+       "s",
+       "init",
+       "w",
+       "cs",
+       "inc",
+       "body"
+      ],
+      "additionalProperties": false
+     }
+    }
+   ]
+  },
+  "JStmt": {
+   "description": "A mini-C statement with jumps (Lean JStmt).",
+   "type": "object",
+   "required": [
+    "j"
+   ],
+   "properties": {
+    "j": {
+     "enum": [
+      "basic",
+      "seq",
+      "if",
+      "loop",
+      "break",
+      "continue",
+      "return",
+      "switch",
+      "do"
+     ]
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "j": {
+        "const": "basic"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "j": {
+        "const": "basic"
+       },
+       "s": {
+        "$ref": "#/$defs/MStmt"
+       }
+      },
+      "required": [
+       "j",
+       "s"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "j": {
+        "const": "seq"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "j": {
+        "const": "seq"
+       },
+       "js": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/JStmt"
+        }
+       }
+      },
+      "required": [
+       "j",
+       "js"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "j": {
+        "const": "if"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "j": {
+        "const": "if"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "c": {
+        "$ref": "#/$defs/MCond"
+       },
+       "a": {
+        "$ref": "#/$defs/JStmt"
+       },
+       "b": {
+        "$ref": "#/$defs/JStmt"
+       }
+      },
+      "required": [
+       "j",
+       "w",
+       "c",
+       "a",
+       "b"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "j": {
+        "const": "loop"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "j": {
+        "const": "loop"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "cs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/MCond"
+        }
+       },
+       "body": {
+        "$ref": "#/$defs/JStmt"
+       },
+       "inc": {
+        "$ref": "#/$defs/MStmt"
+       },
+       "fb": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "fc": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "j",
+       "w",
+       "cs",
+       "body"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "j": {
+        "const": "break"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "j": {
+        "const": "break"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "j",
+       "w"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "j": {
+        "const": "continue"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "j": {
+        "const": "continue"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "j",
+       "w"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "j": {
+        "const": "return"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "j": {
+        "const": "return"
+       },
+       "s": {
+        "$ref": "#/$defs/MStmt"
+       }
+      },
+      "required": [
+       "j",
+       "s"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "j": {
+        "const": "switch"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "j": {
+        "const": "switch"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "sc": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "groups": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/JStmt"
+        }
+       }
+      },
+      "required": [
+       "j",
+       "w",
+       "sc",
+       "groups"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "j": {
+        "const": "do"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "j": {
+        "const": "do"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "cs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/MCond"
+        }
+       },
+       "body": {
+        "$ref": "#/$defs/JStmt"
+       },
+       "fb": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "fc": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "j",
+       "w",
+       "cs",
+       "body"
+      ],
+      "additionalProperties": false
+     }
+    }
+   ]
+  },
+  "Function": {
+   "description": "A function of a program certificate (Lean FunCert): a body, or contract: true for an assumed contract. A function may call only the functions before it.",
+   "type": "object",
+   "if": {
+    "properties": {
+     "contract": {
+      "const": true
+     }
+    },
+    "required": [
+     "contract"
+    ]
+   },
+   "then": {
+    "type": "object",
+    "properties": {
+     "pre": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/Lin"
+      }
+     },
+     "bound": {
+      "$ref": "#/$defs/Bound"
+     },
+     "post": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/Lin"
+      }
+     },
+     "mods": {
+      "type": "array",
+      "items": {
+       "type": "integer",
+       "minimum": 0
+      }
+     },
+     "contract": {
+      "const": true
+     },
+     "name": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "pre",
+     "bound",
+     "post",
+     "mods",
+     "contract"
+    ],
+    "additionalProperties": false
+   },
+   "else": {
+    "type": "object",
+    "properties": {
+     "pre": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/Lin"
+      }
+     },
+     "bound": {
+      "$ref": "#/$defs/Bound"
+     },
+     "post": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/Lin"
+      }
+     },
+     "mods": {
+      "type": "array",
+      "items": {
+       "type": "integer",
+       "minimum": 0
+      }
+     },
+     "body": {
+      "$ref": "#/$defs/Node"
+     },
+     "name": {
+      "type": "string"
+     },
+     "contract": {
+      "const": false
+     },
+     "source": {
+      "$ref": "#/$defs/MStmt"
+     },
+     "jsource": {
+      "type": "object",
+      "properties": {
+       "ret": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "body": {
+        "$ref": "#/$defs/JStmt"
+       }
+      },
+      "required": [
+       "ret",
+       "body"
+      ],
+      "additionalProperties": false
+     },
+     "source_refused": {
+      "type": "string",
+      "description": "Why the plugin wrote no mini-C source (information only)."
+     }
+    },
+    "required": [
+     "pre",
+     "bound",
+     "post",
+     "mods",
+     "body"
+    ],
+    "additionalProperties": false
+   }
+  },
+  "Response": {
+   "type": "object",
+   "properties": {
+    "task": {
+     "type": "string"
+    },
+    "handlers": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "function": {
+        "type": "string"
+       },
+       "min_interarrival": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "overhead": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "function",
+       "min_interarrival"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "R": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "name": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "task",
+    "handlers",
+    "R"
+   ],
+   "additionalProperties": false,
+   "description": "A response-time claim (Lean rtaHolds)."
+  },
+  "Program": {
+   "type": "object",
+   "properties": {
+    "functions": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Function"
+     }
+    },
+    "name": {
+     "type": "string"
+    },
+    "variables": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "responses": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Response"
+     }
+    }
+   },
+   "required": [
+    "functions"
+   ],
+   "additionalProperties": false,
+   "description": "A program certificate: functions sharing one variable table (variables only names the indices, for --print)."
+  }
+ }
+}

@@ -35,6 +35,9 @@ jobs:
       # The verified checker as a program (CheckerMain.lean; no mathlib needed).
       - name: Certificate checker
         run: |
+          # the sample files against the JSON schema of the format (docs/certificate-format.schema.json)
+          sudo apt-get install -y --no-install-recommends python3-jsonschema
+          python3 formalization/test/check_schema.py
           lake build crosscheck-check
           # its JSON reader (JsonCore, no imports) against Lean.Json.parse
           lake build json-differential

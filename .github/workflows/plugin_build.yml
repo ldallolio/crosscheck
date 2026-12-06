@@ -192,6 +192,9 @@ jobs:
 
       - name: Check every certificate
         run: |
+          # the shape of every file against the JSON schema of the format, then the checker
+          sudo apt-get install -y --no-install-recommends python3-jsonschema
+          python3 formalization/test/check_schema.py certificates/*/*.json
           .lake/build/bin/crosscheck-check certificates/*/*.json | tee checked.txt
           echo "Accepted: $(grep -c '^ACCEPTED' checked.txt)" >> "$GITHUB_STEP_SUMMARY"
           echo "Validated against their mini-C source: $(grep -c '^VALIDATED' checked.txt)" >> "$GITHUB_STEP_SUMMARY"

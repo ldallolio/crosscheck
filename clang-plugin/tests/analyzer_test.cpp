@@ -1269,7 +1269,7 @@ TEST(Certificates, LogarithmicLoop) {
   ASSERT_TRUE(f.ok);
   EXPECT_EQ(f.certificate, "emitted");
   ASSERT_FALSE(r.certificates.empty());
-  EXPECT_NE(r.certificates.back().find("\"whileLog\""), std::string::npos);
+  EXPECT_NE(r.certificates.back().find("\"whileGeo\""), std::string::npos);
   EXPECT_NE(r.certificates.back().find("?old"), std::string::npos);
 }
 

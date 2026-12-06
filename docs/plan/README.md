@@ -364,8 +364,8 @@ The order agreed on 2026-12-06:
    generator search for deeper roundings, only if a measurement shows programs that gain.
 3. **Growth by a factor** (2026-12-06, done in the checker): one checker node `whileGeo` for a
    potential that shrinks (`a·V' + c ≤ V`) or grows (`a·V + c ≤ V'`, below a limit), `a ≥ 1`,
-   `c ≥ 0`, not both `1` and `0`; it replaced `whileLog` and `whileGrow` (their JSON is still read,
-   with `c = 0`), proved by `geoDown_sound`, `geoUp_sound` through the linear loop rule. New: the
+   `c ≥ 0`, not both `1` and `0`; it replaced `whileLog` and `whileGrow` (their JSON is no longer read:
+   no compatibility with earlier certificate files until the release on Reservoir), proved by `geoDown_sound`, `geoUp_sound` through the linear loop rule. New: the
    step `c` (example `heapCert_checks`, a heap index `i := 2i + 1`). Not done: the generator
    still writes `c = 0` only (a search for `c` would need an analysis that finds such loops);
    the logarithmic potentials of machine code (`ThumbDataCore`, `LoopCert.log`) and the

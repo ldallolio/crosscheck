@@ -255,17 +255,6 @@ partial def parseCmd (j : Json) : Except String ACmd := do
         (← parseArr j "inv" parseLin) (← parsePExp (← field j "pot")) (← getNat j "a")
         (← getNat j "c") (← getInt j "k") (← getNat j "j") (← parseFarkas (← field j "cert"))
         (← getSB j "Wb") (← parseCmd (← field j "body")))
-  -- the earlier names of its two cases with `c = 0` (certificates written before 2026-12-06)
-  | "whileLog" =>
-      pure (.whileGeo false (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
-        (← parsePExp (← field j "pot")) (← getNat j "b") 0 (← getInt j "k")
-        (← getNat j "j") (← parseFarkas (← field j "posCert")) (← getSB j "Wb")
-        (← parseCmd (← field j "body")))
-  | "whileGrow" =>
-      pure (.whileGeo true (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
-        (← parsePExp (← field j "pot")) (← getNat j "b") 0 (← getInt j "K")
-        (← getNat j "j") (← parseFarkas (← field j "capCert")) (← getSB j "Wb")
-        (← parseCmd (← field j "body")))
   | "whileUp" =>
       pure (.whileUp (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
         (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k")
@@ -439,14 +428,6 @@ def nameOf (j : Json) (k : String) : String :=
   | .ok s => s
   | .error _ => "(unnamed)"
 
-/-- Version 1: a single function, without calls. -/
-def parseCert (j : Json) : Except String Program := do
-  let body ← parseCmd (← field j "program")
-  -- A standalone certificate is not called: its own writes serve as its frame.
-  let F : FunCert := ⟨← parseArr j "pre" parseLin, ← getSB j "bound", ← parseArr j "post" parseLin,
-    writes [] body, some body⟩
-  pure ⟨nameOf j "function", strList j "variables", [(nameOf j "function", F)], [none], []⟩
-
 /-- Version 2: a function of a program certificate; `"contract": true` and no body for an
     assumed contract. -/
 def parseSource (j : Json) : Except String (Option Source) :=
@@ -471,8 +452,7 @@ def parseFile (j : Json) : Except String (List Program) := do
   if fmt != "crosscheck-certificates" then
     throw "not a certificate file (field 'format' must be \"crosscheck-certificates\")"
   let ver ← getNat j "version"
-  if ver == 1 then parseArr j "certificates" parseCert
-  else if ver == 2 then
+  if ver == 2 then
     parseArr j "programs" fun p => do
       let responses ← match p.getObjVal? "responses" with
         | .ok _ => parseArr p "responses" fun r => do
@@ -490,7 +470,7 @@ def parseFile (j : Json) : Except String (List Program) := do
         | .error _ => pure []
       pure ⟨nameOf p "name", strList p "variables", ← parseArr p "functions" parseFun,
         ← parseArr p "functions" parseSource, responses⟩
-  else throw s!"unsupported version {ver} (this checker reads versions 1 and 2)"
+  else throw s!"unsupported version {ver} (this checker reads version 2)"
 
 /-! ### Cycle certificates (`Cycles`) -/
 
