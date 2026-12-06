@@ -285,6 +285,30 @@ theorem app_equiv (a b : ACmd) : CEquiv Φ (app a b).toCmd (Cmd.seq a.toCmd b.to
       | exact CEquiv.refl _
       | exact (seq_skip_right _).symm
 
+theorem leGs_spec : ∀ {A : List Atom} {gs : List PExp}, leGs A = some gs → A = gs.map Atom.le
+  | [], gs, h => by simp only [leGs, Option.some.injEq] at h; subst h; rfl
+  | .le g :: as, gs, h => by
+      simp only [leGs, Option.map_eq_some_iff] at h
+      obtain ⟨gs', h', rfl⟩ := h
+      rw [leGs_spec h']; rfl
+  | .ne _ :: _, _, h => by simp [leGs] at h
+
+theorem canonAtom_holds (a : Atom) (s : Env) : (canonAtom a).holds s = a.holds s := by
+  cases a <;> simp [canonAtom, Atom.holds, canon_eval]
+
+theorem testHolds_canon (T : List (List Atom)) :
+    testHolds (T.map (·.map canonAtom)) = testHolds T := by
+  funext s; simp [testHolds, List.any_map, List.all_map, Function.comp_def, canonAtom_holds]
+
+theorem loopOf_canon_toCmd (w : ℕ) (gs : List PExp) (c : ACmd) :
+    (loopOf w (gs.map canon) c).toCmd = Cmd.while w (testHolds [gs.map Atom.le]) c.toCmd := by
+  rcases gs with _ | ⟨g, _ | ⟨g', gs⟩⟩
+  · simp only [loopOf, List.map_nil, ACmd.toCmd]; congr 1
+  · simp only [loopOf, List.map_cons, List.map_nil, ACmd.toCmd]; congr 1; funext s
+    simp [testHolds, Atom.holds, canon_eval]
+  · simp only [loopOf, List.map_cons, ACmd.toCmd]; congr 1; funext s
+    simp [testHolds, Atom.holds, canon_eval, List.all_map, Function.comp_def]
+
 theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
   induction c with
   | skip => exact CEquiv.refl _
@@ -370,6 +394,23 @@ theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
             Bool.true_and]
           exact hb.while
         | cons g' gs => simp only [nf, ACmd.toCmd, neTest, all_canon, Bool.true_and]; exact hb.while
+  | whileP w test _ _ _ _ _ _ _ _ _ _ _ b ih =>
+    have hgen : ∀ T : List (List Atom), testHolds T = testHolds test →
+        CEquiv Φ (Cmd.while w (testHolds T) (nf b).toCmd) (Cmd.while w (testHolds test) b.toCmd) := by
+      intro T hT; rw [hT]; exact ih.while
+    show CEquiv Φ (nf (ACmd.whileP w test _ _ _ _ _ _ _ _ _ _ _ b)).toCmd
+      (Cmd.while w (testHolds test) b.toCmd)
+    rcases test with _ | ⟨A, _ | ⟨A', T⟩⟩
+    · exact hgen _ (testHolds_canon [])
+    · simp only [nf]
+      cases hgs : leGs A with
+      | some gs =>
+        simp only [loopOf_canon_toCmd]
+        rw [← leGs_spec hgs]
+        exact ih.while
+      | none =>
+        exact hgen _ (by simpa using testHolds_canon [A])
+    · exact hgen _ (testHolds_canon _)
   | weaken _ _ _ _ _ c ih => exact ih
   | dead _ c ih => exact ih
   | call w f inst _ _ _ => exact CEquiv.refl _

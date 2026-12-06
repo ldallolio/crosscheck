@@ -271,6 +271,17 @@ def trim : List Int → List Int
 
 def canon (p : PExp) : PExp := ⟨trim p.sv, p.c⟩
 
+/-- The tests of a conjunction of atoms `g ≤ 0` (nothing if one is a disequality). -/
+def leGs : List Atom → Option (List PExp)
+  | [] => some []
+  | .le g :: as => (leGs as).map (g :: ·)
+  | .ne _ :: _ => none
+
+/-- An atom with its expression in canonical form. -/
+def canonAtom : Atom → Atom
+  | .le g => .le (canon g)
+  | .ne a => .ne (canon a)
+
 /-- `a ; b` for programs in normal form (right-nested, without `skip`). -/
 def app : ACmd → ACmd → ACmd
   | .skip, b => b
@@ -331,6 +342,15 @@ def nf : ACmd → ACmd
           (if nf bT = nf bF then nf bT else .ite 0 (canon c) noSB noSB (nf bT) (nf bF))
       | some a, _ => .whileNe w (canon a) (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) (1, []) noSB
           (if nf bT = nf bF then nf bT else .ite 0 (canon c) noSB noSB (nf bT) (nf bF))
+  | .whileP w test _ _ _ _ _ _ _ _ _ _ _ b =>
+      -- a conjunction of tests `g ≤ 0`: the loop that mini-C lowers; otherwise the loop with
+      -- its test in canonical form. The tree of tests of weight 0 that picks the case is a
+      -- conditional of weight 0 (`nf` of `ite`), so copies of the same body are one.
+      match test with
+      | [A] => match leGs A with
+        | some gs => loopOf w (gs.map canon) (nf b)
+        | none => .whileP w [A.map canonAtom] [] [] 1 0 [] 0 [] [] [] .leaf noSB (nf b)
+      | _ => .whileP w (test.map (·.map canonAtom)) [] [] 1 0 [] 0 [] [] [] .leaf noSB (nf b)
   | .weaken _ _ _ _ _ c => nf c
   | .dead _ c => nf c
   | .call w f inst _ _ _ => .call w f (inst.map canon) [] [] []

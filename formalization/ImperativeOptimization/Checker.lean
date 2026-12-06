@@ -602,6 +602,15 @@ def neTest : Option PExp → Env → Bool
   | none, _ => true
   | some a, s => decide (a.eval s ≠ 0)
 
+/-- The truth of an atom of a loop test in a state. -/
+def Atom.holds : Atom → Env → Bool
+  | .le g, s => decide (g.eval s ≤ 0)
+  | .ne a, s => decide (a.eval s ≠ 0)
+
+/-- The truth of the test of a loop with cases: one of its conjunctions holds. -/
+def testHolds (test : List (List Atom)) (s : Env) : Bool :=
+  test.any (fun A => A.all (fun a => a.holds s))
+
 /-- The program of a certificate, as a command of `Language` over valuations, the
     procedures being the functions of the program certificate (by index). -/
 def ACmd.toCmd : ACmd → Cmd ℕ Env
@@ -639,6 +648,7 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .whileCase w ne gs c _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ bT bF =>
       Cmd.while w (fun s => neTest ne s && gs.all (fun e => decide (e.eval s ≤ 0)))
         (Cmd.ite 0 (fun s => decide (c.eval s ≤ 0)) bT.toCmd bF.toCmd)
+  | .whileP w test _ _ _ _ _ _ _ _ _ _ _ body => Cmd.while w (testHolds test) body.toCmd
   | .weaken _ _ _ _ _ c => c.toCmd
   | .dead _ c => c.toCmd
   | .call w f _ _ _ _ => Cmd.call w f
@@ -1676,18 +1686,337 @@ theorem sizeloop_sound {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {test : Env → Bool
     have h2 : (pot.eval s : ℚ) ≤ (k : ℚ) := by exact_mod_cast hs
     exact div_le_div_of_nonneg_right h2 (le_of_lt hd')
 
-/-- **Soundness of the checker.** If every function that calls may refer to meets its
-    specification (`hfs`), a certificate accepted by `check` proves its triple: for
-    every valuation `ρ` of the logical variables, from every state satisfying `P`, every
-    execution prefix of the program costs at most `B` (evaluated at `ρ`), every
-    terminating execution ends in `Q`, and modifies only the variables `writes`. -/
-theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
-    (hfs : ∀ f F, fs[f]? = some F → FunSpec Φ f F) (c : ACmd) :
-    ∀ (P Q : List Lin) (B : SB), check fs P c B Q = true → ∀ ρ,
+/-! ### Loops with cases (`whileP`): the lemmas -/
+
+theorem orNone_sound {A : List Lin} {g : Lin} {cert : ℕ × List ℕ}
+    (h : entailsOrNone A g cert = true) {ρ s : Env} (hA : holds A ρ s) : g.eval ρ s ≤ 0 := by
+  rcases Bool.or_eq_true_iff.mp h with h | h
+  · exact entails1_sound h hA
+  · have := entails1_sound h hA
+    simp [Lin.eval, dot] at this
+
+theorem certsOk_sound {Ps : List (List Lin)} {g : Lin} {certs : List (ℕ × List ℕ)}
+    (h : certsOk Ps g certs = true) {ρ s : Env} {A : List Lin} (hA : A ∈ Ps)
+    (hs : holds A ρ s) : g.eval ρ s ≤ 0 := by
+  simp only [certsOk, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+  obtain ⟨hlen, hall⟩ := h
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hA
+  have hz : i < (Ps.zip certs).length := by simp [List.length_zip]; omega
+  have hmem := List.getElem_mem hz
+  rw [List.getElem_zip] at hmem
+  exact orNone_sound (hall _ hmem) hs
+
+theorem factsOk_sound {Ps : List (List Lin)} {F : List Lin} {certs : List (List (ℕ × List ℕ))}
+    (h : factsOk Ps F certs = true) {ρ s : Env} {A : List Lin} (hA : A ∈ Ps)
+    (hs : holds A ρ s) : holds F ρ s := by
+  simp only [factsOk, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+  obtain ⟨hlen, hall⟩ := h
+  intro f hf
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hf
+  have hz : i < (F.zip certs).length := by simp [List.length_zip]; omega
+  have hmem := List.getElem_mem hz
+  rw [List.getElem_zip] at hmem
+  exact certsOk_sound (hall _ hmem) hA hs
+
+theorem transOk_sound {Q : List Lin} {paths : List (List Lin)} {cases : List PCase} {j d : ℕ}
+    {certs : List (ℕ × List ℕ)} (h : transOk Q paths cases j d certs = true)
+    {i : ℕ} {p : List Lin} {cs : PCase} (hp : paths[i]? = some p) (hc : cases[i]? = some cs)
+    {ρ s : Env} (hs : holds (p ++ Q) ρ s) : (ghost cs.pot j d).eval ρ s ≤ 0 := by
+  simp only [transOk, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+  obtain ⟨⟨hl1, hl2⟩, hall⟩ := h
+  obtain ⟨hi, rfl⟩ := List.getElem?_eq_some_iff.mp hp
+  obtain ⟨hi', rfl⟩ := List.getElem?_eq_some_iff.mp hc
+  have hz : i < ((paths.zip cases).zip certs).length := by simp [List.length_zip]; omega
+  have hmem := List.getElem_mem hz
+  rw [List.getElem_zip, List.getElem_zip] at hmem
+  exact orNone_sound (hall _ hmem) hs
+
+theorem atom_lins_sound (a : Atom) {s : Env} (h : a.holds s = true) (ρ : Env) :
+    ∃ l ∈ a.lins, holds l ρ s := by
+  cases a with
+  | le g =>
+    simp only [Atom.holds, decide_eq_true_eq] at h
+    exact ⟨[g.toLin], by simp [Atom.lins], by simp [holds, PExp.toLin_eval, h]⟩
+  | ne a =>
+    simp only [Atom.holds, decide_eq_true_eq] at h
+    rcases lt_or_gt_of_ne h with h | h
+    · exact ⟨[neNegLin a], by simp [Atom.lins], by simp [holds, neNegLin_eval]; omega⟩
+    · exact ⟨[neLin a], by simp [Atom.lins], by simp [holds, neLin_eval]; omega⟩
+
+theorem conjLins_sound (A : List Atom) {s : Env} (h : ∀ a ∈ A, a.holds s = true) (ρ : Env) :
+    ∃ L ∈ conjLins A, holds L ρ s := by
+  induction A with
+  | nil => exact ⟨[], by simp [conjLins], by simp [holds]⟩
+  | cons a as ih =>
+    obtain ⟨l, hl, hls⟩ := atom_lins_sound a (h a (by simp)) ρ
+    obtain ⟨L, hL, hLs⟩ := ih (fun b hb => h b (by simp [hb]))
+    refine ⟨l ++ L, ?_, (holds_append _ _ _ _).mpr ⟨hls, hLs⟩⟩
+    simp only [conjLins, List.mem_flatMap, List.mem_map]
+    exact ⟨l, hl, L, hL, rfl⟩
+
+/-- Where a loop test holds, one of its linear alternatives holds. -/
+theorem testLins_sound {test : List (List Atom)} {s : Env} (h : testHolds test s = true)
+    (ρ : Env) : ∃ L ∈ testLins test, holds L ρ s := by
+  simp only [testHolds, List.any_eq_true, List.all_eq_true] at h
+  obtain ⟨A, hA, hall⟩ := h
+  obtain ⟨L, hL, hLs⟩ := conjLins_sound A hall ρ
+  exact ⟨L, by simp only [testLins, List.mem_flatMap]; exact ⟨A, hA, hL⟩, hLs⟩
+
+theorem atom_negs_sound (a : Atom) {s : Env} (h : a.holds s = false) (ρ : Env) :
+    holds a.negs ρ s := by
+  cases a with
+  | le g =>
+    simp only [Atom.holds, decide_eq_false_iff_not, not_le] at h
+    simp [Atom.negs, holds, PExp.negLin_eval]; omega
+  | ne a =>
+    simp only [Atom.holds, decide_eq_false_iff_not, not_not] at h
+    simp [Atom.negs, holds, PExp.toLin_eval, nonnegLin_eval, h]
+
+/-- Where a loop test fails, one of its ways of failing holds. -/
+theorem failNegs_sound {test : List (List Atom)} {s : Env} (h : testHolds test s = false)
+    (ρ : Env) : ∃ N ∈ failNegs test, holds N ρ s := by
+  induction test with
+  | nil => exact ⟨[], by simp [failNegs], by simp [holds]⟩
+  | cons A rest ih =>
+    simp only [testHolds, List.any_cons, Bool.or_eq_false_iff] at h
+    obtain ⟨hA, hrest⟩ := h
+    obtain ⟨N, hN, hNs⟩ := ih (by simp only [testHolds]; exact hrest)
+    rw [List.all_eq_false] at hA
+    obtain ⟨a, ha, hna⟩ := hA
+    refine ⟨a.negs ++ N, ?_, (holds_append _ _ _ _).mpr ⟨atom_negs_sound a (by simpa using hna) ρ, hNs⟩⟩
+    simp only [failNegs, List.mem_flatMap, List.mem_map]
+    exact ⟨a, ha, N, hN, rfl⟩
+
+/-- The case that a tree of tests of shape `sh` picks in the state `s`. -/
+def leafOf : Shape → ACmd → Env → ℕ
+  | .split t f, .ite _ g _ _ a b, s => if g.eval s ≤ 0 then leafOf t a s else t.size + leafOf f b s
+  | _, _, _ => 0
+
+/-- The paths of a tree of tests: one per case, each made of `path` and of tests (no logical
+    variable); in a state where `path` holds, the path of the case picked holds, and only it. -/
+theorem dispPaths_spec {sh : Shape} {path : List Lin} {c : ACmd} {ps : List (List Lin)}
+    (h : dispPaths sh path c = some ps) :
+    ps.length = sh.size ∧ (∀ p ∈ ps, ∀ e ∈ p, e ∈ path ∨ e.lv = []) ∧
+    (∀ p ∈ ps, ∀ e ∈ path, e ∈ p) ∧
+    ∀ ρ s, holds path ρ s →
+      (∃ p, ps[leafOf sh c s]? = some p ∧ holds p ρ s) ∧
+      ∀ i p, ps[i]? = some p → holds p ρ s → i = leafOf sh c s := by
+  induction sh generalizing path c ps with
+  | leaf =>
+    simp only [dispPaths, Option.some.injEq] at h
+    subst h
+    refine ⟨rfl, fun p hp e he => ?_, by simp, fun ρ s hs => ⟨⟨path, by simp [leafOf], hs⟩, ?_⟩⟩
+    · simp only [List.mem_singleton] at hp; subst hp; exact Or.inl he
+    intro i p hi _
+    cases i with
+    | zero => simp [leafOf]
+    | succ i => simp at hi
+  | split t f iht ihf =>
+    cases c <;> try simp [dispPaths] at h
+    rename_i w g B₁ B₂ a b
+    cases w with
+    | succ w => simp [dispPaths] at h
+    | zero =>
+    simp only [dispPaths, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨l, hl, r, hr, rfl⟩ := h
+    obtain ⟨hll, hlv, hlp, hls⟩ := iht hl
+    obtain ⟨hrl, hrv, hrp, hrs⟩ := ihf hr
+    refine ⟨by simp [hll, hrl, Shape.size], ?_, ?_, ?_⟩
+    · intro p hp e he
+      rcases List.mem_append.mp hp with hp | hp
+      · rcases hlv p hp e he with h | h
+        · rcases List.mem_cons.mp h with h | h
+          · right; subst h; rfl
+          · left; exact h
+        · right; exact h
+      · rcases hrv p hp e he with h | h
+        · rcases List.mem_cons.mp h with h | h
+          · right; subst h; rfl
+          · left; exact h
+        · right; exact h
+    · intro p hp e he
+      rcases List.mem_append.mp hp with hp | hp
+      · exact hlp p hp e (List.mem_cons_of_mem _ he)
+      · exact hrp p hp e (List.mem_cons_of_mem _ he)
+    · intro ρ s hs
+      by_cases hg : g.eval s ≤ 0
+      · have hs' : holds (g.toLin :: path) ρ s := by
+          rw [holds_cons, PExp.toLin_eval]; exact ⟨hg, hs⟩
+        obtain ⟨⟨p, hp, hps⟩, huniq⟩ := hls ρ s hs'
+        have hlt : leafOf t a s < l.length := (List.getElem?_eq_some_iff.mp hp).1
+        simp only [leafOf, hg, ↓reduceIte]
+        refine ⟨⟨p, by rw [List.getElem?_append_left hlt]; exact hp, hps⟩, ?_⟩
+        intro i q hi hq
+        by_cases hil : i < l.length
+        · rw [List.getElem?_append_left hil] at hi
+          have hq' : holds (g.toLin :: path) ρ s := by
+            intro e he
+            exact hq e (hlp q (List.mem_of_getElem? hi) e he)
+          exact huniq i q hi hq
+        · rw [List.getElem?_append_right (by omega)] at hi
+          have := hq _ (hrp q (List.mem_of_getElem? hi) _ List.mem_cons_self)
+          rw [PExp.negLin_eval] at this
+          omega
+      · have hs' : holds (g.negLin :: path) ρ s := by
+          rw [holds_cons, PExp.negLin_eval]; exact ⟨by omega, hs⟩
+        obtain ⟨⟨p, hp, hps⟩, huniq⟩ := hrs ρ s hs'
+        simp only [leafOf, hg, ↓reduceIte]
+        refine ⟨⟨p, by rw [List.getElem?_append_right (by omega), hll]; simpa using hp, hps⟩, ?_⟩
+        intro i q hi hq
+        by_cases hil : i < l.length
+        · rw [List.getElem?_append_left hil] at hi
+          have := hq _ (hlp q (List.mem_of_getElem? hi) _ List.mem_cons_self)
+          rw [PExp.toLin_eval] at this
+          omega
+        · rw [List.getElem?_append_right (by omega)] at hi
+          have := huniq _ q hi hq
+          omega
+
+/-- What `checkCases` proves of a program `c` met in the tree of tests of a loop with cases
+    (shape `sh`, first case `idx`, tests on the way `path`): in a state `s` where the path holds,
+    the case picked has annotations `cs`; its potential is bounded on entry; where the invariant
+    and the test hold, it is at least `d`, and the program run from `s` costs at most `Wb`,
+    ends in the invariant with the potential of the case it reaches at most the one of `cs`
+    in `s` lowered by `d`, and modifies only `writes fs c`. -/
+def CasesSound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env) (c : ACmd) : Prop :=
+  ∀ (X : PCtx) (sh : Shape) (idx : ℕ) (path : List Lin),
+    checkCases fs X sh idx path c = true →
+    X.inv.all (fun e => decide (coeff e.lv X.j = 0)) = true →
+    ncoeff X.Wb.co X.j = 0 → qfree X.Wb.q X.j = true →
+    path.all (fun e => decide (coeff e.lv X.j = 0)) = true →
+    (∀ p ∈ X.paths, p.all (fun e => decide (coeff e.lv X.j = 0)) = true) →
+    ∀ ρ s, holds path ρ s →
+      ∃ cs, X.cases[idx + leafOf sh c s]? = some cs ∧
+        (holds X.P ρ s → cs.pot.eval s ≤ X.k + dot (X.kl.map Int.ofNat) ρ) ∧
+        (holds X.inv ρ s → (∃ A ∈ X.alts, holds A ρ s) →
+          (X.d : ℤ) ≤ cs.pot.eval s ∧
+          Valid Φ (fun u => u = s) c.toCmd (X.Wb.eval ρ)
+            (fun t => holds X.inv ρ t ∧ ∀ (i : ℕ) (p : List Lin) (cs' : PCase), X.paths[i]? = some p →
+              X.cases[i]? = some cs' →
+              holds p ρ t → cs'.pot.eval t + X.d ≤ cs.pot.eval s) ∧
+          ∀ t n, Exec Φ c.toCmd s t n → ∀ x, x ∉ writes fs c → t x = s x)
+
+/-- A test of weight 0 in the tree of tests of a loop with cases: the case picked is in the
+    branch the test takes. -/
+theorem ite_cases_sound {fs : List FunCert} {Φ : ℕ → Cmd ℕ Env} {w : ℕ} {g : PExp} {B₁ B₂ : SB}
+    {c₁ c₂ : ACmd} (h₁ : CasesSound fs Φ c₁) (h₂ : CasesSound fs Φ c₂) :
+    CasesSound fs Φ (.ite w g B₁ B₂ c₁ c₂) := by
+  unfold CasesSound; intro X sh idx path h hinv hWj hWq hpath hpaths ρ s hs
+  cases sh with
+  | leaf => simp [checkCases] at h
+  | split t f =>
+  cases w with
+  | succ w => simp [checkCases] at h
+  | zero =>
+  simp only [checkCases, Bool.and_eq_true] at h
+  obtain ⟨hc₁, hc₂⟩ := h
+  have hp₁ : (g.toLin :: path).all (fun e => decide (coeff e.lv X.j = 0)) = true := by
+    simp only [List.all_cons, Bool.and_eq_true]; exact ⟨by simp [PExp.toLin, coeff], hpath⟩
+  have hp₂ : (g.negLin :: path).all (fun e => decide (coeff e.lv X.j = 0)) = true := by
+    simp only [List.all_cons, Bool.and_eq_true]; exact ⟨by simp [PExp.negLin, coeff], hpath⟩
+  by_cases hg : g.eval s ≤ 0
+  · have hs₁ : holds (g.toLin :: path) ρ s := by rw [holds_cons, PExp.toLin_eval]; exact ⟨hg, hs⟩
+    obtain ⟨cs, hcs, hen, hr⟩ := h₁ X t idx _ hc₁ hinv hWj hWq hp₁ hpaths ρ s hs₁
+    refine ⟨cs, by simpa [leafOf, hg] using hcs, hen, fun hI hA => ?_⟩
+    obtain ⟨hpos, hV, hfr⟩ := hr hI hA
+    refine ⟨hpos, ?_, ?_⟩
+    · have H := valid_ite (w := 0) (b := fun u => decide (g.eval u ≤ 0)) (c₂ := c₂.toCmd)
+        (B₁ := X.Wb.eval ρ) (B₂ := X.Wb.eval ρ)
+        (valid_conseq (fun u hu => hu.1) hV le_rfl (fun _ h => h))
+        (by intro u hu; obtain ⟨rfl, hb⟩ := hu; simp [hg] at hb)
+      exact valid_conseq (fun u hu => hu) H (by simp) (fun _ h => h)
+    · intro t n he x hx
+      change Exec Φ (Cmd.ite 0 _ c₁.toCmd c₂.toCmd) s t n at he
+      cases he with
+      | iteTrue hb e => exact hfr t _ e x (fun hm => hx (List.mem_append_left _ hm))
+      | iteFalse hb e => simp [hg] at hb
+  · have hs₂ : holds (g.negLin :: path) ρ s := by
+      rw [holds_cons, PExp.negLin_eval]; exact ⟨by omega, hs⟩
+    obtain ⟨cs, hcs, hen, hr⟩ := h₂ X f (idx + t.size) _ hc₂ hinv hWj hWq hp₂ hpaths ρ s hs₂
+    refine ⟨cs, ?_, hen, fun hI hA => ?_⟩
+    · simp only [leafOf, hg, ↓reduceIte]; rw [← Nat.add_assoc]; exact hcs
+    obtain ⟨hpos, hV, hfr⟩ := hr hI hA
+    refine ⟨hpos, ?_, ?_⟩
+    · have H := valid_ite (w := 0) (b := fun u => decide (g.eval u ≤ 0)) (c₁ := c₁.toCmd)
+        (B₁ := X.Wb.eval ρ) (B₂ := X.Wb.eval ρ)
+        (by intro u hu; obtain ⟨rfl, hb⟩ := hu; simp [hg] at hb)
+        (valid_conseq (fun u hu => hu.1) hV le_rfl (fun _ h => h))
+      exact valid_conseq (fun u hu => hu) H (by simp) (fun _ h => h)
+    · intro t n he x hx
+      change Exec Φ (Cmd.ite 0 _ c₁.toCmd c₂.toCmd) s t n at he
+      cases he with
+      | iteTrue hb e => simp [hg] at hb
+      | iteFalse hb e => exact hfr t _ e x (fun hm => hx (List.mem_append_right _ hm))
+
+/-- A case of a loop with cases (a `weaken` node around its body): its facts, positivity,
+    entry, body and transitions. -/
+theorem weaken_cases_sound {fs : List FunCert} {Φ : ℕ → Cmd ℕ Env} {P' : List Lin}
+    {preCerts : List (ℕ × List ℕ)} {B' : SB} {Q' : List Lin} {postCerts : List (ℕ × List ℕ)}
+    {c : ACmd}
+    (ih : ∀ (P Q : List Lin) (B : SB), check fs P c B Q = true → ∀ ρ,
       Valid Φ (holds P ρ) c.toCmd (B.eval ρ) (holds Q ρ) ∧
-      ∀ s t n, holds P ρ s → Exec Φ c.toCmd s t n → ∀ x, x ∉ writes fs c → t x = s x := by
+      ∀ s t n, holds P ρ s → Exec Φ c.toCmd s t n → ∀ x, x ∉ writes fs c → t x = s x) :
+    CasesSound fs Φ (.weaken P' preCerts B' Q' postCerts c) := by
+  unfold CasesSound; intro X sh idx path h hinv hWj hWq hpath hpaths ρ s hs
+  cases sh with
+  | split t f => simp [checkCases] at h
+  | leaf =>
+  simp only [checkCases] at h
+  cases hc : X.cases[idx]? with
+  | none => simp [hc] at h
+  | some cs =>
+  simp only [hc, Bool.and_eq_true] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hFj, hF⟩, hpos⟩, hent⟩, hpre⟩, hchk⟩, hB⟩, hpost⟩, htr⟩ := h
+  refine ⟨cs, by simpa [leafOf] using hc, fun hP => ?_, fun hI hA => ?_⟩
+  · have := orNone_sound hent ((holds_append _ _ _ _).mpr ⟨hs, hP⟩)
+    rw [entryLin_eval] at this
+    linarith
+  · obtain ⟨A, hA, hAs⟩ := hA
+    have hpi : holds (path ++ X.inv) ρ s := (holds_append _ _ _ _).mpr ⟨hs, hI⟩
+    have hFs : holds cs.F ρ s :=
+      factsOk_sound hF (List.mem_map_of_mem hA) ((holds_append _ _ _ _).mpr ⟨hAs, hpi⟩)
+    have hbase : holds (cs.F ++ (path ++ X.inv)) ρ s := (holds_append _ _ _ _).mpr ⟨hFs, hpi⟩
+    have hd : (X.d : ℤ) ≤ cs.pot.eval s := by
+      have := entails1_sound hpos hbase
+      simp only [Lin.eval, dot, dot_vsmul] at this
+      simp only [PExp.eval]; linarith
+    have hnoj : (cs.F ++ (path ++ X.inv)).all (fun e => decide (coeff e.lv X.j = 0)) = true := by
+      simp only [List.all_append, Bool.and_eq_true]; exact ⟨hFj, hpath, hinv⟩
+    have hP' : holds P' (Function.update ρ X.j (cs.pot.eval s)) s := by
+      refine entailsAll_sound hpre ?_
+      rw [holds_cons, ghost_eval, holds_update_logical hnoj]
+      exact ⟨by simp, hbase⟩
+    have H := ih _ _ _ hchk (Function.update ρ X.j (cs.pot.eval s))
+    have hWe : X.Wb.eval (Function.update ρ X.j (cs.pot.eval s)) = X.Wb.eval ρ := by
+      simp only [SB.eval, dotN_update hWj, dotQ_update hWq]
+    refine ⟨hd, ?_, fun t n he x hx => H.2 s t n hP' he x hx⟩
+    refine valid_conseq (fun u hu => by subst hu; exact hP') H.1
+      (by have := SB.le_eval hB (Function.update ρ X.j (cs.pot.eval s)); omega) ?_
+    intro t ht
+    have hinvt := entailsAll_sound hpost ht
+    refine ⟨(holds_update_logical hinv ρ t _).mp hinvt, fun i p cs' hp hcs' hpt => ?_⟩
+    have hpt' : holds p (Function.update ρ X.j (cs.pot.eval s)) t :=
+      (holds_update_logical (hpaths p (List.mem_of_getElem? hp)) ρ t _).mpr hpt
+    have := transOk_sound htr hp hcs' ((holds_append _ _ _ _).mpr ⟨hpt', ht⟩)
+    rw [ghost_eval] at this
+    simp only [Function.update_self] at this
+    linarith
+
+/-- Soundness of `check` and of `checkCases` (mutually recursive), by induction on the
+    certificate. -/
+theorem check_sound_cases (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
+    (hfs : ∀ f F, fs[f]? = some F → FunSpec Φ f F) (c : ACmd) :
+    (∀ (P Q : List Lin) (B : SB), check fs P c B Q = true → ∀ ρ,
+      Valid Φ (holds P ρ) c.toCmd (B.eval ρ) (holds Q ρ) ∧
+      ∀ s t n, holds P ρ s → Exec Φ c.toCmd s t n → ∀ x, x ∉ writes fs c → t x = s x) ∧
+    CasesSound fs Φ c := by
   induction c with
   | skip =>
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, decide_eq_true_eq] at h
     subst h
@@ -1695,6 +2024,10 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
     intro s t n _ he x _
     cases he; rfl
   | assign w x a =>
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨rfl, hB⟩ := h
@@ -1710,6 +2043,10 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
         simp only [writes, List.mem_singleton] at hy
         simp [Function.update, hy]
   | havoc w x =>
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
     obtain ⟨⟨rfl, hx⟩, hB⟩ := h
@@ -1725,6 +2062,10 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
         simp only [writes, List.mem_singleton] at hy
         simp [Function.update, hy]
   | havocC w x cs =>
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
     obtain ⟨⟨rfl, hx⟩, hB⟩ := h
@@ -1745,6 +2086,10 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
         simp only [writes, List.mem_singleton] at hy
         simp [Function.update, hy]
   | assume w cs =>
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨rfl, hB⟩ := h
@@ -1760,7 +2105,13 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
     · intro s t n _ he y _
       cases he with
       | atom h => obtain ⟨rfl, _⟩ := h; rfl
-  | seq c₁ mid B₁ B₂ c₂ ih₁ ih₂ =>
+  | seq c₁ mid B₁ B₂ c₂ ih₁' ih₂' =>
+    have ih₁ := ih₁'.1
+    have ih₂ := ih₂'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true] at h
     obtain ⟨⟨h₁, h₂⟩, hB⟩ := h
@@ -1774,7 +2125,11 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
     | seq e₁ e₂ =>
       have hm := (H₁.1 s hP).2 _ _ e₁
       rw [H₂.2 _ _ _ hm e₂ x hx.2, H₁.2 _ _ _ hP e₁ x hx.1]
-  | ite w g B₁ B₂ c₁ c₂ ih₁ ih₂ =>
+  | ite w g B₁ B₂ c₁ c₂ ih₁' ih₂' =>
+    have ih₁ := ih₁'.1
+    have ih₂ := ih₂'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 => exact ite_cases_sound ih₁'.2 ih₂'.2
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true] at h
     obtain ⟨⟨⟨h₁, h₂⟩, hB₁⟩, hB₂⟩ := h
@@ -1805,7 +2160,13 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
       cases he with
       | iteTrue hb e => exact H₁.2 _ _ _ (pre₁ s hP hb) e x hx.1
       | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP hb) e x hx.2
-  | iteEq w g sgn sgnCert B₁ B₂ c₁ c₂ ih₁ ih₂ =>
+  | iteEq w g sgn sgnCert B₁ B₂ c₁ c₂ ih₁' ih₂' =>
+    have ih₁ := ih₁'.1
+    have ih₂ := ih₂'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true] at h
     obtain ⟨⟨⟨⟨hs, h₁⟩, h₂⟩, hB₁⟩, hB₂⟩ := h
@@ -1855,7 +2216,12 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
         | iteTrue hb' e => exact H₁.2 _ _ _ (pre₁ s hP hb hb') e x hx.1
         | iteFalse hb' e => exact H₂.2 _ _ _ (pre₂ s hP (ne₂ s hb')) e x hx.2
       | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP (ne₁ s hb)) e x hx.2
-  | «while» w g inv pot d k kl j posCert Wb body ih =>
+  | «while» w g inv pot d k kl j posCert Wb body ih' =>
+    have ih := ih'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨hd, rfl⟩, rfl⟩, hinv⟩, hpos⟩, hbody⟩, hB⟩ := h
@@ -1874,7 +2240,12 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
         (fun s _ hb => hG s hb) hGj hpos (fun ρ' => ih _ _ _ hbody ρ') hB hQ
     · exact triloop_sound (G := [g.toLin]) (M := writes fs body) ρ hd hinv hG
         hGj hpos (fun ρ' => ih _ _ _ hbody ρ') hB hQ
-  | whileAnd w gs inv pot d k kl j posCert Wb body ih =>
+  | whileAnd w gs inv pot d k kl j posCert Wb body ih' =>
+    have ih := ih'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨hd, rfl⟩, rfl⟩, hinv⟩, hpos⟩, hbody⟩, hB⟩ := h
@@ -1892,7 +2263,12 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
         (fun s _ hb => hG s hb) hGj hpos (fun ρ' => ih _ _ _ hbody ρ') hB (fun t hI _ => hI)
     · exact triloop_sound (G := gs.map PExp.toLin) (M := writes fs body) ρ hd hinv hG
         hGj hpos (fun ρ' => ih _ _ _ hbody ρ') hB (fun t hI _ => hI)
-  | whileLog w gs inv pot b k j posCert Wb body ih =>
+  | whileLog w gs inv pot b k j posCert Wb body ih' =>
+    have ih := ih'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨hb, rfl⟩, rfl⟩, hinv⟩, hWc⟩, hWq⟩, hpos⟩, hbody⟩, hB⟩ := h
@@ -1918,7 +2294,12 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
     exact ⟨valid_conseq (fun s hs => hs) H.1 (by
         have := SB.le_eval hB ρ
         simpa [SB.eval, SB.const, dotN] using this) (fun _ h => h), H.2⟩
-  | whileGrow w gs inv pot b K j capCert Wb body ih =>
+  | whileGrow w gs inv pot b K j capCert Wb body ih' =>
+    have ih := ih'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨hb, rfl⟩, rfl⟩, hinv⟩, hWc⟩, hWq⟩, hcap⟩, hbody⟩, hB⟩ := h
@@ -1944,7 +2325,12 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
     exact ⟨valid_conseq (fun s hs => hs) H.1 (by
         have := SB.le_eval hB ρ
         simpa [SB.eval, SB.const, dotN] using this) (fun _ h => h), H.2⟩
-  | whileUp w gs inv pot d k j posCert Wb body ih =>
+  | whileUp w gs inv pot d k j posCert Wb body ih' =>
+    have ih := ih'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨hd, rfl⟩, rfl⟩, hinv⟩, hpos⟩, hbody⟩, hB⟩ := h
@@ -1965,7 +2351,12 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
           simp at hbt
           exact ⟨by omega, hI⟩
         · exact hI)
-  | whileSz w gs inv pot d k j posCert szs Wb body ih =>
+  | whileSz w gs inv pot d k j posCert szs Wb body ih' =>
+    have ih := ih'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, rfl⟩, rfl⟩, hinv⟩, hU⟩, hWco⟩, hWq⟩, hpos⟩, hbody⟩, hB⟩ := h
@@ -1987,7 +2378,12 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
           simp at hbt
           exact ⟨by omega, hI⟩
         · exact hI)
-  | whileNe w a gs inv pot d k kl j sgnCert posCert Wb body ih =>
+  | whileNe w a gs inv pot d k kl j sgnCert posCert Wb body ih' =>
+    have ih := ih'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, rfl⟩, rfl⟩, hinv⟩, hsgn⟩, hpos⟩, hbody⟩, hWj⟩, hWq⟩, hB⟩ := h
@@ -2018,7 +2414,13 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
           simp only [List.all_nil, Bool.and_true, decide_eq_false_iff_not, not_not] at hbt
           exact ⟨le_of_eq hbt, hI⟩
         · exact hI)
-  | whileNeD w a gs inv pot d k kl j posCert negCert Wb b₁ b₂ ih₁ ih₂ =>
+  | whileNeD w a gs inv pot d k kl j posCert negCert Wb b₁ b₂ ih₁' ih₂' =>
+    have ih₁ := ih₁'.1
+    have ih₂ := ih₂'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, rfl⟩, hQ⟩, hinv⟩, hposP⟩, hposN⟩, hb₁⟩, hb₂⟩, hWj⟩, hWq⟩, hB⟩ := h
@@ -2100,7 +2502,13 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
       cases he with
       | iteTrue hb e => exact H₁.2 _ _ _ (pre₁ s hP hb) e x hx.1
       | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP ht hb) e x hx.2
-  | whileOr w gs₁ gs₂ inv pot d k kl j cert₁ cert₂ Wb b₁ b₂ ih₁ ih₂ =>
+  | whileOr w gs₁ gs₂ inv pot d k kl j cert₁ cert₂ Wb b₁ b₂ ih₁' ih₂' =>
+    have ih₁ := ih₁'.1
+    have ih₂ := ih₂'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, rfl⟩, hQ⟩, hinv⟩, hc₁⟩, hc₂⟩, hb₁⟩, hb₂⟩, hWj⟩, hWq⟩, hB⟩ := h
@@ -2158,7 +2566,13 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
       | iteTrue hb e => exact H₁.2 _ _ _ (pre₁ s hP hb) e x hx.1
       | iteFalse hb e => exact H₂.2 _ _ _ (pre₂ s hP ht hb) e x hx.2
   | whileCase w ne gs c inv potT potF d k kl j st sT sF nT nF certT certF QT QF iT iF
-      tTT tTF tFT tFF Wb bT bF ihT ihF =>
+      tTT tTF tFT tFF Wb bT bF ihT' ihF' =>
+    have ihT := ihT'.1
+    have ihF := ihF'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, rfl⟩, hQ⟩, hinv⟩, hnT⟩, hnF⟩, hcT⟩, hcF⟩, hbT⟩, hbF⟩, hiT⟩, hiF⟩, hTT⟩, hTF⟩, hFT⟩, hFF⟩, hWj⟩, hWq⟩, hB⟩ := h
@@ -2335,7 +2749,72 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
           cases he with
           | iteTrue hb _ => simp [hc] at hb
           | iteFalse _ e => exact H.2 s t _ pre e x hx.2
-  | weaken P' preCerts B' Q' postCerts c ih =>
+  | whileP w test inv cases d k kl j entryInv E exitCerts sh Wb body ih' =>
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
+    intro P Q B h ρ
+    simp only [check] at h
+    cases hps : dispPaths sh [] body with
+    | none => simp [hps] at h
+    | some paths =>
+    simp only [hps, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨hd, hlen⟩, rfl⟩, hinv⟩, hentInv⟩, hexit⟩, hWj⟩, hWq⟩, hB⟩, hcc⟩ := h
+    obtain ⟨-, hpv, -, hpsel⟩ := dispPaths_spec hps
+    have hpaths : ∀ p ∈ paths, p.all (fun e => decide (coeff e.lv j = 0)) = true := by
+      intro p hp
+      simp only [List.all_eq_true, decide_eq_true_eq]
+      intro e he
+      rcases hpv p hp e he with h | h
+      · simp at h
+      · simp [h, coeff]
+    have hT := ih'.2 ⟨P, inv, cases, testLins test, paths, d, k, kl, j, Wb⟩ sh 0 [] hcc hinv
+      hWj hWq (by simp) hpaths ρ
+    have hnil : ∀ s, holds ([] : List Lin) ρ s := by intro s; simp [holds]
+    let V : Env → ℤ := fun s => match cases[leafOf sh body s]? with
+      | some cs => cs.pot.eval s
+      | none => 0
+    have hV : ∀ s cs, cases[leafOf sh body s]? = some cs → V s = cs.pot.eval s := by
+      intro s cs h; simp only [V, h]
+    show Valid Φ (holds P ρ) (Cmd.while w (testHolds test) body.toCmd) (B.eval ρ)
+        (holds (E ++ inv) ρ) ∧
+      ∀ s t n, holds P ρ s → Exec Φ (Cmd.while w (testHolds test) body.toCmd) s t n →
+        ∀ x, x ∉ writes fs body → t x = s x
+    refine loopV_sound (V := V) (inv := inv) ρ hd ?_ ?_ ?_ hB ?_
+    · intro s hP
+      obtain ⟨cs, hcs, hen, -⟩ := hT s (hnil s)
+      simp only [Nat.zero_add] at hcs hen
+      exact ⟨entailsAll_sound hentInv hP, by rw [hV s cs hcs]; exact hen hP⟩
+    · intro s hI ht
+      obtain ⟨A, hA, hAs⟩ := testLins_sound ht ρ
+      obtain ⟨cs, hcs, -, hr⟩ := hT s (hnil s)
+      simp only [Nat.zero_add] at hcs hr
+      rw [hV s cs hcs]; exact (hr hI ⟨A, hA, hAs⟩).1
+    · intro s hI ht
+      obtain ⟨A, hA, hAs⟩ := testLins_sound ht ρ
+      obtain ⟨cs, hcs, -, hr⟩ := hT s (hnil s)
+      simp only [Nat.zero_add] at hcs hr
+      obtain ⟨-, hVal, hfr⟩ := hr hI ⟨A, hA, hAs⟩
+      refine ⟨valid_conseq (fun u hu => hu) hVal le_rfl ?_, hfr⟩
+      rintro t ⟨hIt, htr⟩
+      refine ⟨hIt, ?_⟩
+      obtain ⟨⟨p, hp, hpt⟩, -⟩ := hpsel ρ t (hnil t)
+      have hlt : leafOf sh body t < cases.length := by
+        have := (List.getElem?_eq_some_iff.mp hp).1; omega
+      have hcs' : cases[leafOf sh body t]? = some cases[leafOf sh body t] :=
+        List.getElem?_eq_getElem hlt
+      rw [hV t _ hcs', hV s cs hcs]
+      exact htr _ p _ hp hcs' hpt
+    · intro t hI hf
+      obtain ⟨N, hN, hNs⟩ := failNegs_sound hf ρ
+      have hE := factsOk_sound hexit (List.mem_map_of_mem hN)
+        ((holds_append _ _ _ _).mpr ⟨hNs, hI⟩)
+      exact (holds_append _ _ _ _).mpr ⟨hE, hI⟩
+  | weaken P' preCerts B' Q' postCerts c ih' =>
+    have ih := ih'.1
+    refine ⟨?_, ?_⟩
+    on_goal 2 => exact weaken_cases_sound ih'.1
     intro P Q B h ρ
     simp only [check, Bool.and_eq_true] at h
     obtain ⟨⟨⟨hpre, hc⟩, hB⟩, hpost⟩ := h
@@ -2344,6 +2823,10 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
       (fun t ht => entailsAll_sound hpost ht),
       fun s t n hP he x hx => H.2 s t n (entailsAll_sound hpre hP) he x hx⟩
   | dead cert c _ =>
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check] at h
     have hF : ∀ s, holds P ρ s → False := by
@@ -2353,6 +2836,10 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
     exact ⟨valid_conseq (P := fun _ => False) hF (valid_unreachable _ _ _) (le_refl _)
       (fun _ hq => hq), fun s _ _ hs => (hF s hs).elim⟩
   | call w f inst preCerts ubs ubCerts =>
+    refine ⟨?_, ?_⟩
+    on_goal 2 =>
+      unfold CasesSound; intro X sh idx path h
+      cases sh <;> simp [checkCases] at h
     intro P Q B h ρ
     simp only [check] at h
     cases hF : fs[f]? with
@@ -2388,6 +2875,18 @@ theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
         simp only [writes, hF] at hx
         cases he with
         | call e => exact hfr _ s t _ (pre_at s hs) e x hx
+
+/-- **Soundness of the checker.** If every function that calls may refer to meets its
+    specification (`hfs`), a certificate accepted by `check` proves its triple: for
+    every valuation `ρ` of the logical variables, from every state satisfying `P`, every
+    execution prefix of the program costs at most `B` (evaluated at `ρ`), every
+    terminating execution ends in `Q`, and modifies only the variables `writes`. -/
+theorem check_sound (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
+    (hfs : ∀ f F, fs[f]? = some F → FunSpec Φ f F) (c : ACmd) :
+    ∀ (P Q : List Lin) (B : SB), check fs P c B Q = true → ∀ ρ,
+      Valid Φ (holds P ρ) c.toCmd (B.eval ρ) (holds Q ρ) ∧
+      ∀ s t n, holds P ρ s → Exec Φ c.toCmd s t n → ∀ x, x ∉ writes fs c → t x = s x :=
+  (check_sound_cases fs Φ hfs c).1
 
 /-- **What an accepted certificate guarantees.** Every execution of the program from a
     state satisfying the precondition, terminated or not, costs at most `B`. -/

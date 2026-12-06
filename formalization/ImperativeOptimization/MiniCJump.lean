@@ -2458,6 +2458,23 @@ theorem quiet_of_quietB {nq : ℕ} {G W : List ℕ} : ∀ c : ACmd, quietCmd nq 
         have ia : Indep G a := indep_of_zeroOn (by simpa using h.1.1.1.1)
         simp only [neTest, ia σ σ' ha]
     · exact quiet_ite (w := 0) (a := noSB) (b := noSB) ic (ihT h.1.2) (ihF h.2)
+  | whileP w test _ _ _ _ _ _ _ _ _ _ _ b ih =>
+    intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
+    have hat : ∀ A ∈ test, ∀ a ∈ A, ∀ σ σ', Agree G σ σ' → a.holds σ = a.holds σ' := by
+      intro A hA a ha σ σ' hag
+      have := h.1 A hA a ha
+      cases a with
+      | le g => simp only [Atom.holds, indep_of_zeroOn this σ σ' hag]
+      | ne e => simp only [Atom.holds, indep_of_zeroOn this σ σ' hag]
+    refine ⟨fun σ σ' ha => ?_, ih h.2⟩
+    show testHolds test σ = testHolds test σ'
+    rw [Bool.eq_iff_iff]
+    simp only [testHolds, List.any_eq_true, List.all_eq_true]
+    constructor
+    · rintro ⟨A, hA, hall⟩
+      exact ⟨A, hA, fun a ha' => by rw [← hat A hA a ha' σ σ' ha]; exact hall a ha'⟩
+    · rintro ⟨A, hA, hall⟩
+      exact ⟨A, hA, fun a ha' => by rw [hat A hA a ha' σ σ' ha]; exact hall a ha'⟩
   | weaken _ _ _ _ _ c ih => intro h; exact ih h
   | dead _ c ih => intro h; exact ih h
   | call _ _ _ _ _ _ => intro h; simpa [quietCmd, Quiet, ACmd.toCmd] using h
