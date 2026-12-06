@@ -325,25 +325,25 @@ programs bounded for all inputs, for CrossCheck with a certificate accepted by t
 | Bounds for all inputs | CrossCheck (certified) | KoAT2 | CoFloCo |
 |---|---:|---:|---:|
 | O(1) | 16 | 23 | 22 |
-| O(n) | 126 | 178 | 183 |
+| O(n) | 127 | 178 | 183 |
 | O(n^2) | 52 | 70 | 57 |
 | higher (KoAT2: 9 exponential) | 0 | 17 | 2 |
-| total | 194 | 288 | 264 |
+| total | 195 | 288 | 264 |
 
-(2026-12-06, GitHub Actions run, after the ends of a body checked per path: `TelAviv-Amir-Minimum` and `min_rf`; 192 on 2026-12-04, 191 on 2026-12-01 before `speedpldi2`'s labels were read,
-187 earlier that day, 185 on 2026-11-30.) On the 191 of the 194 that KoAT2 or CoFloCo also bound,
+(2026-12-06, GitHub Actions run, after the ends of a body checked per path (`TelAviv-Amir-Minimum`, `min_rf`) and loops split by the case of their entry when the cases have no common entry bound (`Lobnya-Boolean-Reordered`); 192 on 2026-12-04, 191 on 2026-12-01 before `speedpldi2`'s labels were read,
+187 earlier that day, 185 on 2026-11-30.) On the 192 of the 195 that KoAT2 or CoFloCo also bound,
 the degree of the certified bound equals the lower of KoAT2's and CoFloCo's
-degrees for 169 and is higher for 22, never lower: quadratic against linear for 17 (nests
+degrees for 170 and is higher for 22, never lower: quadratic against linear for 17 (nests
 whose inner loop continues a counter: `PastaB14`, `svcomp_b.16`, `speed_popl10_nested_*`,
 `t15`, `Log`, ...), linear against constant for 5 (`MinusBuiltIn`, `PastaB4`,
 `svcomp_b.04`, `ChenFlurMukhopadhyay-SAS2012-Ex1.03`, and since 2026-12-01 `Bangalore_v4`). The degree of a certified bound is the
 largest number of `max(0, ·)` factors in a term of its summary.
 
-- All 194 certificates are accepted by the checker: these bounds hold **for all inputs**,
+- All 195 certificates are accepted by the checker: these bounds hold **for all inputs**,
   with no annotation and no assumption on ranges (signed overflow is assumed absent, as
-  everywhere). 191 of the 194 programs are also bounded by KoAT2 or CoFloCo; the other three,
-  `Piecewise`, `TelAviv-Amir-Minimum` and `min_rf`, by neither. On the 178 with a bound in the parameters KoAT2 answers
-  `O(n)` for 124, `O(n^2)` for 41, `O(1)` for 5 (there our bound is looser than necessary)
+  everywhere). 192 of the 195 programs are also bounded by KoAT2 or CoFloCo; the other three,
+  `Piecewise`, `TelAviv-Amir-Minimum` and `min_rf`, by neither. On the 179 with a bound in the parameters KoAT2 answers
+  `O(n)` for 125, `O(n^2)` for 41, `O(1)` for 5 (there our bound is looser than necessary)
   and none for 8 (`TelAviv-Amir-Minimum`, `min_rf` and these six): CoFloCo bounds five of them (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`,
   the subtractive gcd; `CookSeeZuleger-TACAS2013-Fig8b`, a potential per case;
   `exclusive_phases`; `CPU2006_asctoeg`), and `Piecewise`. Before the loops analysed once
@@ -390,10 +390,10 @@ certificate and validates it against the function's mini-C source.
 | Bounds for all inputs | CrossCheck (certificate) | CrossCheck (certificate or potentials) | KoAT2 | CoFloCo |
 |---|---:|---:|---:|---:|
 | O(1) | 16 | 16 | 23 | 22 |
-| O(n) | 126 | 204 | 178 | 183 |
+| O(n) | 127 | 204 | 178 | 183 |
 | O(n^2) | 52 | 61 | 70 | 57 |
 | higher | 0 | 7 | 17 | 2 |
-| total | 194 | 288 | 288 | 264 |
+| total | 195 | 288 | 288 | 264 |
 
 (GitHub Actions run of 2026-12-05, with the search for products of inputs (HiGHS, a required part of
 the build since 2026-12-06); a program counts in the class of the lower of its two degrees.
@@ -401,7 +401,7 @@ the build since 2026-12-06); a program counts in the class of the lower of its t
 
 - Without ranges, 274 entry functions get a certificate with potentials that the checker
   accepts and validates; 96 of them have no ordinary certificate, so **288 programs are
-  certified for all inputs**, as many as KoAT2 (194 with ordinary certificates only; 285 before the search for products
+  certified for all inputs**, as many as KoAT2 (195 with ordinary certificates only; 285 before the search for products
   of inputs with HiGHS, 2026-12-05, which certifies `textbook_ex3` (`10 + 8 max(0, m+1)^4`, where
   KoAT2 reports O(n^6) and CoFloCo O(n^4)), `jama_ex6` (degree 3), `jama_ex4` and
   `CPU2006_xdr3dfcoord` (degree 2); 284 before every comparison with products was proved
