@@ -425,7 +425,7 @@ CrossCheck: its loops have constant bounds.
 | | programs bounded |
 |---|---:|
 | CrossCheck as is (numeric bounds only) | 13 |
-| CrossCheck, inputs in [−1000, 1000] | 284 |
+| CrossCheck, inputs in [−1000, 1000] | 285 |
 | KoAT2 / CoFloCo (all inputs) | 288 / 264 |
 | CrossCheck **certified in the parameters**, no range | **192** (176 symbolic, 16 constant), all accepted |
 | the same, or with potentials (amortised, products, $2^n$) | **288**, all accepted |

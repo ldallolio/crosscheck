@@ -160,11 +160,20 @@ bool mentions(const Assn& p, std::size_t x);
 struct Node;
 using NodeP = std::shared_ptr<const Node>;
 
+/// One case of a loop with cases (`Node::WhileCases`): its body, checked from `pre` to `post`,
+/// its potential, and the facts `F` it is given by the loop test.
+struct CaseBody {
+  NodeP body;
+  std::vector<Lin> pre, post;
+  PExp pot;
+  std::vector<Lin> F;
+};
+
 /// A node of the Lean type `ACmd`. The kinds `WhileNe`, `WhileNeD`, `WhileOr` and `WhileCase`
 /// are the generator's own: since 2026-12-06 the checker has one node for loops with cases,
 /// `whileP`, and the JSON writer turns each of them into it (`asWhileP` in `Cert.cpp`).
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases } kind = Skip;
   std::uint64_t w = 0;          // Assign, Havoc, Ite, While
   std::size_t x = 0;            // Assign, Havoc
   PExp a;                       // Assign: expression; Ite, While: test `g <= 0`
@@ -205,6 +214,12 @@ struct Node {
   // IteEq (`if (a = 0) c1 else c2`, Lean `iteEq`): `hasNe` when the else branch is given
   // the sign of `a` left by the disequality, `sT` true for `a >= 1` (the precondition gives
   // `a >= 0`), false for `a <= -1`, proved by `sgnCert`.
+  // WhileCases (Lean `whileP`, any number of cases): the cases are the sign combinations of
+  // `forms` (case `c`: bit `i` set where `forms[i] >= 1`), each in `cases`; `entryP` is the
+  // precondition of the loop.
+  std::vector<PExp> forms;
+  std::vector<CaseBody> cases;
+  std::vector<Lin> entryP;
   NodeP c1, c2;                 // children (Seq, Ite, IteEq: both; While, Weaken, Dead: c1; WhileNeD:
                                 // the bodies given `ne >= 1` (c1) and `ne <= -1` (c2))
 };
@@ -242,6 +257,9 @@ std::int64_t symbolicScale(const Assn& p, const PExp& e, std::size_t t, std::siz
 /// The variables a certificate's program may modify (Lean `writes`); `mods[f]` are the
 /// declared variables of function `f`.
 std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std::size_t>>& mods);
+/// For a loop with cases (written as Lean `whileP`): nothing if every certificate of the node is
+/// found, else what is missing.
+std::optional<std::string> whilePProblem(const Node& n);
 
 /// A function of a program certificate (Lean `FunCert`); no body: an assumed contract.
 struct FunJson {
