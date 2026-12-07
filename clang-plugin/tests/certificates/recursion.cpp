@@ -92,3 +92,17 @@ CROSSCHECK_REALTIME int split(int n, int k) {
   int b = split(n - 1 - p, k);
   return a + b + 1;
 }
+
+// A bound with a square: a loop of n steps (as quicksort's partition), then two calls of itself
+// on parts that add up to n - 1 (the products of two terms are paid as polynomial terms)
+CROSSCHECK_REALTIME int sorter(int n, int k) {
+  if (n <= 0) return 0;
+  int s = 0;
+  for (int i = 0; i < n; i++) s += i;
+  int p = k;
+  if (p < 0) p = 0;
+  if (p > n - 1) p = n - 1;
+  int a = sorter(p, k);
+  int b = sorter(n - 1 - p, k);
+  return a + b + s;
+}

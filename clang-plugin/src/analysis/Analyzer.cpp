@@ -8609,6 +8609,7 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
     rc[i].cur = rank[i];
     for (std::size_t x : grp[i]->vars) rc[i].terms.push_back(Lin{cert::unitVec(x), {}, 0});
     rc[i].vars = grp[i]->vars;
+    rc[i].pre = fs[i]->pre;
   }
   struct Try {
     std::vector<std::optional<cert::PotResult>> r;
@@ -8653,13 +8654,17 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
   // `f`: the coefficients `f` times the constant (a call that makes two calls of the group whose
   // ranks add up to its own pays two constants out of its coefficient)
   std::uint64_t f = 1;
+  bool sq = false;  // also `t` times the square of the rank's parameter
   auto uniform = [&](std::uint64_t t, bool all) {
     std::vector<cert::SB> B;
     for (std::size_t i = 0; i < n; ++i) {
       cert::SB b(t * static_cast<std::uint64_t>(rank[i].c + shift));
       b.co.assign(grp[i]->params, all ? f * t : 0);
       for (std::size_t j = 0; j < rank[i].lv.size() && j < b.co.size(); ++j)
-        if (rank[i].lv[j] > 0) b.co[j] = std::max(b.co[j], f * t * static_cast<std::uint64_t>(rank[i].lv[j]));
+        if (rank[i].lv[j] > 0) {
+          b.co[j] = std::max(b.co[j], f * t * static_cast<std::uint64_t>(rank[i].lv[j]));
+          if (sq) b.q.push_back(cert::QT{t * static_cast<std::uint64_t>(rank[i].lv[j]), j, j});
+        }
       B.push_back(b);
     }
     return B;
@@ -8667,10 +8672,12 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
   // first without the limits: whether the programs have potentials at all
   if (!attempt(uniform(1, true), false).all) return {};
   std::optional<std::pair<std::vector<cert::SB>, Try>> best;
+  for (const bool sq0 : {false, true})
   for (const std::uint64_t f0 : {1, 2, 4})
   for (const bool all : {false, true}) {
     if (best) break;
     f = f0;
+    sq = sq0;
     std::uint64_t t = 1;
     for (; t <= (std::uint64_t{1} << 20) && !best; t *= 2) {
       std::vector<cert::SB> B = uniform(t, all);
@@ -8716,6 +8723,8 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
   for (std::size_t i = 0; i < n; ++i) {
     for (std::size_t j = 0; j < grp[i]->params; ++j)
       lower(i, [](cert::SB& b, std::size_t k) { return &b.co[k]; }, j);
+    for (std::size_t j = 0; j < best->first[i].q.size(); ++j)
+      lower(i, [](cert::SB& b, std::size_t k) { return &b.q[k].a; }, j);
     lower(i, [](cert::SB& b, std::size_t) { return &b.c; }, 0);
   }
   // then each bound lowered to its potential, while that still passes

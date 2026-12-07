@@ -383,8 +383,12 @@ The order agreed on 2026-12-06:
    `even`/`odd`, `ping`/`pong` whose ranks `2m - 3`, `2k` come from a linear program). Not done:
    - an argument like `n / 2`: mini-C stores it as an unknown value;
    - potentials with halves, which would need a divisor in recursive certificates;
-   - quicksort-like code that uses its variables after a recursive call: in mini-C every call
-     shares the caller's variables, so they are forgotten after the call.
+   - done since (2026-12-07): calls that give the caller its locals back (frames, `split`), and
+     bounds with squares (`sorter`, `3 + 30 n + 30 n^2`);
+   - squares of differences of parameters, such as `(hi - lo)^2`: summaries have only products of
+     single parameters, and mini-C calls give the summary only the parameters;
+   - TACLeBench `quicksort`: pointers, partition loops that depend on the data, `break` in a
+     function with a recursive call, and a callee defined in another file.
 
 Domains: loops bounded by the contents of arrays (sparse matrices, strings, fields of
 structures; the main blocker of CMSIS-DSP), and the cost of CMSIS-NN inference. Also a Lean

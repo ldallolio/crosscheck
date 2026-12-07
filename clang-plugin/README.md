@@ -608,7 +608,9 @@ SYMB fac: no numeric bound; recursive, bound 5 + 8*max(0,n) units
 
 In the C description used by the checker, such a call is wrapped in a frame that puts the
 caller's local variables back afterwards, as C does. So a function may use its variables after
-a call of itself (example `split` in `tests/certificates/recursion.cpp`).
+a call of itself (example `split` in `tests/certificates/recursion.cpp`). Bounds may have squares of
+a parameter, such as `3 + 30*n + 30*n*n` for `sorter`, which runs a loop of `n` steps and calls
+itself on two parts that add up to `n - 1`.
 It refuses the call inside a function with `break`, `continue`, `switch` or a `return` inside a
 loop, and when an argument reads a parameter that an earlier argument has just overwritten.
 Functions that call each other, such as `even` and `odd`, form a group: each gets its own
