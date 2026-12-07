@@ -960,6 +960,9 @@ constexpr std::size_t kRefitWeights = 400000;
 constexpr long kRefitIterations = 200000;
 constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
 constexpr std::size_t kPolyMults = 2;
+/// The largest linear program of the search with products of two terms (`refit`'s `pairs`): they
+/// matter on small nests, and larger programs took minutes (TPDB).
+constexpr std::size_t kPairWeights = 20000;
 
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
@@ -976,6 +979,36 @@ std::pair<std::int64_t, Lin> primitive(const Lin& e) {
   return {g, f};
 }
 
+std::optional<std::int64_t> supOf(const Assn& p, const Lin& e);  // below
+
+/// The degree of a flat potential: the most factors that are not constants in one term.
+std::size_t potDegree(const Pot& p) {
+  auto constant = [](const Lin& f) {
+    return std::all_of(f.sv.begin(), f.sv.end(), [](std::int64_t c) { return c == 0; }) &&
+           std::all_of(f.lv.begin(), f.lv.end(), [](std::int64_t c) { return c == 0; });
+  };
+  std::size_t d = p.es.empty() ? 0 : 1;
+  for (const auto& t : p.po)
+    d = std::max<std::size_t>(d, std::count_if(t.second.begin(), t.second.end(), [&](const Lin& f) { return !constant(f); }));
+  return d;
+}
+
+/// Every comparison of `b` proved for the flat potentials `v` as the certificate will prove it
+/// (`polyCertificate`); for a search without call terms and without substitutions in `A`.
+bool provedAll(const Builder& b, const std::vector<Pot>& v) {
+  for (const Ob& o : b.obs) {
+    if (o.A.sub || !o.extra.empty()) return false;
+    Pot Bv = v[o.B.slot];
+    if (o.B.sub) {
+      for (Lin& e : Bv.es) e = subst(e, o.B.x, o.B.a);
+      for (auto& t : Bv.po)
+        for (Lin& e : t.second) e = subst(e, o.B.x, o.B.a);
+    }
+    if (!polyCertificate(o.prem, o.w, toPP({}, Bv), toPP({}, v[o.A.slot]), nullptr)) return false;
+  }
+  return true;
+}
+
 /// Polynomial potentials (flat: `k`, `es`, `po`; Lean `QPot`, Paper I `prop:pot-poly`), in the
 /// manner of Carbonneaux et al. (CAV 2017): at each slot, the terms whose variables have a value
 /// there (`terms`) times products of at most `deg` multipliers (`mults`), and those products
@@ -985,7 +1018,8 @@ std::pair<std::int64_t, Lin> primitive(const Lin& e) {
 /// potential plus its cost. The answer is rounded to fractions; the certificates prove it again.
 std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
                                       const std::vector<Lin>& terms, const std::vector<Lin>& mults,
-                                      std::size_t deg, std::string* why) {
+                                      std::size_t deg, std::string* why, bool pairs = false,
+                                      const Assn* pre = nullptr) {
   if (hasExtra(b)) return std::nullopt;
   // the shapes: lists of factors
   std::vector<std::vector<Lin>> shapes;
@@ -1065,6 +1099,12 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
           }
     for (std::size_t p = 1; p <= deg + 1; ++p)
       for (const std::vector<Lin>& fs : multisets(p)) note(fs);
+    // products of two terms (`pairs`): a potential that shrinks with the loops' own variables,
+    // such as the triangle `x (x + 1) / 2` of a nest whose inner loop runs up to the outer counter
+    if (pairs)
+      for (std::size_t i = 0; i < terms.size(); ++i)
+        for (std::size_t j = i; j < terms.size(); ++j)
+          if (meaningful(s, {terms[i], terms[j]})) note({terms[i], terms[j]});
   }
   if (shapes.empty()) return std::nullopt;
   BigLp lp;
@@ -1128,14 +1168,51 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       continue;
     }
     if (!polyConstraints(lp, o.prem, o.w, B, A, why)) return std::nullopt;
-    if (lp.vars() > kRefitWeights) {
+    if (lp.vars() > (pairs ? kPairWeights : kRefitWeights)) {
       if (why) *why = "too large";
       return std::nullopt;
     }
   }
-  // the potential at the entry as small as possible, products only where needed
+  if (lp.vars() > (pairs ? kPairWeights : kRefitWeights)) {  // the comparisons term by term too
+    if (why) *why = "too large";
+    return std::nullopt;
+  }
+  // the potential at the entry as small as possible, products only where needed, and of as few
+  // factors as possible (each factor that is not a constant 100 times dearer: `2 x x x` is not
+  // below `4 x x`)
+  // With `pre` giving a largest value to every factor at the entry, each term costs its largest
+  // value instead (the number `numericBound` will report: `5 * 100 * 100` is not cheap).
+  std::vector<double> numCost;
+  if (pre)
+    for (const SymTerm& t : sl[A0].ts) {
+      double c = 1;
+      for (const Lin& f : t.fs) {
+        const std::optional<std::int64_t> u = supOf(*pre, f);
+        if (!u) { c = -1; break; }
+        c *= static_cast<double>(std::max<std::int64_t>(1, *u));
+      }
+      if (c < 0) { numCost.clear(); break; }
+      numCost.push_back(c);
+    }
+  const bool numeric = !numCost.empty() && numCost.size() == sl[A0].ts.size();
   lp.setCost(sl[A0].k.c.begin()->first, 1);
-  for (const SymTerm& t : sl[A0].ts) lp.setCost(t.q.c.begin()->first, t.fs.size() <= 1 ? 10 : 1000);
+  for (std::size_t i = 0; i < sl[A0].ts.size(); ++i) {
+    const SymTerm& t = sl[A0].ts[i];
+    if (!pairs) {  // without products of two terms: products 100 times dearer than terms
+      lp.setCost(t.q.c.begin()->first, t.fs.size() <= 1 ? 10 : 1000);
+      continue;
+    }
+    if (numeric) {
+      lp.setCost(t.q.c.begin()->first, numCost[i]);
+      continue;
+    }
+    double c = 10;
+    std::size_t vf = 0;  // the factors that are not constants (`i` after `i = 1`)
+    for (const Lin& f : t.fs) vf += !std::all_of(f.sv.begin(), f.sv.end(), [](std::int64_t v) { return v == 0; }) ||
+                                    !std::all_of(f.lv.begin(), f.lv.end(), [](std::int64_t v) { return v == 0; });
+    for (std::size_t f = 1; f < vf; ++f) c *= 100;
+    lp.setCost(t.q.c.begin()->first, c);
+  }
   const double buildS = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   std::vector<double> x;
   const auto t1 = std::chrono::steady_clock::now();
@@ -1188,19 +1265,33 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     const auto [n, d] = frac(valueOf(e));
     return n * (D / d);
   };
-  std::vector<Pot> out;
-  for (int s = 0; s < b.slots; ++s) {
-    Pot pt;
-    pt.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, scaledOf(sl[s].k)));
-    for (const SymTerm& t : sl[s].ts) {
-      const std::int64_t q = scaledOf(t.q);
-      if (q <= 0) continue;
-      if (t.fs.size() == 1) pt.es.push_back(linOf(vsmul(q, t.fs[0].sv), vsmul(q, t.fs[0].lv), q * t.fs[0].c));
-      else pt.po.push_back({static_cast<std::uint64_t>(q), t.fs});
+  // each coefficient rounded up (`up`), else all over the common denominator `D`
+  auto build = [&](bool up) {
+    auto coef = [&](const LinX& e) -> std::int64_t {
+      return up ? static_cast<std::int64_t>(std::ceil(valueOf(e) - 1e-6)) : scaledOf(e);
+    };
+    std::vector<Pot> out;
+    for (int s = 0; s < b.slots; ++s) {
+      Pot pt;
+      pt.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, coef(sl[s].k)));
+      for (const SymTerm& t : sl[s].ts) {
+        const std::int64_t q = coef(t.q);
+        if (q <= 0) continue;
+        if (t.fs.size() == 1) pt.es.push_back(linOf(vsmul(q, t.fs[0].sv), vsmul(q, t.fs[0].lv), q * t.fs[0].c));
+        else pt.po.push_back({static_cast<std::uint64_t>(q), t.fs});
+      }
+      out.push_back(std::move(pt));
     }
-    out.push_back(std::move(pt));
+    return out;
+  };
+  // Rounding up keeps every comparison only sometimes: it is kept if each is proved again as the
+  // certificate will prove it (`polyCertificate`); scaling by `D` multiplies the bound by `D`.
+  // Only with products of two terms (small programs, `kPairWeights`).
+  if (D > 1 && pairs) {
+    std::vector<Pot> up = build(true);
+    if (provedAll(b, up)) return up;
   }
-  return out;
+  return build(false);
 }
 
 /// `none`: set when the linear program is shown to have no solution.
@@ -2121,10 +2212,41 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         mults.assign(params.begin(), params.end());
       }
     }
+    std::optional<std::vector<Pot>> polyFallback;  // see `refit`'s `pairs` below
+    // A large coefficient: the one-term search may find a smaller one.
+    auto largest = [](const Pot& p) {
+      std::int64_t v = 0;
+      for (const Lin& e : p.es) {
+        for (std::int64_t c : e.sv) v = std::max(v, std::abs(c));
+        for (std::int64_t c : e.lv) v = std::max(v, std::abs(c));
+      }
+      return v;
+    };
+    auto retryLarge = [&] {
+      if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge)
+        for (const bool fixed : {true, false})
+          if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, 1, fixed, work, why)) {
+            if (largest((*r)[A0]) < largest(val[A0])) {
+              val = std::move(*r);
+              lweights.clear();
+            }
+            break;
+          }
+    };
+    retryLarge();  // before the products, which compare their number with this one
+    bool fromRefit = false;  // the potential found by the products: the retry once more
     // Polynomial potentials (Lean `polyCheck`, Paper I `prop:pot-poly`; `refit`): multipliers over
     // the inputs (the ranges of the inner loops at their entry, pushed out to the inputs), the
-    // loops' tests as terms.
-    if (val.empty() && !base.empty()) {
+    // loops' tests as terms. Also after a potential of the loops' terms times the parameters
+    // (`mults`), which pays a nest as a rectangle: with products of two terms (`refit`'s
+    // `pairs`), a triangle may cost less.
+    // also after a linear potential with a large coefficient (the ranges of the inputs paying
+    // an inner loop as a constant): kept if its number is smaller
+    auto largeConst = [](const Pot& p) {
+      return std::any_of(p.es.begin(), p.es.end(), [](const Lin& e) { return std::abs(e.c) >= kLarge; });
+    };
+    if ((val.empty() || !mults.empty() ||
+         (largest(val[A0]) >= kLarge || largeConst(val[A0])) && numericBound(P0, val[A0])) && !base.empty()) {
       std::map<std::size_t, std::size_t> logOf;  // program variable -> its logical variable
       for (const Lin& e : P0) {
         std::size_t nx = 0, ng = 0, x = 0, g = 0;
@@ -2211,13 +2333,34 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         const Lin t = linOf(t0.sv, t0.lv, t0.c);
         if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= kTerms) return;
         for (const Lin& q : pterms)
-          if (q.sv == t.sv && q.lv == t.lv) return;
+          if (q.sv == t.sv && q.lv == t.lv && q.c == t.c) return;
         pterms.push_back(t);
       };
-      for (const Lin& t : b.loopTerms) addP(t);
-      for (std::size_t k = 0, end = pterms.size(); k < end; ++k)
+      // the terms of the search without products of two terms: the loops' tests and what they
+      // are before the assignments (one per linear part)
+      std::vector<Lin> pterms0;
+      for (const Lin& t : b.loopTerms) pterms0.push_back(linOf(t.sv, t.lv, t.c));
+      for (std::size_t k = 0, end = pterms0.size(); k < end; ++k)
         for (const auto& [x, a] : b.assigns)
-          if (at(pterms[k].sv, x) != 0) addP(subst(pterms[k], x, a));
+          if (at(pterms0[k].sv, x) != 0) {
+            const Lin t = subst(pterms0[k], x, a);
+            pterms0.push_back(linOf(t.sv, t.lv, t.c));
+          }
+      {
+        std::vector<Lin> u;
+        for (const Lin& t : pterms0)
+          if (!(t.sv.empty() && t.lv.empty()) && u.size() < kTerms &&
+              std::none_of(u.begin(), u.end(), [&](const Lin& q) { return q.sv == t.sv && q.lv == t.lv; }))
+            u.push_back(t);
+        pterms0 = std::move(u);
+      }
+      // with products of two terms: every term of the linear searches (`base`)
+      for (const Lin& t : base) addP(t);
+      // the loops' tests after each assignment, also those that differ only by a constant
+      // (`n - i - 1` after `i++`: a triangle is `t (t - 1) / 2`, a product of the two)
+      for (std::size_t k = 0, end = b.loopTerms.size(); k < end; ++k)
+        for (const auto& [x, a] : b.assigns)
+          if (at(b.loopTerms[k].sv, x) != 0) addP(subst(b.loopTerms[k], x, a));
       const std::size_t R = cands.size();
       if (const char* dbg = std::getenv("CROSSCHECK_POLY_DEBUG"); dbg && *dbg == '1') {
         std::fprintf(stderr, "POLYSEARCH %zu multipliers:", R);
@@ -2227,40 +2370,61 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
             if (c.lv[i]) std::fprintf(stderr, "%lld*g%zu ", static_cast<long long>(c.lv[i]), i);
           std::fprintf(stderr, "%lld]", static_cast<long long>(c.c));
         }
-        std::fprintf(stderr, "; %zu terms\n", pterms.size());
+        std::fprintf(stderr, "; %zu terms:", pterms.size());
+        for (const Lin& t : pterms) {
+          std::fprintf(stderr, " [");
+          for (std::size_t i = 0; i < t.sv.size(); ++i)
+            if (t.sv[i]) std::fprintf(stderr, "%lld*x%zu ", static_cast<long long>(t.sv[i]), i);
+          for (std::size_t i = 0; i < t.lv.size(); ++i)
+            if (t.lv[i]) std::fprintf(stderr, "%lld*g%zu ", static_cast<long long>(t.lv[i]), i);
+          std::fprintf(stderr, "%lld]", static_cast<long long>(t.c));
+        }
+        std::fprintf(stderr, "\n");
       }
-      if (R > 0 && !pterms.empty()) {
-        // Shapes at each program point from the loops' terms and the multipliers, every
+      if (!pterms.empty()) {
+        // Shapes at each program point from the loops' terms and the multipliers (with none,
+        // the products of two terms only), every
         // coefficient chosen with the certificates' conditions of every comparison (`refit`).
         const std::size_t deg = R == 1 ? 3 : 2;  // multipliers per term
         std::string rwhy;
-        if (std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, pterms, cands, deg, &rwhy)) {
+        std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0);
+        if (val.empty()) {
+          // with nothing found before: the search without products of two terms as before (used
+          // at once), unless the products give a smaller number; the products otherwise kept for
+          // after the searches below (`polyFallback`), which may find a linear potential
+          std::optional<std::vector<Pot>> v0;
+          if (R > 0) v0 = refit(b, A0, Bz, known, pterms0, cands, deg, &rwhy);
+          bool pairsFirst = !v0;
+          if (v && v0) {
+            const auto n1 = numericBound(P0, (*v)[A0]), n0 = numericBound(P0, (*v0)[A0]);
+            pairsFirst = n1 && n0 && n1->first < n0->first && provedAll(b, *v);
+          }
+          if (pairsFirst) polyFallback = std::move(v);
+          v = pairsFirst ? std::nullopt : std::move(v0);
+        }
+        // with a number for both, the smaller; else the products (the linear program of `refit`
+        // also has the shapes of the multipliers' potential)
+        if (v && !val.empty()) {
+          const auto nNew = numericBound(P0, (*v)[A0]);
+          const auto nOld = numericBound(P0, flatten(mults, val[A0]));
+          if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+            std::fprintf(stderr, "REFIT compare: new %lld old %lld (mults %zu)\n", nNew ? (long long)nNew->first : -1LL,
+                         nOld ? (long long)nOld->first : -1LL, mults.size());
+          if (nOld && (!nNew || nNew->first >= nOld->first)) v.reset();
+          else if (!nOld && !nNew && potDegree((*v)[A0]) > potDegree(flatten(mults, val[A0]))) v.reset();
+          else if (!provedAll(b, *v)) v.reset();  // never a proved potential for an unproved one
+        }
+        if (v) {
           val = std::move(*v);
           lweights.clear();
           mults.clear();
+          fromRefit = true;
         } else if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
           std::fprintf(stderr, "REFIT failed: %s\n", rwhy.c_str());
         }
       }
     }
-    // A large coefficient: the one-term search may find a smaller one.
-    auto largest = [&](const Pot& p) {
-      std::int64_t v = 0;
-      for (const Lin& e : p.es) {
-        for (std::int64_t c : e.sv) v = std::max(v, std::abs(c));
-        for (std::int64_t c : e.lv) v = std::max(v, std::abs(c));
-      }
-      return v;
-    };
-    if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge)
-      for (const bool fixed : {true, false})
-        if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, 1, fixed, work, why)) {
-          if (largest((*r)[A0]) < largest(val[A0])) {
-            val = std::move(*r);
-            lweights.clear();
-          }
-          break;
-        }
+    if (fromRefit) retryLarge();
     if (val.empty())
     for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}}) {
       // No potentials over the program's terms: seldom others, and those soon.
@@ -2269,6 +2433,17 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         val = std::move(*r);
         break;
       }
+    }
+    // with a number for both, the smaller (`mults` is empty here: the linear searches above)
+    if (!val.empty() && polyFallback && mults.empty()) {
+      const auto nP = numericBound(P0, (*polyFallback)[A0]);
+      const auto nL = numericBound(P0, val[A0]);
+      if (nP && nL && nP->first < nL->first && provedAll(b, *polyFallback)) val.clear();
+    }
+    if (val.empty() && polyFallback) {
+      val = std::move(*polyFallback);
+      lweights.clear();
+      mults.clear();
     }
     // A logical variable (a parameter's value) times a potential.
     if (val.empty()) {

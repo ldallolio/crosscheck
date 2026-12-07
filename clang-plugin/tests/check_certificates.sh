@@ -97,6 +97,26 @@ if grep -q "error: .*'nested'" "$out/nested.txt"; then cat "$out/nested.txt"; ex
 "$checker" "$out/nested.json" >"$out/nested.chk" || true
 grep -q '^ACCEPTED nested: potential .*, at most 120$' "$out/nested.chk" && grep -q '^VALIDATED nested' "$out/nested.chk" \
   || { cat "$out/nested.chk"; exit 1; }
+# A triangular nest (TPDB PastaA1): the inner loop runs up to the outer counter, so the
+# potential is a product of two loop terms, about x*x/2 inner rounds (2 x x with 4 per round),
+# not x*x (`refit`'s `pairs`; Lean `polyCheck`).
+cat > "$out/tri.cpp" <<'CPP'
+#include <crosscheck/attributes.hpp>
+int tri(CROSSCHECK_RANGE(0, 100) int x) {
+  int y = 0;
+  while (x > 0) {
+    y = 0;
+    while (y < x) y = y + 1;
+    x = x - 1;
+  }
+  return y;
+}
+CPP
+"$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/tri.json" "$out/tri.cpp" \
+  -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || true
+"$checker" "$out/tri.json" >"$out/tri.chk" || true
+grep -qF 'ACCEPTED tri: potential 4 + max(0, 9*tri::x) + 2 * max(0, tri::x) * max(0, tri::x), at most 20904' "$out/tri.chk" &&
+  grep -q '^VALIDATED tri' "$out/tri.chk" || { cat "$out/tri.chk"; echo "triangular nest not certified as a triangle"; exit 1; }
 # TPDB Loopus2014_ex1 (a call behind `&&` in a test, run only when the first part holds) and
 # DivMinus2 (a loop left when `ytmp != 0` fails: `ytmp = 0` once its exit flag is set), and
 # amir2's `while (x5-- > 0)` (`while (x5 > 0) { x5--; ... } x5--`, a bound x1 + x5*x2).
