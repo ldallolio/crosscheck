@@ -366,13 +366,26 @@ precondition costs at most its bound (Lean `recGroupOk_sound`, with the source
 `MiniC.recValidated_sound`). With a number, the number bounds the summary's bound. No divisor
 in a recursive certificate.
 
-In the source, a call that may run the calling function again is followed by `assign` of
-`other` to every local variable of the caller (in increasing order of number): mini-C has one
-variable per local for all calls of a function, while C gives each call its own, so after the
-call the caller's locals may hold any value in mini-C (the one C keeps is among them). The
-exporter refuses such a call in a function with `break`, `continue`, `switch` or a `return`
-inside a loop, and when an argument reads a parameter that an earlier argument has just
-overwritten (the arguments are stored one after the other). The plugin writes these
+In the source, a call that may run the calling function again is wrapped in a frame:
+`{"s": "frame", "xs": [...], "body": call}`. A frame runs its body, then puts the variables
+`xs` (the caller's locals, in increasing order) back to their values before it. This is what C
+does: each run of a function has its own locals, while mini-C has one variable per local for
+all runs. The exporter refuses such a call in a function with `break`, `continue`, `switch` or
+a `return` inside a loop, and when an argument reads a parameter that an earlier argument has
+just overwritten (the arguments are stored one after the other).
+
+In the certificate, the matching node is
+`{"node": "frame", "xs", "post", "pot", "potAfter", "kept", "cert", "c"}` (Lean `PCmd.frame`):
+
+- `c` is checked from the potential `pot` to the facts `post` and the potential `potAfter`;
+- `potAfter` must not mention `xs`, and `kept` mentions only `xs` (no exponential term);
+- after the frame, the facts are those of `post` that do not mention `xs`, then the facts known
+  before that mention only `xs` (Lean `frameOf`, `keptOf`, in this order);
+- the potential after the frame is `potAfter` followed by `kept` (Lean `QPot.add`), and `cert`
+  proves that the potential before is at least `pot` plus `kept`.
+
+`kept` is paid before the call and still there after it, since its variables are put back.
+The plugin writes these
 certificates for functions that call themselves and for groups of functions that call each
 other (option `pot-certificates`, with `minic`). The group is found from the code: the functions
 that can each lead to a call of the other. All its functions are written together, once each is
