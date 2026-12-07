@@ -67,6 +67,7 @@ struct RecCtxC {
   /// `max(0, a vars[j] + d)` counted as `a max(0, vars[j]) + max(0, d)`; other terms left out).
   std::optional<SB> cap;
   std::vector<std::size_t> vars;
+  Assn pre;  ///< the precondition, under which the polynomial search compares with `cap`
 };
 
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,

@@ -151,7 +151,8 @@ for e in 'ACCEPTED fac: potential 5 + max(0, 8*fac::n) (recursive group of 1 fun
          'ACCEPTED sumto: potential 68 + max(0, 70*sumto::n) (recursive group of 1 function(s))' \
          'ACCEPTED walk: potential 3 + max(0, 6*walk::b) (recursive group of 1 function(s))' \
          'ACCEPTED poll: potential 22 + max(0, 27*poll::n) (recursive group of 1 function(s), relative to the assumed contracts)' \
-         'ACCEPTED split: potential 6 + max(0, 40*split::n) (recursive group of 1 function(s))'; do
+         'ACCEPTED split: potential 6 + max(0, 40*split::n) (recursive group of 1 function(s))' \
+         'ACCEPTED sorter: potential 3 + max(0, 18*sorter::n) + 30 * max(0, sorter::n) * max(0, sorter::n) (recursive group of 1 function(s))'; do
   grep -qF "$e" "$out/rec.chk" || { cat "$out/rec.chk"; echo "recursive function not certified: $e"; exit 1; }
 done
 if grep -q '^REJECTED\|^NOT VALIDATED' "$out/rec.chk"; then cat "$out/rec.chk"; echo "a recursive certificate was rejected"; exit 1; fi
@@ -241,6 +242,17 @@ json.dump({**d, "certificates": [b]}, open(f"{out}/frame_kept.json", "w"))
 PY
 if "$checker" "$out/frame_source.json" | grep -q '^VALIDATED'; then echo "a source without its frame validated"; exit 1; fi
 if "$checker" "$out/frame_kept.json" | grep -q '^ACCEPTED'; then echo "a frame with a changed kept part accepted"; exit 1; fi
+# A bound with a square: rejected with its square's coefficient one smaller.
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/rec.json"))
+f = next(c for c in d["certificates"] if c["function"] == "sorter")
+k = f["recursive"]["index"]
+f["contracts"][k]["bound"]["q"][0][0] -= 1
+json.dump({**d, "certificates": [f]}, open(f"{out}/square_lower.json", "w"))
+PY
+if "$checker" "$out/square_lower.json" | grep -q '^ACCEPTED'; then echo "a smaller square accepted"; exit 1; fi
 # TPDB Loopus2014_ex1 (a call behind `&&` in a test, run only when the first part holds) and
 # DivMinus2 (a loop left when `ytmp != 0` fails: `ytmp = 0` once its exit flag is set), and
 # amir2's `while (x5-- > 0)` (`while (x5 > 0) { x5--; ... } x5--`, a bound x1 + x5*x2).
