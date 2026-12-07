@@ -338,6 +338,15 @@ What is easy to get wrong, and why the code is as it is:
 
   Result on TPDB: `textbook_ex3` gets `10 + 8·(m+1)⁴`, `jama_ex6` a degree-3 bound.
 
+  **Triangles** (2026-12-07). In `for (i = 0; i < n; i++) for (j = i; j < n; j++)` the inner
+  loop runs `n − i` times, so the total is about `n²/2`, not `n²`. A term times an input
+  (`(n − i) · n`) can only describe the square. So the search also tries products of two
+  loop terms, such as `(n − i)·(n − i)` and `(n − i)·(n − i − 1)`, whose values shrink as
+  the outer loop advances. This is tried only on small programs (at most 20,000 unknowns),
+  and kept only when it gives a smaller number or a lower degree. The checker
+  needs whole-number coefficients, so a coefficient of `1.5` must be rounded up to `2`
+  (kept only if every step is proved again), or every coefficient multiplied by `2`.
+
 ## 8. Trusted base
 
 | Step | Justified by |
