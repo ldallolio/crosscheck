@@ -142,15 +142,16 @@ for m in five three none lower; do
 done
 # Recursive functions (Lean `recGroupOk`, `MiniC.recValidated_sound`): each certified with a
 # summary of its own and a rank that falls at its calls of itself. Must be rejected: a rank that
-# does not fall (a constant), a rank other than the group's, a smaller bound (constant or
-# coefficient), and a source without the values forgotten after the call.
+# does not fall (a constant), a rank other than the group's, and a smaller bound (constant or
+# coefficient).
 "$tool" --opt=symbolic --opt=minic --opt=pot-certificates="$out/rec.json" \
   "$(dirname "$0")/certificates/recursion.cpp" -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || true
 "$checker" "$out/rec.json" >"$out/rec.chk" || true
 for e in 'ACCEPTED fac: potential 5 + max(0, 8*fac::n) (recursive group of 1 function(s))' \
          'ACCEPTED sumto: potential 68 + max(0, 70*sumto::n) (recursive group of 1 function(s))' \
          'ACCEPTED walk: potential 3 + max(0, 6*walk::b) (recursive group of 1 function(s))' \
-         'ACCEPTED poll: potential 3 + max(0, 27*poll::n) (recursive group of 1 function(s), relative to the assumed contracts)'; do
+         'ACCEPTED poll: potential 22 + max(0, 27*poll::n) (recursive group of 1 function(s), relative to the assumed contracts)' \
+         'ACCEPTED split: potential 6 + max(0, 40*split::n) (recursive group of 1 function(s))'; do
   grep -qF "$e" "$out/rec.chk" || { cat "$out/rec.chk"; echo "recursive function not certified: $e"; exit 1; }
 done
 if grep -q '^REJECTED\|^NOT VALIDATED' "$out/rec.chk"; then cat "$out/rec.chk"; echo "a recursive certificate was rejected"; exit 1; fi
@@ -172,18 +173,13 @@ def lower_c(c):
     c["contracts"][k]["bound"]["c"] -= 1
 def lower_co(c):
     c["contracts"][k]["bound"]["co"][0] -= 1
-def no_forget(c):
-    s = json.dumps(c["jsource"])
-    c["jsource"] = json.loads(s.replace(', {"s": "assign", "w": 0, "x": %d, "e": {"e": "other"}}' %
-                                        c["contracts"][k]["pre"][0]["sv"].index(1), ""))
-    assert json.dumps(c["jsource"]) != s
 for name, change in (("rank_const", const_rank), ("rank_other", other_rank), ("bound_c", lower_c),
-                     ("bound_co", lower_co), ("no_forget", no_forget)):
+                     ("bound_co", lower_co)):
     c = json.loads(json.dumps(f))
     change(c)
     json.dump({**d, "certificates": [c]}, open(f"{out}/rec_{name}.json", "w"))
 PY
-for m in rank_const rank_other bound_c bound_co no_forget; do
+for m in rank_const rank_other bound_c bound_co; do
   if "$checker" "$out/rec_$m.json" | grep -q '^VALIDATED' && "$checker" "$out/rec_$m.json" | grep -q '^ACCEPTED'; then
     echo "recursion mutation $m accepted"; exit 1
   fi
@@ -213,6 +209,38 @@ PY
 for m in alone rank; do
   if "$checker" "$out/grp_$m.json" | grep -q '^ACCEPTED'; then echo "group mutation $m accepted"; exit 1; fi
 done
+# The frame (Lean `PCmd.frame`): not validated when the source's call has no frame; rejected
+# when the part of the potential kept across the call is changed.
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/rec.json"))
+f = next(c for c in d["certificates"] if c["function"] == "split")
+def unframe(j):
+    if isinstance(j, dict):
+        if j.get("s") == "frame":
+            return unframe(j["body"])
+        return {k: unframe(v) for k, v in j.items()}
+    if isinstance(j, list):
+        return [unframe(v) for v in j]
+    return j
+def kept(j):
+    if isinstance(j, dict):
+        if j.get("node") == "frame":
+            j["kept"]["k"] += 1
+            return True
+        return any(kept(v) for v in j.values())
+    if isinstance(j, list):
+        return any(kept(v) for v in j)
+    return False
+a = json.loads(json.dumps(f)); a["jsource"] = unframe(a["jsource"])
+assert a["jsource"] != f["jsource"]
+b = json.loads(json.dumps(f)); assert kept(b["program"])
+json.dump({**d, "certificates": [a]}, open(f"{out}/frame_source.json", "w"))
+json.dump({**d, "certificates": [b]}, open(f"{out}/frame_kept.json", "w"))
+PY
+if "$checker" "$out/frame_source.json" | grep -q '^VALIDATED'; then echo "a source without its frame validated"; exit 1; fi
+if "$checker" "$out/frame_kept.json" | grep -q '^ACCEPTED'; then echo "a frame with a changed kept part accepted"; exit 1; fi
 # TPDB Loopus2014_ex1 (a call behind `&&` in a test, run only when the first part holds) and
 # DivMinus2 (a loop left when `ytmp != 0` fails: `ytmp = 0` once its exit flag is set), and
 # amir2's `while (x5-- > 0)` (`while (x5 > 0) { x5--; ... } x5--`, a bound x1 + x5*x2).

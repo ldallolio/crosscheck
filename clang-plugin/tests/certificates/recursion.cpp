@@ -79,3 +79,16 @@ CROSSCHECK_REALTIME int pong(int k) {
   if (k <= 0) return 0;
   return ping(k + 1);
 }
+
+// A function that uses its own variables after a call of itself: `n` and `p` are put back after
+// the first call (Lean `PCmd.frame`, as in C each run has its own locals), so the second call's
+// argument `n - 1 - p` is known; the two calls together cover `n - 1`
+CROSSCHECK_REALTIME int split(int n, int k) {
+  if (n <= 0) return 0;
+  int p = k;
+  if (p < 0) p = 0;
+  if (p > n - 1) p = n - 1;
+  int a = split(p, k);
+  int b = split(n - 1 - p, k);
+  return a + b + 1;
+}

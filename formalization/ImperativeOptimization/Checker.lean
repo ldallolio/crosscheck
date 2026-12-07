@@ -607,6 +607,28 @@ theorem holds_frameOf {M : List ℕ} {P : List Lin} {ρ s t : Env} (hP : holds P
   simp only [Lin.eval, hd] at this ⊢
   exact this
 
+/-- The facts over `M` only still hold once `M` has its values of a state where they held. -/
+theorem holds_keptOf {M : List ℕ} {P : List Lin} {ρ s t : Env} (hP : holds P ρ s)
+    (ht : ∀ x, x ∈ M → t x = s x) : holds (keptOf M P) ρ t := by
+  intro e he
+  simp only [keptOf, List.mem_filter] at he
+  have := hP e he.1
+  have hd : dot e.sv t = dot e.sv s := dot_congr _ _ _ (fun i => by
+    by_cases hi : i ∈ M
+    · exact Or.inr (ht i hi)
+    · left
+      by_cases hl : i < e.sv.length
+      · have h2 := he.2
+        simp only [onlyIn, List.all_eq_true, List.mem_range, Bool.or_eq_true,
+          decide_eq_true_eq] at h2
+        rcases h2 i hl with h | h
+        · exact h
+        · exact absurd h hi
+      · have hle : e.sv.length ≤ i := by omega
+        simp [coeff, List.getD_eq_getElem?_getD, List.getElem?_eq_none hle])
+  simp only [Lin.eval, hd] at this ⊢
+  exact this
+
 /-- Executions of a loop whose body preserves `I` and modifies only `M` modify only `M`. -/
 theorem while_frame {Φ : ℕ → Cmd ℕ Env} {I : Env → Prop} {w : ℕ} {b : Env → Bool}
     {c : Cmd ℕ Env} {M : List ℕ}
@@ -622,6 +644,7 @@ theorem while_frame {Φ : ℕ → Cmd ℕ Env} {I : Env → Prop} {w : ℕ} {b :
   | iteTrue => cases hW
   | iteFalse => cases hW
   | call => cases hW
+  | frame => cases hW
   | whileFalse => intro _ x _; rfl
   | whileTrue hb e₁ _ _ ih =>
     cases hW
@@ -641,6 +664,15 @@ def Atom.holds : Atom → Env → Bool
 /-- The truth of the test of a loop with cases: one of its conjunctions holds. -/
 def testHolds (test : List (List Atom)) (s : Env) : Bool :=
   test.any (fun A => A.all (fun a => a.holds s))
+
+/-- The state `t` with the variables `xs` put back to their values in `s` (`Cmd.frame`). -/
+def restore (xs : List ℕ) (s t : Env) : Env := fun x => if x ∈ xs then s x else t x
+
+theorem restore_mem {xs : List ℕ} {x : ℕ} (s t : Env) (h : x ∈ xs) : restore xs s t x = s x := by
+  simp [restore, h]
+
+theorem restore_not_mem {xs : List ℕ} {x : ℕ} (s t : Env) (h : x ∉ xs) : restore xs s t x = t x := by
+  simp [restore, h]
 
 /-- The program of a certificate, as a command of `Language` over valuations, the
     procedures being the functions of the program certificate (by index). -/
@@ -668,6 +700,7 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .weaken _ _ _ _ _ c => c.toCmd
   | .dead _ c => c.toCmd
   | .call w f _ _ _ _ => Cmd.call w f
+  | .frame xs c => Cmd.frame (restore xs) c.toCmd
 
 /-- What is required of the function `f` with the certificate `F` in the environment `Φ`
     (proved for checked bodies, assumed for contracts): its triple for every valuation of
@@ -2607,6 +2640,11 @@ theorem check_sound_cases (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
       simp [Lin.eval, dot] at this
     exact ⟨valid_conseq (P := fun _ => False) hF (valid_unreachable _ _ _) (le_refl _)
       (fun _ hq => hq), fun s _ _ hs => (hF s hs).elim⟩
+  | frame xs c _ =>
+    refine ⟨?_, ?_, end_none (fun _ _ _ => by simp [checkEnd])⟩
+    on_goal 2 => exact leaf_only_cases_sound (end_none (fun _ _ _ => by simp [checkEnd])) (fun _ _ _ _ _ => by simp [checkCases])
+    intro P Q B h ρ
+    simp [check] at h
   | call w f inst preCerts ubs ubCerts =>
     refine ⟨?_, ?_, end_none (fun _ _ _ => by simp [checkEnd])⟩
     on_goal 2 => exact leaf_only_cases_sound (end_none (fun _ _ _ => by simp [checkEnd])) (fun _ _ _ _ _ => by simp [checkCases])

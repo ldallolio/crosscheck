@@ -33,6 +33,7 @@ def Cmd.scale (d : ℕ) : Cmd ι S → Cmd ι S
   | .ite w b c₁ c₂ => .ite (d * w) b (c₁.scale d) (c₂.scale d)
   | .while w b c => .while (d * w) b (c.scale d)
   | .call w p => .call (d * w) p
+  | .frame k c => .frame k (c.scale d)
 
 theorem exec_scale {Φ : ι → Cmd ι S} (d : ℕ) {c : Cmd ι S} {s t : S} {n : ℕ}
     (h : Exec Φ c s t n) : Exec (fun p => (Φ p).scale d) (c.scale d) s t (d * n) := by
@@ -45,6 +46,7 @@ theorem exec_scale {Φ : ι → Cmd ι S} (d : ℕ) {c : Cmd ι S} {s t : S} {n 
   | whileFalse hb => exact Exec.whileFalse hb
   | whileTrue hb _ _ ih₁ ih₂ => rw [Nat.mul_add, Nat.mul_add]; exact Exec.whileTrue hb ih₁ ih₂
   | call _ ih => rw [Nat.mul_add]; exact Exec.call ih
+  | frame _ ih => exact Exec.frame ih
 
 theorem pre_scale {Φ : ι → Cmd ι S} (d : ℕ) {c : Cmd ι S} {s : S} {n : ℕ}
     (h : Pre Φ c s n) : Pre (fun p => (Φ p).scale d) (c.scale d) s (d * n) := by
@@ -58,6 +60,7 @@ theorem pre_scale {Φ : ι → Cmd ι S} (d : ℕ) {c : Cmd ι S} {s : S} {n : �
   | whileBody hb _ ih => rw [Nat.mul_add]; exact Pre.whileBody hb ih
   | whileNext hb h₁ _ ih => rw [Nat.mul_add, Nat.mul_add]; exact Pre.whileNext hb (exec_scale d h₁) ih
   | call _ ih => rw [Nat.mul_add]; exact Pre.call ih
+  | frame _ ih => exact Pre.frame ih
 
 /-- Conversely, every execution of a scaled command is one of the command, `d` times
     cheaper. -/
@@ -104,6 +107,11 @@ theorem exec_unscale {Φ : ι → Cmd ι S} (d : ℕ) {c' : Cmd ι S} {s t : S} 
     obtain ⟨rfl, rfl⟩ := hc
     obtain ⟨n, rfl, h⟩ := ih _ rfl
     exact ⟨_ + n, by ring, Exec.call h⟩
+  | frame _ ih =>
+    intro c hc; cases c <;> simp [Cmd.scale] at hc
+    obtain ⟨rfl, rfl⟩ := hc
+    obtain ⟨n, rfl, h⟩ := ih _ rfl
+    exact ⟨n, rfl, Exec.frame h⟩
 
 /-- Every execution prefix of a scaled command is one of the command, `d` times cheaper. -/
 theorem pre_unscale {Φ : ι → Cmd ι S} (d : ℕ) {c' : Cmd ι S} {s : S} {m : ℕ}
@@ -153,6 +161,11 @@ theorem pre_unscale {Φ : ι → Cmd ι S} (d : ℕ) {c' : Cmd ι S} {s : S} {m 
     obtain ⟨rfl, rfl⟩ := hc
     obtain ⟨n, rfl, h⟩ := ih _ rfl
     exact ⟨_ + n, by ring, Pre.call h⟩
+  | frame _ ih =>
+    intro c hc; cases c <;> simp [Cmd.scale] at hc
+    obtain ⟨rfl, rfl⟩ := hc
+    obtain ⟨n, rfl, h⟩ := ih _ rfl
+    exact ⟨n, rfl, Pre.frame h⟩
 
 namespace Checker
 

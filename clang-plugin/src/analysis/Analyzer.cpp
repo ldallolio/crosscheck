@@ -7239,8 +7239,10 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   // in the node (`pre`), for the choice of the rank.
   if (auto rm = cc.recGroup ? cc.recGroup->find(fd->getCanonicalDecl()) : decltype(cc.recGroup->end()){};
       cc.potMode && cc.recGroup && rm != cc.recGroup->end()) {
-    std::optional<CertPiece> acc = argCalls(pre);
-    if (!acc) return std::nullopt;
+    std::optional<CertPiece> before = argCalls(pre);
+    if (!before) return std::nullopt;
+    // Inside the frame: the arguments stored into the callee's parameters, then the call.
+    CertPiece acc{mk(Node{}), before->post, 0};
     for (const auto& [p, x] : rm->second.params) {
       unsigned i = p->getFunctionScopeIndex();
       if (i >= cargs.size()) return cc.failed("a recursive call with fewer arguments than parameters"), std::nullopt;
@@ -7248,27 +7250,45 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
                                       widens(cargs[i]->getType(), p->getType()) || cc.uwidth.count(x)
                                   ? certValueFor(cc, x, cargs[i])
                                   : std::nullopt;
-      std::optional<CertPiece> b = certStore(cc, 0, x, a, acc->post);
+      std::optional<CertPiece> b = certStore(cc, 0, x, a, acc.post);
       if (!b) return std::nullopt;
-      acc = seqPiece(*acc, *b);
+      acc = seqPiece(acc, *b);
     }
     Node n;
     n.kind = Node::Call;
     n.w = 0;
     n.f = rm->second.placeholder;
     for (const auto& [p, x] : rm->second.params) n.inst.push_back(PExp{cert::unitVec(x), 0});
-    n.pre = acc->post;
-    acc = seqPiece(*acc, CertPiece{mk(n), frameOf(cc.recMods, acc->post), 0});
+    n.pre = acc.post;
+    acc = seqPiece(acc, CertPiece{mk(n), frameOf(cc.recMods, acc.post), 0});
+    // The frame: the caller's own variables are put back after the call, as in C (Lean
+    // `PCmd.frame`). Known after it: the facts after the call that do not mention them, then
+    // the facts known before about them alone (Lean `frameOf`, `keptOf`, in this order).
     std::vector<std::size_t> own;
     for (const auto& [v, i] : cc.var)
       if (v->isLocalVarDeclOrParm() && v->getDeclContext() == cc.recSelfDef) own.push_back(i);
     std::sort(own.begin(), own.end());
-    for (std::size_t x : own) {
-      std::optional<CertPiece> h = certStore(cc, 0, x, std::nullopt, acc->post);
-      if (!h) return std::nullopt;
-      acc = seqPiece(*acc, *h);
-    }
-    return acc;
+    auto mentions = [&](const Lin& e) {
+      for (std::size_t x : own)
+        if (cert::coeff(e.sv, x) != 0) return true;
+      return false;
+    };
+    auto onlyOwn = [&](const Lin& e) {
+      for (std::size_t x = 0; x < e.sv.size(); ++x)
+        if (e.sv[x] != 0 && !std::binary_search(own.begin(), own.end(), x)) return false;
+      return true;
+    };
+    Assn after;
+    for (const Lin& e : acc.post)
+      if (!mentions(e)) after.push_back(e);
+    for (const Lin& e : before->post)
+      if (onlyOwn(e)) after.push_back(e);
+    Node fr;
+    fr.kind = Node::Frame;
+    fr.keep = own;
+    fr.mid = acc.post;
+    fr.c1 = acc.node;
+    return seqPiece(*before, CertPiece{mk(fr), after, 0});
   }
   auto kit = cc.callKeys->find(call);
   if (kit == cc.callKeys->end())
@@ -8630,13 +8650,16 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
   // out; or `t` for every parameter as well (`all`)
   std::int64_t shift = 1;
   for (const Lin& r : rank) shift = std::max(shift, 1 - r.c);
+  // `f`: the coefficients `f` times the constant (a call that makes two calls of the group whose
+  // ranks add up to its own pays two constants out of its coefficient)
+  std::uint64_t f = 1;
   auto uniform = [&](std::uint64_t t, bool all) {
     std::vector<cert::SB> B;
     for (std::size_t i = 0; i < n; ++i) {
       cert::SB b(t * static_cast<std::uint64_t>(rank[i].c + shift));
-      b.co.assign(grp[i]->params, all ? t : 0);
+      b.co.assign(grp[i]->params, all ? f * t : 0);
       for (std::size_t j = 0; j < rank[i].lv.size() && j < b.co.size(); ++j)
-        if (rank[i].lv[j] > 0) b.co[j] = std::max(b.co[j], t * static_cast<std::uint64_t>(rank[i].lv[j]));
+        if (rank[i].lv[j] > 0) b.co[j] = std::max(b.co[j], f * t * static_cast<std::uint64_t>(rank[i].lv[j]));
       B.push_back(b);
     }
     return B;
@@ -8644,7 +8667,10 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
   // first without the limits: whether the programs have potentials at all
   if (!attempt(uniform(1, true), false).all) return {};
   std::optional<std::pair<std::vector<cert::SB>, Try>> best;
+  for (const std::uint64_t f0 : {1, 2, 4})
   for (const bool all : {false, true}) {
+    if (best) break;
+    f = f0;
     std::uint64_t t = 1;
     for (; t <= (std::uint64_t{1} << 20) && !best; t *= 2) {
       std::vector<cert::SB> B = uniform(t, all);

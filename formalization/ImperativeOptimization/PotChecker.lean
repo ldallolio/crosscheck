@@ -38,6 +38,7 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
   | .iteEq w g _ _ _ _ _ _ c₁ c₂ => Cmd.ite w (fun s => decide (g.eval s ≤ 0))
       (Cmd.ite 0 (fun s => decide (0 ≤ g.eval s)) c₁.toCmd c₂.toCmd) c₂.toCmd
   | .call w f _ _ _ => Cmd.call w f
+  | .frame xs _ _ _ _ _ c => Cmd.frame (restore xs) c.toCmd
   | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
@@ -81,6 +82,43 @@ theorem posSum_append (a b : List Lin) (ρ s : Env) :
 
 theorem potVal_add (p q : Pot) (ρ s : Env) : potVal (p.add q) ρ s = potVal p ρ s + potVal q ρ s := by
   simp only [potVal, Pot.add, posSum_append]; omega
+
+theorem qVal_add (A B : QPot) (ρ s : Env) : qVal (A.add B) ρ s = qVal A ρ s + qVal B ρ s := by
+  simp only [qVal, QPot.add, potVal_add, exVal, List.map_append, List.sum_append]
+  simp only [tsVal, List.map_append, List.sum_append]
+  omega
+
+/-- A form over `xs` only has the same value in states that agree on `xs`. -/
+theorem eval_onlyIn {xs : List ℕ} {e : Lin} (h : onlyIn xs e = true) {ρ s t : Env}
+    (ht : ∀ x, x ∈ xs → t x = s x) : e.eval ρ t = e.eval ρ s := by
+  have hd : dot e.sv t = dot e.sv s := dot_congr _ _ _ (fun i => by
+    by_cases hi : i ∈ xs
+    · exact Or.inr (ht i hi)
+    · left
+      by_cases hl : i < e.sv.length
+      · simp only [onlyIn, List.all_eq_true, List.mem_range, Bool.or_eq_true,
+          decide_eq_true_eq] at h
+        rcases h i hl with h | h
+        · exact h
+        · exact absurd h hi
+      · have hle : e.sv.length ≤ i := by omega
+        simp [coeff, List.getD_eq_getElem?_getD, List.getElem?_eq_none hle])
+  simp only [Lin.eval, hd]
+
+/-- A potential over `xs` only has the same value in states that agree on `xs`. -/
+theorem qVal_onlyIn {xs : List ℕ} {K : QPot} (h : K.onlyIn xs = true) {ρ s t : Env}
+    (ht : ∀ x, x ∈ xs → t x = s x) : qVal K ρ t = qVal K ρ s := by
+  simp only [QPot.onlyIn, Bool.and_eq_true, List.isEmpty_iff, List.all_eq_true] at h
+  obtain ⟨⟨hex, hb⟩, hpo⟩ := h
+  have hb' : posSum K.base.es ρ t = posSum K.base.es ρ s := by
+    unfold posSum; congr 1
+    exact List.map_congr_left (fun e he => by rw [eval_onlyIn (hb e he) ht])
+  have hpo' : tsVal K.po ρ t = tsVal K.po ρ s := by
+    unfold tsVal; congr 1
+    refine List.map_congr_left (fun p hp => ?_)
+    congr 2
+    exact List.map_congr_left (fun e he => by rw [eval_onlyIn (hpo p hp e he) ht])
+  simp only [qVal, potVal, exVal, hex, hb', hpo', List.map_nil]
 
 theorem potVal_smul (b : ℕ) (p : Pot) (ρ s : Env) : potVal (p.smul b) ρ s = b * potVal p ρ s := by
   simp only [potVal, Pot.smul, posSum, List.map_map, Nat.mul_add]
@@ -636,6 +674,35 @@ theorem checkPotR_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
           rw [qVal_frame hfree hfr']
           omega
     · simp at h
+  | frame xs Q₀ A₀ B₀ K cert c ih =>
+    intro P A Q B h ρ hΓ s hs
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨⟨⟨hc, hfree⟩, hK⟩, rfl⟩, rfl⟩, hle⟩ := h
+    have Hc := ih P A₀ Q₀ B₀ hc ρ hΓ s hs
+    have hA := qLe_sound hle hs
+    rw [qVal_add] at hA
+    refine ⟨fun n hn => ?_, fun t n he => ?_⟩
+    · cases hn with
+      | stop => exact Nat.zero_le _
+      | done he =>
+        cases he with
+        | frame e => have := (Hc.2 _ _ e).2; omega
+      | frame p => have := Hc.1 _ p; omega
+    · cases he with
+      | @frame _ _ _ t₀ _ e =>
+        obtain ⟨hQ, hn⟩ := Hc.2 _ _ e
+        refine ⟨fun e' he' => ?_, ?_⟩
+        · rcases List.mem_append.1 he' with h1 | h2
+          · exact holds_frameOf hQ (fun x hx => restore_not_mem _ _ hx) e' h1
+          · exact holds_keptOf hs (fun x hx => restore_mem _ _ hx) e' h2
+        · -- the leftover of the call, over the other variables, is the same once `xs` is put
+          -- back; the kept part, over `xs` only, has its value from before the call
+          have e1 : qVal B₀ ρ (restore xs s t₀) = qVal B₀ ρ t₀ :=
+            qVal_frame hfree (fun x hx => restore_not_mem s t₀ hx)
+          have e2 : qVal K ρ (restore xs s t₀) = qVal K ρ s :=
+            qVal_onlyIn hK (fun x hx => restore_mem s t₀ hx)
+          rw [qVal_add, e1, e2]
+          omega
   | dead cert c _ =>
     intro P A Q B h ρ _ s hs
     simp only [checkPotR] at h

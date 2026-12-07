@@ -88,6 +88,9 @@ inductive MStmt where
   | ite (w : Nat) (c : MCond) (a b : MStmt)
   | while (w : Nat) (cs : List MCond) (body : MStmt)
   | for_ (init : MStmt) (w : Nat) (cs : List MCond) (inc body : MStmt)
+  /-- `s`, then the variables `xs` put back to their values before it: a call of a function
+      that may run the caller again, the caller's own locals being its own in C. -/
+  | frame (xs : List Nat) (s : MStmt)
   deriving Repr
 
 def padd (p q : PExp) : PExp := ⟨vadd p.sv q.sv, p.c + q.c⟩
@@ -259,6 +262,9 @@ def lower : MStmt → Option ACmd
       let lb ← lower body
       let lc ← lower inc
       pure (seqOf li (loopOf w gs (seqOf lb lc)))
+  | .frame xs s => do
+      let ls ← lower s
+      pure (.frame xs ls)
 
 /-! ### Normal form: the program of a certificate without its annotations -/
 
@@ -333,6 +339,7 @@ def nf : ACmd → ACmd
   | .weaken _ _ _ _ _ c => nf c
   | .dead _ c => nf c
   | .call w f inst _ _ _ => .call w f (inst.map canon) [] [] []
+  | .frame xs c => .frame xs (nf c)
 
 /-- The statements of `p` (a normal form: a right-nested sequence without `skip`) begin
     the sequence `c`: what follows them. -/

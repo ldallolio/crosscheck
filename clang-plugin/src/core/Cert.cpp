@@ -455,6 +455,12 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
       case Node::Call:
         if (m.f < mods.size()) out.insert(out.end(), mods[m.f].begin(), mods[m.f].end());
         break;
+      case Node::Frame: {  // what the body writes, but the variables put back
+        std::vector<std::size_t> inner = writes(*m.c1, mods);
+        for (std::size_t x : inner)
+          if (std::find(m.keep.begin(), m.keep.end(), x) == m.keep.end()) out.push_back(x);
+        break;
+      }
       case Node::Skip:
       case Node::Assume: break;
     }
@@ -1275,6 +1281,7 @@ std::string node(const Node& n) {
     return "{\"node\":\"whileP-not-proved\"}";
   }
   switch (n.kind) {
+    case Node::Frame: return "{\"node\":\"frame-not-in-program-certificates\"}";
     case Node::Skip: return "{\"node\":\"skip\"}";
     case Node::Assign:
       return "{\"node\":\"assign\",\"w\":" + u(n.w) + ",\"x\":" + u(n.x) + ",\"a\":" + pexp(n.a) + "}";
@@ -1602,6 +1609,13 @@ std::string potNodeJson(const PNode& n) {
     case PNode::While:
       return "{\"node\":\"while\",\"w\":" + u(n.w) + ",\"g\":" + pexp(n.g) + ",\"Ab\":" + potj(n.Ab) +
              ",\"certTest\":" + pc(n.cert) + ",\"certExit\":" + pc(n.cert2) + ",\"body\":" + sub(n.c1) + "}";
+    case PNode::Frame: {
+      std::string xs = "[";
+      for (std::size_t i = 0; i < n.xs.size(); ++i) xs += (i ? "," : "") + std::to_string(n.xs[i]);
+      return "{\"node\":\"frame\",\"xs\":" + xs + "],\"post\":" + assn(n.post) + ",\"pot\":" + potj(n.pot) +
+             ",\"potAfter\":" + potj(n.potAfter) + ",\"kept\":" + potj(n.kept) + ",\"cert\":" + pc(n.cert) +
+             ",\"c\":" + sub(n.c1) + "}";
+    }
     case PNode::Weaken:
       return "{\"node\":\"weaken\",\"pre\":" + assn(n.pre) + ",\"pot\":" + potj(n.pot) + ",\"post\":" +
              assn(n.post) + ",\"potAfter\":" + potj(n.potAfter) + ",\"certsPre\":" + fks(n.certsPre) +

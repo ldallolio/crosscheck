@@ -96,6 +96,7 @@ def MStmt.vars : MStmt → List Nat
   | .while _ cs body => cs.foldr (fun c acc => c.vars ++ acc) [] ++ body.vars
   | .for_ init _ cs inc body =>
       init.vars ++ cs.foldr (fun c acc => c.vars ++ acc) [] ++ inc.vars ++ body.vars
+  | .frame xs s => xs ++ s.vars
 
 /-! ### Scans (the same as the exporter's) -/
 
@@ -209,6 +210,7 @@ def MStmt.callsBelow (n : Nat) : MStmt → Bool
   | .ite _ _ a b => a.callsBelow n && b.callsBelow n
   | .while _ _ body => body.callsBelow n
   | .for_ init _ _ inc body => init.callsBelow n && inc.callsBelow n && body.callsBelow n
+  | .frame _ s => s.callsBelow n
   | _ => true
 
 /-- A statement of the source may name no ghost variable (`G`) and not the variable of
@@ -391,5 +393,6 @@ def quietCmd (n : Nat) (G W : List Nat) : ACmd → Bool
   | .weaken _ _ _ _ _ c => quietCmd n G W c
   | .dead _ c => quietCmd n G W c
   | .call _ f _ _ _ _ => decide (f < n)
+  | .frame _ c => quietCmd n G W c
 
 end ImperativeOptimization.MiniC

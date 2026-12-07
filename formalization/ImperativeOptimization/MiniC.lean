@@ -111,6 +111,21 @@ theorem CEquiv.ite {w : ℕ} {b : S → Bool} {c₁ c₁' c₂ c₂' : Cmd ι S}
 theorem CEquiv.while {w : ℕ} {b : S → Bool} {c c' : Cmd ι S} (hc : CEquiv Φ c c') :
     CEquiv Φ (Cmd.while w b c) (Cmd.while w b c') := ⟨hc.1.while, hc.2.while⟩
 
+theorem CImp.frame {k : S → S → S} {c c' : Cmd ι S} (h : CImp Φ c c') :
+    CImp Φ (Cmd.frame k c) (Cmd.frame k c') := by
+  refine ⟨fun s t n he => ?_, fun s n hp => ?_⟩
+  · cases he with
+    | frame e => exact Exec.frame (h.1 _ _ _ e)
+  · cases hp with
+    | stop => exact Pre.stop _ _
+    | done he =>
+      cases he with
+      | frame e => exact Pre.done (Exec.frame (h.1 _ _ _ e))
+    | frame p => exact Pre.frame (h.2 _ _ p)
+
+theorem CEquiv.frame {k : S → S → S} {c c' : Cmd ι S} (hc : CEquiv Φ c c') :
+    CEquiv Φ (Cmd.frame k c) (Cmd.frame k c') := ⟨hc.1.frame, hc.2.frame⟩
+
 /-- A test of weight 0 between two programs equivalent to `a` is no test. -/
 theorem ite_same {b : S → Bool} {a c₁ c₂ : Cmd ι S} (h₁ : CEquiv Φ a c₁) (h₂ : CEquiv Φ a c₂) :
     CEquiv Φ a (Cmd.ite 0 b c₁ c₂) := by
@@ -380,6 +395,7 @@ theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
   | weaken _ _ _ _ _ c ih => exact ih
   | dead _ c ih => exact ih
   | call w f inst _ _ _ => exact CEquiv.refl _
+  | frame xs c ih => exact ih.frame
 
 /-- Two programs with the same normal form have the same cost semantics. -/
 theorem equiv_of_nf_eq {c d : ACmd} (h : nf c = nf d) : CEquiv Φ c.toCmd d.toCmd :=

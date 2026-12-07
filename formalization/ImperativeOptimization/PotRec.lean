@@ -55,6 +55,17 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
   | skip _ =>
     intro _ _ _ _ _ _ _ s t n _ he x _
     cases he; rfl
+  | frame xs Q₀ A₀ B₀ K cert c ih =>
+    intro P A Q B h ρ hΓ s t n hs he x hx
+    simp only [checkPotR, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨⟨hc, _⟩, _⟩, _⟩, _⟩, _⟩ := h
+    cases he with
+    | frame e =>
+      by_cases hm : x ∈ xs
+      · exact restore_mem _ _ hm
+      · rw [restore_not_mem _ _ hm]
+        exact ih P A₀ Q₀ B₀ hc ρ hΓ s _ n hs e x
+          (fun hw => hx (List.mem_filter.2 ⟨hw, by simp [hm]⟩))
   | assign w y a _ =>
     intro _ _ _ _ _ _ _ s t n _ he x hx
     cases he with

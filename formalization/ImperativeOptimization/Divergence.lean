@@ -41,6 +41,7 @@ def DivStep (Φ : ι → Cmd ι S) (R : Cmd ι S → S → Prop) : Cmd ι S → 
   | Cmd.ite _ b c₁ c₂, s => (b s = true ∧ R c₁ s) ∨ (b s = false ∧ R c₂ s)
   | Cmd.while w b c, s => b s = true ∧ (R c s ∨ ∃ u n, Exec Φ c s u n ∧ R (Cmd.while w b c) u)
   | Cmd.call _ p, s => R (Φ p) s
+  | Cmd.frame _ c, s => R c s
 
 /-- **Infinite execution.** `Div Φ c s`: `c` started in `s` has an infinite execution
     (the greatest fixed point of `DivStep`). -/
@@ -69,6 +70,7 @@ theorem Div.unfold {Φ : ι → Cmd ι S} {c : Cmd ι S} {s : S} (h : Div Φ c s
     · exact ⟨hb, Or.inl (lift _ _ h)⟩
     · exact ⟨hb, Or.inr ⟨u, n, he, lift _ _ h⟩⟩
   | call w p => exact lift _ _ this
+  | frame k c => exact lift _ _ this
 
 /-- Every loop test and every call has a positive weight (conditionals and atoms may
     cost nothing). -/
@@ -79,6 +81,7 @@ def PosWeights : Cmd ι S → Prop
   | Cmd.ite _ _ c₁ c₂ => PosWeights c₁ ∧ PosWeights c₂
   | Cmd.while w _ c => 0 < w ∧ PosWeights c
   | Cmd.call w _ => 0 < w
+  | Cmd.frame _ c => PosWeights c
 
 /-- **An infinite execution has prefixes of every cost**, when loop tests and calls
     have positive weights. By induction on the cost `N`, and inside it on the command:
@@ -126,6 +129,10 @@ theorem div_prefixes_unbounded {Φ : ι → Cmd ι S} (hΦ : ∀ p, PosWeights (
       obtain ⟨n, hn, hp⟩ := ihN _ (hΦ p) s (hR _ s h)
       have : 0 < w := hc
       exact ⟨w + n, by omega, Pre.call hp⟩
+    | frame k c ihc =>
+      intro hc s h
+      obtain ⟨n, hn, hp⟩ := ihc hc s (hR _ s h)
+      exact ⟨n, hn, Pre.frame hp⟩
 
 /-- **A valid cost bound excludes infinite executions** from the precondition, when loop
     tests and calls have positive weights. -/
