@@ -1041,7 +1041,7 @@ structure PotCertificate where
       `checkPot_num_le`). -/
   numeric : Option (Nat × QCert)
   /-- A divisor `d ≥ 1`: the certificate is checked on the program with every cost multiplied by
-      `d`, without contracts, and proves `cost ≤ potential / d` (theorem
+      `d`, and the contracts' bounds too, and proves `cost ≤ potential / d` (theorem
       `MiniC.scaledValidated_sound`). -/
   scale : Nat
 
@@ -1081,11 +1081,11 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     for k in c.contracts do
       if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
     -- with a divisor (theorem `MiniC.scaledValidated_sound`): the program with every cost
-    -- multiplied by it, without contracts
+    -- multiplied by it, the contracts' bounds too
     let d := c.scale
     let ok := if d = 1 then checkPot Γ c.pre c.pot c.body c.post c.potAfter
-      else decide (0 < d) && c.contracts.all (·.isNone) &&
-        checkPot [] c.pre c.pot (c.body.scaleW d) c.post c.potAfter
+      else decide (0 < d) &&
+        checkPot (Γ.map (Option.map (FunCert.scaleB d))) c.pre c.pot (c.body.scaleW d) c.post c.potAfter
     let show1 (p : Pot) : String :=
       let terms := p.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
       " + ".intercalate (if p.k = 0 && !terms.isEmpty then terms else toString p.k :: terms)
@@ -1101,7 +1101,7 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     -- contracts are assumed not to touch the source's flags): a bound for a
     -- program that nothing ties to the C function is not a result, so it is refused
     let okV := match c.source with
-      | some (.jumps r j) => validateJ [] (if d = 1 then Γ.length else 0) c.body.erase r j
+      | some (.jumps r j) => validateJ [] Γ.length c.body.erase r j
       | _ => false
     let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
     -- theorem `checkPot_num_le` (with a divisor `d`, `scaled_num_le`: the potential at most

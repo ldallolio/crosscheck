@@ -333,14 +333,13 @@ under `pre` (`qLe pre 0 A N`). Every execution from `pre` then costs at most `N`
 input without a range).
 
 **A divisor** (optional, 2026-12-07): `"scale": d` with `d >= 1`. The checker multiplies every
-cost of the program by `d` (`PCmd.scaleW`) and checks the certificate on that program, without
-contracts (a call is rejected). The certificate then proves `d * cost <= A`, so every execution
+cost of the program by `d` (`PCmd.scaleW`), and the bound of every contract
+(`FunCert.scaleB`), and checks the certificate on that program. The certificate then proves `d * cost <= A`, so every execution
 costs at most `A / d` (Lean `MiniC.scaledValidated_sound`). With a number, the comparison proves
 `A <= d * N` instead (`scaled_num_le`). The validation against the source uses the program as
 written (costs not multiplied). Why: a potential has whole-number coefficients, but the tight
 bound of a triangular nest has halves (`x (x + 1) / 2`); with `d = 2` the potential is `x (x + 1)`.
-The plugin writes it when its search for polynomial potentials finds fractions and the function
-makes no call.
+The plugin writes it when its search for polynomial potentials finds fractions.
 
 The checker prints `ACCEPTED f: potential A` (with `, at most N` when the certificate has a number)
 only if the certificate, its number included, is accepted and its program
