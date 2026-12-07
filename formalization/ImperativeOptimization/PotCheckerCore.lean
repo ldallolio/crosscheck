@@ -236,6 +236,23 @@ def PCmd.erase : PCmd → ACmd
   | .dead _ c => c.erase
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
+/-- Every cost of the program multiplied by `d` (a certificate with a divisor: it proves
+    `d · cost ≤ potential`; theorem `PotScale.scaled_cost_le`). -/
+def PCmd.scaleW (d : Nat) : PCmd → PCmd
+  | .skip c => .skip c
+  | .assign w x a c => .assign (d * w) x a c
+  | .havoc w x c => .havoc (d * w) x c
+  | .seq c₁ m mp c₂ => .seq (c₁.scaleW d) m mp (c₂.scaleW d)
+  | .ite w g A₁ A₂ k₁ k₂ c₁ c₂ => .ite (d * w) g A₁ A₂ k₁ k₂ (c₁.scaleW d) (c₂.scaleW d)
+  | .while w g Ab kt ke body => .while (d * w) g Ab kt ke (body.scaleW d)
+  | .havocC w x cs c => .havocC (d * w) x cs c
+  | .assume w cs c => .assume (d * w) cs c
+  | .whileAnd w gs Ab kt ks body => .whileAnd (d * w) gs Ab kt ks (body.scaleW d)
+  | .iteEq w g sg sc A₁ A₂ k₁ k₂ c₁ c₂ => .iteEq (d * w) g sg sc A₁ A₂ k₁ k₂ (c₁.scaleW d) (c₂.scaleW d)
+  | .call w f inst pc c => .call (d * w) f inst pc c
+  | .dead k c => .dead k (c.scaleW d)
+  | .weaken P A Q B kP kA kQ kB c => .weaken P A Q B kP kA kQ kB (c.scaleW d)
+
 /-- The `j`-th argument of a call as a constraint expression (`0` past the end). -/
 def argLin : List PExp → Nat → Lin
   | [], _ => Lin.const 0

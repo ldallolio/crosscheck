@@ -102,6 +102,10 @@ statements:
     note: "validation of a certificate with potentials against the function's mini-C source; calls of functions with a summary (ContractsOk = FunSpec of each callee, Quiet)"
     module: ImperativeOptimization.PotValidate
     lean: [erase_toCmd, potValidated_sound]
+  - paper_labels: [thm:pot-checker]
+    note: "certificates with a divisor d: the program with every weight multiplied by d is checked without summaries, so every execution costs at most the potential divided by d (triangular nests, whose tight bounds have halves)"
+    module: ImperativeOptimization.PotScale
+    lean: [Cmd.scale, PCmd.scaleW, exec_scale, pre_scale, scaleW_toCmd, scaled_sound, scaled_num_le, scaledValidated_sound]
   - paper_labels: [def:pot-triple, prop:pot-rules]
     note: "triples with potentials (Carbonneaux, Hoffmann and Shao's {Phi} S {Phi'}, also bounding non-terminating executions); the loop rule Q:Loop; example: an amortised nest, linear where the product bound is quadratic"
     module: ImperativeOptimization.Language

@@ -344,8 +344,12 @@ What is easy to get wrong, and why the code is as it is:
   loop terms, such as `(n − i)·(n − i)` and `(n − i)·(n − i − 1)`, whose values shrink as
   the outer loop advances. This is tried only on small programs (at most 20,000 unknowns),
   and kept only when it gives a smaller number or a lower degree. The checker
-  needs whole-number coefficients, so a coefficient of `1.5` must be rounded up to `2`
-  (kept only if every step is proved again), or every coefficient multiplied by `2`.
+  needs whole-number coefficients, so a coefficient of `1.5` is rounded up to `2` when every
+  step is still proved; otherwise the certificate carries a **divisor** `d` (field `scale`):
+  every coefficient is multiplied by `d`, and the checker multiplies every cost by `d` too,
+  so the bound is the potential divided by `d` (Lean `PotScale`, `scaledValidated_sound`).
+  Example: the bubble sort of `tests/certificates/triangular.cpp` gets
+  `(12 + 6930 + 38·99·99) / 4`, at most 94,845, the same as the special loop rule.
 
 ## 8. Trusted base
 

@@ -995,7 +995,7 @@ std::size_t potDegree(const Pot& p) {
 
 /// Every comparison of `b` proved for the flat potentials `v` as the certificate will prove it
 /// (`polyCertificate`); for a search without call terms and without substitutions in `A`.
-bool provedAll(const Builder& b, const std::vector<Pot>& v) {
+bool provedAll(const Builder& b, const std::vector<Pot>& v, std::uint64_t scale = 1) {
   for (const Ob& o : b.obs) {
     if (o.A.sub || !o.extra.empty()) return false;
     Pot Bv = v[o.B.slot];
@@ -1004,7 +1004,7 @@ bool provedAll(const Builder& b, const std::vector<Pot>& v) {
       for (auto& t : Bv.po)
         for (Lin& e : t.second) e = subst(e, o.B.x, o.B.a);
     }
-    if (!polyCertificate(o.prem, o.w, toPP({}, Bv), toPP({}, v[o.A.slot]), nullptr)) return false;
+    if (!polyCertificate(o.prem, o.w * scale, toPP({}, Bv), toPP({}, v[o.A.slot]), nullptr)) return false;
   }
   return true;
 }
@@ -1019,7 +1019,7 @@ bool provedAll(const Builder& b, const std::vector<Pot>& v) {
 std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
                                       const std::vector<Lin>& terms, const std::vector<Lin>& mults,
                                       std::size_t deg, std::string* why, bool pairs = false,
-                                      const Assn* pre = nullptr) {
+                                      const Assn* pre = nullptr, std::uint64_t* scaleOut = nullptr) {
   if (hasExtra(b)) return std::nullopt;
   // the shapes: lists of factors
   std::vector<std::vector<Lin>> shapes;
@@ -1291,6 +1291,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     std::vector<Pot> up = build(true);
     if (provedAll(b, up)) return up;
   }
+  // over the common denominator: with no call, as a certificate with that divisor (Lean
+  // `MiniC.scaledValidated_sound`), which keeps the bound; with calls, the bound times `D`
+  if (scaleOut && D > 1 && b.calls.empty()) *scaleOut = static_cast<std::uint64_t>(D);
   return build(false);
 }
 
@@ -2106,6 +2109,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
   // One term and a linear program first, then one term with choices, then two terms.
   std::vector<Pot> val;
+  std::uint64_t scale = 1;  // the divisor of `val` (`refit`; Lean `MiniC.scaledValidated_sound`)
   bool undecided = false;  // the linear search could not say that it has no solution
   std::vector<Lin> mults;
   std::map<std::tuple<int, std::size_t, unsigned>, std::pair<std::uint64_t, std::vector<std::uint64_t>>> lweights;
@@ -2213,6 +2217,13 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       }
     }
     std::optional<std::vector<Pot>> polyFallback;  // see `refit`'s `pairs` below
+    std::uint64_t fallbackScale = 1;
+    // the number of a potential with a divisor: the precondition's bound, divided and rounded up
+    auto numOf = [&](const Pot& A, std::uint64_t d) -> std::optional<std::uint64_t> {
+      const auto nb = numericBound(P0, A);
+      if (!nb) return std::nullopt;
+      return (nb->first + d - 1) / d;
+    };
     // A large coefficient: the one-term search may find a smaller one.
     auto largest = [](const Pot& p) {
       std::int64_t v = 0;
@@ -2229,6 +2240,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
             if (largest((*r)[A0]) < largest(val[A0])) {
               val = std::move(*r);
               lweights.clear();
+              scale = 1;
             }
             break;
           }
@@ -2387,37 +2399,41 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         // coefficient chosen with the certificates' conditions of every comparison (`refit`).
         const std::size_t deg = R == 1 ? 3 : 2;  // multipliers per term
         std::string rwhy;
-        std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0);
+        std::uint64_t vScale = 1;
+        std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &vScale);
         if (val.empty()) {
           // with nothing found before: the search without products of two terms as before (used
           // at once), unless the products give a smaller number; the products otherwise kept for
           // after the searches below (`polyFallback`), which may find a linear potential
           std::optional<std::vector<Pot>> v0;
-          if (R > 0) v0 = refit(b, A0, Bz, known, pterms0, cands, deg, &rwhy);
+          std::uint64_t v0Scale = 1;
+          if (R > 0) v0 = refit(b, A0, Bz, known, pterms0, cands, deg, &rwhy, false, nullptr, &v0Scale);
           bool pairsFirst = !v0;
           if (v && v0) {
-            const auto n1 = numericBound(P0, (*v)[A0]), n0 = numericBound(P0, (*v0)[A0]);
-            pairsFirst = n1 && n0 && n1->first < n0->first && provedAll(b, *v);
+            const auto n1 = numOf((*v)[A0], vScale), n0 = numOf((*v0)[A0], v0Scale);
+            pairsFirst = n1 && n0 && *n1 < *n0 && provedAll(b, *v, vScale);
           }
-          if (pairsFirst) polyFallback = std::move(v);
+          if (pairsFirst) polyFallback = std::move(v), fallbackScale = vScale;
           v = pairsFirst ? std::nullopt : std::move(v0);
+          if (!pairsFirst) vScale = v0Scale;
         }
         // with a number for both, the smaller; else the products (the linear program of `refit`
         // also has the shapes of the multipliers' potential)
         if (v && !val.empty()) {
-          const auto nNew = numericBound(P0, (*v)[A0]);
-          const auto nOld = numericBound(P0, flatten(mults, val[A0]));
+          const auto nNew = numOf((*v)[A0], vScale);
+          const auto nOld = numOf(flatten(mults, val[A0]), scale);
           if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
-            std::fprintf(stderr, "REFIT compare: new %lld old %lld (mults %zu)\n", nNew ? (long long)nNew->first : -1LL,
-                         nOld ? (long long)nOld->first : -1LL, mults.size());
-          if (nOld && (!nNew || nNew->first >= nOld->first)) v.reset();
+            std::fprintf(stderr, "REFIT compare: new %lld old %lld (mults %zu)\n", nNew ? (long long)*nNew : -1LL,
+                         nOld ? (long long)*nOld : -1LL, mults.size());
+          if (nOld && (!nNew || *nNew >= *nOld)) v.reset();
           else if (!nOld && !nNew && potDegree((*v)[A0]) > potDegree(flatten(mults, val[A0]))) v.reset();
-          else if (!provedAll(b, *v)) v.reset();  // never a proved potential for an unproved one
+          else if (!provedAll(b, *v, vScale)) v.reset();  // never a proved potential for an unproved one
         }
         if (v) {
           val = std::move(*v);
           lweights.clear();
           mults.clear();
+          scale = vScale;
           fromRefit = true;
         } else if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
           std::fprintf(stderr, "REFIT failed: %s\n", rwhy.c_str());
@@ -2436,14 +2452,15 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     }
     // with a number for both, the smaller (`mults` is empty here: the linear searches above)
     if (!val.empty() && polyFallback && mults.empty()) {
-      const auto nP = numericBound(P0, (*polyFallback)[A0]);
-      const auto nL = numericBound(P0, val[A0]);
-      if (nP && nL && nP->first < nL->first && provedAll(b, *polyFallback)) val.clear();
+      const auto nP = numOf((*polyFallback)[A0], fallbackScale);
+      const auto nL = numOf(val[A0], 1);
+      if (nP && nL && *nP < *nL && provedAll(b, *polyFallback, fallbackScale)) val.clear();
     }
     if (val.empty() && polyFallback) {
       val = std::move(*polyFallback);
       lweights.clear();
       mults.clear();
+      scale = fallbackScale;
     }
     // A logical variable (a parameter's value) times a potential.
     if (val.empty()) {
@@ -2571,7 +2588,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     // form (`potLe`) only if no tree is found
     if (Av.ex.empty() && Bv.ex.empty()) {
       std::string pwhy;
-      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w, toPP({}, Bv), toPP({}, Av), &pwhy)) {
+      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w * scale, toPP({}, Bv), toPP({}, Av), &pwhy)) {
         if (test) std::fprintf(stderr, "POLYSTAT ok\n");
         QCert qc;
         qc.poly = t;
@@ -2636,7 +2653,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         xc.p = compare(o.prem, 0, pB, pA);
       }
       qc.ex.push_back(std::move(xc));
-      qc.base = compare(o.prem, o.w, Bb, Ab);
+      qc.base = compare(o.prem, o.w * scale, Bb, Ab);
       return qc;
     }
     return {};
@@ -2695,13 +2712,31 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     }
     return std::make_shared<const PNode>(std::move(p));
   };
+  // With a divisor `d`, the number `N` is the bound `M` of the potential at the entry divided by
+  // `d` and rounded up; the checker asks for `potential <= d N` (Lean `scaled_num_le`), so the
+  // difference `d N - M` is added to the entry's constant, when no comparison ends there.
+  bool scaledNumber = false;
+  if (scale > 1) {
+    bool entryIsTarget = false;
+    for (const Ob& o : b.obs) entryIsTarget = entryIsTarget || o.B.slot == A0;
+    if (const auto nb = numericBound(pre, val[A0]); nb && !entryIsTarget) {
+      const std::uint64_t N = (nb->first + scale - 1) / scale;
+      val[A0].k += scale * N - nb->first;
+      scaledNumber = true;
+    }
+  }
   std::shared_ptr<const PNode> prog = inst(*sk);
   if (!err.empty()) {
     if (why) *why = err;
     return std::nullopt;
   }
   PotResult res{*prog, b.calls, clockStops() != stopsBefore, flatten(mults, val[A0]), std::nullopt};
+  res.scale = scale;
   res.numeric = numericBound(pre, res.potential);
+  if (scale > 1) {
+    if (res.numeric && scaledNumber && res.numeric->first % scale == 0) res.numeric->first /= scale;
+    else res.numeric.reset();
+  }
   return res;
 }
 

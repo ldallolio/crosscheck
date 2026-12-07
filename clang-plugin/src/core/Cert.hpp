@@ -433,7 +433,8 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source = std::nullopt,
                                const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts = {},
-                               const std::optional<std::pair<std::uint64_t, QCert>>& numeric = std::nullopt);
+                               const std::optional<std::pair<std::uint64_t, QCert>>& numeric = std::nullopt,
+                               std::uint64_t scale = 1);
 std::string potFileJson(const std::vector<std::string>& certificates);
 
 }  // namespace crosscheck::cert

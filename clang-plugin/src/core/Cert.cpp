@@ -1616,7 +1616,8 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source,
                                const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
-                               const std::optional<std::pair<std::uint64_t, QCert>>& numeric) {
+                               const std::optional<std::pair<std::uint64_t, QCert>>& numeric,
+                               std::uint64_t scale) {
   std::string ks;
   for (std::size_t i = 0; i < contracts.size(); ++i) {
     if (!contracts[i]) {
@@ -1638,6 +1639,7 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
          ",\"potential_after\":" + potj(potentialAfter) + ",\"program\":" + potNodeJson(program) +
          (source ? ",\"jsource\":" + *source : std::string()) +
          (contracts.empty() ? std::string() : ",\"contracts\":[" + ks + "]") +
+         (scale > 1 ? ",\"scale\":" + std::to_string(scale) : std::string()) +
          (numeric ? ",\"numeric\":{\"bound\":" + std::to_string(numeric->first) + ",\"cert\":" + pc(numeric->second) + "}"
                   : std::string()) +
          "}";
