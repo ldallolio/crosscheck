@@ -1004,7 +1004,13 @@ bool provedAll(const Builder& b, const std::vector<Pot>& v, std::uint64_t scale 
       for (auto& t : Bv.po)
         for (Lin& e : t.second) e = subst(e, o.B.x, o.B.a);
     }
-    if (!polyCertificate(o.prem, o.w * scale, toPP({}, Bv), toPP({}, v[o.A.slot]), nullptr)) return false;
+    std::string pw;
+    if (!polyCertificate(o.prem, o.w * scale, toPP({}, Bv), toPP({}, v[o.A.slot]), &pw)) {
+      if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "PROVEDALL fails (scale %llu, w %llu): %s\n", (unsigned long long)scale,
+                     (unsigned long long)o.w, pw.c_str());
+      return false;
+    }
   }
   return true;
 }
@@ -1291,9 +1297,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     std::vector<Pot> up = build(true);
     if (provedAll(b, up)) return up;
   }
-  // over the common denominator: with no call, as a certificate with that divisor (Lean
-  // `MiniC.scaledValidated_sound`), which keeps the bound; with calls, the bound times `D`
-  if (scaleOut && D > 1 && b.calls.empty()) *scaleOut = static_cast<std::uint64_t>(D);
+  // over the common denominator, as a certificate with that divisor (Lean
+  // `MiniC.scaledValidated_sound`; the checker multiplies the contracts' bounds too)
+  if (scaleOut && D > 1) *scaleOut = static_cast<std::uint64_t>(D);
   return build(false);
 }
 
@@ -2237,7 +2243,10 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge)
         for (const bool fixed : {true, false})
           if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, 1, fixed, work, why)) {
-            if (largest((*r)[A0]) < largest(val[A0])) {
+            // smaller coefficients, but never a larger number (`scale`: the divisor of `val`)
+            const auto nr = numericBound(P0, (*r)[A0]), nv = numericBound(P0, val[A0]);
+            const bool larger = nr && nv && nr->first > (nv->first + scale - 1) / scale;
+            if (largest((*r)[A0]) < largest(val[A0]) && !larger) {
               val = std::move(*r);
               lweights.clear();
               scale = 1;
@@ -2255,7 +2264,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     // also after a linear potential with a large coefficient (the ranges of the inputs paying
     // an inner loop as a constant): kept if its number is smaller
     auto largeConst = [](const Pot& p) {
-      return std::any_of(p.es.begin(), p.es.end(), [](const Lin& e) { return std::abs(e.c) >= kLarge; });
+      return p.k >= static_cast<std::uint64_t>(kLarge) ||
+             std::any_of(p.es.begin(), p.es.end(), [](const Lin& e) { return std::abs(e.c) >= kLarge; });
     };
     if ((val.empty() || !mults.empty() ||
          (largest(val[A0]) >= kLarge || largeConst(val[A0])) && numericBound(P0, val[A0])) && !base.empty()) {

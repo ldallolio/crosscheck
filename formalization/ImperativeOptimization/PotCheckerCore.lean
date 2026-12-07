@@ -236,6 +236,9 @@ def PCmd.erase : PCmd → ACmd
   | .dead _ c => c.erase
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
+/-- A summary with its bound multiplied by `d` (the contracts of a certificate with a divisor). -/
+def FunCert.scaleB (d : Nat) (F : FunCert) : FunCert := { F with bound := F.bound.smul d }
+
 /-- Every cost of the program multiplied by `d` (a certificate with a divisor: it proves
     `d · cost ≤ potential`; theorem `PotScale.scaled_cost_le`). -/
 def PCmd.scaleW (d : Nat) : PCmd → PCmd
