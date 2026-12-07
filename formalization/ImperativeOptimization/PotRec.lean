@@ -3,195 +3,354 @@ Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
 Released under the MIT license as described in the file LICENSE.
 Authors: Luca Dall'Olio
 -/
-import ImperativeOptimization.PotChecker
+import ImperativeOptimization.PotValidate
 
 /-!
 # Recursive functions in certificates with potentials
 
-A function `f` may call itself. Its certificate is checked by `checkPotR (some (f, rk))`: at a
-call of `f`, the checker proves that the rank `rk` (an affine expression of the logical variables,
-the values of the parameters) is at least `1` and falls by at least `1` at the arguments. The
-function then meets its own summary, by induction on the rank (`recPot_sound`).
+Functions may call themselves and each other. A recursive group is a list of functions, each
+with a rank: an affine expression of its logical variables (the values of its parameters). The
+certificate of each function of the group is checked by `checkPotR (some (grp, rk))`, `rk` its
+own rank: at a call of a function of the group, the checker proves that the caller's rank is at
+least `1` and that the callee's rank at the arguments is below it. Every function of the group
+then meets its summary, by induction on the rank (`recGroup_sound`). The functions outside the
+group are assumed to meet their summaries, as in `checkPot_sound`.
 
-The summary also says which variables the function may modify. `pcmd_frame`: an execution of a
-certificate's program modifies only `PCmd.writes`, given the callees' frames for executions that
-cost less; with every call of `f` costing at least `1` (`PCmd.recOk`), `recFrame` proves the frame
-of `f` by induction on the cost.
+The summary also says which variables a function may modify. `checkPotR_frame`: an execution of
+a certificate's program from its precondition modifies only `PCmd.writes`, given the callees'
+summaries where the checker has proved their preconditions.
 -/
 
 namespace ImperativeOptimization.Checker
 
-/-- An execution of a certificate's program, costing at most `N`, modifies only the variables of
-    `writes`, given the frames of the callees for executions that cost less than `N` (for `f`) or
-    any (for the others). -/
-theorem pcmd_frame {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option FunCert)} {f N : ℕ}
-    (hcall : ∀ g G, Γ[g]? = some (some G) → ∀ s t m, (g = f → m < N) → Exec Φ (Φ g) s t m →
-      ∀ x, x ∉ G.mods → t x = s x) :
-    ∀ (c : PCmd), c.recOk Γ f = true → ∀ s t k, k ≤ N → Exec Φ c.toCmd s t k →
-      ∀ x, x ∉ c.writes Γ → t x = s x := by
-  intro c
+/-- The summary of a callee at the call: its precondition holds at the arguments, and, when the
+    callee is in the caller's recursive group, its rank there is below the caller's. -/
+theorem call_at {self : Option RecCtx}
+    {P : List Lin} {f : ℕ} {F : FunCert} {inst : List PExp} {preCerts : List (ℕ × List ℕ)}
+    (hpre : entailsAll P (F.pre.map (fun e => e.inst inst) ++ rankGoals self f inst) preCerts = true)
+    {ρ s : Env} (hs : holds P ρ s) :
+    holds F.pre (instEnv inst s) s ∧
+      ∀ grp cur rk, self = some (grp, cur) → grp.lookup f = some rk →
+        1 ≤ rankVal cur ρ ∧ dot rk.sv s + rankVal rk (instEnv inst s) + 1 ≤ rankVal cur ρ := by
+  have hgoals := entailsAll_sound hpre hs
+  refine ⟨fun e he => ?_, fun grp cur rk hself hlook => ?_⟩
+  · have := hgoals (e.inst inst) (List.mem_append_left _ (List.mem_map_of_mem he))
+    rwa [Lin.inst_eval] at this
+  · have hg : rankGoals self f inst = [rankPos cur, rankDec rk cur inst] := by
+      subst hself; simp [rankGoals, hlook]
+    have h1 := hgoals (rankPos cur) (List.mem_append_right _ (by rw [hg]; simp))
+    have h2 := hgoals (rankDec rk cur inst) (List.mem_append_right _ (by rw [hg]; simp))
+    rw [rankPos_eval] at h1
+    rw [rankDec_eval] at h2
+    constructor <;> omega
+
+/-- **The frame of a checked program.** An execution from the precondition modifies only the
+    variables of `writes` (for a call: the callee's declared ones). -/
+theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
+    (self : Option RecCtx) (c : PCmd) :
+    ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot), checkPotR self Γ P A c Q B = true →
+      ∀ ρ, CallsOk Φ Γ self ρ → ∀ s t n, holds P ρ s → Exec Φ c.toCmd s t n →
+        ∀ x, x ∉ c.writes Γ → t x = s x := by
   induction c with
   | skip _ =>
-    intro _ s t k _ he x _
+    intro _ _ _ _ _ _ _ s t n _ he x _
     cases he; rfl
   | assign w y a _ =>
-    intro _ s t k _ he x hx
+    intro _ _ _ _ _ _ _ s t n _ he x hx
     cases he with
     | atom h =>
       subst h
       simp only [PCmd.writes, List.mem_singleton] at hx
       exact Function.update_of_ne hx _ _
   | havoc w y _ =>
-    intro _ s t k _ he x hx
+    intro _ _ _ _ _ _ _ s t n _ he x hx
     cases he with
     | atom h =>
       obtain ⟨v, rfl⟩ := h
       simp only [PCmd.writes, List.mem_singleton] at hx
       exact Function.update_of_ne hx _ _
   | havocC w y cs _ =>
-    intro _ s t k _ he x hx
+    intro _ _ _ _ _ _ _ s t n _ he x hx
     cases he with
     | atom h =>
       obtain ⟨v, rfl, _⟩ := h
       simp only [PCmd.writes, List.mem_singleton] at hx
       exact Function.update_of_ne hx _ _
   | assume w cs _ =>
-    intro _ s t k _ he x _
+    intro _ _ _ _ _ _ _ s t n _ he x _
     cases he with
     | atom h => rw [h.1]
-  | seq c₁ _ _ c₂ ih₁ ih₂ =>
-    intro hok s t k hk he x hx
-    simp only [PCmd.recOk, Bool.and_eq_true] at hok
+  | seq c₁ mid midPot c₂ ih₁ ih₂ =>
+    intro P A Q B h ρ hΓ s t n hs he x hx
+    simp only [checkPotR, Bool.and_eq_true] at h
     simp only [PCmd.writes, List.mem_append, not_or] at hx
     cases he with
     | seq e₁ e₂ =>
-      rw [ih₂ hok.2 _ _ _ (by omega) e₂ x hx.2, ih₁ hok.1 _ _ _ (by omega) e₁ x hx.1]
-  | ite w g _ _ _ _ c₁ c₂ ih₁ ih₂ =>
-    intro hok s t k hk he x hx
-    simp only [PCmd.recOk, Bool.and_eq_true] at hok
+      have hmid := ((checkPotR_sound Φ self c₁ P A mid midPot h.1 ρ hΓ) s hs).2 _ _ e₁
+      rw [ih₂ _ _ _ _ h.2 ρ hΓ _ _ _ hmid.1 e₂ x hx.2, ih₁ _ _ _ _ h.1 ρ hΓ _ _ _ hs e₁ x hx.1]
+  | ite w g A₁ A₂ _ _ c₁ c₂ ih₁ ih₂ =>
+    intro P A Q B h ρ hΓ s t n hs he x hx
+    simp only [checkPotR, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨h₁, h₂⟩, _⟩, _⟩ := h
     simp only [PCmd.writes, List.mem_append, not_or] at hx
     cases he with
-    | iteTrue _ e => exact ih₁ hok.1 _ _ _ (by omega) e x hx.1
-    | iteFalse _ e => exact ih₂ hok.2 _ _ _ (by omega) e x hx.2
-  | «while» w g _ _ _ body ih =>
-    intro hok s t k hk he x hx
-    simp only [PCmd.recOk] at hok
+    | iteTrue hb e =>
+      simp only [decide_eq_true_eq] at hb
+      exact ih₁ _ _ _ _ h₁ ρ hΓ _ _ _
+        ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval]; exact hb, hs⟩) e x hx.1
+    | iteFalse hb e =>
+      simp only [decide_eq_false_iff_not, not_le] at hb
+      exact ih₂ _ _ _ _ h₂ ρ hΓ _ _ _
+        ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hs⟩) e x hx.2
+  | «while» w g Ab _ _ body ih =>
+    intro P A Q B h ρ hΓ s t n hs he x hx
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨_, hb⟩, _⟩, _⟩ := h
     simp only [PCmd.writes] at hx
     simp only [PCmd.toCmd] at he
     generalize hcw : Cmd.while w (fun s => decide (g.eval s ≤ 0)) body.toCmd = cw at he
     induction he with
     | whileFalse _ => rfl
-    | whileTrue _ e₁ _ _ ih₂ =>
+    | whileTrue hg e₁ _ _ ih₂ =>
       cases hcw
-      rw [ih₂ (by omega) rfl, ih hok _ _ _ (by omega) e₁ x hx]
+      simp only [decide_eq_true_eq] at hg
+      have hpre : holds (g.toLin :: P) ρ _ :=
+        (holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval]; exact hg, hs⟩
+      have hinv := ((checkPotR_sound Φ self body _ _ P A hb ρ hΓ) _ hpre).2 _ _ e₁
+      rw [ih₂ hinv.1 rfl, ih _ _ _ _ hb ρ hΓ _ _ _ hpre e₁ x hx]
     | _ => cases hcw
-  | whileAnd w gs _ _ _ body ih =>
-    intro hok s t k hk he x hx
-    simp only [PCmd.recOk] at hok
+  | whileAnd w gs Ab _ _ body ih =>
+    intro P A Q B h ρ hΓ s t n hs he x hx
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨_, hb⟩, _⟩, _⟩ := h
     simp only [PCmd.writes] at hx
     simp only [PCmd.toCmd] at he
     generalize hcw : Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd = cw at he
     induction he with
     | whileFalse _ => rfl
-    | whileTrue _ e₁ _ _ ih₂ =>
+    | @whileTrue _ _ _ s₀ _ _ _ _ hg e₁ _ _ ih₂ =>
       cases hcw
-      rw [ih₂ (by omega) rfl, ih hok _ _ _ (by omega) e₁ x hx]
+      have hpre : holds (gs.map PExp.toLin ++ P) ρ s₀ := by
+        intro e he
+        rcases List.mem_append.mp he with he | he
+        · obtain ⟨g, hg', rfl⟩ := List.mem_map.mp he
+          simp only [List.all_eq_true, decide_eq_true_eq] at hg
+          rw [PExp.toLin_eval]; exact hg g hg'
+        · exact hs e he
+      have hinv := ((checkPotR_sound Φ self body _ _ P A hb ρ hΓ) _ hpre).2 _ _ e₁
+      rw [ih₂ hinv.1 rfl, ih _ _ _ _ hb ρ hΓ _ _ _ hpre e₁ x hx]
     | _ => cases hcw
-  | iteEq w g _ _ _ _ _ _ c₁ c₂ ih₁ ih₂ =>
-    intro hok s t k hk he x hx
-    simp only [PCmd.recOk, Bool.and_eq_true] at hok
+  | iteEq w g sgn sgnCert A₁ A₂ _ _ c₁ c₂ ih₁ ih₂ =>
+    intro P A Q B h ρ hΓ s t n hs he x hx
+    simp only [checkPotR, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨hsg, h₁⟩, h₂⟩, _⟩, _⟩ := h
     simp only [PCmd.writes, List.mem_append, not_or] at hx
     cases he with
-    | iteTrue _ e =>
+    | iteTrue hb e =>
+      simp only [decide_eq_true_eq] at hb
       cases e with
-      | iteTrue _ e' => exact ih₁ hok.1 _ _ _ (by omega) e' x hx.1
-      | iteFalse _ e' => exact ih₂ hok.2 _ _ _ (by omega) e' x hx.2
-    | iteFalse _ e => exact ih₂ hok.2 _ _ _ (by omega) e x hx.2
-  | call w g _ _ _ =>
-    intro hok s t k hk he x hx
-    simp only [PCmd.recOk, Bool.and_eq_true] at hok
-    obtain ⟨hl, hw⟩ := hok
-    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq] at hw
-    split at hl
-    · next G hG =>
-      simp only [PCmd.writes, hG] at hx
+      | iteTrue hb' e' =>
+        simp only [decide_eq_true_eq] at hb'
+        refine ih₁ _ _ _ _ h₁ ρ hΓ _ _ _ ?_ e' x hx.1
+        rw [holds_cons, holds_cons, nonnegLin_eval, PExp.toLin_eval]
+        exact ⟨by linarith, hb, hs⟩
+      | iteFalse hb' e' =>
+        simp only [decide_eq_false_iff_not] at hb'
+        exact ih₂ _ _ _ _ h₂ ρ hΓ _ _ _ (holds_eqElse hsg hs (by omega)) e' x hx.2
+    | iteFalse hb e =>
+      simp only [decide_eq_false_iff_not] at hb
+      exact ih₂ _ _ _ _ h₂ ρ hΓ _ _ _ (holds_eqElse hsg hs (by omega)) e x hx.2
+  | call w f inst preCerts cert =>
+    intro P A Q B h ρ hΓ s t n hs he x hx
+    simp only [checkPotR] at h
+    split at h
+    · next F hF =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨⟨⟨hpre, _⟩, _⟩, _⟩ := h
+      obtain ⟨pre_at, hrank⟩ := call_at hpre hs
+      simp only [PCmd.writes, hF] at hx
       cases he with
-      | call e =>
-        refine hcall g G hG _ _ _ (fun hgf => ?_) e x hx
-        rcases hw with hw | hw
-        · exact absurd hgf hw
-        · omega
-    · simp at hl
-  | dead _ c ih =>
-    intro hok s t k hk he x hx
-    exact ih hok s t k hk he x hx
-  | weaken _ _ _ _ _ _ _ _ c ih =>
-    intro hok s t k hk he x hx
-    exact ih hok s t k hk he x hx
+      | call e => exact (hΓ f F hF (instEnv inst s) s hrank).2 s t _ pre_at e x hx
+    · simp at h
+  | dead cert c _ =>
+    intro P A Q B h ρ _ s t n hs _ x _
+    simp only [checkPotR] at h
+    have := entails1_sound h hs
+    simp [Lin.eval, dot] at this
+  | weaken P' A' Q' B' certsP certA certsQ certB c ih =>
+    intro P A Q B h ρ hΓ s t n hs he x hx
+    simp only [checkPotR, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨hP, _⟩, hc⟩, _⟩, _⟩ := h
+    exact ih _ _ _ _ hc ρ hΓ s t n (entailsAll_sound hP hs) he x hx
 
-/-- **The frame of a recursive function.** If every call of `f` in its body costs at least `1`,
-    the body writes only variables of `F.mods`, and the other callees keep their frames, then
-    every execution of `f` modifies only `F.mods` (by induction on the cost). -/
-theorem recFrame {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option FunCert)} {f : ℕ} {F : FunCert}
-    (hF : Γ[f]? = some (some F)) {c : PCmd} (hΦ : Φ f = c.toCmd) (hok : c.recOk Γ f = true)
-    (hw : ∀ x ∈ c.writes Γ, x ∈ F.mods)
-    (hother : ∀ g G, g ≠ f → Γ[g]? = some (some G) → ∀ s t m, Exec Φ (Φ g) s t m →
-      ∀ x, x ∉ G.mods → t x = s x) :
-    ∀ n s t, Exec Φ (Φ f) s t n → ∀ x, x ∉ F.mods → t x = s x := by
+/-- One function of a recursive group with its certificate: its summary `F`, its body `c`
+    checked with the group's ranks from the potential `A` to the postcondition `Q`, the potential
+    at most `F`'s bound, `Q` giving `F`'s postcondition, the body writing only `F`'s variables. -/
+structure RecMember (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option FunCert)) (grp : List (ℕ × Lin))
+    (f : ℕ) (rk : Lin) : Prop where
+  cert : ∃ F c A Q B, Γ[f]? = some (some F) ∧ Φ f = c.toCmd ∧
+    checkPotR (some (grp, rk)) Γ F.pre A c Q B = true ∧
+    (∀ ρ s, holds F.pre ρ s → qVal A ρ s ≤ F.bound.eval ρ) ∧
+    (∀ ρ t, holds Q ρ t → holds F.post ρ t) ∧ (∀ x ∈ c.writes Γ, x ∈ F.mods)
+
+/-- **Soundness of a recursive group.** Every function of the group (each with a rank over its
+    logical variables only) has a certificate checked with the group's ranks; the functions of
+    `Γ` outside the group meet their summaries. Then every function of the group meets its
+    summary. -/
+theorem recGroup_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} {grp : List (ℕ × Lin)}
+    (hsv : ∀ f rk, grp.lookup f = some rk → rk.sv = [])
+    (hmem : ∀ f rk, grp.lookup f = some rk → RecMember Φ Γ grp f rk)
+    (hother : ∀ g G, grp.lookup g = none → Γ[g]? = some (some G) → FunSpec Φ g G) :
+    ∀ f rk F, grp.lookup f = some rk → Γ[f]? = some (some F) → FunSpec Φ f F := by
+  -- every function of the group at every valuation, by induction on its rank
+  suffices H : ∀ n f rk F ρ, grp.lookup f = some rk → Γ[f]? = some (some F) →
+      (rankVal rk ρ).toNat = n → FunSpecAt Φ f F ρ by
+    intro f rk F hl hF
+    exact ⟨fun ρ => (H _ f rk F ρ hl hF rfl).1,
+      fun ρ s t n hs he x hx => (H _ f rk F ρ hl hF rfl).2 s t n hs he x hx⟩
   intro n
   induction n using Nat.strong_induction_on with
   | _ n ih =>
-    intro s t he x hx
-    rw [hΦ] at he
-    refine pcmd_frame (N := n) (fun g G hG s' t' m hm e y hy => ?_) c hok s t n le_rfl he x
-      (fun h => hx (hw x h))
-    by_cases hgf : g = f
-    · subst hgf
-      rw [hF] at hG
-      cases hG
-      exact ih m (hm rfl) s' t' e y hy
-    · exact hother g G hgf hG s' t' m e y hy
-
-/-- **Soundness of a recursive function's certificate.** The certificate of `f`'s body is
-    checked with its own summary `F` for its calls of `f`, each lowering the rank `rk` (over the
-    logical variables only); the potential at the entry is at most `F`'s bound, the postcondition
-    gives `F`'s, the body writes only `F`'s variables and its calls of `f` cost at least `1`; the
-    other callees meet their summaries and keep their frames. Then `f` meets its summary. -/
-theorem recPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} {f : ℕ} {F : FunCert}
-    (hF : Γ[f]? = some (some F)) {c : PCmd} (hΦ : Φ f = c.toCmd) {rk : Lin} (hsv : rk.sv = [])
-    (hother : ∀ g G, g ≠ f → Γ[g]? = some (some G) → FunSpec Φ g G ∧
-      ∀ s t m, Exec Φ (Φ g) s t m → ∀ x, x ∉ G.mods → t x = s x)
-    (hok : c.recOk Γ f = true) (hw : ∀ x ∈ c.writes Γ, x ∈ F.mods)
-    {A B : QPot} {Q : List Lin} (hc : checkPotR (some (f, rk)) Γ F.pre A c Q B = true)
-    (hbound : ∀ ρ s, holds F.pre ρ s → qVal A ρ s ≤ F.bound.eval ρ)
-    (hpost : ∀ ρ t, holds Q ρ t → holds F.post ρ t) :
-    FunSpec Φ f F := by
-  have hfr := recFrame hF hΦ hok hw (fun g G hgf hG => (hother g G hgf hG).2)
-  refine ⟨?_, fun ρ s t n _ he x hx => hfr n s t he x hx⟩
-  -- the valid triple at every valuation, by induction on the rank
-  suffices H : ∀ n ρ, (rankVal rk ρ).toNat = n →
-      Valid Φ (holds F.pre ρ) (Φ f) (F.bound.eval ρ) (holds F.post ρ) from
-    fun ρ => H _ ρ rfl
-  intro n
-  induction n using Nat.strong_induction_on with
-  | _ n ih =>
-    intro ρ hn
-    have hcalls : CallsOk Φ Γ (some (f, rk)) ρ := by
+    intro f rk F ρ hl hF hn
+    obtain ⟨F', c, A, Q, B, hF', hΦ, hc, hbound, hpost, hw⟩ := (hmem f rk hl).cert
+    rw [hF] at hF'
+    cases hF'
+    have hcalls : CallsOk Φ Γ (some (grp, rk)) ρ := by
       intro g G hG ρ' s hr
-      by_cases hgf : g = f
-      · subst hgf
-        rw [hF] at hG
-        cases hG
-        obtain ⟨h1, h2⟩ := hr rk rfl
-        rw [hsv] at h2
+      cases hg : grp.lookup g with
+      | none =>
+        obtain ⟨hV, hfr⟩ := hother g G hg hG
+        exact ⟨hV ρ', fun s t m hs he x hx => hfr ρ' s t m hs he x hx⟩
+      | some rkg =>
+        obtain ⟨h1, h2⟩ := hr grp rk rkg rfl hg
+        rw [hsv g rkg hg] at h2
         simp only [dot, zero_add] at h2
-        exact ⟨ih _ (by omega) ρ' rfl, fun s t m _ he x hx => hfr m s t he x hx⟩
-      · obtain ⟨hV, hG'⟩ := (hother g G hgf hG).1
-        exact ⟨hV ρ', fun s t m hs he x hx => hG' ρ' s t m hs he x hx⟩
-    have hv := checkPotR_sound Φ (some (f, rk)) c F.pre A Q B hc ρ hcalls
-    rw [← hΦ] at hv
-    intro s hs
-    refine ⟨fun m hm => le_trans ((hv s hs).1 m hm) (hbound ρ s hs), fun t m he => ?_⟩
-    exact hpost ρ t ((hv s hs).2 t m he).1
+        exact ih _ (by omega) g rkg G ρ' hg hG rfl
+    have hv := checkPotR_sound Φ (some (grp, rk)) c F.pre A Q B hc ρ hcalls
+    have hfr := checkPotR_frame Φ (some (grp, rk)) c F.pre A Q B hc ρ hcalls
+    rw [← hΦ] at hv hfr
+    refine ⟨fun s hs => ⟨fun m hm => le_trans ((hv s hs).1 m hm) (hbound ρ s hs),
+      fun t m he => hpost ρ t ((hv s hs).2 t m he).1⟩, fun s t m hs he x hx => ?_⟩
+    exact hfr s t m hs he x (fun h => hx (hw x h))
+
+theorem lvUnit_eval (j : ℕ) (ρ s : Env) : (⟨[], unit j, 0⟩ : Lin).eval ρ s = ρ j := by
+  simp [Lin.eval, dot_unit, dot]
+
+theorem tsVal_coT (co : List ℕ) (j : ℕ) (ρ s : Env) :
+    tsVal (coT co j) ρ s = dotN co (fun i => ρ (i + j)) := by
+  induction co generalizing j with
+  | nil => simp [coT, tsVal, dotN]
+  | cons a co ih =>
+    rw [coT, tsVal_cons, ih (j + 1)]
+    simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, mul_one, lvUnit_eval,
+      dotN, Nat.zero_add]
+    congr 2
+    funext i
+    congr 1
+    omega
+
+theorem tsVal_q (q : List (ℕ × ℕ × ℕ)) (ρ s : Env) :
+    tsVal (q.map (fun t => (t.1, [⟨[], unit t.2.1, 0⟩, ⟨[], unit t.2.2, 0⟩]))) ρ s = dotQ q ρ := by
+  induction q with
+  | nil => simp [tsVal, dotQ]
+  | cons t q ih =>
+    obtain ⟨a, i, j⟩ := t
+    rw [List.map_cons, tsVal_cons, ih]
+    simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, mul_one, lvUnit_eval,
+      dotQ, Nat.mul_assoc]
+
+/-- The potential of a symbolic bound has the bound's value. -/
+theorem qVal_sbPot (b : SB) (ρ s : Env) : qVal (sbPot b) ρ s = b.eval ρ := by
+  have h1 := tsVal_coT b.co 0 ρ s
+  simp only [Nat.add_zero] at h1
+  simp only [qVal, sbPot, potVal, posSum, exVal, SB.eval, tsVal_append, h1, tsVal_q]
+  simp only [List.map_nil, List.sum_nil, Nat.add_zero, Nat.add_assoc]
+
+theorem grp_lookup_mem {l : List (ℕ × Lin)} {a : ℕ} {b : Lin} (h : l.lookup a = some b) : (a, b) ∈ l := by
+  induction l with
+  | nil => simp at h
+  | cons p l ih =>
+    obtain ⟨k, v⟩ := p
+    by_cases hk : a = k
+    · subst hk; simp [List.lookup] at h; subst h; simp
+    · have : (a == k) = false := by simpa using hk
+      simp only [List.lookup, this] at h
+      exact List.mem_cons_of_mem _ (ih h)
+
+/-- **Soundness of the check of a recursive group** (`recGroupOk`): every function of the
+    group meets its summary, given that its body (`Φ`) is the program of its certificate and that
+    the functions outside the group meet theirs. -/
+theorem recGroupOk_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} {grp : List (ℕ × Lin)}
+    {rcs : List RecCert} (h : recGroupOk Γ grp rcs = true)
+    (hΦ : ∀ rc ∈ rcs, Φ rc.idx = rc.body.toCmd)
+    (hother : ∀ g G, grp.lookup g = none → Γ[g]? = some (some G) → FunSpec Φ g G) :
+    ∀ f rk F, grp.lookup f = some rk → Γ[f]? = some (some F) → FunSpec Φ f F := by
+  simp only [recGroupOk, Bool.and_eq_true, List.all_eq_true, List.any_eq_true, beq_iff_eq] at h
+  obtain ⟨hok, hall⟩ := h
+  -- the certificate of each function of the group
+  have hrc : ∀ f rk, grp.lookup f = some rk → ∃ rc ∈ rcs, rc.idx = f ∧ rc.rank = rk := by
+    intro f rk hl
+    obtain ⟨rc, hrc, hidx⟩ := hall (f, rk) (grp_lookup_mem hl)
+    have := hok rc hrc
+    simp only [recCertOk] at this
+    split at this
+    · simp only [Bool.and_eq_true, decide_eq_true_eq] at this
+      refine ⟨rc, hrc, hidx, ?_⟩
+      have h3 := this.2
+      rw [hidx, hl] at h3
+      exact (Option.some.inj h3).symm
+    · simp at this
+  refine recGroup_sound Φ (fun f rk hl => ?_) (fun f rk hl => ?_) hother
+  · obtain ⟨rc, hrcm, rfl, rfl⟩ := hrc f rk hl
+    have := hok rc hrcm
+    simp only [recCertOk] at this
+    split at this
+    · simp only [Bool.and_eq_true, decide_eq_true_eq] at this
+      exact this.1.2
+    · simp at this
+  · obtain ⟨rc, hrcm, rfl, rfl⟩ := hrc f rk hl
+    have := hok rc hrcm
+    simp only [recCertOk] at this
+    split at this
+    · next F hF =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at this
+      obtain ⟨⟨⟨⟨⟨hc, hb⟩, hp⟩, hw⟩, _⟩, _⟩ := this
+      refine ⟨⟨F, rc.body, rc.pot, rc.post, rc.potAfter, hF, hΦ rc hrcm, hc,
+        fun ρ s hs => ?_, fun ρ t ht => entailsAll_sound hp ht, fun x hx => hw x hx⟩⟩
+      have := qLe_sound hb hs
+      rw [qVal_sbPot] at this
+      omega
+    · simp at this
 
 end ImperativeOptimization.Checker
+
+namespace ImperativeOptimization.MiniC
+open Checker
+
+/-- **A validated function of a recursive group**: the group's check passes, every function of
+    the group is (in `Φ`) the program of its certificate, the functions outside the group meet
+    their summaries, and the certificate's program of `rc` is the lowering of its mini-C source
+    `j`. Then every execution of the source from the summary's precondition costs at most the
+    summary's bound. -/
+theorem recValidated_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
+    {grp : List (ℕ × Lin)} {rcs : List RecCert} (h : recGroupOk Γ grp rcs = true)
+    (hΦ : ∀ rc ∈ rcs, Φ rc.idx = rc.body.toCmd)
+    (hother : ∀ g G, grp.lookup g = none → Γ[g]? = some (some G) → FunSpec Φ g G)
+    {rc : RecCert} (hrc : rc ∈ rcs) {F : FunCert} (hF : Γ[rc.idx]? = some (some F))
+    {r : ℕ} {j : JStmt} (hv : validateJ [] Γ.length rc.body.erase r j = true)
+    (hq : ∀ p, p < Γ.length → Quiet Γ.length (costVar :: ghostSet r j) (ghostSet r j) (Φ p))
+    (ρ σ : Env) (hσ : holds F.pre ρ σ) :
+    (∀ τ n, JExecD Φ j σ τ .stop n → n ≤ F.bound.eval ρ) ∧
+      (∀ τ o n, JExecD Φ j σ τ o n → o ≠ .stop →
+        ∃ τ', Agree (costVar :: ghostSet r j) τ τ' ∧ holds F.post ρ τ') := by
+  have hok := h
+  simp only [recGroupOk, Bool.and_eq_true, List.all_eq_true] at hok
+  have hc := hok.1 rc hrc
+  simp only [recCertOk, hF, Bool.and_eq_true, decide_eq_true_eq] at hc
+  have hspec := recGroupOk_sound Φ h hΦ hother rc.idx rc.rank F hc.2 hF
+  refine validateJ_transfer (Φ := Φ) (by simp) hv hq (I := holds F.pre ρ) (O := holds F.post ρ)
+    (K := fun _ => F.bound.eval ρ) (fun s hs => ?_) σ hσ
+  rw [erase_toCmd, ← hΦ rc hrc]
+  exact hspec.1 ρ s hs
+
+end ImperativeOptimization.MiniC

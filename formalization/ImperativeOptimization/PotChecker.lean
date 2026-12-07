@@ -349,18 +349,21 @@ def FunSpecAt (Φ : ℕ → Cmd ℕ Env) (f : ℕ) (F : FunCert) (ρ' : Env) : P
 def rankVal (rk : Lin) (ρ : Env) : ℤ := dot rk.lv ρ + rk.c
 
 /-- The callees meet their summaries for the caller at the valuation `ρ`: at every valuation,
-    except the function `self` itself, only where its rank is below the rank at `ρ`. -/
-def CallsOk (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option FunCert)) (self : Option (ℕ × Lin))
+    except the functions of the caller's recursive group, only where their rank is below the
+    caller's rank at `ρ`. -/
+def CallsOk (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option FunCert)) (self : Option RecCtx)
     (ρ : Env) : Prop :=
   ∀ f F, Γ[f]? = some (some F) → ∀ ρ' s,
-    (∀ rk, self = some (f, rk) → 1 ≤ rankVal rk ρ ∧ dot rk.sv s + rankVal rk ρ' + 1 ≤ rankVal rk ρ) →
+    (∀ grp cur rk, self = some (grp, cur) → grp.lookup f = some rk →
+      1 ≤ rankVal cur ρ ∧ dot rk.sv s + rankVal rk ρ' + 1 ≤ rankVal cur ρ) →
     FunSpecAt Φ f F ρ'
 
 theorem rankPos_eval (rk : Lin) (ρ s : Env) : (rankPos rk).eval ρ s = 1 - rankVal rk ρ := by
   simp only [rankPos, Lin.eval, rankVal, dot_vsmul]; simp [dot]; ring
 
-theorem rankDec_eval (rk : Lin) (inst : List PExp) (ρ s : Env) :
-    (rankDec rk inst).eval ρ s = dot rk.sv s + rankVal rk (instEnv inst s) - rankVal rk ρ + 1 := by
+theorem rankDec_eval (rk cur : Lin) (inst : List PExp) (ρ s : Env) :
+    (rankDec rk cur inst).eval ρ s =
+      dot rk.sv s + rankVal rk (instEnv inst s) - rankVal cur ρ + 1 := by
   have h := Lin.inst_eval rk inst ρ s
   simp only [Lin.eval] at h
   simp only [rankDec, Lin.eval, rankVal, dot_vsmul]
@@ -430,7 +433,7 @@ theorem qVal_frame {B : QPot} {ρ t : Env} :
     (`self`): the callees' summaries are needed only at the valuations where the checker shows the
     rank falls (`CallsOk`). -/
 theorem checkPotR_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
-    (self : Option (ℕ × Lin)) (c : PCmd) :
+    (self : Option RecCtx) (c : PCmd) :
     ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot), checkPotR self Γ P A c Q B = true →
       ∀ ρ, CallsOk Φ Γ self ρ →
       ValidPot Φ (holds P ρ) (qVal A ρ) c.toCmd (holds Q ρ) (qVal B ρ) := by
@@ -604,14 +607,15 @@ theorem checkPotR_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
       have hA := qLe_sound hle hs
       rw [qVal_addCall] at hA
       have hgoals := entailsAll_sound hpre hs
-      -- a call of `self`: the rank at the arguments is below the rank at `ρ`
-      have hrank : ∀ rk, self = some (f, rk) → 1 ≤ rankVal rk ρ ∧
-          dot rk.sv s + rankVal rk (instEnv inst s) + 1 ≤ rankVal rk ρ := by
-        intro rk hself
-        have hg : rankGoals self f inst = [rankPos rk, rankDec rk inst] := by
-          subst hself; simp [rankGoals]
-        have h1 := hgoals (rankPos rk) (List.mem_append_right _ (by rw [hg]; simp))
-        have h2 := hgoals (rankDec rk inst) (List.mem_append_right _ (by rw [hg]; simp))
+      -- a call of the caller's recursive group: the callee's rank at the arguments is below the
+      -- caller's rank at `ρ`
+      have hrank : ∀ grp cur rk, self = some (grp, cur) → grp.lookup f = some rk →
+          1 ≤ rankVal cur ρ ∧ dot rk.sv s + rankVal rk (instEnv inst s) + 1 ≤ rankVal cur ρ := by
+        intro grp cur rk hself hlook
+        have hg : rankGoals self f inst = [rankPos cur, rankDec rk cur inst] := by
+          subst hself; simp [rankGoals, hlook]
+        have h1 := hgoals (rankPos cur) (List.mem_append_right _ (by rw [hg]; simp))
+        have h2 := hgoals (rankDec rk cur inst) (List.mem_append_right _ (by rw [hg]; simp))
         rw [rankPos_eval] at h1
         rw [rankDec_eval] at h2
         constructor <;> omega
