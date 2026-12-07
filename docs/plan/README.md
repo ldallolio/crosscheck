@@ -309,7 +309,7 @@ pushed out to the inputs); one linear program chooses every coefficient with eve
 certificate weights (one fact times a piece of a term per case). Z3 cannot solve these programs
 (10^4 to 10^5 unknowns) in time; HiGHS does in about a second (`core/BigLp`, required since 2026-12-06,
 limited in iterations). TPDB: 288 programs certified for all inputs, as
-many as KoAT2 (291 on 2026-12-06, after the loops with cases of that day): textbook_ex3 (degree 4), jama_ex6 (degree 3), jama_ex4, CPU2006_xdr3dfcoord.
+many as KoAT2 (291 on 2026-12-06, after the loops with cases of that day; 292 on 2026-12-07, after the search for products of two loop terms): textbook_ex3 (degree 4), jama_ex6 (degree 3), jama_ex4, CPU2006_xdr3dfcoord.
 The checker needed a speed-up for these certificates (zero terms dropped, terms merged after each
 product: 53 min -> 0.1 s).
 

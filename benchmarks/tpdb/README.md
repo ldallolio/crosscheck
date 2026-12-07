@@ -390,19 +390,20 @@ certificate and validates it against the function's mini-C source.
 | Bounds for all inputs | CrossCheck (certificate) | CrossCheck (certificate or potentials) | KoAT2 | CoFloCo |
 |---|---:|---:|---:|---:|
 | O(1) | 16 | 16 | 23 | 22 |
-| O(n) | 127 | 207 | 178 | 183 |
+| O(n) | 127 | 208 | 178 | 183 |
 | O(n^2) | 52 | 61 | 70 | 57 |
 | higher | 0 | 7 | 17 | 2 |
-| total | 195 | 291 | 288 | 264 |
+| total | 195 | 292 | 288 | 264 |
 
-(GitHub Actions run of 2026-12-05, with the search for products of inputs (HiGHS, a required part of
+(GitHub Actions run of 2026-12-07, with the search for products of inputs (HiGHS, a required part of
 the build since 2026-12-06); a program counts in the class of the lower of its two degrees.
 "Higher": 4 exponential bounds and 3 polynomials of degree 3 or 4 for CrossCheck.)
 
-- Without ranges, 274 entry functions get a certificate with potentials that the checker
-  accepts and validates; 96 of them have no ordinary certificate, so **291 programs are
-  certified for all inputs**, three more than KoAT2's 288 (2026-12-06, with the loops with cases
-  of that day; 288 before; 195 with ordinary certificates only; 285 before the search for products
+- Without ranges, 275 entry functions get a certificate with potentials that the checker
+  accepts and validates; 97 of them have no ordinary certificate, so **292 programs are
+  certified for all inputs**, four more than KoAT2's 288 (2026-12-07, with the search for
+  products of two loop terms, which certifies `sipma91`; 291 on 2026-12-06, with the loops with
+  cases of that day; 288 before; 195 with ordinary certificates only; 285 before the search for products
   of inputs with HiGHS, 2026-12-05, which certifies `textbook_ex3` (`10 + 8 max(0, m+1)^4`, where
   KoAT2 reports O(n^6) and CoFloCo O(n^4)), `jama_ex6` (degree 3), `jama_ex4` and
   `CPU2006_xdr3dfcoord` (degree 2); 284 before every comparison with products was proved
