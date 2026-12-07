@@ -44,6 +44,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 
 #include "../core/Cert.hpp"
+#include "../core/BigLp.hpp"
 #include "../core/PolyCert.hpp"
 #include "../core/PotSynth.hpp"
 #include "../core/Cost.hpp"
@@ -1102,6 +1103,7 @@ class Analyzer {
     std::string name;
     std::size_t at = 0, placeholder = 0, params = 0;
     std::vector<std::size_t> vars;  ///< the parameters' variables
+    std::size_t group = 0;          ///< its group (functions with the same number)
   };
   /// The certificate of a recursive function: its program renumbered, the summary's bound,
   /// what the checker reads in its field `recursive`, and the source renumbered.
@@ -1110,12 +1112,51 @@ class Analyzer {
     cert::SB bound;
     cert::RecJson rec;
     std::optional<std::string> source;
+    /// The functions called by the group (the same list in every certificate of the group),
+    /// and the group's summaries by number.
+    std::set<std::size_t> calls;
+    std::map<std::size_t, std::pair<std::string, cert::CallSummary>> summaries;
   };
-  std::optional<RecFound> recPotSearch(const cert::FunJson& f, const PotRec& pr,
-                                       const std::vector<std::optional<cert::CallSummary>>& contracts,
-                                       std::string& why);
+  std::optional<std::vector<cert::Lin>> groupRanks(const std::vector<const PotRec*>& grp,
+                                             const std::vector<std::vector<const cert::Node*>>& sites,
+                                             const std::map<std::size_t, std::size_t>& member);
+  std::map<std::string, RecFound> recGroupSearch(const std::vector<const PotRec*>& grp,
+                                                 const std::vector<std::optional<cert::CallSummary>>& contracts,
+                                                 std::string& why);
   std::vector<PotRec> potRec_;
   static constexpr std::size_t kRecPlaceholder = std::size_t{1} << 40;
+  /// Recursive groups (Lean `recGroupOk`): the functions that may call each other, by the
+  /// syntax (`recGroupOf`, definitions in source order; empty for a function that is not
+  /// recursive). Certified at the end of the run, once all their functions are analysed
+  /// (`certifyGroup`).
+  std::vector<const FunctionDecl*> recGroupOf(const FunctionDecl* def);
+  std::map<const FunctionDecl*, std::vector<const FunctionDecl*>> recGroups_;
+  std::vector<std::vector<const FunctionDecl*>> pendingGroups_;
+  void certifyGroup(const std::vector<const FunctionDecl*>& group);
+  /// A function of a group being lowered: the placeholder number of its summary, its
+  /// parameters with their variables (the logical variables of its summary, in order).
+  struct RecMember {
+    std::size_t placeholder = 0;
+    std::vector<std::pair<const ParmVarDecl*, std::size_t>> params;
+  };
+  /// The group being lowered by `certifyGroup`: its functions, the variables a call may write,
+  /// the variables of each function in the round before, and the program of the last one.
+  struct GroupLowering {
+    std::map<const FunctionDecl*, RecMember> members;
+    std::vector<std::size_t> mods;
+    struct Saved {
+      std::map<const VarDecl*, std::size_t> vars;
+      std::map<std::string, std::size_t> flags;
+      std::map<const Expr*, std::size_t> olds;
+    };
+    std::map<const FunctionDecl*, Saved> saved;
+    std::optional<cert::FunJson> out;
+  };
+  GroupLowering* lowering_ = nullptr;
+  std::size_t groupCount_ = 0;
+  /// Why a function of a group got no certificate with potentials (by name).
+  std::map<std::string, std::string> potFail_;
+  std::map<const FunctionDecl*, std::vector<const FunctionDecl*>> calleesOf_;
   std::map<std::string, std::vector<std::string>> potGhosts_;  ///< the logical variables: parameters
   std::map<const FunctionDecl*, CertFunInfo> certFunOf_;
   std::map<const FunctionDecl*, CertFunInfo> certContractOf_;
@@ -1891,7 +1932,8 @@ Cost Analyzer::functionCost(const FunctionDecl* fd, SourceLocation loc, const Ca
   }
   if (onStack(fd)) {
     error(loc, "mutual recursion through '" + fd->getQualifiedNameAsString() +
-                   "' is not supported");
+                   "' is not supported",
+          "", true);  // answered by certificates with potentials of the group
     return unit(w_.call);
   }
   if (const auto* md = dyn_cast<CXXMethodDecl>(fd); md && md->isTrivial() && !md->hasBody())
@@ -4033,16 +4075,15 @@ struct Analyzer::CertCtx {
   /// loops lowered with their invariant only, as `while`/`whileAnd`, without a potential
   /// or a bound (core/PotSynth finds the potentials); not a certificate for `check`.
   bool potMode = false;
-  /// A recursive function lowered in the potential mode (Lean `recGroupOk`): a call of it is a
-  /// call of its summary, number `recIndex` (a placeholder, renumbered once the summaries of
-  /// the file are known), which may write `recMods`; its parameters' variables, in order, are
-  /// `recParams`. After the call every own variable of the function gets any value, as in
-  /// the mini-C source (C keeps them; mini-C has one variable per local for all activations).
-  const FunctionDecl* recSelf = nullptr;
-  const FunctionDecl* recSelfDef = nullptr;  ///< its definition (the context of its locals)
-  std::size_t recIndex = 0;
+  /// A function of a recursive group lowered in the potential mode (Lean `recGroupOk`): a call
+  /// of a function of the group (canonical declaration in `recGroup`) is a call of its summary
+  /// (a placeholder number, renumbered once the summaries of the file are known), which may
+  /// write `recMods`. After the call every own variable of the function lowered gets any value,
+  /// as in the mini-C source (C keeps them; mini-C has one variable per local for all
+  /// activations).
+  const std::map<const FunctionDecl*, RecMember>* recGroup = nullptr;
+  const FunctionDecl* recSelfDef = nullptr;  ///< the function lowered (the context of its locals)
   std::vector<std::size_t> recMods;
-  std::vector<std::pair<const ParmVarDecl*, std::size_t>> recParams;
   std::size_t gammas = 0;  ///< logical variables 0..gammas-1 are the parameters' values
   /// Inner loops may take an entry bound in the logical variables of enclosing loops
   /// (their potentials before the body), for amortised bounds (Lean `triOk`).
@@ -7196,10 +7237,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   // after the other (as mini-C does), the call of the summary, then any value for every own
   // variable (Lean `MiniC.lower` of the exported call). The precondition at the call is kept
   // in the node (`pre`), for the choice of the rank.
-  if (cc.potMode && cc.recSelf && fd->getCanonicalDecl() == cc.recSelf) {
+  if (auto rm = cc.recGroup ? cc.recGroup->find(fd->getCanonicalDecl()) : decltype(cc.recGroup->end()){};
+      cc.potMode && cc.recGroup && rm != cc.recGroup->end()) {
     std::optional<CertPiece> acc = argCalls(pre);
     if (!acc) return std::nullopt;
-    for (const auto& [p, x] : cc.recParams) {
+    for (const auto& [p, x] : rm->second.params) {
       unsigned i = p->getFunctionScopeIndex();
       if (i >= cargs.size()) return cc.failed("a recursive call with fewer arguments than parameters"), std::nullopt;
       std::optional<PExp> a = ctx_.hasSameUnqualifiedType(cargs[i]->getType(), p->getType()) ||
@@ -7213,8 +7255,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
     Node n;
     n.kind = Node::Call;
     n.w = 0;
-    n.f = cc.recIndex;
-    for (const auto& [p, x] : cc.recParams) n.inst.push_back(PExp{cert::unitVec(x), 0});
+    n.f = rm->second.placeholder;
+    for (const auto& [p, x] : rm->second.params) n.inst.push_back(PExp{cert::unitVec(x), 0});
     n.pre = acc->post;
     acc = seqPiece(*acc, CertPiece{mk(n), frameOf(cc.recMods, acc->post), 0});
     std::vector<std::size_t> own;
@@ -7592,13 +7634,26 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   FnCtx& fc = cur();
   CertCtx cc;
   cc.potMode = potMode;
-  if (callsItself(def)) {
-    // In the potential mode, a function that calls itself is certified with a summary of its
-    // own (Lean `recGroupOk`); not in an ordinary certificate.
-    if (!potMode) { reason = "recursive function (not in the fragment yet)"; return false; }
-    cc.recSelf = def->getCanonicalDecl();
+  // A function of a recursive group: only in the potential mode, lowered with its group
+  // (`certifyGroup`, which sets `lowering_`), with a summary of its own (Lean `recGroupOk`).
+  if (potMode && lowering_) {
+    cc.recGroup = &lowering_->members;
     cc.recSelfDef = def;
-    cc.recIndex = kRecPlaceholder + potRec_.size();
+    cc.recMods = lowering_->mods;
+    // the variables of its parameters are fixed for the group; its other variables are those
+    // of the round before, if any (so that the rounds agree)
+    for (const auto& [q, x] : lowering_->members.at(def->getCanonicalDecl()).params) cc.var[q] = x;
+    if (auto sv = lowering_->saved.find(def->getCanonicalDecl()); sv != lowering_->saved.end()) {
+      for (const auto& [v, i] : sv->second.vars) cc.var.emplace(v, i);
+      cc.flagIdx = sv->second.flags;
+      cc.oldVar = sv->second.olds;
+    }
+  } else if (std::vector<const FunctionDecl*> grp = recGroupOf(def); !grp.empty()) {
+    if (potMode && std::find(pendingGroups_.begin(), pendingGroups_.end(), grp) == pendingGroups_.end())
+      pendingGroups_.push_back(grp);
+    reason = potMode ? "recursive: certified with its group, once all its functions are analysed"
+                     : "recursive function (not in the fragment yet)";
+    return false;
   }
   // The variables of the program certificate of the translation unit; this function's
   // own variables are added to them (kept only if its certificate is emitted).
@@ -7680,14 +7735,6 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
                   info.ghostParams[i]->getNameAsString() + "-" + info.ghostParams[j]->getNameAsString());
   }
   cc.gammas = info.ghostVars.size() + info.extraGhosts.size();
-  if (cc.recSelf) {
-    for (std::size_t g = 0; g < info.ghostVars.size(); ++g) cc.recParams.push_back({info.ghostParams[g], info.ghostVars[g]});
-    // what a call of it may write: at first its own variables; the variables its body writes
-    // are added below
-    for (const auto& [v, i] : cc.var)
-      if (v->isLocalVarDeclOrParm() && v->getDeclContext() == def) cc.recMods.push_back(i);
-    std::sort(cc.recMods.begin(), cc.recMods.end());
-  }
   cc.depth = cc.gammas;
   cc.depthBase = cc.gammas;
   std::map<SymId, std::size_t> paramIndex;
@@ -7751,23 +7798,6 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     p = certList(cc, list, 0, pre);
     if (!p) cc.fail = why;
   }
-  // A recursive function: its summary may write every variable its body writes (Lean
-  // `recCertOk`: `writes ⊆ mods`); lowered again until that set is stable.
-  for (int round = 0; p && cc.recSelf && round < 4; ++round) {
-    std::vector<std::vector<std::size_t>> fmods;
-    for (const cert::FunJson& f : certFuns_) fmods.push_back(f.mods);
-    std::vector<std::size_t> w = cert::writes(*p->node, fmods), all = cc.recMods;
-    all.insert(all.end(), w.begin(), w.end());
-    std::sort(all.begin(), all.end());
-    all.erase(std::unique(all.begin(), all.end()), all.end());
-    if (all == cc.recMods) break;
-    const bool size = cc.preferSize;
-    cc = initial;
-    cc.preferSize = size;
-    cc.recMods = all;
-    p = certList(cc, list, 0, pre);
-    if (round == 3) p.reset();
-  }
   // The variables created (also those of contracts) stay in the program's table.
   certNames_ = cc.names;
   certUWidth_ = cc.uwidth;
@@ -7812,12 +7842,13 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       return it->second;
     };
     in.callee = [this, &cc](const FunctionDecl* fd) -> std::optional<minic::CalleeInfo> {
-      if (cc.recSelf && fd->getCanonicalDecl() == cc.recSelf) {
-        minic::CalleeInfo r;
-        r.index = cc.recIndex;
-        r.params = cc.recParams;
-        return r;
-      }
+      if (cc.recGroup)
+        if (auto rm = cc.recGroup->find(fd->getCanonicalDecl()); rm != cc.recGroup->end()) {
+          minic::CalleeInfo r;
+          r.index = rm->second.placeholder;
+          r.params = rm->second.params;
+          return r;
+        }
       const CertFunInfo* ci = nullptr;
       const FunctionDecl* d = nullptr;
       if (auto it = certContractOf_.find(fd->getCanonicalDecl()); it != certContractOf_.end())
@@ -7842,9 +7873,11 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     pj.body = top;
     pj.inlines = cc.inlinedCalls > 0;
     if (opts_.minic) exportSource(pj);
-    if (cc.recSelf) {
+    if (lowering_) {  // a function of a group: kept by `certifyGroup`
       pj.mods = cc.recMods;
-      potRec_.push_back(PotRec{pj.name, potFuns_.size(), cc.recIndex, info.ghostVars.size(), info.ghostVars});
+      lowering_->saved[def->getCanonicalDecl()] = GroupLowering::Saved{cc.var, cc.flagIdx, cc.oldVar};
+      lowering_->out = std::move(pj);
+      return true;
     }
     potFuns_.push_back(std::move(pj));
     for (const ParmVarDecl* q : info.ghostParams)
@@ -8035,6 +8068,8 @@ Report Analyzer::run() {
     }
     report.functions.push_back(std::move(rep));
   }
+  // recursive groups, now that all their functions are analysed
+  for (const std::vector<const FunctionDecl*>& g : pendingGroups_) certifyGroup(g);
   fillInContext(report, order);
   std::vector<std::string> responses = responseTimes(report, defs);
   if (!certFuns_.empty())
@@ -8053,6 +8088,27 @@ Report Analyzer::run() {
   for (const cert::FunJson& f : certFuns_)
     potContracts.push_back(f.post.empty() ? std::optional<cert::CallSummary>(cert::CallSummary{f.pre, f.bound, f.mods})
                                           : std::nullopt);
+  // the recursive groups, each searched once (`recGroupSearch`)
+  std::map<std::string, RecFound> recFound;
+  std::map<std::size_t, std::string> recWhy;
+  if (!opts_.potCertificatesPath.empty()) {
+    std::map<std::size_t, std::vector<const PotRec*>> groups;
+    for (const PotRec& q : potRec_) groups[q.group].push_back(&q);
+    for (const auto& [g, members] : groups) {
+      std::string why;
+      bool ready = true;
+      for (const PotRec* q : members) {
+        const cert::FunJson& f = potFuns_[q->at];
+        if (f.inlines) why = "a callee's code is copied into it", ready = false;
+        else if (!f.source)
+          why = "no source to compare it with" + (f.sourceRefused.empty() ? std::string() : " (" + f.sourceRefused + ")"),
+          ready = false;
+      }
+      if (ready)
+        for (auto& [name, rf] : recGroupSearch(members, potContracts, why)) recFound.emplace(name, std::move(rf));
+      recWhy[g] = why;
+    }
+  }
   if (!opts_.potCertificatesPath.empty())
     for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
     for (const cert::FunJson& f : *fs) {
@@ -8070,9 +8126,13 @@ Report Analyzer::run() {
       std::optional<RecFound> rf;
       // Without its source the checker has nothing to compare the program with, and refuses it:
       // no search.
-      if (pr && f.source && !f.inlines) {
-        rf = recPotSearch(f, *pr, potContracts, why);
-        if (rf) r = rf->r;
+      if (pr) {
+        if (auto it = recFound.find(f.name); it != recFound.end()) {
+          rf = it->second;
+          r = rf->r;
+        } else {
+          why = recWhy[pr->group];
+        }
       } else if (f.inlines)
         why = "a callee's code is copied into it (the checker compares the certificate with the source, "
               "which calls the callee)";
@@ -8085,12 +8145,13 @@ Report Analyzer::run() {
         // The contracts it calls, at their numbers in the source's calls.
         std::vector<std::optional<std::pair<std::string, cert::CallSummary>>> used;
         std::string names;
-        for (std::size_t k : r->calls) {
+        for (std::size_t k : rf ? rf->calls : r->calls) {
           if (used.size() <= k) used.resize(k + 1);
-          if (k >= potContracts.size()) {  // its own summary
-            used[k] = std::make_pair(f.name, cert::CallSummary{f.pre, rf->bound, f.mods});
-            continue;
-          }
+          if (rf)  // a summary of its group
+            if (auto it = rf->summaries.find(k); it != rf->summaries.end()) {
+              used[k] = it->second;
+              continue;
+            }
           const std::string cn = certFuns_[k].name.rfind("contract ", 0) == 0 ? certFuns_[k].name.substr(9) : certFuns_[k].name;
           used[k] = std::make_pair(cn, *potContracts[k]);
           names += " " + cn;
@@ -8114,25 +8175,28 @@ Report Analyzer::run() {
           if (r && r->numeric) rep.potBound = r->numeric->first;
         }
     }
+  for (FunctionReport& rep : report.functions)
+    if (auto it = potFail_.find(rep.name); it != potFail_.end())
+      rep.potCertificate = "no certificate with potentials: " + it->second;
   settleLoopErrors(report, defs);
   return report;
 }
 
 namespace {
-/// `n` with its calls of function `from` made calls of `to` (shared parts renumbered once).
-cert::NodeP renumberCalls(const cert::NodeP& n, std::size_t from, std::size_t to,
+/// `n` with its calls of each function `f` of `to` made calls of `to[f]` (shared parts renumbered once).
+cert::NodeP renumberCalls(const cert::NodeP& n, const std::map<std::size_t, std::size_t>& to,
                           std::map<const cert::Node*, cert::NodeP>& done) {
   if (!n) return n;
   if (auto it = done.find(n.get()); it != done.end()) return it->second;
   cert::Node m = *n;
   bool changed = false;
-  if (m.kind == cert::Node::Call && m.f == from) m.f = to, changed = true;
+  if (auto t = to.find(m.f); m.kind == cert::Node::Call && t != to.end()) m.f = t->second, changed = true;
   for (cert::NodeP* c : {&m.c1, &m.c2}) {
-    cert::NodeP r = renumberCalls(*c, from, to, done);
+    cert::NodeP r = renumberCalls(*c, to, done);
     if (r != *c) *c = r, changed = true;
   }
   for (cert::CaseBody& cb : m.cases) {
-    cert::NodeP r = renumberCalls(cb.body, from, to, done);
+    cert::NodeP r = renumberCalls(cb.body, to, done);
     if (r != cb.body) cb.body = r, changed = true;
   }
   return done[n.get()] = changed ? mk(std::move(m)) : n;
@@ -8185,150 +8249,490 @@ std::optional<cert::SB> sbAbove(const cert::Pot& A, const std::vector<std::size_
 }
 }  // namespace
 
-/// The certificate with potentials of a function that calls itself (Lean `recGroupOk`, theorem
-/// `MiniC.recValidated_sound`): its calls of itself are calls of its own summary, numbered after
-/// the other summaries; a rank (one parameter) that falls at every such call; a bound
-/// `c + sum_j c_j max(0, p_j)` for the summary such that the potential found with it is at most
-/// it. The bound is guessed with every coefficient `t` = 1, 2, 4, ..., then lowered to the
-/// potential found while that holds. The checker decides.
-std::optional<Analyzer::RecFound> Analyzer::recPotSearch(
-    const cert::FunJson& f, const PotRec& pr, const std::vector<std::optional<cert::CallSummary>>& contracts,
-    std::string& why) {
-  // its own number: after the other summaries, one per recursive function of the file
-  const std::size_t K = contracts.size() + (pr.placeholder - kRecPlaceholder);
-  std::map<const cert::Node*, cert::NodeP> done;
-  const cert::NodeP body = renumberCalls(f.body, pr.placeholder, K, done);
-  std::set<const cert::Node*> sites;
-  callsOf(*body, K, sites);
-  // the rank: a parameter at least 1 at each call and larger than at the arguments
-  std::optional<Lin> rank;
-  for (std::size_t j = 0; j < pr.params && !rank; ++j) {
-    const Lin rk{{}, cert::unitVec(j), 0};
-    bool ok = true;
-    for (const cert::Node* n : sites) {
-      Lin a{{}, {}, 0};  // rk at the arguments (Lean `Lin.inst`)
-      if (j < n->inst.size()) a = Lin{n->inst[j].sv, {}, n->inst[j].c};
-      ok = ok && cert::farkas(n->pre, Lin{{}, cert::vsmul(-1, rk.lv), 1 - rk.c}) &&
-           cert::farkas(n->pre, Lin{a.sv, cert::vsmul(-1, rk.lv), a.c - rk.c + 1});
-    }
-    if (ok) rank = rk;
-    if (!ok && std::getenv("CROSSCHECK_REC_DEBUG"))
-      for (const cert::Node* n : sites) {
-        std::fprintf(stderr, "rank %zu: call with %zu facts:\n", j, n->pre.size());
-        for (const Lin& e : n->pre) {
-          std::fprintf(stderr, "  sv");
-          for (auto v : e.sv) std::fprintf(stderr, " %lld", static_cast<long long>(v));
-          std::fprintf(stderr, " lv");
-          for (auto v : e.lv) std::fprintf(stderr, " %lld", static_cast<long long>(v));
-          std::fprintf(stderr, " c %lld\n", static_cast<long long>(e.c));
-        }
-      }
-  }
-  if (!rank) {
-    why = "recursive, but no parameter is at least 1 at its calls of itself and falls there";
-    return std::nullopt;
-  }
-  cert::RecCtxC rc;
-  rc.grp = {{K, *rank}};
-  rc.cur = *rank;
-  for (std::size_t x : pr.vars) rc.terms.push_back(Lin{cert::unitVec(x), {}, 0});
-  rc.vars = pr.vars;
-  struct Try {
-    std::optional<cert::PotResult> r;
-    cert::QCert qc;
-    bool below = false;
+namespace {
+/// Ranks `r_i = sum_j a_ij gamma_j + c_i` for the functions of a recursive group, from one linear
+/// program (HiGHS): at each call inside the group, of function `k` from function `i` under the
+/// facts `P` there, Farkas multipliers show `r_i >= 1` and `r_k(arguments) <= r_i - 1` (each
+/// goal a linear combination of the facts, its constant at most theirs). The answer is scaled to
+/// whole numbers and proved again exactly (`cert::farkas`); none if that fails.
+std::optional<std::vector<Lin>> groupRanksLp(const std::vector<std::size_t>& params,
+                                             const std::vector<std::vector<const cert::Node*>>& sites,
+                                             const std::map<std::size_t, std::size_t>& member) {
+  cert::BigLp lp;
+  const double inf = cert::BigLp::kInf;
+  const std::size_t n = params.size();
+  std::vector<std::vector<int>> a(n);
+  std::vector<int> c(n);
+  // the smallest ranks: sum |a_ij| + |c_i| / 100 as low as possible (each `|v|` an unknown `u`
+  // with `u >= v`, `u >= -v`)
+  auto absCost = [&](int v, double w) {
+    const int u = lp.var(0, inf, w);
+    lp.geq(cert::LinX::var(u).add(cert::LinX::var(v), -1));
+    lp.geq(cert::LinX::var(u).add(cert::LinX::var(v)));
   };
-  auto attempt = [&](const cert::SB& B, bool capped = true) {
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t j = 0; j < params[i]; ++j) {
+      a[i].push_back(lp.var(-1000, 1000));
+      absCost(a[i].back(), 1);
+    }
+    c[i] = lp.var(-1000000, 1000000);
+    absCost(c[i], 0.01);
+  }
+  // one goal: `sv . x + lv . gamma + k <= 0`, each part linear in the unknowns
+  struct Goal {
+    std::map<std::size_t, cert::LinX> sv, lv;
+    cert::LinX k;
+  };
+  auto entailed = [&](const cert::Assn& P, const Goal& g) {
+    std::vector<int> lam;
+    for (std::size_t m = 0; m < P.size(); ++m) lam.push_back(lp.var(0, inf));
+    std::set<std::size_t> xs, ys;
+    for (const auto& [x, e] : g.sv) xs.insert(x);
+    for (const auto& [y, e] : g.lv) ys.insert(y);
+    for (const Lin& e : P) {
+      for (std::size_t x = 0; x < e.sv.size(); ++x) if (e.sv[x]) xs.insert(x);
+      for (std::size_t y = 0; y < e.lv.size(); ++y) if (e.lv[y]) ys.insert(y);
+    }
+    auto row = [&](bool lvPart, std::size_t idx) {
+      cert::LinX r;
+      const auto& part = lvPart ? g.lv : g.sv;
+      if (auto it = part.find(idx); it != part.end()) r.add(it->second);
+      for (std::size_t m = 0; m < P.size(); ++m) {
+        const std::vector<std::int64_t>& v = lvPart ? P[m].lv : P[m].sv;
+        if (idx < v.size() && v[idx]) r.add(cert::LinX::var(lam[m]), -static_cast<double>(v[idx]));
+      }
+      lp.eq(r);
+    };
+    for (std::size_t x : xs) row(false, x);
+    for (std::size_t y : ys) row(true, y);
+    cert::LinX r;  // sum lam P.c - k >= 0
+    for (std::size_t m = 0; m < P.size(); ++m) r.add(cert::LinX::var(lam[m]), static_cast<double>(P[m].c));
+    r.add(g.k, -1);
+    lp.geq(r);
+  };
+  for (std::size_t i = 0; i < n; ++i)
+    for (const cert::Node* s : sites[i]) {
+      const std::size_t k = member.at(s->f);
+      Goal pos;  // 1 - r_i <= 0
+      for (std::size_t j = 0; j < params[i]; ++j) pos.lv[j] = cert::LinX().add(cert::LinX::var(a[i][j]), -1);
+      pos.k = cert::LinX(1).add(cert::LinX::var(c[i]), -1);
+      entailed(s->pre, pos);
+      Goal dec;  // r_k(inst) - r_i + 1 <= 0
+      for (std::size_t j = 0; j < params[k] && j < s->inst.size(); ++j) {
+        for (std::size_t x = 0; x < s->inst[j].sv.size(); ++x)
+          if (s->inst[j].sv[x]) dec.sv[x].add(cert::LinX::var(a[k][j]), static_cast<double>(s->inst[j].sv[x]));
+        dec.k.add(cert::LinX::var(a[k][j]), static_cast<double>(s->inst[j].c));
+      }
+      for (std::size_t j = 0; j < params[i]; ++j) dec.lv[j].add(cert::LinX::var(a[i][j]), -1);
+      dec.k.add(cert::LinX::var(c[k])).add(cert::LinX::var(c[i]), -1);
+      dec.k.k += 1;
+      entailed(s->pre, dec);
+    }
+  std::vector<double> x;
+  if (lp.solve(100000, 10.0, &x) != cert::BigLp::Result::Optimal) return std::nullopt;
+  // whole numbers: the smallest scale (up to 1000) that makes every value whole
+  std::vector<double> vals;
+  for (std::size_t i = 0; i < n; ++i) {
+    for (int v : a[i]) vals.push_back(x[static_cast<std::size_t>(v)]);
+    vals.push_back(x[static_cast<std::size_t>(c[i])]);
+  }
+  for (std::int64_t d = 1; d <= 1000; ++d) {
+    bool whole = true;
+    for (double v : vals) whole = whole && std::abs(v * d - std::round(v * d)) < 1e-6;
+    if (!whole) continue;
+    std::vector<Lin> out(n);
+    std::size_t t = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+      out[i].lv.assign(params[i], 0);
+      for (std::size_t j = 0; j < params[i]; ++j) out[i].lv[j] = std::llround(vals[t++] * d);
+      out[i].c = std::llround(vals[t++] * d);
+    }
+    return out;
+  }
+  return std::nullopt;
+}
+}  // namespace
+
+/// Ranks for a group from the linear program `groupRanksLp`, kept only if every goal is proved
+/// exactly (the scaled ranks keep both goals: `D r >= D >= 1`, `D r_k <= D r_i - D`).
+std::optional<std::vector<Lin>> Analyzer::groupRanks(const std::vector<const PotRec*>& grp,
+                                                     const std::vector<std::vector<const cert::Node*>>& sites,
+                                                     const std::map<std::size_t, std::size_t>& member) {
+  std::vector<std::size_t> params;
+  for (const PotRec* pr : grp) params.push_back(pr->params);
+  std::optional<std::vector<Lin>> rank = groupRanksLp(params, sites, member);
+  if (!rank) return std::nullopt;
+  for (std::size_t i = 0; i < grp.size(); ++i)
+    for (const cert::Node* s : sites[i]) {
+      const Lin& cur = (*rank)[i];
+      const Lin& rk = (*rank)[member.at(s->f)];
+      Lin a{{}, {}, rk.c};
+      for (std::size_t j = 0; j < rk.lv.size() && j < s->inst.size(); ++j)
+        if (rk.lv[j]) a.sv = cert::vadd(a.sv, cert::vsmul(rk.lv[j], s->inst[j].sv)), a.c += rk.lv[j] * s->inst[j].c;
+      if (!cert::farkas(s->pre, Lin{{}, cert::vsmul(-1, cur.lv), 1 - cur.c}) ||
+          !cert::farkas(s->pre, Lin{a.sv, cert::vsmul(-1, cur.lv), a.c - cur.c + 1}))
+        return std::nullopt;
+    }
+  return rank;
+}
+
+/// The functions that `def` may call and that may call `def` (directly or through functions
+/// with bodies, by the syntax): its recursive group, definitions in source order; empty if
+/// `def` cannot run again during its own call.
+std::vector<const FunctionDecl*> Analyzer::recGroupOf(const FunctionDecl* def) {
+  const FunctionDecl* key = def->getCanonicalDecl();
+  if (auto it = recGroups_.find(key); it != recGroups_.end()) return it->second;
+  auto callees = [&](const FunctionDecl* f) -> const std::vector<const FunctionDecl*>& {
+    if (auto it = calleesOf_.find(f); it != calleesOf_.end()) return it->second;
+    std::vector<const FunctionDecl*> out;
+    const FunctionDecl* d = nullptr;
+    if (f->hasBody(d) && d && d->getBody()) {
+      struct Refs : RecursiveASTVisitor<Refs> {
+        std::vector<const FunctionDecl*>* out;
+        bool VisitDeclRefExpr(DeclRefExpr* e) {
+          if (const auto* g = dyn_cast<FunctionDecl>(e->getDecl())) out->push_back(g->getCanonicalDecl());
+          return true;
+        }
+      } refs;
+      refs.out = &out;
+      refs.TraverseStmt(d->getBody());
+    }
+    return calleesOf_[f] = std::move(out);
+  };
+  auto reach = [&](const FunctionDecl* from) {
+    std::set<const FunctionDecl*> seen;
+    std::vector<const FunctionDecl*> work = callees(from);
+    while (!work.empty()) {
+      const FunctionDecl* f = work.back();
+      work.pop_back();
+      if (!seen.insert(f).second) continue;
+      for (const FunctionDecl* g : callees(f)) work.push_back(g);
+    }
+    return seen;
+  };
+  std::vector<const FunctionDecl*> grp;
+  if (std::set<const FunctionDecl*> fwd = reach(key); fwd.count(key))
+    for (const FunctionDecl* g : fwd) {
+      const FunctionDecl* d = nullptr;
+      if (reach(g).count(key) && g->hasBody(d) && d) grp.push_back(d);
+    }
+  std::sort(grp.begin(), grp.end(), [](const FunctionDecl* a, const FunctionDecl* b) {
+    return a->getBeginLoc() < b->getBeginLoc();
+  });
+  return recGroups_[key] = grp;
+}
+
+/// The programs of the functions of a recursive group for certificates with potentials, once
+/// each is analysed for itself (no calling context): the variables of every function's
+/// parameters fixed first, so that each call can store its arguments into them; every function
+/// lowered with the others' summaries (`lowering_`), each call of the group's summaries
+/// allowed to write the same variables, all those that any function of the group writes
+/// (lowered again until that set is stable). Kept in `potFuns_` and `potRec_`; their bounds
+/// are searched together at the end (`recGroupSearch`).
+void Analyzer::certifyGroup(const std::vector<const FunctionDecl*>& group) {
+  auto fail = [&](const std::string& why) {
+    for (const FunctionDecl* d : group) potFail_[d->getQualifiedNameAsString()] = why;
+  };
+  std::vector<const Summary*> sms;
+  for (const FunctionDecl* d : group) {
+    auto it = cache_.find(SummaryKey{d->getCanonicalDecl(), Context{}});
+    if (it == cache_.end()) return fail("recursive, and a function of its group was not analysed for itself");
+    sms.push_back(&it->second);
+  }
+  GroupLowering gl;
+  for (std::size_t i = 0; i < group.size(); ++i) {
+    const FunctionDecl* d = group[i];
+    RecMember m;
+    m.placeholder = kRecPlaceholder + potRec_.size() + i;
+    for (unsigned k = 0; k < d->getNumParams(); ++k) {
+      const ParmVarDecl* q = d->getParamDecl(k);
+      if (!sms[i]->tracked.count(q) || !certInt(q->getType())) continue;
+      const std::size_t x = certNames_.size();
+      certNames_.push_back(d->getQualifiedNameAsString() + "::" + q->getNameAsString());
+      if (q->getType()->isUnsignedIntegerType()) certUWidth_[x] = ctx_.getIntWidth(q->getType());
+      m.params.push_back({q, x});
+      gl.mods.push_back(x);
+    }
+    gl.members[d->getCanonicalDecl()] = std::move(m);
+  }
+  std::sort(gl.mods.begin(), gl.mods.end());
+  std::vector<cert::FunJson> outs;
+  cert::CertStats& cs = cert::certStats();
+  for (int round = 0;; ++round) {
+    if (round == 5) return fail("recursive, and the variables its group writes did not settle");
+    outs.clear();
+    for (std::size_t i = 0; i < group.size(); ++i) {
+      auto fc = std::make_unique<FnCtx>();
+      fc->fn = group[i];
+      if (sms[i]->potentials) fc->potentials = *sms[i]->potentials;
+      fc->callKeys = sms[i]->callKeys;
+      fc->tracked = sms[i]->tracked;
+      fc->summary.paramSyms = sms[i]->paramSyms;
+      fc->summary.requires_ = sms[i]->requires_;
+      fc->summary.assumedInputs = sms[i]->assumedInputs;
+      fc->summary.fieldSyms = sms[i]->fieldSyms;
+      stack_.push_back(std::move(fc));
+      const std::uint64_t outerLimit = cs.limit;
+      const bool outerSpent = cs.spent;
+      if (opts_.certBudget) cs.limit = outerLimit ? std::min(outerLimit, cs.work + opts_.certBudget) : cs.work + opts_.certBudget;
+      cs.spent = false;
+      std::string reason, summary;
+      cert::SB cb;
+      std::optional<std::uint64_t> numeric;
+      lowering_ = &gl;
+      gl.out.reset();
+      const bool ok = certificate(group[i], reason, cb, numeric, summary, true);
+      lowering_ = nullptr;
+      const bool spent = cs.spent;
+      cs.limit = outerLimit;
+      cs.spent = outerSpent || cs.spent;
+      stack_.pop_back();
+      if (!ok || !gl.out) return fail(spent ? "budget spent (" + reason + ")" : reason);
+      outs.push_back(std::move(*gl.out));
+    }
+    std::vector<std::vector<std::size_t>> fmods;
+    for (const cert::FunJson& f : certFuns_) fmods.push_back(f.mods);
+    std::vector<std::size_t> all = gl.mods;
+    for (const cert::FunJson& f : outs) {
+      std::vector<std::size_t> w = cert::writes(*f.body, fmods);
+      all.insert(all.end(), w.begin(), w.end());
+    }
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    if (all == gl.mods) break;
+    gl.mods = all;
+  }
+  const std::size_t gid = groupCount_++;
+  for (std::size_t i = 0; i < group.size(); ++i) {
+    const RecMember& m = gl.members.at(group[i]->getCanonicalDecl());
+    std::vector<std::size_t> vars;
+    for (const auto& [q, x] : m.params) vars.push_back(x);
+    potRec_.push_back(PotRec{outs[i].name, potFuns_.size(), m.placeholder, m.params.size(), vars, gid});
+    std::vector<std::string>& names = potGhosts_[outs[i].name];
+    names.clear();
+    for (const auto& [q, x] : m.params) names.push_back(q->getNameAsString());
+    potFuns_.push_back(std::move(outs[i]));
+  }
+}
+
+/// The certificates with potentials of a recursive group (Lean `recGroupOk`, theorem
+/// `MiniC.recValidated_sound`): the calls inside the group are calls of the functions' own
+/// summaries, numbered after the other summaries; each function gets a rank (one of its
+/// parameters) such that at every call inside the group the caller's rank is at least 1 and the
+/// callee's rank at the arguments is below it; each summary gets a bound
+/// `c + sum_j c_j max(0, p_j)` such that the potential found with all the bounds is at most it.
+/// The bounds are guessed with every number `t` = 1, 2, 4, ... (the search for potentials kept
+/// below them), then each number lowered by bisection while every function still passes. The
+/// checker decides.
+std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
+    const std::vector<const PotRec*>& grp, const std::vector<std::optional<cert::CallSummary>>& contracts,
+    std::string& why) {
+  const std::size_t n = grp.size();
+  std::vector<const cert::FunJson*> fs;
+  std::vector<std::size_t> K;  // the number of each summary
+  std::map<std::size_t, std::size_t> member, renum;  // summary number -> function; placeholder -> number
+  for (std::size_t i = 0; i < n; ++i) {
+    fs.push_back(&potFuns_[grp[i]->at]);
+    K.push_back(contracts.size() + (grp[i]->placeholder - kRecPlaceholder));
+    member[K[i]] = i;
+    renum[grp[i]->placeholder] = K[i];
+  }
+  const std::size_t size = *std::max_element(K.begin(), K.end()) + 1;
+  std::vector<cert::NodeP> bodies;
+  std::vector<std::vector<const cert::Node*>> sites(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    std::map<const cert::Node*, cert::NodeP> done;
+    bodies.push_back(renumberCalls(fs[i]->body, renum, done));
+    std::set<const cert::Node*> calls;
+    for (std::size_t k : K) callsOf(*bodies[i], k, calls);
+    sites[i].assign(calls.begin(), calls.end());
+  }
+  // the ranks: one parameter of each function, every combination tried in order
+  std::vector<Lin> rank(n);
+  bool found = false;
+  std::size_t combos = 1;
+  for (const PotRec* pr : grp) combos *= std::max<std::size_t>(pr->params, 1);
+  for (std::size_t c = 0; c < std::min<std::size_t>(combos, 4096) && !found; ++c) {
+    bool ok = true;
+    std::size_t rest = c;
+    for (std::size_t i = 0; i < n; ++i) {
+      if (grp[i]->params == 0) { ok = false; break; }
+      rank[i] = Lin{{}, cert::unitVec(rest % grp[i]->params), 0};
+      rest /= grp[i]->params;
+    }
+    for (std::size_t i = 0; i < n && ok; ++i)
+      for (const cert::Node* s : sites[i]) {
+        const Lin& cur = rank[i];
+        const Lin& rk = rank[member.at(s->f)];
+        Lin a{{}, {}, rk.c};  // the callee's rank at the arguments (Lean `Lin.inst`)
+        for (std::size_t j = 0; j < rk.lv.size() && j < s->inst.size(); ++j)
+          if (rk.lv[j]) a.sv = cert::vadd(a.sv, cert::vsmul(rk.lv[j], s->inst[j].sv)), a.c += rk.lv[j] * s->inst[j].c;
+        ok = ok && cert::farkas(s->pre, Lin{{}, cert::vsmul(-1, cur.lv), 1 - cur.c}) &&
+             cert::farkas(s->pre, Lin{a.sv, cert::vsmul(-1, cur.lv), a.c - cur.c + 1});
+        if (!ok) break;
+      }
+    found = ok;
+  }
+  if (!found) {
+    if (std::optional<std::vector<Lin>> r = groupRanks(grp, sites, member)) rank = *r, found = true;
+  }
+  if (!found) {
+    why = "recursive, but no rank (an affine function of the parameters per function) is at least 1 at the calls "
+          "inside its group and falls there";
+    return {};
+  }
+  std::vector<cert::RecCtxC> rc(n);
+  std::vector<std::pair<std::size_t, Lin>> grpRanks;
+  for (std::size_t i = 0; i < n; ++i) grpRanks.push_back({K[i], rank[i]});
+  for (std::size_t i = 0; i < n; ++i) {
+    rc[i].grp = grpRanks;
+    rc[i].cur = rank[i];
+    for (std::size_t x : grp[i]->vars) rc[i].terms.push_back(Lin{cert::unitVec(x), {}, 0});
+    rc[i].vars = grp[i]->vars;
+  }
+  struct Try {
+    std::vector<std::optional<cert::PotResult>> r;
+    std::vector<cert::QCert> qc;
+    bool all = false;    // every function has potentials
+    bool below = false;  // and each potential is at most its bound
+  };
+  auto attempt = [&](const std::vector<cert::SB>& B, bool capped) {
     Try t;
     std::vector<std::optional<cert::CallSummary>> cs = contracts;
-    cs.resize(K);
-    cs.push_back(cert::CallSummary{f.pre, B, f.mods});
-    rc.cap = capped ? std::optional<cert::SB>(B) : std::nullopt;
-    t.r = cert::synthesizePotentials(*body, f.pre, f.post, &why, cs, &rc);
-    if (!t.r) return t;
-    if (t.r->scale != 1 || !t.r->potential.ex.empty()) {
-      why = "recursive, and its potential has a divisor or exponential terms";
-      t.r.reset();
-      return t;
+    cs.resize(size);
+    for (std::size_t i = 0; i < n; ++i) cs[K[i]] = cert::CallSummary{fs[i]->pre, B[i], fs[i]->mods};
+    t.all = t.below = true;
+    for (std::size_t i = 0; i < n && t.all; ++i) {
+      rc[i].cap = capped ? std::optional<cert::SB>(B[i]) : std::nullopt;
+      std::optional<cert::PotResult> r = cert::synthesizePotentials(*bodies[i], fs[i]->pre, fs[i]->post, &why, cs, &rc[i]);
+      if (r && (r->scale != 1 || !r->potential.ex.empty())) {
+        why = "recursive, and its potential has a divisor or exponential terms";
+        r.reset();
+      }
+      cert::QCert q;
+      if (!r) {
+        t.all = t.below = false;
+      } else if (auto c = cert::polyCertificate(fs[i]->pre, 0, cert::toPP({}, r->potential), cert::toPP({}, sbPotC(B[i])))) {
+        q.poly = c;
+      } else {
+        t.below = false;
+      }
+      if (std::getenv("CROSSCHECK_REC_DEBUG"))
+        std::fprintf(stderr, "%s, bound %s: %s\n", fs[i]->name.c_str(), cert::sbString(B[i]).c_str(),
+                     r ? (cert::potString(r->potential, certNames_, {}) + (q.poly ? " (below)" : "")).c_str() : "none");
+      t.r.push_back(std::move(r));
+      t.qc.push_back(q);
     }
-    if (auto c = cert::polyCertificate(f.pre, 0, cert::toPP({}, t.r->potential), cert::toPP({}, sbPotC(B)))) {
-      t.qc.poly = c;
-      t.below = true;
-    }
-    if (std::getenv("CROSSCHECK_REC_DEBUG"))
-      std::fprintf(stderr, "bound %s: potential %s%s\n", cert::sbString(B).c_str(),
-                   cert::potString(t.r->potential, certNames_, {}).c_str(), t.below ? " (below)" : "");
     return t;
   };
-  // first without the limit: whether the program has potentials at all
-  {
-    cert::SB B(1);
-    B.co.assign(pr.params, 1);
-    if (!attempt(B, false).r) return std::nullopt;
-  }
-  std::optional<std::pair<cert::SB, Try>> best;
-  for (std::uint64_t t = 1; t <= (std::uint64_t{1} << 20) && !best; t *= 2) {
-    cert::SB B(t);
-    B.co.assign(pr.params, t);
-    Try a = attempt(B);
-    if (a.r && a.below) best = std::make_pair(B, std::move(a));
+  // `t (rank + shift)`, the same shift for every function so that each constant is at least 1
+  // (the differences between the ranks' constants kept), the rank's negative coefficients left
+  // out; or `t` for every parameter as well (`all`)
+  std::int64_t shift = 1;
+  for (const Lin& r : rank) shift = std::max(shift, 1 - r.c);
+  auto uniform = [&](std::uint64_t t, bool all) {
+    std::vector<cert::SB> B;
+    for (std::size_t i = 0; i < n; ++i) {
+      cert::SB b(t * static_cast<std::uint64_t>(rank[i].c + shift));
+      b.co.assign(grp[i]->params, all ? t : 0);
+      for (std::size_t j = 0; j < rank[i].lv.size() && j < b.co.size(); ++j)
+        if (rank[i].lv[j] > 0) b.co[j] = std::max(b.co[j], t * static_cast<std::uint64_t>(rank[i].lv[j]));
+      B.push_back(b);
+    }
+    return B;
+  };
+  // first without the limits: whether the programs have potentials at all
+  if (!attempt(uniform(1, true), false).all) return {};
+  std::optional<std::pair<std::vector<cert::SB>, Try>> best;
+  for (const bool all : {false, true}) {
+    std::uint64_t t = 1;
+    for (; t <= (std::uint64_t{1} << 20) && !best; t *= 2) {
+      std::vector<cert::SB> B = uniform(t, all);
+      Try a = attempt(B, true);
+      if (a.below) best = std::make_pair(B, std::move(a));
+    }
+    if (!best) continue;
+    // `t` lowered by bisection for every function at once (their bounds may depend on each
+    // other: a call of the group pays the callee's bound)
+    std::uint64_t lo = t / 4, hi = t / 2;
+    while (hi - lo > 1) {
+      const std::uint64_t mid = lo + (hi - lo) / 2;
+      std::vector<cert::SB> B = uniform(mid, all);
+      Try a = attempt(B, true);
+      if (a.below) {
+        hi = mid;
+        best = std::make_pair(B, std::move(a));
+      } else {
+        lo = mid;
+      }
+    }
+    break;
   }
   if (!best) {
-    why = "recursive, and no bound c + sum c_j max(0, p_j) of its summary is above its potential";
-    return std::nullopt;
+    why = "recursive, and no bounds c + sum c_j max(0, p_j) of the summaries are above their potentials";
+    return {};
   }
-  // each coefficient lowered by bisection (the constant kept), then the bound lowered to the
-  // potential found
-  for (std::size_t j = 0; j < pr.params; ++j) {
-    std::uint64_t lo = 0, hi = best->first.co[j];
+  // each number of each bound lowered by bisection
+  auto lower = [&](std::size_t i, std::uint64_t* (*field)(cert::SB&, std::size_t), std::size_t j) {
+    std::uint64_t lo = 0, hi = *field(best->first[i], j);
     while (hi - lo > 1) {
-      cert::SB B = best->first;
-      B.co[j] = lo + (hi - lo) / 2;
-      Try a = attempt(B);
-      if (a.r && a.below) {
-        hi = B.co[j];
+      std::vector<cert::SB> B = best->first;
+      *field(B[i], j) = lo + (hi - lo) / 2;
+      Try a = attempt(B, true);
+      if (a.below) {
+        hi = *field(B[i], j);
         best = std::make_pair(B, std::move(a));
       } else {
-        lo = B.co[j];
+        lo = *field(B[i], j);
       }
     }
+  };
+  for (std::size_t i = 0; i < n; ++i) {
+    for (std::size_t j = 0; j < grp[i]->params; ++j)
+      lower(i, [](cert::SB& b, std::size_t k) { return &b.co[k]; }, j);
+    lower(i, [](cert::SB& b, std::size_t) { return &b.c; }, 0);
   }
-  {
-    std::uint64_t lo = 0, hi = best->first.c;
-    while (hi - lo > 1) {
-      cert::SB B = best->first;
-      B.c = lo + (hi - lo) / 2;
-      Try a = attempt(B);
-      if (a.r && a.below) {
-        hi = B.c;
-        best = std::make_pair(B, std::move(a));
-      } else {
-        lo = B.c;
-      }
-    }
-  }
+  // then each bound lowered to its potential, while that still passes
   for (int round = 0; round < 3; ++round) {
-    std::optional<cert::SB> B = sbAbove(best->second.r->potential, pr.vars);
-    if (!B || *B == best->first) break;
-    Try a = attempt(*B);
-    if (!a.r || !a.below) break;
-    best = std::make_pair(*B, std::move(a));
+    std::vector<cert::SB> B = best->first;
+    bool changed = false;
+    for (std::size_t i = 0; i < n; ++i)
+      if (std::optional<cert::SB> b = sbAbove(best->second.r[i]->potential, grp[i]->vars); b && !(*b == B[i]))
+        B[i] = *b, changed = true;
+    if (!changed) break;
+    Try a = attempt(B, true);
+    if (!a.below) break;
+    best = std::make_pair(B, std::move(a));
   }
-  RecFound out;
-  out.r = std::move(*best->second.r);
-  out.bound = best->first;
-  out.rec.group = rc.grp;
-  out.rec.index = K;
-  out.rec.rank = *rank;
-  out.rec.boundCert = best->second.qc;
-  // the number: of the summary's bound (what the checker compares it with)
-  out.r.numeric = cert::numericBound(f.pre, sbPotC(out.bound));
-  if (f.source) {
-    std::string src = *f.source;
-    const std::string from = "\"f\":" + std::to_string(pr.placeholder), to = "\"f\":" + std::to_string(K);
-    for (std::size_t at = src.find(from); at != std::string::npos; at = src.find(from, at + to.size()))
-      src.replace(at, from.size(), to);
-    out.source = src;
+  std::map<std::string, RecFound> out;
+  std::set<std::size_t> calls;
+  for (std::size_t i = 0; i < n; ++i) calls.insert(best->second.r[i]->calls.begin(), best->second.r[i]->calls.end());
+  for (std::size_t i = 0; i < n; ++i) {
+    RecFound f;
+    f.r = std::move(*best->second.r[i]);
+    f.bound = best->first[i];
+    f.rec.group = grpRanks;
+    f.rec.index = K[i];
+    f.rec.rank = rank[i];
+    f.rec.boundCert = best->second.qc[i];
+    // the number: of the summary's bound (what the checker compares it with)
+    f.r.numeric = cert::numericBound(fs[i]->pre, sbPotC(f.bound));
+    f.calls = calls;
+    for (std::size_t k = 0; k < n; ++k) {
+      calls.insert(K[k]);
+      f.summaries[K[k]] = {fs[k]->name, cert::CallSummary{fs[k]->pre, best->first[k], fs[k]->mods}};
+    }
+    f.calls = calls;
+    if (fs[i]->source) {
+      std::string src = *fs[i]->source;
+      for (const auto& [from0, to0] : renum) {
+        const std::string from = "\"f\":" + std::to_string(from0), to = "\"f\":" + std::to_string(to0);
+        for (std::size_t at = src.find(from); at != std::string::npos; at = src.find(from, at + to.size()))
+          src.replace(at, from.size(), to);
+      }
+      f.source = src;
+    }
+    out[fs[i]->name] = std::move(f);
   }
   return out;
 }

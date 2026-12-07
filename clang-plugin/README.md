@@ -609,8 +609,10 @@ SYMB fac: no numeric bound; recursive, bound 5 + 8*max(0,n) units
 The C description used by the checker forgets the caller's local variables after such a call.
 It refuses the call inside a function with `break`, `continue`, `switch` or a `return` inside a
 loop, and when an argument reads a parameter that an earlier argument has just overwritten.
-Functions that call each other (groups of several functions) are covered by the checker but
-not yet written by the plugin.
+Functions that call each other, such as `even` and `odd`, form a group: each gets its own
+certificate, and the checker checks the group together. Each function then needs its own rank.
+When using the parameters themselves does not work, the plugin finds ranks such as `2m - 3`
+with a small linear program.
 
 When the inputs have ranges, the potential also gives a number (`at most N` in the warning
 and the certificate; Lean `checkPot_num_le`). A function with a deadline (`CROSSCHECK_DEADLINE`)

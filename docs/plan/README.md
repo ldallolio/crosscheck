@@ -378,10 +378,9 @@ The order agreed on 2026-12-06:
    functions that call themselves or each other, and that also call other functions, with no
    extra trust (Lean `PotRec`, `recGroupOk_sound`, `MiniC.recValidated_sound`). Each function
    has a summary of its own and a rank that falls at every call inside the group. The plugin
-   writes them for functions that call themselves (`tests/certificates/recursion.cpp`:
-   TACLeBench `fac` with `n >= 0` required). Not done:
-   - groups of several functions in the plugin (they must be lowered together, once all are
-     analysed);
+   writes them for functions that call themselves and for groups of functions that call each
+   other (`tests/certificates/recursion.cpp`: TACLeBench `fac` with `n >= 0` required,
+   `even`/`odd`, `ping`/`pong` whose ranks `2m - 3`, `2k` come from a linear program). Not done:
    - an argument like `n / 2`: mini-C stores it as an unknown value;
    - potentials with halves, which would need a divisor in recursive certificates;
    - quicksort-like code that uses its variables after a recursive call: in mini-C every call
