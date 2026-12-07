@@ -354,6 +354,7 @@ The mathematical steps are machine-checked in Lean 4 (`../formalization`):
 | growing loops (`len <<= 1`: `v ≥ 1` on entry, `v' ≥ b·v`, `v ≤ K` under the test): at most `⌊log_b K⌋ + 1` iterations, certified by `whileGeo` (growing) | `geoUp_sound` (`Checker`) |
 | a certificate validated against the function's mini-C source (`minic`) ⇒ its bound holds for the source program | `validated_sound`, `nf_equiv`, `vmatch_equiv` (calls inlined in the certificate) (`MiniC`) |
 | response time under sporadic interrupt handlers | `response_time_bound`, `rtaHolds_sound` (`Interrupts`) |
+| a function that calls itself, certified with potentials: its calls of itself use its own summary, and a rank (a parameter) falls at each of them ⇒ it meets its summary | `recGroupOk_sound`, `MiniC.recValidated_sound` (`PotRec`) |
 
 **Not verified:** the C++ implementation (the translation from the Clang AST to
 constraints, the invariant generation, the cost counting) and Z3; for a certificate, the
@@ -594,6 +595,22 @@ checker**: the compiler does not. `ok` stays false and the function is `SYMB`:
 ```
 SYMB swaps: no numeric bound; potential 4 + max(0, 7*swaps::x) + max(0, 7*swaps::y) units
 ```
+
+The same holds for a function that calls itself and has no bound from the analysis: with these
+options, its certificate uses a summary of the function itself. Each call of itself must make
+one parameter (the rank) smaller, while that parameter stays at least 1 before the call. The
+bound is in the parameters, for example `5 + 8*max(0,n)` for a factorial with `n >= 0`
+required (`tests/certificates/recursion.cpp`):
+
+```
+SYMB fac: no numeric bound; recursive, bound 5 + 8*max(0,n) units
+```
+
+The C description used by the checker forgets the caller's local variables after such a call.
+It refuses the call inside a function with `break`, `continue`, `switch` or a `return` inside a
+loop, and when an argument reads a parameter that an earlier argument has just overwritten.
+Functions that call each other (groups of several functions) are covered by the checker but
+not yet written by the plugin.
 
 When the inputs have ranges, the potential also gives a number (`at most N` in the warning
 and the certificate; Lean `checkPot_num_le`). A function with a deadline (`CROSSCHECK_DEADLINE`)

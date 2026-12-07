@@ -106,6 +106,10 @@ statements:
     note: "certificates with a divisor d: the program with every weight multiplied by d, and the summaries' bounds, is checked, so every execution costs at most the potential divided by d (triangular nests, whose tight bounds have halves)"
     module: ImperativeOptimization.PotScale
     lean: [Cmd.scale, PCmd.scaleW, FunCert.scaleB, exec_scale, pre_scale, exec_unscale, pre_unscale, funSpec_scale, contractsOk_scale, scaleW_toCmd, scaled_sound, scaled_num_le, scaledValidated_sound]
+  - paper_labels: [thm:pot-checker]
+    note: "recursive groups: each function's body checked with the group's summaries and ranks (the rank falls at every call inside the group), the entry potential at most the summary's bound; every function then meets its summary, by induction on the rank; the frame from the certificate's assertions; example down(n) with bound 3 + 4 max(0, n)"
+    module: ImperativeOptimization.PotRec
+    lean: [rankPos, rankDec, rankGoals, checkPotR, RecCert, recCertOk, recGroupOk, sbPot, FunSpecAt, rankVal, CallsOk, checkPotR_sound, checkPotR_frame, recGroup_sound, recGroupOk_sound, MiniC.recValidated_sound, recDownBody, recDownF, recDownRC, recDown_checks, recDown_rejected, recDown_spec]
   - paper_labels: [def:pot-triple, prop:pot-rules]
     note: "triples with potentials (Carbonneaux, Hoffmann and Shao's {Phi} S {Phi'}, also bounding non-terminating executions); the loop rule Q:Loop; example: an amortised nest, linear where the product bound is quadratic"
     module: ImperativeOptimization.Language

@@ -322,6 +322,77 @@ theorem recGroupOk_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
       omega
     · simp at this
 
+
+/-! ### Example: a function that calls itself
+
+`void down(int n) { if (n <= 0) return; down(n - 1); }`, its certificate written by the
+generator (`clang-plugin`, options `symbolic`, `minic`, `pot-certificates`): variable 2 is `n`,
+the rank is `n` (logical variable 0, its value at the entry), the bound `3 + 4·max(0, n)`. -/
+
+/-- The program of `down`, as the generator writes it. -/
+def recDownBody : PCmd :=
+  (.weaken [⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩] ⟨⟨3, [⟨[0, 0, 4], [], 0⟩]⟩, [], []⟩ [] ⟨⟨0, []⟩, [], []⟩
+    [(1, [1, 0]), (1, [0, 1])] (qc (.split ⟨[0, 0, 4], [], 0⟩ (.leaf 1 0 [(1, [4])]) (.leaf 1 0 [(1, [3])])))
+    [] (qc (.leaf 1 0 []))
+    (.ite 2 ⟨[0, 0, 1], 0⟩ ⟨⟨1, []⟩, [], []⟩ ⟨⟨5, [⟨[0, 0, 4], [], -4⟩]⟩, [], []⟩
+      (qc (.fix ⟨[0, 0, 4], [], 0⟩ false 1 0 [(4, [0])] (.leaf 1 0 [(1, [4])]))) (qc (.fix ⟨[0, 0, 4], [], -4⟩ true 1 0 [(4, [0])] (.fix ⟨[0, 0, 4], [], 0⟩ true 1 0 [(1, [3]), (4, [])] (.leaf 1 0 [(1, [6])]))))
+      (.weaken [⟨[0, 0, 1], [], 0⟩, ⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩] ⟨⟨1, []⟩, [], []⟩ [⟨[0, 0, 1], [], 0⟩, ⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩] ⟨⟨0, []⟩, [], []⟩
+        [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])] (qc (.leaf 1 0 []))
+        [] (qc (.leaf 1 0 []))
+        (.havoc 1 1 (qc (.leaf 1 0 []))))
+      (.weaken [⟨[0, 0, -1], [], 1⟩, ⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩] ⟨⟨5, [⟨[0, 0, 4], [], -4⟩]⟩, [], []⟩ [] ⟨⟨0, []⟩, [], []⟩
+        [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])] (qc (.fix ⟨[0, 0, 4], [], -4⟩ true 1 0 [(4, [0])] (.leaf 1 0 [(1, [5])])))
+        [] (qc (.leaf 1 0 []))
+        (.seq
+          (.seq
+            (.skip (qc (.fix ⟨[0, 0, 4], [], -4⟩ true 1 0 [(4, [0])] (.leaf 1 0 [(1, [5])]))))
+            [⟨[0, 0, -1], [], 1⟩, ⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩] ⟨⟨5, [⟨[0, 0, 4], [], -4⟩]⟩, [], []⟩
+            (.seq
+              (.seq
+                (.seq
+                  (.skip (qc (.fix ⟨[0, 0, 4], [], -4⟩ true 1 0 [(4, [0])] (.leaf 1 0 [(1, [5])]))))
+                  [⟨[0, 0, -1], [], 1⟩, ⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩] ⟨⟨5, [⟨[0, 0, 4], [], -4⟩]⟩, [], []⟩
+                  (.weaken [⟨[0, 0, -1], [], 1⟩, ⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩] ⟨⟨5, [⟨[0, 0, 4], [], -4⟩]⟩, [], []⟩ [⟨[0, 0, -1], [], 0⟩, ⟨[0, 0, 1], [-1], 1⟩, ⟨[0, 0, -1], [1], -1⟩] ⟨⟨5, [⟨[0, 0, 4], [], 0⟩]⟩, [], []⟩
+                    [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])] (qc (.fix ⟨[0, 0, 4], [], -4⟩ true 1 0 [(4, [0])] (.leaf 1 0 [(1, [5])])))
+                    [(1, [1, 0, 0]), (1, [0, 1, 0]), (1, [0, 0, 1])] (qc (.fix ⟨[0, 0, 4], [], 0⟩ true 1 0 [(4, [0])] (.leaf 1 0 [(1, [5])])))
+                    (.assign 0 2 ⟨[0, 0, 1], -1⟩ (qc (.fix ⟨[0, 0, 4], [], -4⟩ true 1 0 [(4, [0])] (.leaf 1 0 [(1, [5])]))))))
+                [⟨[0, 0, -1], [], 0⟩, ⟨[0, 0, 1], [-1], 1⟩, ⟨[0, 0, -1], [1], -1⟩] ⟨⟨5, [⟨[0, 0, 4], [], 0⟩]⟩, [], []⟩
+                (.call 0 0 [⟨[0, 0, 1], 0⟩] [(1, [0, 0, 0]), (1, [0, 0, 0]), (1, [1, 1, 0]), (1, [0, 1, 0])] (qc (.fix ⟨[0, 0, 1], [], 0⟩ true 1 0 [(1, [0])] (.fix ⟨[0, 0, 4], [], 0⟩ true 1 0 [(4, [0])] (.leaf 1 0 [(1, [6])]))))))
+              [] ⟨⟨2, []⟩, [], []⟩
+              (.weaken [] ⟨⟨2, []⟩, [], []⟩ [] ⟨⟨2, []⟩, [], []⟩
+                [] (qc (.leaf 1 0 []))
+                [] (qc (.leaf 1 0 []))
+                (.havoc 0 2 (qc (.leaf 1 0 []))))))
+          [] ⟨⟨2, []⟩, [], []⟩
+          (.havoc 2 1 (qc (.leaf 1 0 [])))))))
+
+/-- Its summary: precondition, bound, the variables it may change. -/
+def recDownF : FunCert := ⟨[⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩], ⟨3, [4], []⟩, [], [1, 2], none⟩
+
+/-- Its certificate in the group: rank, potentials, program, the comparison with the bound. -/
+def recDownRC : RecCert := ⟨0, ⟨[], [1], 0⟩, ⟨⟨3, [⟨[0, 0, 4], [], 0⟩]⟩, [], []⟩, [], ⟨⟨0, []⟩, [], []⟩, recDownBody,
+  (qc (.split ⟨[0, 0, 4], [], 0⟩ (.fix ⟨[], [1], 0⟩ true 4 0 [(4, [0]), (1, [2])] (.leaf 1 0 [(4, [5]), (4, [0])])) (.fix ⟨[], [1], 0⟩ false 4 0 [(4, [1]), (1, [2])] (.leaf 1 0 [(4, [4])])))), []⟩
+
+/-- The group: `down` alone, ranked by its parameter. -/
+def recDownGrp : List (Nat × Lin) := [(0, ⟨[], [1], 0⟩)]
+
+theorem recDown_checks : recGroupOk [some recDownF] recDownGrp [recDownRC] = true := by decide
+
+/-- Refused: a bound one unit smaller, and a constant rank (which does not fall). -/
+theorem recDown_rejected :
+    recGroupOk [some ⟨recDownF.pre, ⟨2, [4], []⟩, [], recDownF.mods, none⟩] recDownGrp [recDownRC] = false ∧
+    recGroupOk [some recDownF] [(0, ⟨[], [], 1⟩)] [{ recDownRC with rank := ⟨[], [], 1⟩ }] = false := by
+  decide
+
+/-- The hypotheses of `recGroupOk_sound` hold: `down` meets its summary in the program whose
+    function 0 is its certificate's program. -/
+theorem recDown_spec : FunSpec (fun _ => recDownBody.toCmd) 0 recDownF :=
+  recGroupOk_sound (fun _ => recDownBody.toCmd) recDown_checks (by simp [recDownRC])
+    (fun g G hg hG => by
+      cases g with
+      | zero => simp [recDownGrp] at hg
+      | succ g => simp at hG) 0 ⟨[], [1], 0⟩ recDownF rfl rfl
+
 end ImperativeOptimization.Checker
 
 namespace ImperativeOptimization.MiniC

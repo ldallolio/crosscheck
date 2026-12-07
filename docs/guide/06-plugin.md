@@ -351,6 +351,23 @@ What is easy to get wrong, and why the code is as it is:
   Example: the bubble sort of `tests/certificates/triangular.cpp` gets
   `(12 + 6930 + 38·99·99) / 4`, at most 94,845, the same as the special loop rule.
 
+  **Functions that call themselves** (2026-12-07). Take `fac(n)`, which calls `fac(n - 1)`.
+  Its certificate promises a bound for the function itself, for example `5 + 8·n`, called
+  its *summary*. Inside the body, the call `fac(n - 1)` is paid with that same promise at
+  `n - 1`. This looks circular, so the checker asks for one more thing: a *rank*, here `n`.
+  At every call of itself, the rank must be at least 1 and the rank at the arguments must
+  be smaller (`n - 1 < n`). The rank can only go down a finite number of times, so the
+  promise is proved step by step, from the smallest rank up (Lean `PotRec`,
+  `recGroupOk_sound`). The plugin tries each parameter as the rank. It finds the bound by
+  guessing `t + t·n` for `t = 1, 2, 4, ...`, keeping the search's potential under the guess,
+  then lowers each number as far as the checker still accepts it.
+
+  One detail of the C description matters here. In C, each call of `fac` has its own `n`.
+  In the description there is a single `n` for all calls, so the inner call overwrites it.
+  The description therefore says "after this call, the caller's local variables may hold
+  anything". C's real values are among these, so the bound still holds. Example:
+  `tests/certificates/recursion.cpp`.
+
 ## 8. Trusted base
 
 | Step | Justified by |
@@ -359,6 +376,7 @@ What is easy to get wrong, and why the code is as it is:
 | Farkas multipliers ⇒ implication | `farkas_sound_affine` |
 | loop cost, branch = max | `while_cost_bound`, `condTrace_cost_le` |
 | recursion bounds | `callTree_size_le_geom`, `callTree_size_le_potential` |
+| a recursive function's certificate ⇒ it keeps its promised bound | `recGroupOk_sound`, `MiniC.recValidated_sound` |
 | **an accepted certificate** ⇒ the bound of its program | `check_sound` (incl. `geoDown_sound`, `geoUp_sound`) |
 | a **validated** certificate ⇒ the bound of the mini-C source | `validated_sound` (the exporter `MiniC.cpp` is trusted instead of the generator) |
 | response time under interrupts | `response_time_bound`, `rtaHolds_sound` (inter-arrival times assumed) |

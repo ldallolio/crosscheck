@@ -373,7 +373,19 @@ The order agreed on 2026-12-06:
 4. **One checker**: potentials only. It would replace `whileUp`, `whileSz`, `triOk` and the
    quadratic terms of `SB`. It needs summaries of callees in their arguments (resource
    polymorphism, after Hoffmann).
-5. **Loops as recursion** (`cor:unary`), so that the checker also covers recursion.
+5. **Recursion in the checker** (2026-12-07, done in the checker and for functions that call
+   themselves in the generator). Certificates with potentials now cover recursive groups:
+   functions that call themselves or each other, and that also call other functions, with no
+   extra trust (Lean `PotRec`, `recGroupOk_sound`, `MiniC.recValidated_sound`). Each function
+   has a summary of its own and a rank that falls at every call inside the group. The plugin
+   writes them for functions that call themselves (`tests/certificates/recursion.cpp`:
+   TACLeBench `fac` with `n >= 0` required). Not done:
+   - groups of several functions in the plugin (they must be lowered together, once all are
+     analysed);
+   - an argument like `n / 2`: mini-C stores it as an unknown value;
+   - potentials with halves, which would need a divisor in recursive certificates;
+   - quicksort-like code that uses its variables after a recursive call: in mini-C every call
+     shares the caller's variables, so they are forgotten after the call.
 
 Domains: loops bounded by the contents of arrays (sparse matrices, strings, fields of
 structures; the main blocker of CMSIS-DSP), and the cost of CMSIS-NN inference. Also a Lean
