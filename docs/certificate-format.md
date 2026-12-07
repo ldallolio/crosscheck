@@ -373,9 +373,12 @@ call the caller's locals may hold any value in mini-C (the one C keeps is among 
 exporter refuses such a call in a function with `break`, `continue`, `switch` or a `return`
 inside a loop, and when an argument reads a parameter that an earlier argument has just
 overwritten (the arguments are stored one after the other). The plugin writes these
-certificates for functions that call themselves (option `pot-certificates`, with `minic`):
-the rank is the first parameter that falls at every such call; the bound
-`c + sum c_j max(0, p_j)` is searched with the potential at the entry kept below it.
+certificates for functions that call themselves and for groups of functions that call each
+other (option `pot-certificates`, with `minic`). The group is found from the code: the functions
+that can each lead to a call of the other. All its functions are written together, once each is
+analysed. The rank of each function is one of its parameters if that works, else found by a
+linear program (smallest whole numbers, checked again exactly). The bounds are searched
+together, each kept above its potential, then lowered as far as the checker still accepts them.
 Example: `clang-plugin/tests/certificates/recursion.cpp`, checked with must-be-rejected
 mutations in `check_certificates.sh`.
 

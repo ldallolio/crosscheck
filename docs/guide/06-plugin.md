@@ -368,6 +368,13 @@ What is easy to get wrong, and why the code is as it is:
   anything". C's real values are among these, so the bound still holds. Example:
   `tests/certificates/recursion.cpp`.
 
+  Functions that call each other, like `even(n)` calling `odd(n - 1)` and back, form a
+  *group*. Each gets its own promise and its own rank, and the checker checks them together.
+  Sometimes a plain parameter is not a good rank: if `ping(m)` calls `pong(m - 2)` and
+  `pong(k)` calls `ping(k + 1)`, the number goes down by 2 and then up by 1. The ranks
+  `2m - 3` and `2k` work: each call lowers the rank by at least 1. The plugin finds such
+  ranks with a small linear program.
+
 ## 8. Trusted base
 
 | Step | Justified by |

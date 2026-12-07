@@ -54,3 +54,28 @@ CROSSCHECK_REALTIME int breakrec(int n) {
   }
   return s + breakrec(n - 1);
 }
+
+// Functions that call each other: one group, a summary and a rank each
+int odd(int n);
+CROSSCHECK_REALTIME int even(int n) {
+  if (n <= 0) return 1;
+  return odd(n - 1);
+}
+CROSSCHECK_REALTIME int odd(int n) {
+  if (n <= 0) return 0;
+  return even(n - 1);
+}
+
+// A group whose ranks need numbers other than the parameters themselves: `ping` goes down
+// by 2 and `pong` back up by 1 (ranks 2m - 3 and 2k)
+int pong(int k);
+CROSSCHECK_REALTIME int ping(int m) {
+  if (m <= 1) return 0;
+  int s = 0;
+  for (int i = 0; i < 5; i++) s += i;
+  return s + pong(m - 2);
+}
+CROSSCHECK_REALTIME int pong(int k) {
+  if (k <= 0) return 0;
+  return ping(k + 1);
+}

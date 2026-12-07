@@ -188,6 +188,31 @@ for m in rank_const rank_other bound_c bound_co no_forget; do
     echo "recursion mutation $m accepted"; exit 1
   fi
 done
+# Groups of functions that call each other: both functions of each group accepted together;
+# rejected when the file lacks the certificate of one of them, or when a rank does not fall at
+# the call from one to the other.
+for f in even odd ping pong; do
+  grep -q "^ACCEPTED $f: .*(recursive group of 2 function(s))" "$out/rec.chk" &&
+    grep -q "^VALIDATED $f" "$out/rec.chk" || { cat "$out/rec.chk"; echo "group function $f not certified"; exit 1; }
+done
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/rec.json"))
+ping = next(c for c in d["certificates"] if c["function"] == "ping")
+pong = next(c for c in d["certificates"] if c["function"] == "pong")
+json.dump({**d, "certificates": [ping]}, open(f"{out}/grp_alone.json", "w"))
+p2, q2 = json.loads(json.dumps(ping)), json.loads(json.dumps(pong))
+for c in (p2, q2):  # pong's rank 2k - 1 everywhere: pong(k) -> ping(k + 1) no longer falls
+    for g in c["recursive"]["group"]:
+        if g["index"] == pong["recursive"]["index"]:
+            g["rank"] = {"sv": [], "lv": [2], "c": -1}
+q2["recursive"]["rank"] = {"sv": [], "lv": [2], "c": -1}
+json.dump({**d, "certificates": [p2, q2]}, open(f"{out}/grp_rank.json", "w"))
+PY
+for m in alone rank; do
+  if "$checker" "$out/grp_$m.json" | grep -q '^ACCEPTED'; then echo "group mutation $m accepted"; exit 1; fi
+done
 # TPDB Loopus2014_ex1 (a call behind `&&` in a test, run only when the first part holds) and
 # DivMinus2 (a loop left when `ytmp != 0` fails: `ytmp = 0` once its exit flag is set), and
 # amir2's `while (x5-- > 0)` (`while (x5 > 0) { x5--; ... } x5--`, a bound x1 + x5*x2).
