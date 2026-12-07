@@ -2409,8 +2409,21 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         // coefficient chosen with the certificates' conditions of every comparison (`refit`).
         const std::size_t deg = R == 1 ? 3 : 2;  // multipliers per term
         std::string rwhy;
-        std::uint64_t vScale = 1;
-        std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &vScale);
+        // Products of two terms in two steps: first without multipliers (small: a triangle needs
+        // none), then with them (often too large). With both, the one whose comparisons are all
+        // proved; with both proved, the smaller number; else the second.
+        std::uint64_t vScale = 1, wScale = 1;
+        std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, pterms, {}, 0, &rwhy, true, &P0, &vScale);
+        if (std::optional<std::vector<Pot>> w = refit(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &wScale)) {
+          // the first only when it has a number and is proved, unless the second is proved too
+          // and has a smaller number
+          bool first = false;
+          if (const auto n1 = v ? numOf((*v)[A0], vScale) : std::nullopt; n1 && provedAll(b, *v, vScale)) {
+            const auto n2 = numOf((*w)[A0], wScale);
+            first = !(n2 && *n2 < *n1 && provedAll(b, *w, wScale));
+          }
+          if (!first) v = std::move(w), vScale = wScale;
+        }
         if (val.empty()) {
           // with nothing found before: the search without products of two terms as before (used
           // at once), unless the products give a smaller number; the products otherwise kept for
