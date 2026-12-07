@@ -340,6 +340,34 @@ def ContractsOk (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option FunCert)) : Prop :
 theorem contractsOk_nil (Φ : ℕ → Cmd ℕ Env) : ContractsOk Φ [] := by
   intro f F h; simp at h
 
+/-- The summary of `f` at one valuation `ρ'` of its logical variables. -/
+def FunSpecAt (Φ : ℕ → Cmd ℕ Env) (f : ℕ) (F : FunCert) (ρ' : Env) : Prop :=
+  Valid Φ (holds F.pre ρ') (Φ f) (F.bound.eval ρ') (holds F.post ρ') ∧
+    (∀ s t n, holds F.pre ρ' s → Exec Φ (Φ f) s t n → ∀ x, x ∉ F.mods → t x = s x)
+
+/-- The value of a rank: its part over the logical variables. -/
+def rankVal (rk : Lin) (ρ : Env) : ℤ := dot rk.lv ρ + rk.c
+
+/-- The callees meet their summaries for the caller at the valuation `ρ`: at every valuation,
+    except the function `self` itself, only where its rank is below the rank at `ρ`. -/
+def CallsOk (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option FunCert)) (self : Option (ℕ × Lin))
+    (ρ : Env) : Prop :=
+  ∀ f F, Γ[f]? = some (some F) → ∀ ρ' s,
+    (∀ rk, self = some (f, rk) → 1 ≤ rankVal rk ρ ∧ dot rk.sv s + rankVal rk ρ' + 1 ≤ rankVal rk ρ) →
+    FunSpecAt Φ f F ρ'
+
+theorem rankPos_eval (rk : Lin) (ρ s : Env) : (rankPos rk).eval ρ s = 1 - rankVal rk ρ := by
+  simp only [rankPos, Lin.eval, rankVal, dot_vsmul]; simp [dot]; ring
+
+theorem rankDec_eval (rk : Lin) (inst : List PExp) (ρ s : Env) :
+    (rankDec rk inst).eval ρ s = dot rk.sv s + rankVal rk (instEnv inst s) - rankVal rk ρ + 1 := by
+  have h := Lin.inst_eval rk inst ρ s
+  simp only [Lin.eval] at h
+  simp only [rankDec, Lin.eval, rankVal, dot_vsmul]
+  have : (rk.inst inst).lv = [] := rfl
+  rw [this] at h; simp [dot] at h
+  linarith
+
 theorem argLin_eval : ∀ (inst : List PExp) (j : ℕ) (ρ s : Env),
     (argLin inst j).eval ρ s = instEnv inst s j
   | [], j, ρ, s => by simp [argLin, Lin.const_eval, instEnv, PExp.eval, dot]
@@ -398,21 +426,24 @@ theorem qVal_frame {B : QPot} {ρ t : Env} :
       · rw [Function.update_of_ne hyx]
         exact ht y (by simp [hyx, hy])
 
-/-- **Soundness of certificates with potentials.** -/
-theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ)
-    (c : PCmd) :
-    ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot), checkPot Γ P A c Q B = true → ∀ ρ,
+/-- **Soundness of certificates with potentials**, with a function that may call itself
+    (`self`): the callees' summaries are needed only at the valuations where the checker shows the
+    rank falls (`CallsOk`). -/
+theorem checkPotR_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
+    (self : Option (ℕ × Lin)) (c : PCmd) :
+    ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot), checkPotR self Γ P A c Q B = true →
+      ∀ ρ, CallsOk Φ Γ self ρ →
       ValidPot Φ (holds P ρ) (qVal A ρ) c.toCmd (holds Q ρ) (qVal B ρ) := by
   induction c with
   | skip cert =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨rfl, hle⟩ := h
     exact validPot_conseq (fun s hs => ⟨hs, by have := qLe_sound hle hs; omega⟩)
       (validPot_skip _ _) (fun t ht => ⟨ht, le_refl _⟩)
   | assign w x a cert =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨rfl, hle⟩ := h
     refine validPot_atom w _ (fun s t hs ht => ?_)
     subst ht
@@ -422,8 +453,8 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (
     · have := qLe_sound hle hs
       rwa [qVal_subst] at this
   | havoc w x cert =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
     obtain ⟨⟨⟨rfl, hQx⟩, hBx⟩, hle⟩ := h
     refine validPot_atom w _ (fun s t hs ht => ?_)
     obtain ⟨v, rfl⟩ := ht
@@ -432,16 +463,16 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (
     · have := qLe_sound hle hs
       rwa [qVal_update hBx]
   | seq c₁ mid midPot c₂ ih₁ ih₂ =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true] at h
-    exact validPot_seq (ih₁ _ _ _ _ h.1 ρ) (ih₂ _ _ _ _ h.2 ρ)
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true] at h
+    exact validPot_seq (ih₁ _ _ _ _ h.1 ρ hΓ) (ih₂ _ _ _ _ h.2 ρ hΓ)
   | ite w g A₁ A₂ cert₁ cert₂ c₁ c₂ ih₁ ih₂ =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true] at h
     obtain ⟨⟨⟨h₁, h₂⟩, hl₁⟩, hl₂⟩ := h
     refine validPot_ite (A₁ := qVal A₁ ρ) (A₂ := qVal A₂ ρ)
-      (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih₁ _ _ _ _ h₁ ρ) (fun t ht => ⟨ht, le_refl _⟩))
-      (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ) (fun t ht => ⟨ht, le_refl _⟩))
+      (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih₁ _ _ _ _ h₁ ρ hΓ) (fun t ht => ⟨ht, le_refl _⟩))
+      (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ hΓ) (fun t ht => ⟨ht, le_refl _⟩))
       (fun s hs => ⟨fun hb => ?_, fun hb => ?_⟩)
     · rw [holds_cons_iff, PExp.toLin_eval]
       exact ⟨by simpa using hs.2, hs.1⟩
@@ -455,12 +486,12 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (
       exact qLe_sound hl₂
         ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hs⟩)
   | «while» w g Ab certTest certExit body ih =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨rfl, hb⟩, ht⟩, he⟩ := h
     refine validPot_conseq (fun s hs => ⟨hs, le_refl _⟩)
       (validPot_while (Ab := qVal Ab ρ)
-        (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih _ _ _ _ hb ρ)
+        (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih _ _ _ _ hb ρ hΓ)
           (fun t h => ⟨h, le_refl _⟩)) ?_ ?_) (fun t h => ⟨?_, le_refl _⟩)
     · rw [holds_cons_iff, PExp.toLin_eval]
       exact ⟨by simpa using hs.2, hs.1⟩
@@ -474,8 +505,8 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (
       simp only [decide_eq_false_iff_not, not_le] at hg
       exact (holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hI⟩
   | havocC w x cs cert =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
     obtain ⟨⟨⟨rfl, hPx⟩, hAx⟩, hle⟩ := h
     refine validPot_atom w _ (fun s t hs ht => ?_)
     obtain ⟨v, rfl, hcs⟩ := ht
@@ -490,8 +521,8 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (
     have := qLe_sound hle hQ
     rwa [qVal_update hAx] at this
   | assume w cs cert =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨rfl, hle⟩ := h
     refine validPot_atom w _ (fun s t hs ht => ?_)
     obtain ⟨rfl, hcs⟩ := ht
@@ -504,8 +535,8 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (
         rw [PExp.toLin_eval]; exact hcs g hg
     exact ⟨hQ, qLe_sound hle hQ⟩
   | whileAnd w gs Ab certTest certsExit body ih =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true, decide_eq_true_eq] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨⟨⟨rfl, hb⟩, ht⟩, he⟩ := h
     have hG : ∀ s, holds Q ρ s → gs.all (fun e => decide (e.eval s ≤ 0)) = true →
         holds (gs.map PExp.toLin ++ Q) ρ s := by
@@ -517,13 +548,13 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (
       · exact hs e he
     refine validPot_conseq (fun s hs => ⟨hs, le_refl _⟩)
       (validPot_while (Ab := qVal Ab ρ)
-        (validPot_conseq (fun s hs => ⟨hG s hs.1 hs.2, le_refl _⟩) (ih _ _ _ _ hb ρ)
+        (validPot_conseq (fun s hs => ⟨hG s hs.1 hs.2, le_refl _⟩) (ih _ _ _ _ hb ρ hΓ)
           (fun t h => ⟨h, le_refl _⟩))
         (fun s hs hg => qLe_sound ht (hG s hs hg))
         (fun s hs hg => exitAll_sound hs gs certsExit he hg)) (fun t h => ⟨h.1, le_refl _⟩)
   | iteEq w g sgn sgnCert A₁ A₂ cert₁ cert₂ c₁ c₂ ih₁ ih₂ =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true] at h
     obtain ⟨⟨⟨⟨hs, h₁⟩, h₂⟩, hl₁⟩, hl₂⟩ := h
     have pre₁ : ∀ s, holds P ρ s → g.eval s ≤ 0 → 0 ≤ g.eval s →
         holds (nonnegLin g :: g.toLin :: P) ρ s := by
@@ -534,12 +565,12 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (
       (A₁ := fun s => if 0 ≤ g.eval s then qVal A₁ ρ s else qVal A₂ ρ s)
       (A₂ := qVal A₂ ρ)
       (validPot_ite (A₁ := qVal A₁ ρ) (A₂ := qVal A₂ ρ)
-        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₁ _ _ _ _ h₁ ρ)
+        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₁ _ _ _ _ h₁ ρ hΓ)
           (fun t ht => ⟨ht, le_refl _⟩))
-        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ)
+        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ hΓ)
           (fun t ht => ⟨ht, le_refl _⟩))
         (fun s _ => ⟨fun hb => ?_, fun hb => ?_⟩))
-      (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ)
+      (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ hΓ)
         (fun t ht => ⟨ht, le_refl _⟩))
       (fun s hP => ⟨fun hb => ?_, fun hb => ?_⟩)
     · obtain ⟨⟨hP, hb⟩, hb'⟩ := hs'
@@ -564,44 +595,64 @@ theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (
     · simp only [decide_eq_false_iff_not] at hb
       exact qLe_sound hl₂ (holds_eqElse hs hP (by omega))
   | call w f inst preCerts cert =>
-    intro P A Q B h ρ s hs
-    simp only [checkPot] at h
+    intro P A Q B h ρ hΓ s hs
+    simp only [checkPotR] at h
     split at h
     · next F hF =>
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h
       obtain ⟨⟨⟨hpre, rfl⟩, hfree⟩, hle⟩ := h
       have hA := qLe_sound hle hs
       rw [qVal_addCall] at hA
-      obtain ⟨hV, hfr⟩ := hΓ f F hF
+      have hgoals := entailsAll_sound hpre hs
+      -- a call of `self`: the rank at the arguments is below the rank at `ρ`
+      have hrank : ∀ rk, self = some (f, rk) → 1 ≤ rankVal rk ρ ∧
+          dot rk.sv s + rankVal rk (instEnv inst s) + 1 ≤ rankVal rk ρ := by
+        intro rk hself
+        have hg : rankGoals self f inst = [rankPos rk, rankDec rk inst] := by
+          subst hself; simp [rankGoals]
+        have h1 := hgoals (rankPos rk) (List.mem_append_right _ (by rw [hg]; simp))
+        have h2 := hgoals (rankDec rk inst) (List.mem_append_right _ (by rw [hg]; simp))
+        rw [rankPos_eval] at h1
+        rw [rankDec_eval] at h2
+        constructor <;> omega
+      obtain ⟨hV, hfr⟩ := hΓ f F hF (instEnv inst s) s hrank
       have pre_at : holds F.pre (instEnv inst s) s := by
         intro e he
-        have := entailsAll_sound hpre hs (e.inst inst) (List.mem_map_of_mem he)
+        have := hgoals (e.inst inst) (List.mem_append_left _ (List.mem_map_of_mem he))
         rwa [Lin.inst_eval] at this
-      have Hc := valid_call (w := w) (hV (instEnv inst s))
+      have Hc := valid_call (w := w) hV
       refine ⟨fun n hn => ?_, fun t n he => ?_⟩
       · have := (Hc s pre_at).1 n hn
         omega
       · have hn := (Hc s pre_at).1 n (Pre.done he)
         cases he with
         | call e =>
-          have hfr' := hfr _ s _ _ pre_at e
+          have hfr' := hfr s _ _ pre_at e
           refine ⟨holds_frameOf hs hfr', ?_⟩
           rw [qVal_frame hfree hfr']
           omega
     · simp at h
   | dead cert c _ =>
-    intro P A Q B h ρ s hs
-    simp only [checkPot] at h
+    intro P A Q B h ρ _ s hs
+    simp only [checkPotR] at h
     have := entails1_sound h hs
     simp [Lin.eval, dot] at this
   | weaken P' A' Q' B' certsP certA certsQ certB c ih =>
-    intro P A Q B h ρ
-    simp only [checkPot, Bool.and_eq_true] at h
+    intro P A Q B h ρ hΓ
+    simp only [checkPotR, Bool.and_eq_true] at h
     obtain ⟨⟨⟨⟨hP, hA⟩, hc⟩, hQ⟩, hB⟩ := h
     exact validPot_conseq
       (fun s hs => ⟨entailsAll_sound hP hs, by have := qLe_sound hA hs; omega⟩)
-      (ih _ _ _ _ hc ρ)
+      (ih _ _ _ _ hc ρ hΓ)
       (fun t ht => ⟨entailsAll_sound hQ ht, by have := qLe_sound hB ht; omega⟩)
+
+/-- **Soundness of certificates with potentials.** -/
+theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ)
+    (c : PCmd) :
+    ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot), checkPot Γ P A c Q B = true → ∀ ρ,
+      ValidPot Φ (holds P ρ) (qVal A ρ) c.toCmd (holds Q ρ) (qVal B ρ) :=
+  fun P A Q B h ρ => checkPotR_sound Φ none c P A Q B h ρ
+    (fun f F hF ρ' _ _ => ⟨(hΓ f F hF).1 ρ', fun s t n hs he => (hΓ f F hF).2 ρ' s t n hs he⟩)
 
 /-- Every execution, terminated or not, costs at most the potential at the start. -/
 theorem checkPot_cost_le {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ)
