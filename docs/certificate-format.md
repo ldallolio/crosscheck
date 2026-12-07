@@ -341,6 +341,44 @@ written (costs not multiplied). Why: a potential has whole-number coefficients, 
 bound of a triangular nest has halves (`x (x + 1) / 2`); with `d = 2` the potential is `x (x + 1)`.
 The plugin writes it when its search for polynomial potentials finds fractions.
 
+**Recursive functions** (optional, 2026-12-07): a function that calls itself, or a group of
+functions that call each other. The field is
+`"recursive": {"group": [{"index": i, "rank": Lin}, ...], "index": i, "rank": Lin,
+"bound_cert": cert, "post_certs": [...]}`:
+
+- `group`: the functions of the group, by their number in `contracts`, each with its *rank*, a
+  number computed from its logical variables (its parameters' values at the entry), for example
+  `n` in `fac(n)`. `index` and `rank`: this function's own.
+- Each function of the group lists its own summary in `contracts` (precondition, bound, the
+  variables it may change), and every certificate of the group lists the same contracts.
+- At every call of a function of the group, `preCerts` proves, after the callee's
+  precondition, that the caller's rank is at least 1 and that the callee's rank at the
+  arguments is at most the caller's rank minus 1 (Lean `rankGoals`).
+- `bound_cert` proves that the potential at the entry is at most the summary's bound
+  (`qLe pre 0 potential (sbPot bound)`). `post_certs` prove the summary's postcondition (the
+  plugin writes summaries without one, so the list is empty).
+
+The checker checks the certificates of the file that have the same `group` and the same
+`contracts` together (Lean `recGroupOk`): every function of the group needs one. It prints the
+group's summaries as `SUMMARY` (checked, not assumed) and `ACCEPTED f: potential A (recursive
+group of k function(s))`. Accepted, every function meets its summary: every execution from its
+precondition costs at most its bound (Lean `recGroupOk_sound`, with the source
+`MiniC.recValidated_sound`). With a number, the number bounds the summary's bound. No divisor
+in a recursive certificate.
+
+In the source, a call that may run the calling function again is followed by `assign` of
+`other` to every local variable of the caller (in increasing order of number): mini-C has one
+variable per local for all calls of a function, while C gives each call its own, so after the
+call the caller's locals may hold any value in mini-C (the one C keeps is among them). The
+exporter refuses such a call in a function with `break`, `continue`, `switch` or a `return`
+inside a loop, and when an argument reads a parameter that an earlier argument has just
+overwritten (the arguments are stored one after the other). The plugin writes these
+certificates for functions that call themselves (option `pot-certificates`, with `minic`):
+the rank is the first parameter that falls at every such call; the bound
+`c + sum c_j max(0, p_j)` is searched with the potential at the entry kept below it.
+Example: `clang-plugin/tests/certificates/recursion.cpp`, checked with must-be-rejected
+mutations in `check_certificates.sh`.
+
 The checker prints `ACCEPTED f: potential A` (with `, at most N` when the certificate has a number)
 only if the certificate, its number included, is accepted and its program
 is the lowering of its source, else `REJECTED` (exit status 1). Not yet: the other loop forms. Example and

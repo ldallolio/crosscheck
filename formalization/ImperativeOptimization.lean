@@ -24,6 +24,7 @@ import ImperativeOptimization.PolyCore
 import ImperativeOptimization.Poly
 import ImperativeOptimization.PotValidate
 import ImperativeOptimization.PotScale
+import ImperativeOptimization.PotRec
 import ImperativeOptimization.MiniCCore
 import ImperativeOptimization.MiniC
 import ImperativeOptimization.MiniCJumpCore

@@ -281,9 +281,50 @@ def exitAll (P : List Lin) (w : Nat) (B A : QPot) : List PExp → List QCert →
   | _ :: _, [] => false
   | g :: gs, c :: cs => qLe (g.negLin :: P) w B A c && exitAll P w B A gs cs
 
-/-- The checker: `checkPot Γ P A c Q B`, with the summaries `Γ` of the functions that calls
-    may refer to (none: not callable), accepts the triple `{P; A} c {Q; B}`. -/
-def checkPot (Γ : List (Option FunCert)) (P : List Lin) (A : QPot) :
+/-- `1 - rk ≤ 0`: the rank of the caller (over logical variables only) is at least `1` where it
+    calls a function of its recursive group. -/
+def rankPos (rk : Lin) : Lin := ⟨[], vsmul (-1) rk.lv, 1 - rk.c⟩
+
+/-- `rk(args) - cur + 1 ≤ 0`: the rank `rk` of the callee at the arguments is below the rank
+    `cur` of the caller. -/
+def rankDec (rk cur : Lin) (inst : List PExp) : Lin :=
+  let a := rk.inst inst
+  ⟨a.sv, vsmul (-1) cur.lv, a.c - cur.c + 1⟩
+
+/-- A recursive group: its functions with their ranks, and the rank of the function checked. -/
+abbrev RecCtx := List (Nat × Lin) × Lin
+
+/-- The goals of a call of `f` beyond its precondition: if `f` is in the recursive group of the
+    function checked, the rank must fall. -/
+def rankGoals : Option RecCtx → Nat → List PExp → List Lin
+  | some (grp, cur), f, inst => match grp.lookup f with
+    | some rk => [rankPos cur, rankDec rk cur inst]
+    | none => []
+  | none, _, _ => []
+
+/-- The variables a program may modify (for a call: the callee's declared ones). -/
+def PCmd.writes (Γ : List (Option FunCert)) : PCmd → List Nat
+  | .skip _ => []
+  | .assign _ x _ _ => [x]
+  | .havoc _ x _ => [x]
+  | .seq c₁ _ _ c₂ => c₁.writes Γ ++ c₂.writes Γ
+  | .ite _ _ _ _ _ _ c₁ c₂ => c₁.writes Γ ++ c₂.writes Γ
+  | .while _ _ _ _ _ body => body.writes Γ
+  | .havocC _ x _ _ => [x]
+  | .assume _ _ _ => []
+  | .whileAnd _ _ _ _ _ body => body.writes Γ
+  | .iteEq _ _ _ _ _ _ _ _ c₁ c₂ => c₁.writes Γ ++ c₂.writes Γ
+  | .call _ f _ _ _ => match Γ[f]? with
+    | some (some F) => F.mods
+    | _ => []
+  | .dead _ c => c.writes Γ
+  | .weaken _ _ _ _ _ _ _ _ c => c.writes Γ
+
+/-- The checker: `checkPotR self Γ P A c Q B`, with the summaries `Γ` of the functions that
+    calls may refer to (none: not callable), accepts the triple `{P; A} c {Q; B}`. With
+    `self = (grp, cur)`, the function checked belongs to the recursive group `grp` with the rank
+    `cur`, and its calls of the group must lower the rank (theorem `recGroup_sound`). -/
+def checkPotR (self : Option RecCtx) (Γ : List (Option FunCert)) (P : List Lin) (A : QPot) :
     PCmd → List Lin → QPot → Bool
   | .skip cert, Q, B => decide (P = Q) && qLe P 0 B A cert
   | .assign w x a cert, Q, B =>
@@ -291,33 +332,78 @@ def checkPot (Γ : List (Option FunCert)) (P : List Lin) (A : QPot) :
   | .havoc w x cert, Q, B =>
       decide (P = Q) && Q.all (fun e => decide (coeff e.sv x = 0)) &&
         B.free x && qLe P w B A cert
-  | .seq c₁ mid midPot c₂, Q, B => checkPot Γ P A c₁ mid midPot && checkPot Γ mid midPot c₂ Q B
+  | .seq c₁ mid midPot c₂, Q, B =>
+      checkPotR self Γ P A c₁ mid midPot && checkPotR self Γ mid midPot c₂ Q B
   | .ite w g A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
-      checkPot Γ (g.toLin :: P) A₁ c₁ Q B && checkPot Γ (g.negLin :: P) A₂ c₂ Q B &&
+      checkPotR self Γ (g.toLin :: P) A₁ c₁ Q B && checkPotR self Γ (g.negLin :: P) A₂ c₂ Q B &&
         qLe (g.toLin :: P) w A₁ A cert₁ && qLe (g.negLin :: P) w A₂ A cert₂
   | .while w g Ab certTest certExit body, Q, B =>
-      decide (Q = g.negLin :: P) && checkPot Γ (g.toLin :: P) Ab body P A &&
+      decide (Q = g.negLin :: P) && checkPotR self Γ (g.toLin :: P) Ab body P A &&
         qLe (g.toLin :: P) w Ab A certTest && qLe (g.negLin :: P) w B A certExit
   | .havocC w x cs cert, Q, B =>
       decide (Q = P ++ cs.map PExp.toLin) && P.all (fun e => decide (coeff e.sv x = 0)) &&
         A.free x && qLe Q w B A cert
   | .assume w cs cert, Q, B => decide (Q = P ++ cs.map PExp.toLin) && qLe Q w B A cert
   | .whileAnd w gs Ab certTest certsExit body, Q, B =>
-      decide (Q = P) && checkPot Γ (gs.map PExp.toLin ++ P) Ab body P A &&
+      decide (Q = P) && checkPotR self Γ (gs.map PExp.toLin ++ P) Ab body P A &&
         qLe (gs.map PExp.toLin ++ P) w Ab A certTest && exitAll P w B A gs certsExit
   | .iteEq w g sgn sgnCert A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
-      eqSignOk P g sgn sgnCert && checkPot Γ (nonnegLin g :: g.toLin :: P) A₁ c₁ Q B &&
-        checkPot Γ (eqElse g sgn ++ P) A₂ c₂ Q B &&
+      eqSignOk P g sgn sgnCert && checkPotR self Γ (nonnegLin g :: g.toLin :: P) A₁ c₁ Q B &&
+        checkPotR self Γ (eqElse g sgn ++ P) A₂ c₂ Q B &&
         qLe (nonnegLin g :: g.toLin :: P) w A₁ A cert₁ && qLe (eqElse g sgn ++ P) w A₂ A cert₂
   | .call w f inst preCerts cert, Q, B => match Γ[f]? with
       | some (some F) =>
-          entailsAll P (F.pre.map (fun e => e.inst inst)) preCerts &&
+          entailsAll P (F.pre.map (fun e => e.inst inst) ++ rankGoals self f inst) preCerts &&
           decide (Q = frameOf F.mods P) && F.mods.all (fun x => B.free x) &&
           qLe P w (B.addCall F.bound inst) A cert
       | _ => false
   | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>
-      entailsAll P P' certsP && qLe P 0 A' A certA && checkPot Γ P' A' c Q' B' &&
+      entailsAll P P' certsP && qLe P 0 A' A certA && checkPotR self Γ P' A' c Q' B' &&
         entailsAll Q' Q certsQ && qLe Q' 0 B B' certB
+
+/-- The terms `a · max(0, γⱼ)` of a symbolic bound, from `γ_j0` on. -/
+def coT : List Nat → Nat → List (Nat × List Lin)
+  | [], _ => []
+  | a :: co, j => (a, [⟨[], unit j, 0⟩]) :: coT co (j + 1)
+
+/-- A symbolic bound (over the logical variables) as a potential. -/
+def sbPot (b : SB) : QPot :=
+  ⟨⟨b.c, []⟩, [], coT b.co 0 ++ b.q.map (fun t => (t.1, [⟨[], unit t.2.1, 0⟩, ⟨[], unit t.2.2, 0⟩]))⟩
+
+/-- The certificate of one function of a recursive group: its index, its rank, its body with its
+    precondition, potentials and postcondition; `boundCert` shows the potential at the entry at
+    most the summary's bound, `postCerts` the summary's postcondition from the body's. -/
+structure RecCert where
+  idx : Nat
+  rank : Lin
+  pot : QPot
+  post : List Lin
+  potAfter : QPot
+  body : PCmd
+  boundCert : QCert
+  postCerts : List (Nat × List Nat)
+
+/-- One function of a recursive group: its summary in `Γ` (its precondition the certificate's),
+    its body checked with the group's ranks, the potential at most the bound, the postcondition,
+    the variables written among the summary's; its rank over the logical variables only and the
+    one of `grp`. -/
+def recCertOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rc : RecCert) : Bool :=
+  match Γ[rc.idx]? with
+  | some (some F) =>
+      checkPotR (some (grp, rc.rank)) Γ F.pre rc.pot rc.body rc.post rc.potAfter &&
+      qLe F.pre 0 rc.pot (sbPot F.bound) rc.boundCert && entailsAll rc.post F.post rc.postCerts &&
+      (rc.body.writes Γ).all (fun x => decide (x ∈ F.mods)) && decide (rc.rank.sv = []) &&
+      decide (grp.lookup rc.idx = some rc.rank)
+  | _ => false
+
+/-- A recursive group: every certificate accepted, every function of the group certified. -/
+def recGroupOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rcs : List RecCert) : Bool :=
+  rcs.all (recCertOk Γ grp) && grp.all (fun g => rcs.any (fun rc => rc.idx == g.1))
+
+/-- The checker without recursion. -/
+def checkPot (Γ : List (Option FunCert)) (P : List Lin) (A : QPot) (c : PCmd) (Q : List Lin)
+    (B : QPot) : Bool :=
+  checkPotR none Γ P A c Q B
 
 end ImperativeOptimization.Checker

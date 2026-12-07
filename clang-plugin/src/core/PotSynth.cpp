@@ -100,6 +100,7 @@ struct Builder {
   static Lin gap(const PExp& g) { return Lin{vsmul(-1, g.sv), {}, 1 - g.c}; }  // >= 1 iff `g <= 0`
   static Lin same(const PExp& g) { return Lin{g.sv, {}, g.c}; }
   std::vector<std::optional<CallSummary>> contracts;
+  const RecCtxC* rec = nullptr;
   std::set<std::size_t> calls;
   std::set<std::size_t> ghosts;
   std::vector<Ob> obs;
@@ -211,6 +212,19 @@ struct Builder {
           if (!f) return fail("the precondition of a callee at the call");
           pc.push_back(*f);
         }
+        // a call in the recursive group: the rank falls (Lean `rankGoals`, `rankPos`, `rankDec`)
+        if (rec)
+          for (const auto& [g, rk] : rec->grp)
+            if (g == n.f) {
+              const Lin a = instLinP(rk, n.inst);
+              for (const Lin& goal : {Lin{{}, vsmul(-1, rec->cur.lv), 1 - rec->cur.c},
+                                      Lin{a.sv, vsmul(-1, rec->cur.lv), a.c - rec->cur.c + 1}}) {
+                std::optional<Farkas> f = farkas(P, goal);
+                if (!f) return fail("the rank does not fall at a recursive call");
+                pc.push_back(*f);
+              }
+              break;
+            }
         calls.insert(n.f);
         s->kind = PNode::Call; s->w = n.w; s->f = n.f; s->inst = n.inst; s->preCerts = pc;
         for (std::size_t x : F.mods) zeroSv.push_back({B, x});
@@ -1479,6 +1493,37 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       }
     }
   }
+  // a recursive function: the potential at the entry at most its summary's bound (`RecCtxC::cap`)
+  if (b.rec && b.rec->cap) {
+    const SB& cap = *b.rec->cap;
+    const std::vector<std::size_t>& vars = b.rec->vars;
+    for (std::size_t c = 1; c < C; ++c) {
+      opt.add(sl[A0][c].k == 0);
+      for (const Coef& q : sl[A0][c].cs) opt.add(q.q == 0);
+    }
+    z3::expr k = sl[A0][0].k;
+    std::vector<z3::expr> co(vars.size(), R_(0));
+    for (const Coef& q : sl[A0][0].cs) {
+      const Lin& t = q.t;
+      std::optional<std::size_t> j;
+      bool ok = std::all_of(t.lv.begin(), t.lv.end(), [](std::int64_t v) { return v == 0; });
+      for (std::size_t x = 0; ok && x < t.sv.size(); ++x)
+        if (t.sv[x] != 0) {
+          auto it = std::find(vars.begin(), vars.end(), x);
+          ok = !j && t.sv[x] > 0 && it != vars.end();
+          if (ok) j = static_cast<std::size_t>(it - vars.begin());
+        }
+      if (!ok) {
+        opt.add(q.q == 0);
+        continue;
+      }
+      if (t.c > 0) k = k + q.q * R_(t.c);
+      if (j) co[*j] = co[*j] + q.q * R_(t.sv[vars[*j]]);
+    }
+    opt.add(k <= R_(static_cast<std::int64_t>(cap.c)));
+    for (std::size_t j = 0; j < vars.size(); ++j)
+      opt.add(co[j] <= R_(static_cast<std::int64_t>(j < cap.co.size() ? cap.co[j] : 0)));
+  }
   z3::expr goal = R_(0);
   for (std::size_t c = 0; c < C; ++c) {
     const std::int64_t wt = c == 0 ? 1 : 1000;  // products only where needed
@@ -2091,10 +2136,12 @@ std::optional<LSolution> solveEBounded(const Builder& b, int A0, int Bz, const s
 
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
                                               std::string* why,
-                                              const std::vector<std::optional<CallSummary>>& contracts) {
+                                              const std::vector<std::optional<CallSummary>>& contracts,
+                                              const RecCtxC* rec) {
   const std::uint64_t stopsBefore = clockStops();
   Builder b;
   b.contracts = contracts;
+  b.rec = rec;
   b.collectGhosts(body);
   const int A0 = b.slot(), Bz = b.slot();
   const Assn P0 = b.filt(pre), Q0 = b.filt(post);
@@ -2131,6 +2178,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       if (q.sv == t.sv && q.lv == t.lv) return;
     base.push_back(t);
   };
+  if (rec)  // a recursive function: the terms of its summary's bound first
+    for (const Lin& t : rec->terms) addTerm(t);
   for (const Lin& t : b.loopTerms) addTerm(t);
   for (std::size_t k = 0, end = base.size(); k < end; ++k)
     for (const auto& [x, a] : b.assigns)

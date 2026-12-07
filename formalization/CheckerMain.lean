@@ -1044,6 +1044,10 @@ structure PotCertificate where
       `d`, and the contracts' bounds too, and proves `cost ≤ potential / d` (theorem
       `MiniC.scaledValidated_sound`). -/
   scale : Nat
+  /-- A function of a recursive group (theorem `MiniC.recValidated_sound`): the group (indices in
+      `contracts` with their ranks), its own index, its rank, the certificate that the potential
+      at the entry is at most its summary's bound, and those of its summary's postcondition. -/
+  recur : Option (List (Nat × Lin) × Nat × Lin × QCert × List (Nat × List Nat))
 
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   let ver ← getNat j "version"
@@ -1070,7 +1074,21 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
         | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert"))),
       ← match c.getObjVal? "scale" with
         | .error _ => pure 1
-        | .ok _ => getNat c "scale"⟩
+        | .ok _ => getNat c "scale",
+      ← match c.getObjVal? "recursive" with
+        | .error _ => pure none
+        | .ok k => do
+          let grp ← parseArr k "group" fun g => do pure (← getNat g "index", ← parseLin (← field g "rank"))
+          pure (some (grp, ← getNat k "index", ← parseLin (← field k "rank"),
+            ← parsePotCert (← field k "bound_cert"), ← parseArr k "post_certs" parseFarkas))⟩
+
+/-- The same summaries (precondition, bound, postcondition, variables modified). -/
+def sameContracts (a b : List (Option FunCert)) : Bool :=
+  a.length == b.length && (a.zip b).all fun
+    | (some F, some G) => decide (F.pre = G.pre) && decide (F.bound = G.bound) &&
+        decide (F.post = G.post) && decide (F.mods = G.mods)
+    | (none, none) => true
+    | _ => false
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
     execution from `pre` costs at most `max(0, potential)`. -/
@@ -1078,14 +1096,32 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
   let mut status : UInt32 := 0
   for c in certs do
     let Γ := c.contracts.map (·.map (·.2))
-    for k in c.contracts do
-      if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
+    -- the summaries of a recursive group are checked, not assumed
+    let grpIdx : List Nat := match c.recur with
+      | some (grp, _, _, _, _) => grp.map (·.1)
+      | none => []
+    for (k, i) in c.contracts.zip (List.range c.contracts.length) do
+      if let some (name, F) := k then
+        if grpIdx.contains i then IO.println s!"SUMMARY  {name} (recursive group): bound {showSB F.bound}"
+        else IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
     -- with a divisor (theorem `MiniC.scaledValidated_sound`): the program with every cost
     -- multiplied by it, the contracts' bounds too
     let d := c.scale
-    let ok := if d = 1 then checkPot Γ c.pre c.pot c.body c.post c.potAfter
-      else decide (0 < d) &&
-        checkPot (Γ.map (Option.map (FunCert.scaleB d))) c.pre c.pot (c.body.scaleW d) c.post c.potAfter
+    -- a function of a recursive group (theorem `MiniC.recValidated_sound`): the group checked
+    -- with the certificates in the file of the same group and the same contracts (any such
+    -- set is sound: `recGroupOk` asks a certificate for every function of the group)
+    let ok := match c.recur with
+      | some (grp, _, _, _, _) =>
+        let members := certs.filter (fun m => (match m.recur with
+          | some (g', _, _, _, _) => g' == grp | none => false) &&
+          sameContracts (m.contracts.map (·.map (·.2))) Γ)
+        let rcs := members.filterMap (fun m => m.recur.map fun (_, i, rk, bc, pcs) =>
+          (⟨i, rk, m.pot, m.post, m.potAfter, m.body, bc, pcs⟩ : RecCert))
+        d = 1 && recGroupOk Γ grp rcs
+      | none =>
+        if d = 1 then checkPot Γ c.pre c.pot c.body c.post c.potAfter
+        else decide (0 < d) &&
+          checkPot (Γ.map (Option.map (FunCert.scaleB d))) c.pre c.pot (c.body.scaleW d) c.post c.potAfter
     let show1 (p : Pot) : String :=
       let terms := p.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
       " + ".intercalate (if p.k = 0 && !terms.isEmpty then terms else toString p.k :: terms)
@@ -1103,12 +1139,25 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let okV := match c.source with
       | some (.jumps r j) => validateJ [] Γ.length c.body.erase r j
       | _ => false
-    let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
+    let rel := match c.recur with
+      | some (grp, _, _, _, _) =>
+        let others := (List.range c.contracts.length).filter (fun k =>
+          (c.contracts.getD k none).isSome && (grp.lookup k).isNone)
+        s!" (recursive group of {grp.length} function(s){if others.isEmpty then "" else ", relative to the assumed contracts"})"
+      | none => if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
     -- theorem `checkPot_num_le` (with a divisor `d`, `scaled_num_le`: the potential at most
     -- `d · N`): a number, when the precondition bounds the potential
-    let (okN, num) := match c.numeric with
-      | some (N, cN) => (qLe c.pre 0 c.pot (kq (d * N)) cN, s!", at most {N}")
-      | none => (true, "")
+    -- for a function of a recursive group, the number bounds its summary's bound (the cost is
+    -- at most the bound, theorem `MiniC.recValidated_sound`)
+    let numPot := match c.recur with
+      | some (_, i, _, _, _) => match Γ[i]? with
+        | some (some F) => some (sbPot F.bound)
+        | _ => none
+      | none => some c.pot
+    let (okN, num) := match c.numeric, numPot with
+      | some (N, cN), some A => (qLe c.pre 0 A (kq (d * N)) cN, s!", at most {N}")
+      | some _, none => (false, "")
+      | none, _ => (true, "")
     let ok := ok && okN
     IO.println s!"{if ok && okV then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}{num}{rel}"
     IO.println (if okV then s!"VALIDATED {c.name}: the certificate's program is the lowering of its source"

@@ -428,13 +428,24 @@ std::string linString(const Lin& e, const std::vector<std::string>& names,
 std::string potString(const Pot& p, const std::vector<std::string>& names,
                       const std::vector<std::string>& ghosts = {});
 /// One function: `{pre; potential} program {post; potential_after}`.
+/// A function of a recursive group (field `recursive`; Lean `RecCert`): the group (numbers in the
+/// contracts and ranks), its own number and rank, the certificate that its potential at the entry
+/// is at most its summary's bound (Lean `qLe pre 0 pot (sbPot bound)`), and those of its
+/// summary's postcondition (none: summaries have no postcondition).
+struct RecJson {
+  std::vector<std::pair<std::size_t, Lin>> group;
+  std::size_t index = 0;
+  Lin rank;
+  QCert boundCert;
+};
+
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Pot& potential, const Assn& post,
                                const Pot& potentialAfter, const PNode& program,
                                const std::optional<std::string>& source = std::nullopt,
                                const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts = {},
                                const std::optional<std::pair<std::uint64_t, QCert>>& numeric = std::nullopt,
-                               std::uint64_t scale = 1);
+                               std::uint64_t scale = 1, const std::optional<RecJson>& recursive = std::nullopt);
 std::string potFileJson(const std::vector<std::string>& certificates);
 
 }  // namespace crosscheck::cert

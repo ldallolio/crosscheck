@@ -53,9 +53,26 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
 /// (calls without a constant contract, other loop forms) gives none, with the reason in `why`.
 /// `contracts`: for each function number, the summary assumed of it (none: a call of it is not
 /// supported). A call pays the callee's bound at its arguments (Lean `QPot.addCall`).
+/// A function of a recursive group (Lean `RecCtx`): the group's functions with their ranks, and
+/// the rank of the function certified. At each call of a function of the group, the rank of the
+/// caller must be at least 1 and the callee's rank at the arguments below it (Lean
+/// `rankGoals`): proved after the callee's precondition, in `preCerts`.
+struct RecCtxC {
+  std::vector<std::pair<std::size_t, Lin>> grp;
+  Lin cur;
+  /// Extra candidate terms of the potentials (those of the summary's bound at the entry).
+  std::vector<Lin> terms;
+  /// The summary's bound, as a limit for the potential at the entry: the linear search keeps
+  /// it at most `cap.c + sum_j cap.co[j] max(0, vars[j])` term by term (each term
+  /// `max(0, a vars[j] + d)` counted as `a max(0, vars[j]) + max(0, d)`; other terms left out).
+  std::optional<SB> cap;
+  std::vector<std::size_t> vars;
+};
+
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
                                               std::string* why = nullptr,
-                                              const std::vector<std::optional<CallSummary>>& contracts = {});
+                                              const std::vector<std::optional<CallSummary>>& contracts = {},
+                                              const RecCtxC* rec = nullptr);
 
 }  // namespace crosscheck::cert
 

@@ -1617,7 +1617,16 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const std::optional<std::string>& source,
                                const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
                                const std::optional<std::pair<std::uint64_t, QCert>>& numeric,
-                               std::uint64_t scale) {
+                               std::uint64_t scale, const std::optional<RecJson>& recursive) {
+  std::string rs;
+  if (recursive) {
+    rs = ",\"recursive\":{\"group\":[";
+    for (std::size_t i = 0; i < recursive->group.size(); ++i)
+      rs += std::string(i ? "," : "") + "{\"index\":" + std::to_string(recursive->group[i].first) +
+            ",\"rank\":" + lin(recursive->group[i].second) + "}";
+    rs += "],\"index\":" + std::to_string(recursive->index) + ",\"rank\":" + lin(recursive->rank) +
+          ",\"bound_cert\":" + pc(recursive->boundCert) + ",\"post_certs\":[]}";
+  }
   std::string ks;
   for (std::size_t i = 0; i < contracts.size(); ++i) {
     if (!contracts[i]) {
@@ -1642,7 +1651,7 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
          (scale > 1 ? ",\"scale\":" + std::to_string(scale) : std::string()) +
          (numeric ? ",\"numeric\":{\"bound\":" + std::to_string(numeric->first) + ",\"cert\":" + pc(numeric->second) + "}"
                   : std::string()) +
-         "}";
+         rs + "}";
 }
 
 std::string potFileJson(const std::vector<std::string>& certificates) {
