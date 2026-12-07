@@ -13,6 +13,7 @@
 #include <llvm/Support/JSON.h>
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -61,6 +62,11 @@ class Exporter {
 
   /// Can a call of `fd` run `def_` again (through functions with bodies; by syntax)?
   bool reaches(const FunctionDecl* fd) const {
+    if (auto it = reaches_.find(fd->getCanonicalDecl()); it != reaches_.end()) return it->second;
+    return reaches_[fd->getCanonicalDecl()] = reachesWalk(fd);
+  }
+  mutable std::map<const FunctionDecl*, bool> reaches_;
+  bool reachesWalk(const FunctionDecl* fd) const {
     std::vector<const FunctionDecl*> work{fd};
     std::set<const FunctionDecl*> seen;
     const FunctionDecl* self = def_->getCanonicalDecl();
