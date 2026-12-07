@@ -399,6 +399,10 @@ inductive ACmd where
       caller, with the certificates `ubCerts`. -/
   | call (w : Nat) (f : Nat) (inst : List PExp) (preCerts : List (Nat × List Nat))
       (ubs : List SB) (ubCerts : List (Nat × List Nat)) : ACmd
+  /-- `c`, then the variables `xs` put back to their values before it: a call of a function
+      that may run again during the call, the caller's own locals being its own in C. Not a
+      case of `check` (only of certificates with potentials, `PCmd.frame`). -/
+  | frame (xs : List Nat) (c : ACmd) : ACmd
   deriving DecidableEq
 
 /-- A function of a program certificate: its triple, the variables it may modify, and
@@ -527,10 +531,19 @@ def writes (fs : List FunCert) : ACmd → List Nat
   | .call _ f _ _ _ _ => match fs[f]? with
     | some F => F.mods
     | none => []
+  | .frame xs c => (writes fs c).filter (fun x => !decide (x ∈ xs))
 
 /-- The constraints of `P` that do not mention the variables `M`. -/
 def frameOf (M : List Nat) (P : List Lin) : List Lin :=
   P.filter (fun e => M.all (fun x => decide (coeff e.sv x = 0)))
+
+/-- `e` mentions no program variable outside `M`. -/
+def onlyIn (M : List Nat) (e : Lin) : Bool :=
+  (List.range e.sv.length).all (fun i => decide (coeff e.sv i = 0) || decide (i ∈ M))
+
+/-- The constraints of `P` over the variables `M` only (and logical variables): they still hold
+    once `M` is put back to its values in a state of `P`. -/
+def keptOf (M : List Nat) (P : List Lin) : List Lin := P.filter (onlyIn M)
 
 
 /-- `ps ⊢ g`, or `ps` contradictory (a transition into a case that cannot follow), by the
@@ -720,6 +733,7 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
           entailsAll P (ubGoals inst ubs) ubCerts &&
           SB.le (callBound w F.bound ubs) B &&
           decide (Q = frameOf F.mods P)
+  | .frame _ _, _, _ => false
 
 /-- The cases of a loop with cases: the tree of tests of shape `sh` from the case numbered
     `idx`, the tests on the way being `path`. At a case (a `weaken` node around its body): the

@@ -45,6 +45,11 @@ inductive Cmd (ι S : Type) where
   | ite (w : ℕ) (b : S → Bool) (c₁ c₂ : Cmd ι S) : Cmd ι S
   | while (w : ℕ) (b : S → Bool) (c : Cmd ι S) : Cmd ι S
   | call (w : ℕ) (p : ι) : Cmd ι S
+  /-- `c`, then the state `k s t` from the state `s` before it and the state `t` after it: for
+      a call of a function that may run again during the call, the caller's own variables put
+      back (each activation of a C function has its own locals), `k s t` taking them from `s`
+      and the rest from `t`. -/
+  | frame (k : S → S → S) (c : Cmd ι S) : Cmd ι S
 
 variable {ι S : Type}
 
@@ -66,6 +71,8 @@ inductive Exec (Φ : ι → Cmd ι S) : Cmd ι S → S → S → ℕ → Prop wh
       Exec Φ (Cmd.while w b c) s t (w + n₁ + n₂)
   | call {w : ℕ} {p : ι} {s t : S} {n : ℕ} (h : Exec Φ (Φ p) s t n) :
       Exec Φ (Cmd.call w p) s t (w + n)
+  | frame {k : S → S → S} {c : Cmd ι S} {s t : S} {n : ℕ} (h : Exec Φ c s t n) :
+      Exec Φ (Cmd.frame k c) s (k s t) n
 
 /-- Cost of execution prefixes: `Pre Φ c s n` means that an execution of `c` from `s`,
     possibly interrupted or still running, has spent `n`. -/
@@ -85,6 +92,7 @@ inductive Pre (Φ : ι → Cmd ι S) : Cmd ι S → S → ℕ → Prop where
       (hb : b s = true) (h₁ : Exec Φ c s u n₁) (h₂ : Pre Φ (Cmd.while w b c) u n₂) :
       Pre Φ (Cmd.while w b c) s (w + n₁ + n₂)
   | call {w : ℕ} {p : ι} {s : S} {n : ℕ} (h : Pre Φ (Φ p) s n) : Pre Φ (Cmd.call w p) s (w + n)
+  | frame {k : S → S → S} {c : Cmd ι S} {s : S} {n : ℕ} (h : Pre Φ c s n) : Pre Φ (Cmd.frame k c) s n
 
 /-- **Validity of a cost triple.** From every state satisfying `P`: every execution
     prefix of `c` costs at most `B`, and every terminating execution ends in `Q`. -/
@@ -326,6 +334,7 @@ theorem validPot_while_exec {I : S → Prop} {A Ab B : S → ℕ} {w : ℕ} {b :
   | iteTrue => cases hW
   | iteFalse => cases hW
   | call => cases hW
+  | frame => cases hW
   | whileFalse hb =>
     cases hW
     intro hI
@@ -365,6 +374,7 @@ theorem validPot_while {I : S → Prop} {A Ab B : S → ℕ} {w : ℕ} {b : S �
   | iteTrue => cases hW
   | iteFalse => cases hW
   | call => cases hW
+  | frame => cases hW
   | @whileBody _ _ _ s' _ hb p =>
     cases hW
     intro hI

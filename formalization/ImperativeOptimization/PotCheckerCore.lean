@@ -80,6 +80,13 @@ instance : Coe Pot QPot := ⟨fun p => ⟨p, [], []⟩⟩
 def QPot.subst (p : QPot) (x : Nat) (a : PExp) : QPot :=
   ⟨p.base.subst x a, p.ex.map (fun t => t.subst x a), p.po.map (fun t => (t.1, t.2.map (fun e => e.subst x a)))⟩
 
+/-- `A + B`. -/
+def QPot.add (A B : QPot) : QPot := ⟨A.base.add B.base, A.ex ++ B.ex, A.po ++ B.po⟩
+
+/-- No exponential term, and every linear form mentions no program variable outside `xs`. -/
+def QPot.onlyIn (xs : List Nat) (K : QPot) : Bool :=
+  K.ex.isEmpty && K.base.es.all (Checker.onlyIn xs) && K.po.all (fun t => t.2.all (Checker.onlyIn xs))
+
 def QPot.free (p : QPot) (x : Nat) : Bool :=
   p.base.free x && p.ex.all (fun t => t.free x) && p.po.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0)))
 
@@ -209,6 +216,11 @@ inductive PCmd where
       of the program variables, `preCerts` prove the callee's precondition from `P`. The
       callee's bound at the arguments is paid by the potential, as polynomial terms. -/
   | call (w : Nat) (f : Nat) (inst : List PExp) (preCerts : List (Nat × List Nat)) (cert : QCert) : PCmd
+  /-- `c`, then the variables `xs` put back to their values before it (a call of a function that
+      may run again during the call: the caller's own locals are its own in C). `c` goes from
+      the potential `A₀` to `Q₀` and `B₀`; the part `K` of the potential, over `xs` only, is
+      set aside before `c` and is the same after the frame. -/
+  | frame (xs : List Nat) (Q₀ : List Lin) (A₀ B₀ K : QPot) (cert : QCert) (c : PCmd) : PCmd
   /-- Dead code: the precondition implies `1 ≤ 0`. -/
   | dead (cert : Nat × List Nat) (c : PCmd) : PCmd
   /-- Consequence: a stronger precondition with more potential, a weaker postcondition with
@@ -233,6 +245,7 @@ def PCmd.erase : PCmd → ACmd
   | .iteEq w g _ _ _ _ _ _ c₁ c₂ =>
       .iteEq w g none (1, []) (SB.const 0) (SB.const 0) c₁.erase c₂.erase
   | .call w f inst _ _ => .call w f inst [] [] []
+  | .frame xs _ _ _ _ _ c => .frame xs c.erase
   | .dead _ c => c.erase
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
@@ -253,6 +266,7 @@ def PCmd.scaleW (d : Nat) : PCmd → PCmd
   | .whileAnd w gs Ab kt ks body => .whileAnd (d * w) gs Ab kt ks (body.scaleW d)
   | .iteEq w g sg sc A₁ A₂ k₁ k₂ c₁ c₂ => .iteEq (d * w) g sg sc A₁ A₂ k₁ k₂ (c₁.scaleW d) (c₂.scaleW d)
   | .call w f inst pc c => .call (d * w) f inst pc c
+  | .frame xs Q A₀ B₀ K cert c => .frame xs Q A₀ B₀ K cert (c.scaleW d)
   | .dead k c => .dead k (c.scaleW d)
   | .weaken P A Q B kP kA kQ kB c => .weaken P A Q B kP kA kQ kB (c.scaleW d)
 
@@ -317,6 +331,7 @@ def PCmd.writes (Γ : List (Option FunCert)) : PCmd → List Nat
   | .call _ f _ _ _ => match Γ[f]? with
     | some (some F) => F.mods
     | _ => []
+  | .frame xs _ _ _ _ _ c => (c.writes Γ).filter (fun x => !decide (x ∈ xs))
   | .dead _ c => c.writes Γ
   | .weaken _ _ _ _ _ _ _ _ c => c.writes Γ
 
@@ -357,6 +372,13 @@ def checkPotR (self : Option RecCtx) (Γ : List (Option FunCert)) (P : List Lin)
           decide (Q = frameOf F.mods P) && F.mods.all (fun x => B.free x) &&
           qLe P w (B.addCall F.bound inst) A cert
       | _ => false
+  -- after the frame, the facts of `c`'s postcondition that do not mention `xs`, and the facts
+  -- known before over `xs` only; the potential left by `c` must not mention `xs`, and the part
+  -- `K` over `xs` only is paid before and kept after
+  | .frame xs Q₀ A₀ B₀ K cert c, Q, B =>
+      checkPotR self Γ P A₀ c Q₀ B₀ && xs.all (fun x => B₀.free x) && K.onlyIn xs &&
+        decide (Q = frameOf xs Q₀ ++ keptOf xs P) && decide (B = B₀.add K) &&
+        qLe P 0 (A₀.add K) A cert
   | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>
       entailsAll P P' certsP && qLe P 0 A' A certA && checkPotR self Γ P' A' c Q' B' &&

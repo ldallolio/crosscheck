@@ -169,6 +169,9 @@ def Quiet (n : ℕ) (G W : List ℕ) : Cmd ℕ Env → Prop
   | .ite _ b c d => (∀ σ σ', Agree G σ σ' → b σ = b σ') ∧ Quiet n G W c ∧ Quiet n G W d
   | .while _ b c => (∀ σ σ', Agree G σ σ' → b σ = b σ') ∧ Quiet n G W c
   | .call _ p => p < n
+  | .frame k c => Quiet n G W c ∧
+      (∀ σ σ' τ τ', Agree G σ σ' → Agree G τ τ' → Agree G (k σ τ) (k σ' τ')) ∧
+      (∀ σ τ, Keeps W σ τ → Keeps W σ (k σ τ))
 
 section Transfer
 variable {nq : ℕ} {G W : List ℕ}
@@ -207,6 +210,10 @@ theorem exec_transfer (hΦ : ∀ p, p < nq → Quiet nq G W (Φ p)) {c : Cmd ℕ
     intro hq σ' ha
     obtain ⟨t', e, a, k⟩ := ih (hΦ _ hq) σ' ha
     exact ⟨t', Exec.call e, a, k⟩
+  | @frame k _ s _ _ _ ih =>
+    intro hq σ' ha
+    obtain ⟨t', e, a, kp⟩ := ih hq.1 σ' ha
+    exact ⟨k σ' t', Exec.frame e, hq.2.1 _ _ _ _ ha a, hq.2.2 _ _ kp⟩
 
 theorem pre_transfer (hΦ : ∀ p, p < nq → Quiet nq G W (Φ p)) {c : Cmd ℕ Env} {σ : Env} {n : ℕ}
     (h : Pre Φ c σ n) : Quiet nq G W c → ∀ σ', Agree G σ σ' → Pre Φ c σ' n := by
@@ -232,6 +239,7 @@ theorem pre_transfer (hΦ : ∀ p, p < nq → Quiet nq G W (Φ p)) {c : Cmd ℕ 
     obtain ⟨u', e1, a1, _⟩ := exec_transfer hΦ h₁ hq.2 σ' ha
     exact Pre.whileNext ((hq.1 _ _ ha) ▸ hb) e1 (ih hq u' a1)
   | call _ ih => intro hq σ' ha; exact Pre.call (ih (hΦ _ hq) σ' ha)
+  | frame _ ih => intro hq σ' ha; exact Pre.frame (ih hq.1 σ' ha)
 
 end Transfer
 
@@ -564,6 +572,20 @@ theorem lower_quiet (hW : ∀ x ∈ W, x ∈ G) (h0 : choiceVar ∉ G) (h1 : cos
       exact quiet_ite (ip.withConst _) (quiet_ite (ip.pscale _) (quiet_assign hxW ip)
         (quiet_havoc hxW)) (quiet_havoc hxW)
     · exact quiet_havoc hxW
+  | frame xs s ih =>
+    intro c hv hcb h
+    simp only [lower] at h
+    cases hl : lower s with
+    | none => simp [hl] at h
+    | some ls =>
+      simp only [hl, Option.bind_eq_bind, Option.bind_some] at h
+      obtain rfl : ACmd.frame xs ls = c := Option.some.inj h
+      refine ⟨ih ls (fun x hx => hv x (by simp [MStmt.vars, hx]))
+        (by simpa [MStmt.callsBelow] using hcb) hl, ?_, ?_⟩
+      · intro σ σ' τ τ' ha ht x hx
+        by_cases hm : x ∈ xs <;> simp [restore, hm, ha x hx, ht x hx]
+      · intro σ τ hk x hx
+        by_cases hm : x ∈ xs <;> simp [restore, hm, hk x hx]
   | call f args =>
     intro c hv hcb h
     simp only [lower, Option.some.injEq] at h; subst h
@@ -2439,6 +2461,12 @@ theorem quiet_of_quietB {nq : ℕ} {G W : List ℕ} : ∀ c : ACmd, quietCmd nq 
   | weaken _ _ _ _ _ c ih => intro h; exact ih h
   | dead _ c ih => intro h; exact ih h
   | call _ _ _ _ _ _ => intro h; simpa [quietCmd, Quiet, ACmd.toCmd] using h
+  | frame xs c ih =>
+    intro h
+    simp only [quietCmd] at h
+    refine ⟨ih h, fun σ σ' τ τ' ha ht x hx => ?_, fun σ τ hk x hx => ?_⟩
+    · by_cases hm : x ∈ xs <;> simp [restore, hm, ha x hx, ht x hx]
+    · by_cases hm : x ∈ xs <;> simp [restore, hm, hk x hx]
 
 /-! ### `do` loops -/
 

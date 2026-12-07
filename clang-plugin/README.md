@@ -606,7 +606,9 @@ required (`tests/certificates/recursion.cpp`):
 SYMB fac: no numeric bound; recursive, bound 5 + 8*max(0,n) units
 ```
 
-The C description used by the checker forgets the caller's local variables after such a call.
+In the C description used by the checker, such a call is wrapped in a frame that puts the
+caller's local variables back afterwards, as C does. So a function may use its variables after
+a call of itself (example `split` in `tests/certificates/recursion.cpp`).
 It refuses the call inside a function with `break`, `continue`, `switch` or a `return` inside a
 loop, and when an argument reads a parameter that an earlier argument has just overwritten.
 Functions that call each other, such as `even` and `odd`, form a group: each gets its own

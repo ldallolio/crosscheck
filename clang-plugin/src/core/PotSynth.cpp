@@ -51,7 +51,23 @@ struct Ob {
   std::uint64_t w = 0;
   Term B, A;
   std::vector<std::pair<std::uint64_t, Lin>> extra;
+  /// A frame's entry (Lean `PCmd.frame`): the smaller side also has the kept part of the
+  /// potential after the frame (slot `keptFrom`): its terms over the variables put back.
+  int keptFrom = -1;
 };
+
+/// The program variables of `e` (its nonzero coefficients).
+bool touches(const Lin& e, const std::vector<std::size_t>& xs) {
+  for (std::size_t x : xs)
+    if (x < e.sv.size() && e.sv[x] != 0) return true;
+  return false;
+}
+/// `e` mentions program variables of `xs` only (Lean `onlyIn`).
+bool onlyInXs(const Lin& e, const std::vector<std::size_t>& xs) {
+  for (std::size_t x = 0; x < e.sv.size(); ++x)
+    if (e.sv[x] != 0 && std::find(xs.begin(), xs.end(), x) == xs.end()) return false;
+  return true;
+}
 
 /// The `j`-th argument of a call as a constraint expression (Lean `argLin`).
 Lin argLin(const std::vector<PExp>& inst, std::size_t j) {
@@ -83,6 +99,8 @@ struct Skel {
   std::vector<Farkas> preCerts;    // Call: the callee's precondition
   bool hasNe = false, sT = true;  // IteEq
   std::vector<int> obExit;  // WhileAnd: one per test
+  std::vector<std::size_t> xs;  // Frame: the variables put back
+  int sAfter = -1;              // Frame: the potential after it
   Assn entP, entQ;  // Weaken: the assertions that entail `pre` and the postcondition
   Assn postQ;       // Weaken: the postcondition to entail
   Assn deadP;
@@ -101,6 +119,13 @@ struct Builder {
   static Lin same(const PExp& g) { return Lin{g.sv, {}, g.c}; }
   std::vector<std::optional<CallSummary>> contracts;
   const RecCtxC* rec = nullptr;
+  /// Frames (Lean `PCmd.frame`): the potential after the body (`B0`) is the part of the
+  /// potential after the frame (`Bf`) that does not touch `xs`; it is not an unknown of its own.
+  struct FrameC {
+    int B0, Bf;
+    std::vector<std::size_t> xs;
+  };
+  std::vector<FrameC> frames;
   std::set<std::size_t> calls;
   std::set<std::size_t> ghosts;
   std::vector<Ob> obs;
@@ -110,7 +135,7 @@ struct Builder {
 
   int slot() { return slots++; }
   int ob(Assn prem, std::uint64_t w, Term B, Term A) {
-    obs.push_back(Ob{std::move(prem), w, std::move(B), std::move(A)});
+    obs.push_back(Ob{std::move(prem), w, std::move(B), std::move(A), {}, -1});
     return static_cast<int>(obs.size()) - 1;
   }
   Assn filt(const Assn& p) const {
@@ -348,6 +373,30 @@ struct Builder {
         if (!s->c1) return nullptr;
         return s;
       }
+      case Node::Frame: {
+        if (!n.c1) return fail("internal: a frame without its command");
+        if (!frames.empty() && frames.front().xs != n.keep) return fail("frames putting back different variables");
+        s->kind = PNode::Frame;
+        s->xs = n.keep;
+        s->mid = filt(n.mid);
+        s->sA1 = slot();  // the potential before the body
+        s->sA2 = slot();  // after it: the part of `B` that does not touch `xs`
+        s->sAfter = B;
+        frames.push_back(FrameC{s->sA2, B, n.keep});
+        // after the frame: what the body leaves about the other variables, and what was known
+        // about `xs` alone (Lean `frameOf`, `keptOf`)
+        Assn after;
+        for (const Lin& e : s->mid)
+          if (!touches(e, n.keep)) after.push_back(e);
+        for (const Lin& e : P)
+          if (onlyInXs(e, n.keep)) after.push_back(e);
+        if (after != Q) return fail("a frame whose postcondition is not what it keeps");
+        s->ob1 = ob(P, 0, Term{s->sA1}, Term{A});
+        obs[s->ob1].keptFrom = B;
+        s->c1 = conv(*n.c1, P, s->sA1, s->mid, s->sA2);
+        if (!s->c1) return nullptr;
+        return s;
+      }
       case Node::Dead: {
         if (!n.c1) return fail("internal: dead code without its command");
         s->kind = PNode::Dead;
@@ -359,7 +408,8 @@ struct Builder {
       default: {
         static const char* names[] = {"skip", "assign", "havoc", "havocC", "seq", "ite", "iteEq", "while",
                                       "whileAnd", "whileLog", "whileGrow", "whileUp", "whileSz", "whileNe",
-                                      "whileNeD", "whileOr", "whileCase", "assume", "weaken", "dead", "call", "whileCases"};
+                                      "whileNeD", "whileOr", "whileCase", "assume", "weaken", "dead", "call", "whileCases",
+                                      "frame"};
         return fail(std::string("node '") + names[n.kind] + "' not yet in certificates with potentials");
       }
     }
@@ -479,6 +529,7 @@ bool hasExtra(const Builder& b) {
 /// else the solver chooses the terms.
 std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::size_t n, std::size_t m,
                                       std::size_t T, bool fixed, std::uint64_t& work, std::string* why) {
+  if (!b.frames.empty()) return std::nullopt;  // frames: only `solveL`
   if (hasExtra(b)) return std::nullopt;
   const unsigned all = (1u << T) - 1;
   z3::context ctx;
@@ -516,7 +567,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    if (++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty()) def[o.A.slot] = static_cast<int>(k);
+    if (++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.keptFrom < 0) def[o.A.slot] = static_cast<int>(k);
     else def[o.A.slot] = -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
@@ -723,6 +774,7 @@ struct QSolution {
 };
 std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n, std::size_t m, std::size_t R,
                                 std::uint64_t& work) {
+  if (!b.frames.empty()) return std::nullopt;  // frames: only `solveL`
   if (hasExtra(b)) return std::nullopt;
   const std::size_t C = R + 1;  // component 0: the base
   z3::context ctx;
@@ -753,7 +805,7 @@ std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n,
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.keptFrom < 0 ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -1040,6 +1092,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
                                       const std::vector<Lin>& terms, const std::vector<Lin>& mults,
                                       std::size_t deg, std::string* why, bool pairs = false,
                                       const Assn* pre = nullptr, std::uint64_t* scaleOut = nullptr) {
+  if (!b.frames.empty()) return std::nullopt;  // frames: only `solveL`
   if (hasExtra(b)) return std::nullopt;
   // the shapes: lists of factors
   std::vector<std::vector<Lin>> shapes;
@@ -1056,7 +1109,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.keptFrom < 0 ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -1324,6 +1377,11 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   // Components: 0 the base, 1..R the multipliers, then the products of multipliers (Lean
   // `MonoPot`), each giving to its parent (the product without its last factor).
   const std::size_t C = R + 1 + prods.size();
+  // frames (Lean `PCmd.frame`): without multipliers; the potential after a frame's body is
+  // derived from the one after the frame (`Builder::FrameC`)
+  if (!b.frames.empty() && C > 1) return std::nullopt;
+  std::map<int, const Builder::FrameC*> derivedOf;
+  for (const Builder::FrameC& f : b.frames) derivedOf[f.B0] = &f;
   auto factors = [&](std::size_t c) -> std::vector<std::size_t> {
     if (c == 0) return {};
     if (c <= R) return {c - 1};
@@ -1346,7 +1404,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.keptFrom < 0 ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -1359,7 +1417,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     for (std::size_t c = 0; c < C; ++c) {
       const std::string id = std::to_string(s) + "_" + std::to_string(c);
       Comp p{{}, R_(0)};
-      if (def[s] < 0 && s != Bz) {
+      if (def[s] < 0 && s != Bz && !derivedOf.count(s)) {
         p.k = rv("k" + id);
         opt.add(p.k >= 0);
         for (std::size_t j = 0; j < base.size(); ++j) {
@@ -1376,7 +1434,18 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     }
   std::vector<bool> done(b.slots, false);
   std::function<void(int)> expand = [&](int s) {
-    if (def[s] < 0 || done[s]) return;
+    if (done[s]) return;
+    if (auto d = derivedOf.find(s); d != derivedOf.end()) {
+      // the part of the potential after the frame that does not touch the variables put back
+      done[s] = true;
+      expand(d->second->Bf);
+      Comp p{{}, R_(0)};
+      for (const Coef& q : sl[d->second->Bf][0].cs)
+        if (!touches(q.t, d->second->xs)) p.cs.push_back(q);
+      sl[s][0] = std::move(p);
+      return;
+    }
+    if (def[s] < 0) return;
     done[s] = true;
     const Ob& o = b.obs[def[s]];
     expand(o.B.slot);
@@ -1388,6 +1457,11 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     }
   };
   for (int s = 0; s < b.slots; ++s) expand(s);
+  // after a frame: no term over both the variables put back and others (Lean: the part after
+  // the body is free of them, the kept part over them only)
+  for (const Builder::FrameC& f : b.frames)
+    for (const Coef& q : sl[f.Bf][0].cs)
+      if (touches(q.t, f.xs) && !onlyInXs(q.t, f.xs)) opt.add(q.q == 0);
   for (std::size_t c = 0; c < C; ++c)
     for (const Coef& q : sl[A0][c].cs)
       for (std::size_t x = 0; x < q.t.sv.size(); ++x)
@@ -1427,6 +1501,13 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         for (Coef& q : Bc.cs) q.t = subst(q.t, o.B.x, o.B.a);
       if (c == 0)
         for (const auto& [q, e] : o.extra) Bc.cs.push_back(Coef{e, R_(static_cast<std::int64_t>(q))});
+      if (c == 0 && o.keptFrom >= 0) {  // a frame's entry: the kept part too, and the constant
+        const Builder::FrameC* fr = nullptr;
+        for (const Builder::FrameC& f : b.frames) if (f.Bf == o.keptFrom) fr = &f;
+        for (const Coef& q : sl[o.keptFrom][0].cs)
+          if (fr && touches(q.t, fr->xs)) Bc.cs.push_back(q);
+        Bc.k = Bc.k + sl[o.keptFrom][0].k;
+      }
       const Comp& Ac = sl[o.A.slot][c];
       // the sign of each term of B under the assertion: 1 (>= 0), -1 (<= 0), 0 unknown
       std::vector<int> sign;
@@ -1654,6 +1735,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
 std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vector<Lin>& base,
                                 const std::set<std::size_t>& known, const ExpShape& xs, std::uint64_t& work,
                                 bool& none) {
+  if (!b.frames.empty()) return std::nullopt;  // frames: only `solveL`
   if (hasExtra(b)) return std::nullopt;
   struct Coef { Lin t; z3::expr q; int comp; std::size_t j; };
   struct Comp { std::vector<Coef> cs; z3::expr k; Lin e; };
@@ -1665,7 +1747,7 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.keptFrom < 0 ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -2186,6 +2268,10 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       if (at(base[k].sv, x) != 0) addTerm(subst(base[k], x, a));
   for (const Lin& t : b.invTerms) addTerm(t);
   for (const Lin& t : b.testTerms) addTerm(t);
+  // Frames: the terms over the variables put back last, so that the potential after a frame is
+  // written as the part after its body followed by the kept part (Lean `QPot.add`)
+  if (!b.frames.empty())
+    std::stable_partition(base.begin(), base.end(), [&](const Lin& t) { return !touches(t, b.frames.front().xs); });
   // At the entry, only variables of which the precondition says something (the parameters).
   std::set<std::size_t> known;
   for (const Lin& e : P0)
@@ -2636,6 +2722,17 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   // A comparison (Lean `qLe`): as polynomials (a tree of cases) without exponential terms; with
   // exponential terms, term by term and the linear parts. `CROSSCHECK_POLY_CERTS=1` prints
   // whether each tree was found (a test of that route).
+  // the part of the potential after a frame over the variables it puts back (with the constant)
+  auto keptPart = [&](int after) {
+    Pot K;
+    const Pot V = flatten(mults, val[after]);
+    K.k = V.k;
+    for (const Builder::FrameC& f : b.frames)
+      if (f.Bf == after)
+        for (const Lin& e : V.es)
+          if (touches(e, f.xs)) K.es.push_back(e);
+    return K;
+  };
   auto potCert = [&](int k) -> QCert {
     if (k < 0) return {};
     const Ob& o = b.obs[k];
@@ -2653,6 +2750,12 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     }
     // a call: the callee's bound at the arguments, as the checker adds it (Lean `QPot.addCall`)
     for (const auto& [q, e] : o.extra) Bv.po.push_back({q, {e}});
+    // a frame's entry: its body's potential plus the kept part (Lean `QPot.add`)
+    if (o.keptFrom >= 0) {
+      const Pot K = keptPart(o.keptFrom);
+      Bv.k += K.k;
+      Bv.es.insert(Bv.es.end(), K.es.begin(), K.es.end());
+    }
     Pot Av = flatten(mults, applyTerm(val, o.A));
     const char* pe = std::getenv("CROSSCHECK_POLY_CERTS");
     const bool test = pe && *pe == '1';
@@ -2775,6 +2878,15 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         p.cert = potCert(s.ob1); p.cert2 = potCert(s.ob2);
         p.c1 = inst(*s.c1);
         break;
+      case PNode::Frame:
+        p.xs = s.xs;
+        p.post = s.mid;
+        p.pot = flatten(mults, val[s.sA1]);
+        p.potAfter = flatten(mults, val[s.sA2]);
+        p.kept = keptPart(s.sAfter);
+        p.cert = potCert(s.ob1);
+        p.c1 = inst(*s.c1);
+        break;
       case PNode::Dead: {
         if (auto f = farkas(s.deadP, Lin{{}, {}, 1})) p.deadCert = *f;
         else if (err.empty()) err = "dead code not shown dead";
@@ -2857,7 +2969,7 @@ bool potReadable(const Node& n) {
   switch (n.kind) {
     case Node::Skip: case Node::Assign: case Node::Havoc: case Node::HavocC: case Node::Assume:
     case Node::Seq: case Node::Ite: case Node::IteEq: case Node::While: case Node::WhileAnd:
-    case Node::Weaken: case Node::Dead: case Node::Call:
+    case Node::Weaken: case Node::Dead: case Node::Call: case Node::Frame:
       return (!n.c1 || potReadable(*n.c1)) && (!n.c2 || potReadable(*n.c2));
     default:
       return false;

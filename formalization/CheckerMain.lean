@@ -333,6 +333,7 @@ partial def parseMStmt (j : Json) : Except String MStmt := do
         | .error _ => pure none
       pure ((← getNat a "x"), hi, (← parseMExp (← field a "e"))))
     pure (.call (← getNat j "f") args)
+  | "frame" => pure (.frame (← natList (← field j "xs") "xs") (← parseMStmt (← field j "body")))
   | "assignU" =>
     pure (.assignU (← getNat j "w") (← getNat j "x") (← getInt j "hi") (← parseMExp (← field j "e")))
   | "div" =>
@@ -910,6 +911,9 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
   | .dead _ c => s!"{ind}// unreachable\n" ++ showCmd vars ind c
   | .call w f inst _ _ _ =>
       s!"{ind}call #{f}({", ".intercalate (inst.map fun a => showAffine vars a.sv [] a.c)})    [cost {w}]\n"
+  | .frame xs c =>
+      s!"{ind}frame (then put back {", ".intercalate (xs.map (varName vars))}) \{\n" ++
+      showCmd vars (ind ++ "  ") c ++ s!"{ind}}\n"
 
 /-! ### Certificates with potentials (`PotCheckerCore`, theorem `checkPot_sound`) -/
 
@@ -1017,6 +1021,9 @@ partial def parsePCmd (j : Json) : Except String PCmd := do
           | .error _ => pure [])
         (← parsePotCert (← field j "cert")))
   | "dead" => pure (.dead (← parseFarkas (← field j "cert")) (← parsePCmd (← field j "c")))
+  | "frame" => pure (.frame (← natList (← field j "xs") "xs") (← parseArr j "post" parseLin)
+      (← parsePot (← field j "pot")) (← parsePot (← field j "potAfter")) (← parsePot (← field j "kept"))
+      (← parsePotCert (← field j "cert")) (← parsePCmd (← field j "c")))
   | "weaken" => pure (.weaken (← parseArr j "pre" parseLin) (← parsePot (← field j "pot"))
       (← parseArr j "post" parseLin) (← parsePot (← field j "potAfter"))
       (← parseArr j "certsPre" parseFarkas) (← parsePotCert (← field j "certPot"))

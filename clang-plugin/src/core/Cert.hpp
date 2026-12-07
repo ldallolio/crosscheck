@@ -174,7 +174,10 @@ struct CaseBody {
 /// are the generator's own: since 2026-12-06 the checker has one node for loops with cases,
 /// `whileP`, and the JSON writer turns each of them into it (`asWhileP` in `Cert.cpp`).
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases, Frame } kind = Skip;
+  /// Frame (certificates with potentials only, Lean `PCmd.frame`): `c1`, then the variables
+  /// `keep` put back; `mid` is what is known after `c1`, `post` after the frame.
+  std::vector<std::size_t> keep;
   std::uint64_t w = 0;          // Assign, Havoc, Ite, While
   std::size_t x = 0;            // Assign, Havoc
   PExp a;                       // Assign: expression; Ite, While: test `g <= 0`
@@ -395,7 +398,7 @@ struct CallSummary {
 
 /// A node of a certificate with potentials (Lean `PCmd`).
 struct PNode {
-  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Call, Weaken, Dead } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Call, Weaken, Dead, Frame } kind = Skip;
   std::uint64_t w = 0;
   std::size_t x = 0;
   PExp a;                ///< Assign
@@ -415,9 +418,13 @@ struct PNode {
   bool hasNe = false, sT = true;  ///< IteEq: the sign of `g` is known, and is >= 0
   Farkas sgnCert;        ///< IteEq: its proof
   Farkas deadCert;       ///< Dead: the precondition implies `1 <= 0`
-  Assn pre, post;        ///< Weaken
-  Pot pot, potAfter;     ///< Weaken
+  Assn pre, post;        ///< Weaken; Frame: `post` what is known after `c1`
+  Pot pot, potAfter;     ///< Weaken; Frame: the potential of `c1` before and after it
   std::vector<Farkas> certsPre, certsPost;  ///< Weaken
+  /// Frame: the variables put back after `c1`, and the part of the potential over them only,
+  /// kept from before `c1` (`cert`: the potential before at least `pot + kept`).
+  std::vector<std::size_t> xs;
+  Pot kept;
 };
 
 std::string potNodeJson(const PNode& n);

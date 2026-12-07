@@ -52,13 +52,13 @@ class Exporter {
 
   // -- recursion -----------------------------------------------------------------------
   //
-  // Mini-C has one variable per local of a function, shared by all its activations: a call
-  // that may run the function again (a recursive call, directly or through other functions)
-  // may change the caller's locals in mini-C, which C keeps. After such a call every local of
-  // the caller is given any value (C's value is one of them). The flags of `break`,
+  // Mini-C has one variable per local of a function, shared by all its runs: a call that may
+  // run the function again (a recursive call, directly or through other functions) changes the
+  // caller's locals in mini-C, which C keeps. Such a call is wrapped in `frame`, which puts the
+  // caller's locals back after it (Lean `MStmt.frame`, `Cmd.frame`). The flags of `break`,
   // `continue`, `switch` and of `return` inside loops are variables the checker adds
-  // (`MiniC.elim`), which cannot be given any value in the source: such calls are refused in
-  // a function with jumps.
+  // (`MiniC.elim`), which the source cannot name: such calls are refused in a function with
+  // jumps.
 
   /// Can a call of `fd` run `def_` again (through functions with bodies; by syntax)?
   bool reaches(const FunctionDecl* fd) const {
@@ -1003,15 +1003,20 @@ class Exporter {
         else
           s += ",\"e\":" + other() + "}";
       }
-      out.push_back(s + "]}");
+      s += "]}";
       if (reaches(fd)) {
+        // the call may run this function again: its locals are put back after it (Lean
+        // `MStmt.frame`), as in C, where each run of a function has its own
         if (hasFlags()) throw Refused{"a recursive call in a function with break, continue, switch or a return inside a loop"};
         std::vector<std::size_t> own;
         for (const auto& [v, i] : *in_.vars)
           if (v->isLocalVarDeclOrParm() && v->getDeclContext() == def_) own.push_back(i);
         std::sort(own.begin(), own.end());
-        for (std::size_t i : own) out.push_back(assign(0, i, other()));
+        std::string xs = "[";
+        for (std::size_t k = 0; k < own.size(); ++k) xs += (k ? "," : "") + unum(own[k]);
+        s = "{\"s\":\"frame\",\"xs\":" + xs + "],\"body\":" + s + "}";
       }
+      out.push_back(s);
     }
   }
 
