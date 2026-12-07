@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
+// Released under the MIT license as described in the file LICENSE.
+// Recursive functions in certificates with potentials (Lean `recGroupOk`, theorem
+// `MiniC.recValidated_sound`): a call of the function itself is a call of its own summary,
+// whose bound the certificate proves; a parameter (the rank) falls at every such call. Checked
+// in check_certificates.sh with the options `symbolic` and `minic`.
+#include <crosscheck/attributes.hpp>
+int calls;
+
+// the factorial of TACLeBench (kernel `fac`), with the precondition under which it stops
+CROSSCHECK_REALTIME int fac(int n) {
+  CROSSCHECK_REQUIRE(n >= 0);
+  calls++;
+  if (n == 0) return 1;
+  return n * fac(n - 1);
+}
+
+// a loop in every activation
+CROSSCHECK_REALTIME int sumto(int n) {
+  if (n <= 0) return 0;
+  int s = 0;
+  for (int i = 0; i < 10; i++) s += i;
+  return s + sumto(n - 1);
+}
+
+// the second parameter is the rank; the first grows
+CROSSCHECK_REALTIME int walk(int a, int b) {
+  if (b <= 0) return a;
+  return walk(a + 1, b - 2);
+}
+
+// a call of a function with a trusted cost in every activation
+CROSSCHECK_COST(20) int sensor(int channel);
+CROSSCHECK_REALTIME int poll(int n) {
+  if (n <= 0) return 0;
+  return sensor(n) + poll(n - 1);
+}
+
+// Refused by the mini-C exporter, so no certificate: the arguments are stored one after the
+// other, and the second reads the parameter the first has overwritten
+CROSSCHECK_REALTIME int swapdown(int a, int b) {
+  if (a <= 0) return b;
+  return swapdown(b - 1, a);
+}
+
+// Refused by the mini-C exporter: a recursive call in a function with `break` (the checker's
+// flags of jumps cannot be forgotten after the call)
+CROSSCHECK_REALTIME int breakrec(int n) {
+  if (n <= 0) return 0;
+  int s = 0;
+  for (int i = 0; i < 4; i++) {
+    if (i == n) break;
+    s += i;
+  }
+  return s + breakrec(n - 1);
+}

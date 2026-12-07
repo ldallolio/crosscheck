@@ -12,6 +12,8 @@
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <llvm/Support/JSON.h>
 
+#include <algorithm>
+#include <set>
 #include <vector>
 
 namespace crosscheck::minic {
@@ -34,6 +36,7 @@ class Exporter {
     const auto* body = dyn_cast_or_null<CompoundStmt>(def->getBody());
     if (!body) throw Refused{"no body"};
     checkVariables(def);
+    def_ = def;
     std::string b = jlist(body);
     // The return flag; a function without a `return` inside a loop or `switch` has none,
     // and any index that no variable of the certificate uses serves.
@@ -44,6 +47,75 @@ class Exporter {
  private:
   ASTContext& ctx_;
   const Inputs& in_;
+  const FunctionDecl* def_ = nullptr;  ///< the function exported
+
+  // -- recursion -----------------------------------------------------------------------
+  //
+  // Mini-C has one variable per local of a function, shared by all its activations: a call
+  // that may run the function again (a recursive call, directly or through other functions)
+  // may change the caller's locals in mini-C, which C keeps. After such a call every local of
+  // the caller is given any value (C's value is one of them). The flags of `break`,
+  // `continue`, `switch` and of `return` inside loops are variables the checker adds
+  // (`MiniC.elim`), which cannot be given any value in the source: such calls are refused in
+  // a function with jumps.
+
+  /// Can a call of `fd` run `def_` again (through functions with bodies; by syntax)?
+  bool reaches(const FunctionDecl* fd) const {
+    std::vector<const FunctionDecl*> work{fd};
+    std::set<const FunctionDecl*> seen;
+    const FunctionDecl* self = def_->getCanonicalDecl();
+    while (!work.empty()) {
+      const FunctionDecl* f = work.back();
+      work.pop_back();
+      if (f->getCanonicalDecl() == self) return true;
+      if (!seen.insert(f->getCanonicalDecl()).second) continue;
+      const FunctionDecl* d = nullptr;
+      if (!f->hasBody(d) || !d) continue;
+      struct Refs : RecursiveASTVisitor<Refs> {
+        std::vector<const FunctionDecl*>* out;
+        bool VisitDeclRefExpr(DeclRefExpr* e) {
+          if (const auto* g = dyn_cast<FunctionDecl>(e->getDecl())) out->push_back(g);
+          return true;
+        }
+      } refs;
+      refs.out = &work;
+      refs.TraverseStmt(d->getBody());
+    }
+    return false;
+  }
+
+  /// Does `def_` have jumps that the checker eliminates with flags?
+  bool hasFlags() const {
+    struct J : RecursiveASTVisitor<J> {
+      int loops = 0;
+      bool any = false;
+      bool TraverseWhileStmt(WhileStmt* s) { ++loops; RecursiveASTVisitor::TraverseWhileStmt(s); --loops; return true; }
+      bool TraverseDoStmt(DoStmt* s) { ++loops; RecursiveASTVisitor::TraverseDoStmt(s); --loops; return true; }
+      bool TraverseForStmt(ForStmt* s) { ++loops; RecursiveASTVisitor::TraverseForStmt(s); --loops; return true; }
+      bool VisitBreakStmt(BreakStmt*) { any = true; return true; }
+      bool VisitContinueStmt(ContinueStmt*) { any = true; return true; }
+      bool VisitSwitchStmt(SwitchStmt*) { any = true; return true; }
+      bool VisitReturnStmt(ReturnStmt*) { any = any || loops > 0; return true; }
+    } j;
+    j.TraverseStmt(def_->getBody());
+    return j.any;
+  }
+
+  /// The variables of the certificate that `e` reads.
+  std::set<std::size_t> reads(const Expr* e) const {
+    struct R : RecursiveASTVisitor<R> {
+      const Exporter* ex;
+      std::set<std::size_t> out;
+      bool VisitDeclRefExpr(DeclRefExpr* d) {
+        if (const auto* v = dyn_cast<VarDecl>(d->getDecl()))
+          if (auto i = ex->tracked(v)) out.insert(*i);
+        return true;
+      }
+    } r;
+    r.ex = this;
+    r.TraverseStmt(const_cast<Expr*>(e));
+    return r.out;
+  }
 
   // -- variables -----------------------------------------------------------------------
 
@@ -904,10 +976,16 @@ class Exporter {
       }
       std::string s = "{\"s\":\"call\",\"f\":" + unum(ci->index) + ",\"args\":[";
       bool first = true;
+      // The arguments are stored one after the other (Lean `lower`): an argument must not read
+      // a parameter stored before it (possible when the callee is the function itself).
+      std::set<std::size_t> stored;
       for (const auto& [p, x] : ci->params) {
         unsigned i = p->getFunctionScopeIndex();
         if (i >= c->getNumArgs()) throw Refused{"a call with fewer arguments than parameters"};
         const Expr* a = c->getArg(i);
+        for (std::size_t y : reads(a))
+          if (stored.count(y)) throw Refused{"a call whose argument reads a parameter stored before it"};
+        stored.insert(x);
         QualType pt = p->getType();
         s += first ? "" : ",";
         first = false;
@@ -920,6 +998,14 @@ class Exporter {
           s += ",\"e\":" + other() + "}";
       }
       out.push_back(s + "]}");
+      if (reaches(fd)) {
+        if (hasFlags()) throw Refused{"a recursive call in a function with break, continue, switch or a return inside a loop"};
+        std::vector<std::size_t> own;
+        for (const auto& [v, i] : *in_.vars)
+          if (v->isLocalVarDeclOrParm() && v->getDeclContext() == def_) own.push_back(i);
+        std::sort(own.begin(), own.end());
+        for (std::size_t i : own) out.push_back(assign(0, i, other()));
+      }
     }
   }
 

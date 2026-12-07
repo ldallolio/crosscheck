@@ -44,6 +44,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 
 #include "../core/Cert.hpp"
+#include "../core/PolyCert.hpp"
 #include "../core/PotSynth.hpp"
 #include "../core/Cost.hpp"
 #include "../core/LinExpr.hpp"
@@ -1094,6 +1095,27 @@ class Analyzer {
   /// Programs lowered in the potential mode (`CertCtx::potMode`), for functions without an
   /// ordinary certificate: only for `pot-certificates`, never in the ordinary file.
   std::vector<cert::FunJson> potFuns_;
+  /// The recursive functions among `potFuns_` (Lean `recGroupOk`): name, position in
+  /// `potFuns_`, the placeholder number of their summary in their program and source, and
+  /// their number of parameters (the logical variables of their summary).
+  struct PotRec {
+    std::string name;
+    std::size_t at = 0, placeholder = 0, params = 0;
+    std::vector<std::size_t> vars;  ///< the parameters' variables
+  };
+  /// The certificate of a recursive function: its program renumbered, the summary's bound,
+  /// what the checker reads in its field `recursive`, and the source renumbered.
+  struct RecFound {
+    cert::PotResult r;
+    cert::SB bound;
+    cert::RecJson rec;
+    std::optional<std::string> source;
+  };
+  std::optional<RecFound> recPotSearch(const cert::FunJson& f, const PotRec& pr,
+                                       const std::vector<std::optional<cert::CallSummary>>& contracts,
+                                       std::string& why);
+  std::vector<PotRec> potRec_;
+  static constexpr std::size_t kRecPlaceholder = std::size_t{1} << 40;
   std::map<std::string, std::vector<std::string>> potGhosts_;  ///< the logical variables: parameters
   std::map<const FunctionDecl*, CertFunInfo> certFunOf_;
   std::map<const FunctionDecl*, CertFunInfo> certContractOf_;
@@ -3844,7 +3866,8 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
       error(def->getLocation(),
             "cannot bound the recursion of '" + rep.name +
                 "'; give its integer parameters CROSSCHECK_RANGE / CROSSCHECK_REQUIRE "
-                "preconditions under which an affine potential decreases at every call");
+                "preconditions under which an affine potential decreases at every call",
+            "", true);  // answered by a certificate with potentials (a summary of its own)
     } else {
       RecursionReport rr;
       rr.activations = nodes.v;
@@ -4010,6 +4033,16 @@ struct Analyzer::CertCtx {
   /// loops lowered with their invariant only, as `while`/`whileAnd`, without a potential
   /// or a bound (core/PotSynth finds the potentials); not a certificate for `check`.
   bool potMode = false;
+  /// A recursive function lowered in the potential mode (Lean `recGroupOk`): a call of it is a
+  /// call of its summary, number `recIndex` (a placeholder, renumbered once the summaries of
+  /// the file are known), which may write `recMods`; its parameters' variables, in order, are
+  /// `recParams`. After the call every own variable of the function gets any value, as in
+  /// the mini-C source (C keeps them; mini-C has one variable per local for all activations).
+  const FunctionDecl* recSelf = nullptr;
+  const FunctionDecl* recSelfDef = nullptr;  ///< its definition (the context of its locals)
+  std::size_t recIndex = 0;
+  std::vector<std::size_t> recMods;
+  std::vector<std::pair<const ParmVarDecl*, std::size_t>> recParams;
   std::size_t gammas = 0;  ///< logical variables 0..gammas-1 are the parameters' values
   /// Inner loops may take an entry bound in the logical variables of enclosing loops
   /// (their potentials before the body), for amortised bounds (Lean `triOk`).
@@ -7159,6 +7192,42 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
     if (!c) return cc.failed("call of '" + fd->getQualifiedNameAsString() + "': its contract's precondition or argument bounds could not be shown"), std::nullopt;
     return seqPiece(*acc, *c);
   }
+  // A recursive call in the potential mode: the arguments stored into the parameters, one
+  // after the other (as mini-C does), the call of the summary, then any value for every own
+  // variable (Lean `MiniC.lower` of the exported call). The precondition at the call is kept
+  // in the node (`pre`), for the choice of the rank.
+  if (cc.potMode && cc.recSelf && fd->getCanonicalDecl() == cc.recSelf) {
+    std::optional<CertPiece> acc = argCalls(pre);
+    if (!acc) return std::nullopt;
+    for (const auto& [p, x] : cc.recParams) {
+      unsigned i = p->getFunctionScopeIndex();
+      if (i >= cargs.size()) return cc.failed("a recursive call with fewer arguments than parameters"), std::nullopt;
+      std::optional<PExp> a = ctx_.hasSameUnqualifiedType(cargs[i]->getType(), p->getType()) ||
+                                      widens(cargs[i]->getType(), p->getType()) || cc.uwidth.count(x)
+                                  ? certValueFor(cc, x, cargs[i])
+                                  : std::nullopt;
+      std::optional<CertPiece> b = certStore(cc, 0, x, a, acc->post);
+      if (!b) return std::nullopt;
+      acc = seqPiece(*acc, *b);
+    }
+    Node n;
+    n.kind = Node::Call;
+    n.w = 0;
+    n.f = cc.recIndex;
+    for (const auto& [p, x] : cc.recParams) n.inst.push_back(PExp{cert::unitVec(x), 0});
+    n.pre = acc->post;
+    acc = seqPiece(*acc, CertPiece{mk(n), frameOf(cc.recMods, acc->post), 0});
+    std::vector<std::size_t> own;
+    for (const auto& [v, i] : cc.var)
+      if (v->isLocalVarDeclOrParm() && v->getDeclContext() == cc.recSelfDef) own.push_back(i);
+    std::sort(own.begin(), own.end());
+    for (std::size_t x : own) {
+      std::optional<CertPiece> h = certStore(cc, 0, x, std::nullopt, acc->post);
+      if (!h) return std::nullopt;
+      acc = seqPiece(*acc, *h);
+    }
+    return acc;
+  }
   auto kit = cc.callKeys->find(call);
   if (kit == cc.callKeys->end())
     return cc.failed("call to a function without an analysed body"), std::nullopt;
@@ -7523,7 +7592,14 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   FnCtx& fc = cur();
   CertCtx cc;
   cc.potMode = potMode;
-  if (callsItself(def)) { reason = "recursive function (not in the fragment yet)"; return false; }
+  if (callsItself(def)) {
+    // In the potential mode, a function that calls itself is certified with a summary of its
+    // own (Lean `recGroupOk`); not in an ordinary certificate.
+    if (!potMode) { reason = "recursive function (not in the fragment yet)"; return false; }
+    cc.recSelf = def->getCanonicalDecl();
+    cc.recSelfDef = def;
+    cc.recIndex = kRecPlaceholder + potRec_.size();
+  }
   // The variables of the program certificate of the translation unit; this function's
   // own variables are added to them (kept only if its certificate is emitted).
   cc.names = certNames_;
@@ -7604,6 +7680,14 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
                   info.ghostParams[i]->getNameAsString() + "-" + info.ghostParams[j]->getNameAsString());
   }
   cc.gammas = info.ghostVars.size() + info.extraGhosts.size();
+  if (cc.recSelf) {
+    for (std::size_t g = 0; g < info.ghostVars.size(); ++g) cc.recParams.push_back({info.ghostParams[g], info.ghostVars[g]});
+    // what a call of it may write: at first its own variables; the variables its body writes
+    // are added below
+    for (const auto& [v, i] : cc.var)
+      if (v->isLocalVarDeclOrParm() && v->getDeclContext() == def) cc.recMods.push_back(i);
+    std::sort(cc.recMods.begin(), cc.recMods.end());
+  }
   cc.depth = cc.gammas;
   cc.depthBase = cc.gammas;
   std::map<SymId, std::size_t> paramIndex;
@@ -7667,6 +7751,23 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     p = certList(cc, list, 0, pre);
     if (!p) cc.fail = why;
   }
+  // A recursive function: its summary may write every variable its body writes (Lean
+  // `recCertOk`: `writes ⊆ mods`); lowered again until that set is stable.
+  for (int round = 0; p && cc.recSelf && round < 4; ++round) {
+    std::vector<std::vector<std::size_t>> fmods;
+    for (const cert::FunJson& f : certFuns_) fmods.push_back(f.mods);
+    std::vector<std::size_t> w = cert::writes(*p->node, fmods), all = cc.recMods;
+    all.insert(all.end(), w.begin(), w.end());
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    if (all == cc.recMods) break;
+    const bool size = cc.preferSize;
+    cc = initial;
+    cc.preferSize = size;
+    cc.recMods = all;
+    p = certList(cc, list, 0, pre);
+    if (round == 3) p.reset();
+  }
   // The variables created (also those of contracts) stay in the program's table.
   certNames_ = cc.names;
   certUWidth_ = cc.uwidth;
@@ -7710,7 +7811,13 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       if (it == cc.flagIdx.end()) return std::nullopt;
       return it->second;
     };
-    in.callee = [this](const FunctionDecl* fd) -> std::optional<minic::CalleeInfo> {
+    in.callee = [this, &cc](const FunctionDecl* fd) -> std::optional<minic::CalleeInfo> {
+      if (cc.recSelf && fd->getCanonicalDecl() == cc.recSelf) {
+        minic::CalleeInfo r;
+        r.index = cc.recIndex;
+        r.params = cc.recParams;
+        return r;
+      }
       const CertFunInfo* ci = nullptr;
       const FunctionDecl* d = nullptr;
       if (auto it = certContractOf_.find(fd->getCanonicalDecl()); it != certContractOf_.end())
@@ -7735,6 +7842,10 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     pj.body = top;
     pj.inlines = cc.inlinedCalls > 0;
     if (opts_.minic) exportSource(pj);
+    if (cc.recSelf) {
+      pj.mods = cc.recMods;
+      potRec_.push_back(PotRec{pj.name, potFuns_.size(), cc.recIndex, info.ghostVars.size(), info.ghostVars});
+    }
     potFuns_.push_back(std::move(pj));
     for (const ParmVarDecl* q : info.ghostParams)
       potGhosts_[def->getQualifiedNameAsString()].push_back(q->getNameAsString());
@@ -7951,9 +8062,18 @@ Report Analyzer::run() {
         continue;  // the other program, below
       std::string why;
       std::optional<cert::PotResult> r;
+      // a recursive function: its own summary, a rank and the bound searched (`recPotSearch`)
+      const PotRec* pr = nullptr;
+      if (fs == &potFuns_)
+        for (const PotRec& q : potRec_)
+          if (q.at == static_cast<std::size_t>(&f - potFuns_.data())) pr = &q;
+      std::optional<RecFound> rf;
       // Without its source the checker has nothing to compare the program with, and refuses it:
       // no search.
-      if (f.inlines)
+      if (pr && f.source && !f.inlines) {
+        rf = recPotSearch(f, *pr, potContracts, why);
+        if (rf) r = rf->r;
+      } else if (f.inlines)
         why = "a callee's code is copied into it (the checker compares the certificate with the source, "
               "which calls the callee)";
       else if (f.source)
@@ -7967,14 +8087,19 @@ Report Analyzer::run() {
         std::string names;
         for (std::size_t k : r->calls) {
           if (used.size() <= k) used.resize(k + 1);
+          if (k >= potContracts.size()) {  // its own summary
+            used[k] = std::make_pair(f.name, cert::CallSummary{f.pre, rf->bound, f.mods});
+            continue;
+          }
           const std::string cn = certFuns_[k].name.rfind("contract ", 0) == 0 ? certFuns_[k].name.substr(9) : certFuns_[k].name;
           used[k] = std::make_pair(cn, *potContracts[k]);
           names += " " + cn;
         }
         report.potCertificates.push_back(cert::potCertificateJson(
-            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, f.source, used,
-            r->numeric, r->scale));
+            f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, rf ? rf->source : f.source, used,
+            r->numeric, r->scale, rf ? std::optional<cert::RecJson>(rf->rec) : std::nullopt));
         text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name]);
+        if (rf) text = "recursive, bound " + cert::sbString(rf->bound, potGhosts_[f.name]);
         if (r->scale > 1) text = "potential (" + text.substr(10) + ") / " + std::to_string(r->scale);
         if (r->numeric) text += ", at most " + std::to_string(r->numeric->first);
         if (!names.empty()) text += ", assuming the contracts" + names;
@@ -7991,6 +8116,221 @@ Report Analyzer::run() {
     }
   settleLoopErrors(report, defs);
   return report;
+}
+
+namespace {
+/// `n` with its calls of function `from` made calls of `to` (shared parts renumbered once).
+cert::NodeP renumberCalls(const cert::NodeP& n, std::size_t from, std::size_t to,
+                          std::map<const cert::Node*, cert::NodeP>& done) {
+  if (!n) return n;
+  if (auto it = done.find(n.get()); it != done.end()) return it->second;
+  cert::Node m = *n;
+  bool changed = false;
+  if (m.kind == cert::Node::Call && m.f == from) m.f = to, changed = true;
+  for (cert::NodeP* c : {&m.c1, &m.c2}) {
+    cert::NodeP r = renumberCalls(*c, from, to, done);
+    if (r != *c) *c = r, changed = true;
+  }
+  for (cert::CaseBody& cb : m.cases) {
+    cert::NodeP r = renumberCalls(cb.body, from, to, done);
+    if (r != cb.body) cb.body = r, changed = true;
+  }
+  return done[n.get()] = changed ? mk(std::move(m)) : n;
+}
+
+void callsOf(const cert::Node& n, std::size_t f, std::set<const cert::Node*>& out) {
+  if (n.kind == cert::Node::Call && n.f == f) out.insert(&n);
+  if (n.c1) callsOf(*n.c1, f, out);
+  if (n.c2) callsOf(*n.c2, f, out);
+  for (const cert::CaseBody& cb : n.cases)
+    if (cb.body) callsOf(*cb.body, f, out);
+}
+
+/// The summary's bound as a potential (Lean `sbPot`; terms of coefficient 0 left out, as Lean
+/// `QPot.toPP` does).
+cert::Pot sbPotC(const cert::SB& b) {
+  cert::Pot p;
+  p.k = b.c;
+  for (std::size_t j = 0; j < b.co.size(); ++j)
+    if (b.co[j]) p.po.push_back({b.co[j], {Lin{{}, cert::unitVec(j), 0}}});
+  for (const cert::QT& t : b.q)
+    if (t.a) p.po.push_back({t.a, {Lin{{}, cert::unitVec(t.i), 0}, Lin{{}, cert::unitVec(t.j), 0}}});
+  return p;
+}
+
+/// A summary's bound at least the potential `A` of terms `max(0, a x_j + d)` (`a > 0`, `x_j` the
+/// variable of parameter `j`): `max(0, d) + a max(0, gamma_j)`; none for other terms.
+std::optional<cert::SB> sbAbove(const cert::Pot& A, const std::vector<std::size_t>& vars) {
+  if (!A.ex.empty() || !A.hi.empty() || !A.mo.empty()) return std::nullopt;
+  cert::SB b(A.k);
+  b.co.assign(vars.size(), 0);
+  auto term = [&](std::uint64_t q, const Lin& e) {
+    if (std::any_of(e.lv.begin(), e.lv.end(), [](std::int64_t v) { return v != 0; })) return false;
+    std::optional<std::size_t> j;
+    for (std::size_t x = 0; x < e.sv.size(); ++x)
+      if (e.sv[x] != 0) {
+        auto it = std::find(vars.begin(), vars.end(), x);
+        if (j || e.sv[x] < 0 || it == vars.end()) return false;
+        j = static_cast<std::size_t>(it - vars.begin());
+      }
+    b.c += q * static_cast<std::uint64_t>(std::max<std::int64_t>(0, e.c));
+    if (j) b.co[*j] += q * static_cast<std::uint64_t>(e.sv[vars[*j]]);
+    return true;
+  };
+  for (const Lin& e : A.es)
+    if (!term(1, e)) return std::nullopt;
+  for (const auto& [q, fs] : A.po)
+    if (fs.size() != 1 || !term(q, fs[0])) return std::nullopt;
+  return b;
+}
+}  // namespace
+
+/// The certificate with potentials of a function that calls itself (Lean `recGroupOk`, theorem
+/// `MiniC.recValidated_sound`): its calls of itself are calls of its own summary, numbered after
+/// the other summaries; a rank (one parameter) that falls at every such call; a bound
+/// `c + sum_j c_j max(0, p_j)` for the summary such that the potential found with it is at most
+/// it. The bound is guessed with every coefficient `t` = 1, 2, 4, ..., then lowered to the
+/// potential found while that holds. The checker decides.
+std::optional<Analyzer::RecFound> Analyzer::recPotSearch(
+    const cert::FunJson& f, const PotRec& pr, const std::vector<std::optional<cert::CallSummary>>& contracts,
+    std::string& why) {
+  // its own number: after the other summaries, one per recursive function of the file
+  const std::size_t K = contracts.size() + (pr.placeholder - kRecPlaceholder);
+  std::map<const cert::Node*, cert::NodeP> done;
+  const cert::NodeP body = renumberCalls(f.body, pr.placeholder, K, done);
+  std::set<const cert::Node*> sites;
+  callsOf(*body, K, sites);
+  // the rank: a parameter at least 1 at each call and larger than at the arguments
+  std::optional<Lin> rank;
+  for (std::size_t j = 0; j < pr.params && !rank; ++j) {
+    const Lin rk{{}, cert::unitVec(j), 0};
+    bool ok = true;
+    for (const cert::Node* n : sites) {
+      Lin a{{}, {}, 0};  // rk at the arguments (Lean `Lin.inst`)
+      if (j < n->inst.size()) a = Lin{n->inst[j].sv, {}, n->inst[j].c};
+      ok = ok && cert::farkas(n->pre, Lin{{}, cert::vsmul(-1, rk.lv), 1 - rk.c}) &&
+           cert::farkas(n->pre, Lin{a.sv, cert::vsmul(-1, rk.lv), a.c - rk.c + 1});
+    }
+    if (ok) rank = rk;
+    if (!ok && std::getenv("CROSSCHECK_REC_DEBUG"))
+      for (const cert::Node* n : sites) {
+        std::fprintf(stderr, "rank %zu: call with %zu facts:\n", j, n->pre.size());
+        for (const Lin& e : n->pre) {
+          std::fprintf(stderr, "  sv");
+          for (auto v : e.sv) std::fprintf(stderr, " %lld", static_cast<long long>(v));
+          std::fprintf(stderr, " lv");
+          for (auto v : e.lv) std::fprintf(stderr, " %lld", static_cast<long long>(v));
+          std::fprintf(stderr, " c %lld\n", static_cast<long long>(e.c));
+        }
+      }
+  }
+  if (!rank) {
+    why = "recursive, but no parameter is at least 1 at its calls of itself and falls there";
+    return std::nullopt;
+  }
+  cert::RecCtxC rc;
+  rc.grp = {{K, *rank}};
+  rc.cur = *rank;
+  for (std::size_t x : pr.vars) rc.terms.push_back(Lin{cert::unitVec(x), {}, 0});
+  rc.vars = pr.vars;
+  struct Try {
+    std::optional<cert::PotResult> r;
+    cert::QCert qc;
+    bool below = false;
+  };
+  auto attempt = [&](const cert::SB& B, bool capped = true) {
+    Try t;
+    std::vector<std::optional<cert::CallSummary>> cs = contracts;
+    cs.resize(K);
+    cs.push_back(cert::CallSummary{f.pre, B, f.mods});
+    rc.cap = capped ? std::optional<cert::SB>(B) : std::nullopt;
+    t.r = cert::synthesizePotentials(*body, f.pre, f.post, &why, cs, &rc);
+    if (!t.r) return t;
+    if (t.r->scale != 1 || !t.r->potential.ex.empty()) {
+      why = "recursive, and its potential has a divisor or exponential terms";
+      t.r.reset();
+      return t;
+    }
+    if (auto c = cert::polyCertificate(f.pre, 0, cert::toPP({}, t.r->potential), cert::toPP({}, sbPotC(B)))) {
+      t.qc.poly = c;
+      t.below = true;
+    }
+    if (std::getenv("CROSSCHECK_REC_DEBUG"))
+      std::fprintf(stderr, "bound %s: potential %s%s\n", cert::sbString(B).c_str(),
+                   cert::potString(t.r->potential, certNames_, {}).c_str(), t.below ? " (below)" : "");
+    return t;
+  };
+  // first without the limit: whether the program has potentials at all
+  {
+    cert::SB B(1);
+    B.co.assign(pr.params, 1);
+    if (!attempt(B, false).r) return std::nullopt;
+  }
+  std::optional<std::pair<cert::SB, Try>> best;
+  for (std::uint64_t t = 1; t <= (std::uint64_t{1} << 20) && !best; t *= 2) {
+    cert::SB B(t);
+    B.co.assign(pr.params, t);
+    Try a = attempt(B);
+    if (a.r && a.below) best = std::make_pair(B, std::move(a));
+  }
+  if (!best) {
+    why = "recursive, and no bound c + sum c_j max(0, p_j) of its summary is above its potential";
+    return std::nullopt;
+  }
+  // each coefficient lowered by bisection (the constant kept), then the bound lowered to the
+  // potential found
+  for (std::size_t j = 0; j < pr.params; ++j) {
+    std::uint64_t lo = 0, hi = best->first.co[j];
+    while (hi - lo > 1) {
+      cert::SB B = best->first;
+      B.co[j] = lo + (hi - lo) / 2;
+      Try a = attempt(B);
+      if (a.r && a.below) {
+        hi = B.co[j];
+        best = std::make_pair(B, std::move(a));
+      } else {
+        lo = B.co[j];
+      }
+    }
+  }
+  {
+    std::uint64_t lo = 0, hi = best->first.c;
+    while (hi - lo > 1) {
+      cert::SB B = best->first;
+      B.c = lo + (hi - lo) / 2;
+      Try a = attempt(B);
+      if (a.r && a.below) {
+        hi = B.c;
+        best = std::make_pair(B, std::move(a));
+      } else {
+        lo = B.c;
+      }
+    }
+  }
+  for (int round = 0; round < 3; ++round) {
+    std::optional<cert::SB> B = sbAbove(best->second.r->potential, pr.vars);
+    if (!B || *B == best->first) break;
+    Try a = attempt(*B);
+    if (!a.r || !a.below) break;
+    best = std::make_pair(*B, std::move(a));
+  }
+  RecFound out;
+  out.r = std::move(*best->second.r);
+  out.bound = best->first;
+  out.rec.group = rc.grp;
+  out.rec.index = K;
+  out.rec.rank = *rank;
+  out.rec.boundCert = best->second.qc;
+  // the number: of the summary's bound (what the checker compares it with)
+  out.r.numeric = cert::numericBound(f.pre, sbPotC(out.bound));
+  if (f.source) {
+    std::string src = *f.source;
+    const std::string from = "\"f\":" + std::to_string(pr.placeholder), to = "\"f\":" + std::to_string(K);
+    for (std::size_t at = src.find(from); at != std::string::npos; at = src.find(from, at + to.size()))
+      src.replace(at, from.size(), to);
+    out.source = src;
+  }
+  return out;
 }
 
 /// Options `symbolic` and `pot-certificates`: a function whose only errors are loops without an

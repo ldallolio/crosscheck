@@ -1096,21 +1096,28 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
   let mut status : UInt32 := 0
   for c in certs do
     let Γ := c.contracts.map (·.map (·.2))
-    for k in c.contracts do
-      if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
+    -- the summaries of a recursive group are checked, not assumed
+    let grpIdx : List Nat := match c.recur with
+      | some (grp, _, _, _, _) => grp.map (·.1)
+      | none => []
+    for (k, i) in c.contracts.zip (List.range c.contracts.length) do
+      if let some (name, F) := k then
+        if grpIdx.contains i then IO.println s!"SUMMARY  {name} (recursive group): bound {showSB F.bound}"
+        else IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
     -- with a divisor (theorem `MiniC.scaledValidated_sound`): the program with every cost
     -- multiplied by it, the contracts' bounds too
     let d := c.scale
     -- a function of a recursive group (theorem `MiniC.recValidated_sound`): the group checked
-    -- with the certificates of all its functions in the file, which share the contracts
+    -- with the certificates in the file of the same group and the same contracts (any such
+    -- set is sound: `recGroupOk` asks a certificate for every function of the group)
     let ok := match c.recur with
       | some (grp, _, _, _, _) =>
-        let members := certs.filter (fun m => match m.recur with
-          | some (g', _, _, _, _) => g' == grp | none => false)
+        let members := certs.filter (fun m => (match m.recur with
+          | some (g', _, _, _, _) => g' == grp | none => false) &&
+          sameContracts (m.contracts.map (·.map (·.2))) Γ)
         let rcs := members.filterMap (fun m => m.recur.map fun (_, i, rk, bc, pcs) =>
           (⟨i, rk, m.pot, m.post, m.potAfter, m.body, bc, pcs⟩ : RecCert))
-        let sameΓ := members.all (fun m => sameContracts (m.contracts.map (·.map (·.2))) Γ)
-        d = 1 && sameΓ && recGroupOk Γ grp rcs
+        d = 1 && recGroupOk Γ grp rcs
       | none =>
         if d = 1 then checkPot Γ c.pre c.pot c.body c.post c.potAfter
         else decide (0 < d) &&
