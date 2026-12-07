@@ -117,6 +117,29 @@ CPP
 "$checker" "$out/tri.json" >"$out/tri.chk" || true
 grep -qF 'ACCEPTED tri: potential 4 + max(0, 9*tri::x) + 2 * max(0, tri::x) * max(0, tri::x), at most 20904' "$out/tri.chk" &&
   grep -q '^VALIDATED tri' "$out/tri.chk" || { cat "$out/tri.chk"; echo "triangular nest not certified as a triangle"; exit 1; }
+# A certificate with a divisor (Lean `MiniC.scaledValidated_sound`): the bubble sort of
+# triangular.cpp needs the halves of a triangle; checked with every cost times 4, it proves the
+# bound of the amortised loop rule (94845). Changing the divisor or the number is rejected.
+"$tool" --opt=symbolic --opt=minic --opt=pot-certificates="$out/tri_div.json" \
+  "$(dirname "$0")/certificates/triangular.cpp" -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || true
+"$checker" "$out/tri_div.json" >"$out/tri_div.chk" || true
+grep -q '^ACCEPTED bubble: potential (.*) / 4, at most 94845$' "$out/tri_div.chk" &&
+  grep -q '^VALIDATED bubble' "$out/tri_div.chk" || { cat "$out/tri_div.chk"; echo "bubble not certified with a divisor"; exit 1; }
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/tri_div.json"))
+b = next(c for c in d["certificates"] if c["function"] == "bubble")
+for name, change in (("five", lambda c: c.update(scale=5)), ("three", lambda c: c.update(scale=3)),
+                     ("none", lambda c: c.pop("scale")),
+                     ("lower", lambda c: c["numeric"].update(bound=c["numeric"]["bound"] - 1))):
+    c = json.loads(json.dumps(b))
+    change(c)
+    json.dump({**d, "certificates": [c]}, open(f"{out}/tri_div_{name}.json", "w"))
+PY
+for m in five three none lower; do
+  if "$checker" "$out/tri_div_$m.json" | grep -q '^ACCEPTED'; then echo "divisor mutation $m accepted"; exit 1; fi
+done
 # TPDB Loopus2014_ex1 (a call behind `&&` in a test, run only when the first part holds) and
 # DivMinus2 (a loop left when `ytmp != 0` fails: `ytmp = 0` once its exit flag is set), and
 # amir2's `while (x5-- > 0)` (`while (x5 > 0) { x5--; ... } x5--`, a bound x1 + x5*x2).

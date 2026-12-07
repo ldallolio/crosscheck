@@ -1040,6 +1040,10 @@ structure PotCertificate where
   /-- A number: the potential at the entry is at most it under `pre` (theorem
       `checkPot_num_le`). -/
   numeric : Option (Nat × QCert)
+  /-- A divisor `d ≥ 1`: the certificate is checked on the program with every cost multiplied by
+      `d`, without contracts, and proves `cost ≤ potential / d` (theorem
+      `MiniC.scaledValidated_sound`). -/
+  scale : Nat
 
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   let ver ← getNat j "version"
@@ -1063,7 +1067,10 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
             pure (some (nameOf k "name", ⟨pre, ← getSB k "bound", [], mods, none⟩)),
       ← match c.getObjVal? "numeric" with
         | .error _ => pure none
-        | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert")))⟩
+        | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert"))),
+      ← match c.getObjVal? "scale" with
+        | .error _ => pure 1
+        | .ok _ => getNat c "scale"⟩
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
     execution from `pre` costs at most `max(0, potential)`. -/
@@ -1073,7 +1080,12 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let Γ := c.contracts.map (·.map (·.2))
     for k in c.contracts do
       if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
-    let ok := checkPot Γ c.pre c.pot c.body c.post c.potAfter
+    -- with a divisor (theorem `MiniC.scaledValidated_sound`): the program with every cost
+    -- multiplied by it, without contracts
+    let d := c.scale
+    let ok := if d = 1 then checkPot Γ c.pre c.pot c.body c.post c.potAfter
+      else decide (0 < d) && c.contracts.all (·.isNone) &&
+        checkPot [] c.pre c.pot (c.body.scaleW d) c.post c.potAfter
     let show1 (p : Pot) : String :=
       let terms := p.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
       " + ".intercalate (if p.k = 0 && !terms.isEmpty then terms else toString p.k :: terms)
@@ -1084,16 +1096,18 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
       " * ".intercalate ((if t.1 = 1 then [] else [toString t.1]) ++
         t.2.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})")
     let A := " + ".intercalate (show1 c.pot.base :: exs ++ pos)
+    let A := if d = 1 then A else s!"({A}) / {d}"
     -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
     -- contracts are assumed not to touch the source's flags): a bound for a
     -- program that nothing ties to the C function is not a result, so it is refused
     let okV := match c.source with
-      | some (.jumps r j) => validateJ [] Γ.length c.body.erase r j
+      | some (.jumps r j) => validateJ [] (if d = 1 then Γ.length else 0) c.body.erase r j
       | _ => false
     let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
-    -- theorem `checkPot_num_le`: a number, when the precondition bounds the potential
+    -- theorem `checkPot_num_le` (with a divisor `d`, `scaled_num_le`: the potential at most
+    -- `d · N`): a number, when the precondition bounds the potential
     let (okN, num) := match c.numeric with
-      | some (N, cN) => (qLe c.pre 0 c.pot (kq N) cN, s!", at most {N}")
+      | some (N, cN) => (qLe c.pre 0 c.pot (kq (d * N)) cN, s!", at most {N}")
       | none => (true, "")
     let ok := ok && okN
     IO.println s!"{if ok && okV then "ACCEPTED" else "REJECTED"} {c.name}: potential {A}{num}{rel}"

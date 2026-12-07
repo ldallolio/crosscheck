@@ -32,6 +32,9 @@ struct PotResult {
   /// A number: the precondition bounds the potential at the entry by it (Lean
   /// `checkPot_num_le`), with the certificate of the comparison; none if a term is unbounded.
   std::optional<std::pair<std::uint64_t, QCert>> numeric;
+  /// A divisor (Lean `MiniC.scaledValidated_sound`): the certificate proves `scale · cost <=
+  /// potential`; `numeric` is then already divided by it.
+  std::uint64_t scale = 1;
 };
 
 /// Only nodes that `synthesizePotentials` reads (no `whileLog`, `whileUp`, `whileSz`, ...):
