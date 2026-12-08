@@ -415,7 +415,12 @@ the arrays for every index (`ArrPre`, assumed, printed as ASSUMED) are used at g
    facts are candidate terms (`nnz - rowStart[i]`);
 5. test `tests/certificates/arrays.cpp` (compressed sparse rows), must-reject mutations, a Lean
    example made from the generator's certificate (`scratchpad/tools/pot2lean.py`), docs.
-To read before citing: Bradley, Manna and Sipma's array property fragment (VMCAI 2006). Also a Lean
+To read before citing: Bradley, Manna and Sipma's array property fragment (VMCAI 2006).
+State 2026-12-08: steps 1-4 done (`spmv`: `18 + 15 n + 10 (nnz - rowStart[0])`, linear in
+`n + nnz`; `rows`). Open: the same nest whose inner loop follows the reads directly, with no
+statement between them, gets no amortised potential (`rowsAfter`, `rowsEmpty` in the session's
+probes: no solution of the linear search, or a comparison without a certificate); no `no_` case
+of mini-C for reads (every other form is an unknown value on both sides). Also a Lean
 checker for the proofs of neural-network verifiers (Marabou), with exact arithmetic. That would
 certify the network with exact numbers, not its floating-point computation; this gap is open.
 

@@ -20,3 +20,17 @@ CROSSCHECK_REALTIME void spmv(int n, int nnz, const int* rowStart, const int* co
     y[i] = s;
   }
 }
+
+// the sum of each row's entries, stored at its row (the example of the Lean file PotArray)
+CROSSCHECK_REALTIME void rows(int n, int nnz, const int* rowStart, int* out) {
+  CROSSCHECK_REQUIRE(n >= 0 && nnz >= 0);
+  CROSSCHECK_FORALL(j, 0 <= j && j < n, rowStart[j] <= rowStart[j + 1]);
+  CROSSCHECK_FORALL(j, 0 <= j && j <= n, 0 <= rowStart[j] && rowStart[j] <= nnz);
+  for (int i = 0; i < n; i++) {
+    int lo = rowStart[i];
+    int hi = rowStart[i + 1];
+    int s = 0;
+    for (int k = lo; k < hi; k++) s += out[k];
+    out[i] = s;
+  }
+}

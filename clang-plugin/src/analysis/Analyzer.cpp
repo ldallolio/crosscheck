@@ -3937,6 +3937,15 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
 
   if (!fc.summary.requires_.empty())
     assume("preconditions of '" + rep.name + "' hold at its external call sites");
+  // Arrays (certificates with potentials): the properties of `CROSSCHECK_FORALL`, and that the
+  // arrays read through parameters pointing to `const` integers keep their contents while it runs.
+  if (const auto* cb = dyn_cast_or_null<CompoundStmt>(def->getBody()))
+    for (const Stmt* st : cb->body()) {
+      if (asMarker(st, "require")) continue;
+      if (!asMarker(st, "forall")) break;
+      assume("the property of the arrays of '" + rep.name + "' at line " +
+             std::to_string(ctx_.getSourceManager().getExpansionLineNumber(st->getBeginLoc())) + " holds");
+    }
 
   fc.summary.wcet = total;
   rep.bounded = !total.inf && fc.summary.ok;
@@ -8485,6 +8494,15 @@ Report Analyzer::run() {
       }
       for (FunctionReport& rep : report.functions)
         if (rep.name == f.name) {
+          // a certificate that reads elements of arrays: they keep their contents while it runs
+          if (r && f.arrays && !f.arrays->cells.empty()) {
+            std::set<std::size_t> used;
+            for (const cert::CellC& c : f.arrays->cells) used.insert(c.arr);
+            std::string names;
+            for (std::size_t a : used)
+              names += (names.empty() ? "" : ", ") + (a < f.arrays->names.size() ? f.arrays->names[a] : "?");
+            rep.assumptions.push_back("the arrays " + names + " of '" + rep.name + "' are not written while it runs");
+          }
           rep.potCertificate = text;
           rep.potFound = r.has_value();
           if (r && r->numeric) rep.potBound = r->numeric->first;

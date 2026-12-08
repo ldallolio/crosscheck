@@ -2495,10 +2495,13 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         for (std::size_t k = from, end = small.size(); k < end; ++k)
           for (const auto& [x, a] : b.assigns)
             if (at(small[k].sv, x) == 0 && !freeA(*gArrays, small[k], x)) put(substT(small[k], x, a));
-        linear(small);
+        const bool noneSmall = linear(small);
         if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1')
+        {
           std::fprintf(stderr, "[arr] linear search over the array terms (%zu): %s\n", small.size(),
-                       val.empty() ? "nothing" : "found");
+                       !val.empty() ? "found" : noneSmall ? "no solution" : "undecided");
+          for (const Lin& t : small) std::fprintf(stderr, "[arr]     %s\n", linString(t, {}).c_str());
+        }
       }
     }
     // Products of multipliers (Lean `MonoPot`): with one or two parameters, every product of two

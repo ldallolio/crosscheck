@@ -329,6 +329,8 @@ done
 "$checker" "$out/arr.json" >"$out/arr.chk" || true
 grep -qF 'ACCEPTED spmv: potential 18 + max(0, 15*spmv::n) + max(0, -10*rowStart[0] + 10*γ1)' "$out/arr.chk" &&
   grep -q '^VALIDATED spmv' "$out/arr.chk" || { cat "$out/arr.chk"; echo "spmv not certified"; exit 1; }
+grep -qF 'ACCEPTED rows: potential 15 + max(0, 15*rows::n) + max(0, -7*rowStart[0] + 7*γ1)' "$out/arr.chk" &&
+  grep -q '^VALIDATED rows' "$out/arr.chk" || { cat "$out/arr.chk"; echo "rows not certified"; exit 1; }
 grep -q '^ASSUMED  array property of spmv' "$out/arr.chk" || { cat "$out/arr.chk"; echo "spmv: properties not shown"; exit 1; }
 python3 - "$out" <<'PY'
 import json, sys
