@@ -114,6 +114,10 @@ statements:
     note: "arrays: a cell is a variable that stands for an element a[e] of an array the function does not write, read from the array whenever it is evaluated; after x := a, a cell whose index mentions x is its partner before; properties of the arrays for every index, assumed, used at given indices (arrFact); example: compressed sparse rows, potential 15 + 15 n + 7 (nnz - rowStart[0])"
     module: ImperativeOptimization.PotArray
     lean: [arrBase, arrCode, ACmd.read, MStmt.read, MStmt.readsOk, Cell, ArrPre, ACtx, ACtx.partner, Lin.substA, Lin.substOk, Lin.freeA, frameOfA, PCmd.read, PCmd.arrFact, checkPotA, ArrAgree, view, ArrPre.Holds, eval_substA, checkPotA_sound, MiniC.potValidatedA_sound, rowsExBody, rowsExAC, rowsEx_checks, rowsEx_rejected, rowsEx_pres_hold]
+  - paper_labels: [prop:pot-rules]
+    note: "loops as tail recursion: a loop ends in the same states at the same costs as a call of the procedure if b then (c; call) else skip; the rule for recursive procedures with potentials (a rank that falls at each call) gives the loop rule for tests of positive cost, the invariant potential being the rank"
+    module: ImperativeOptimization.LoopRec
+    lean: [Cmd.map, exec_map, exec_unmap, pre_map, pre_unmap, validPot_map_iff, exec_while_call, pre_while_call, validPot_call, validPot_post_lt, validPot_rec, validPot_while_of_rec]
   - paper_labels: [def:pot-triple, prop:pot-rules]
     note: "triples with potentials (Carbonneaux, Hoffmann and Shao's {Phi} S {Phi'}, also bounding non-terminating executions); the loop rule Q:Loop; example: an amortised nest, linear where the product bound is quadratic"
     module: ImperativeOptimization.Language
