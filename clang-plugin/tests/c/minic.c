@@ -724,3 +724,20 @@ int no_if_increment_both_sides(int n) {
     if (j++ > j - 2) s++;
   return s;
 }
+
+/* elements of an array the function only reads (a parameter pointing to `const` integers of the
+   variable's type): mini-C `read`, an unknown value for the ordinary checker; an element of another
+   type, or through a pointer to non-`const` integers, is an unknown value in the source too */
+int ok_read(const int *row, const short *narrow, int *out, int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 50);
+  int s = 0;
+  for (int i = 0; i < n; i++) {
+    int lo = row[i];
+    int hi = row[i + 1];
+    int w = narrow[i];
+    int v = out[i];
+    if (lo < hi) s++;
+    if (w > v) s += 2;
+  }
+  return s;
+}
