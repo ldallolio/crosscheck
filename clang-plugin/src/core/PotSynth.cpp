@@ -129,6 +129,8 @@ struct Builder {
   /// Candidate terms of the potentials, by kind: tests of loops, tests of conditionals,
   /// relations kept by loops.
   std::vector<Lin> loopTerms, testTerms, invTerms;
+  /// Arrays: what the facts of the arrays bound by a logical variable leave (`nnz - a[i]`).
+  std::vector<Lin> factTerms;
   std::vector<int> loopTermDepth;  ///< the loops around each loop of `loopTerms`
   int loopDepth = 0;
   std::vector<std::pair<std::size_t, PExp>> assigns;
@@ -250,7 +252,10 @@ struct Builder {
           const Lin& f = n.post.back();
           if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1')
             std::fprintf(stderr, "[arr] fact %s\n", linString(f, {}).c_str());
-          invTerms.push_back(Lin{vsmul(-1, f.sv), vsmul(-1, f.lv), -f.c});
+          // only a bound by a logical variable (`a[i] <= nnz`): what is left of it pays for work
+          // across iterations; orders between elements and signs are facts, not terms
+          if (std::any_of(f.lv.begin(), f.lv.end(), [](std::int64_t v) { return v != 0; }))
+            factTerms.push_back(Lin{vsmul(-1, f.sv), vsmul(-1, f.lv), -f.c});
         }
         s->ob1 = ob(Q, 0, Term{B}, Term{A});
         return s;
@@ -564,6 +569,7 @@ constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an eme
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
 constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
+constexpr std::size_t kArrayTerms = 4;            ///< more of them for a function that reads arrays
 constexpr std::size_t kShortTerms = 6, kSecondTerms = 10;
 constexpr std::uint64_t kAfterNone = 10;  ///< the share of the limits of the later searches when the linear one has no solution
 constexpr std::uint64_t kProductWork = 80000000;  ///< of the search with multipliers (on TPDB successes need at most 72 million)
@@ -2365,7 +2371,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   std::vector<Lin> base;
   auto addTerm = [&](const Lin& t0) {
     const Lin t = linOf(t0.sv, t0.lv, t0.c);
-    if ((t.sv.empty() && t.lv.empty()) || base.size() >= kTerms) return;
+    // with arrays, room for the terms over cells too (only functions that read arrays)
+    if ((t.sv.empty() && t.lv.empty()) || base.size() >= kTerms + (gArrays ? kArrayTerms : 0)) return;
     if (gArrays)
       for (const auto& [x, a] : b.assigns)
         if (!substOk(*gArrays, t, x, a)) {
@@ -2383,13 +2390,17 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   for (std::size_t k = 0, end = base.size(); k < end; ++k)
     for (const auto& [x, a] : b.assigns)
       if (at(base[k].sv, x) != 0) addTerm(substT(base[k], x, a));
-  for (const Lin& t : b.invTerms) addTerm(t);
-  // with arrays: what the terms over cells were before the assignments that move their cells
-  // (`nnz - a[i]` before `i = i + 1` is `nnz - a[i + 1]`)
-  if (gArrays)
-    for (std::size_t k = 0, end = base.size(); k < end; ++k)
+  // with arrays: the terms of the facts, and what the terms over cells were before the
+  // assignments that move their cells (`nnz - a[i]` before `i = i + 1` is `nnz - a[i + 1]`), right
+  // after the loop terms (the search with fewer terms keeps the first ones)
+  if (gArrays) {
+    const std::size_t from = base.size();
+    for (const Lin& t : b.factTerms) addTerm(t);
+    for (std::size_t k = from, end = base.size(); k < end; ++k)
       for (const auto& [x, a] : b.assigns)
         if (at(base[k].sv, x) == 0 && !freeA(*gArrays, base[k], x)) addTerm(substT(base[k], x, a));
+  }
+  for (const Lin& t : b.invTerms) addTerm(t);
   for (const Lin& t : b.testTerms) addTerm(t);
   // Frames: the terms over the variables put back last, so that the potential after a frame is
   // written as the part after its body followed by the kept part (Lean `QPot.add`)
@@ -2458,11 +2469,37 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       };
       if (base.empty() || !val.empty()) continue;
       const bool none = linear(base);
+      if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[arr] linear search, %zu multipliers, %zu terms: %s\n", R, base.size(),
+                     !val.empty() ? "found" : none ? "no solution" : "undecided (work limit or too many cases)");
       if (!none) undecided = true;
       // Too many cases: fewer terms (with no solution over all of them there is none over some).
       if (!none && val.empty() && base.size() > kShortTerms)
         linear(std::vector<Lin>(base.begin(), base.begin() + kShortTerms));
       if (val.empty() && R == 0 && !second.empty()) linear(second);
+      // with arrays: the loop terms and the terms of the facts of the arrays only
+      if (val.empty() && gArrays && !b.factTerms.empty()) {
+        std::vector<Lin> small;
+        auto put = [&](const Lin& t0) {
+          const Lin t = linOf(t0.sv, t0.lv, t0.c);
+          if (t.sv.empty() && t.lv.empty()) return;
+          for (const Lin& q : small)
+            if (q.sv == t.sv && q.lv == t.lv) return;
+          for (const auto& [x, a] : b.assigns)
+            if (!substOk(*gArrays, t, x, a)) return;
+          small.push_back(t);
+        };
+        for (const Lin& t : b.loopTerms) put(t);
+        const std::size_t from = small.size();
+        for (const Lin& t : b.factTerms) put(t);
+        for (std::size_t k = from, end = small.size(); k < end; ++k)
+          for (const auto& [x, a] : b.assigns)
+            if (at(small[k].sv, x) == 0 && !freeA(*gArrays, small[k], x)) put(substT(small[k], x, a));
+        linear(small);
+        if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1')
+          std::fprintf(stderr, "[arr] linear search over the array terms (%zu): %s\n", small.size(),
+                       val.empty() ? "nothing" : "found");
+      }
     }
     // Products of multipliers (Lean `MonoPot`): with one or two parameters, every product of two
     // or three of them, each giving to its parent; the base and the multipliers as above.
