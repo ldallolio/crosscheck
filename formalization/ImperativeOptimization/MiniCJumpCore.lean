@@ -394,5 +394,6 @@ def quietCmd (n : Nat) (G W : List Nat) : ACmd → Bool
   | .dead _ c => quietCmd n G W c
   | .call _ f _ _ _ _ => decide (f < n)
   | .frame _ c => quietCmd n G W c
+  | .read _ x _ e => !W.contains x && zeroOn G e.sv && G.all (fun g => decide (g < arrBase))
 
 end ImperativeOptimization.MiniC

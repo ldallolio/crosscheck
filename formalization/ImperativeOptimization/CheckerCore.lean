@@ -20,6 +20,21 @@ namespace ImperativeOptimization.Checker
 /-- Valuations of variables. -/
 abbrev Env := Nat → Int
 
+/-! ### Arrays
+
+The elements of the arrays a function reads live in the same valuation as its variables, at
+codes from `arrBase` on: element `j` of array `a` is the value at `arrCode a j`. Program
+variables are below `arrBase`, so that no assignment writes an array. -/
+
+/-- The first code of the array elements. -/
+def arrBase : Nat := 4294967296
+
+/-- An integer as a natural number, one to one (`0, -1, 1, -2, ...` as `0, 1, 2, 3, ...`). -/
+def zz (j : Int) : Nat := if 0 ≤ j then 2 * j.toNat else 2 * (-j).toNat - 1
+
+/-- The code of element `j` of array `a` (Cantor's pairing of `a` and `zz j`, from `arrBase` on). -/
+def arrCode (a : Nat) (j : Int) : Nat := arrBase + (a + zz j) * (a + zz j + 1) / 2 + a
+
 /-! ### Dense integer vectors -/
 
 /-- `dot l f = Σᵢ l[i] * f i`. -/
@@ -403,6 +418,9 @@ inductive ACmd where
       that may run again during the call, the caller's own locals being its own in C. Not a
       case of `check` (only of certificates with potentials, `PCmd.frame`). -/
   | frame (xs : List Nat) (c : ACmd) : ACmd
+  /-- `x := a[e]`: the element `e` of the array `a` (an array the function does not write), at
+      cost `w`. Not a case of `check` (only of certificates with potentials, `PCmd.read`). -/
+  | read (w : Nat) (x : Nat) (a : Nat) (e : PExp) : ACmd
   deriving DecidableEq
 
 /-- A function of a program certificate: its triple, the variables it may modify, and
@@ -532,6 +550,7 @@ def writes (fs : List FunCert) : ACmd → List Nat
     | some F => F.mods
     | none => []
   | .frame xs c => (writes fs c).filter (fun x => !decide (x ∈ xs))
+  | .read _ x _ _ => [x]
 
 /-- The constraints of `P` that do not mention the variables `M`. -/
 def frameOf (M : List Nat) (P : List Lin) : List Lin :=
@@ -734,6 +753,7 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
           SB.le (callBound w F.bound ubs) B &&
           decide (Q = frameOf F.mods P)
   | .frame _ _, _, _ => false
+  | .read _ _ _ _, _, _ => false
 
 /-- The cases of a loop with cases: the tree of tests of shape `sh` from the case numbered
     `idx`, the tests on the way being `path`. At a case (a `weaken` node around its body): the

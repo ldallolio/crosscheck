@@ -48,7 +48,8 @@ theorem call_at {self : Option RecCtx}
     variables of `writes` (for a call: the callee's declared ones). -/
 theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
     (self : Option RecCtx) (c : PCmd) :
-    ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot), checkPotR self Γ P A c Q B = true →
+    ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot),
+      checkPotR ACtx.empty self Γ P A c Q B = true →
       ∀ ρ, CallsOk Φ Γ self ρ → ∀ s t n, holds P ρ s → Exec Φ c.toCmd s t n →
         ∀ x, x ∉ c.writes Γ → t x = s x := by
   induction c with
@@ -58,7 +59,7 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
   | frame xs Q₀ A₀ B₀ K cert c ih =>
     intro P A Q B h ρ hΓ s t n hs he x hx
     simp only [checkPotR, Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨⟨hc, _⟩, _⟩, _⟩, _⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨⟨⟨_, hc⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := h
     cases he with
     | frame e =>
       by_cases hm : x ∈ xs
@@ -91,6 +92,16 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
     intro _ _ _ _ _ _ _ s t n _ he x _
     cases he with
     | atom h => rw [h.1]
+  | read w y arr e _ =>
+    intro _ _ _ _ _ _ _ s t n _ he x hx
+    cases he with
+    | atom h =>
+      subst h
+      simp only [PCmd.writes, List.mem_singleton] at hx
+      exact Function.update_of_ne hx _ _
+  | arrFact _ _ _ _ =>
+    intro _ _ _ _ _ _ _ s t n _ he x _
+    cases he; rfl
   | seq c₁ mid midPot c₂ ih₁ ih₂ =>
     intro P A Q B h ρ hΓ s t n hs he x hx
     simp only [checkPotR, Bool.and_eq_true] at h
@@ -102,7 +113,7 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
   | ite w g A₁ A₂ _ _ c₁ c₂ ih₁ ih₂ =>
     intro P A Q B h ρ hΓ s t n hs he x hx
     simp only [checkPotR, Bool.and_eq_true] at h
-    obtain ⟨⟨⟨h₁, h₂⟩, _⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨_, h₁⟩, h₂⟩, _⟩, _⟩ := h
     simp only [PCmd.writes, List.mem_append, not_or] at hx
     cases he with
     | iteTrue hb e =>
@@ -116,7 +127,7 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
   | «while» w g Ab _ _ body ih =>
     intro P A Q B h ρ hΓ s t n hs he x hx
     simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨_, hb⟩, _⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨_, _⟩, hb⟩, _⟩, _⟩ := h
     simp only [PCmd.writes] at hx
     simp only [PCmd.toCmd] at he
     generalize hcw : Cmd.while w (fun s => decide (g.eval s ≤ 0)) body.toCmd = cw at he
@@ -133,7 +144,7 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
   | whileAnd w gs Ab _ _ body ih =>
     intro P A Q B h ρ hΓ s t n hs he x hx
     simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨_, hb⟩, _⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨_, _⟩, hb⟩, _⟩, _⟩ := h
     simp only [PCmd.writes] at hx
     simp only [PCmd.toCmd] at he
     generalize hcw : Cmd.while w (fun s => gs.all (fun e => decide (e.eval s ≤ 0))) body.toCmd = cw at he
@@ -154,7 +165,7 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
   | iteEq w g sgn sgnCert A₁ A₂ _ _ c₁ c₂ ih₁ ih₂ =>
     intro P A Q B h ρ hΓ s t n hs he x hx
     simp only [checkPotR, Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨hsg, h₁⟩, h₂⟩, _⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨⟨_, hsg⟩, h₁⟩, h₂⟩, _⟩, _⟩ := h
     simp only [PCmd.writes, List.mem_append, not_or] at hx
     cases he with
     | iteTrue hb e =>
@@ -177,7 +188,7 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
     split at h
     · next F hF =>
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨⟨⟨hpre, _⟩, _⟩, _⟩ := h
+      obtain ⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hpre⟩, _⟩, _⟩, _⟩ := h
       obtain ⟨pre_at, hrank⟩ := call_at hpre hs
       simp only [PCmd.writes, hF] at hx
       cases he with
@@ -200,7 +211,7 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
 structure RecMember (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option FunCert)) (grp : List (ℕ × Lin))
     (f : ℕ) (rk : Lin) : Prop where
   cert : ∃ F c A Q B, Γ[f]? = some (some F) ∧ Φ f = c.toCmd ∧
-    checkPotR (some (grp, rk)) Γ F.pre A c Q B = true ∧
+    checkPotR ACtx.empty (some (grp, rk)) Γ F.pre A c Q B = true ∧
     (∀ ρ s, holds F.pre ρ s → qVal A ρ s ≤ F.bound.eval ρ) ∧
     (∀ ρ t, holds Q ρ t → holds F.post ρ t) ∧ (∀ x ∈ c.writes Γ, x ∈ F.mods)
 

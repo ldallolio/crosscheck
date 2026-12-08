@@ -340,6 +340,7 @@ def nf : ACmd → ACmd
   | .dead _ c => nf c
   | .call w f inst _ _ _ => .call w f (inst.map canon) [] [] []
   | .frame xs c => .frame xs (nf c)
+  | .read w x a e => .read w x a (canon e)
 
 /-- The statements of `p` (a normal form: a right-nested sequence without `skip`) begin
     the sequence `c`: what follows them. -/

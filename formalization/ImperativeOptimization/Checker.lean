@@ -701,6 +701,7 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .dead _ c => c.toCmd
   | .call w f _ _ _ _ => Cmd.call w f
   | .frame xs c => Cmd.frame (restore xs) c.toCmd
+  | .read w x a e => Cmd.atom w (fun s t => t = Function.update s x (s (arrCode a (e.eval s))))
 
 /-- What is required of the function `f` with the certificate `F` in the environment `Φ`
     (proved for checked bodies, assumed for contracts): its triple for every valuation of
@@ -2641,6 +2642,11 @@ theorem check_sound_cases (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
     exact ⟨valid_conseq (P := fun _ => False) hF (valid_unreachable _ _ _) (le_refl _)
       (fun _ hq => hq), fun s _ _ hs => (hF s hs).elim⟩
   | frame xs c _ =>
+    refine ⟨?_, ?_, end_none (fun _ _ _ => by simp [checkEnd])⟩
+    on_goal 2 => exact leaf_only_cases_sound (end_none (fun _ _ _ => by simp [checkEnd])) (fun _ _ _ _ _ => by simp [checkCases])
+    intro P Q B h ρ
+    simp [check] at h
+  | read w x a e =>
     refine ⟨?_, ?_, end_none (fun _ _ _ => by simp [checkEnd])⟩
     on_goal 2 => exact leaf_only_cases_sound (end_none (fun _ _ _ => by simp [checkEnd])) (fun _ _ _ _ _ => by simp [checkCases])
     intro P Q B h ρ

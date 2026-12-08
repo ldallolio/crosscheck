@@ -358,6 +358,23 @@ theorem quiet_assign {w x : ℕ} {a : PExp} (hx : x ∉ W) (ha : Indep G a) :
   refine ⟨_, rfl, ?_, Keeps.update σ' hx _⟩
   rw [ha σ σ' hag]; exact hag.update x _
 
+/-- A read of an array: the ghost variables are below the array elements, so the value read
+    does not depend on them. -/
+theorem quiet_read {w x a : ℕ} {e : PExp} (hx : x ∉ W) (he : Indep G e)
+    (hG : ∀ g ∈ G, g < arrBase) : Quiet nq G W (ACmd.read w x a e).toCmd := by
+  simp only [ACmd.toCmd, Quiet]
+  intro σ τ σ' hr hag
+  subst hr
+  have h1 : e.eval σ' = e.eval σ := (he σ σ' hag).symm
+  have h2 : σ' (arrCode a (e.eval σ)) = σ (arrCode a (e.eval σ)) := by
+    refine (hag _ (fun hm => ?_)).symm
+    have := hG _ hm
+    have : arrBase ≤ arrCode a (e.eval σ) := by unfold arrCode; omega
+    omega
+  refine ⟨_, rfl, ?_, Keeps.update σ' hx _⟩
+  rw [h1, h2]
+  exact hag.update x _
+
 theorem quiet_havoc {w x : ℕ} (hx : x ∉ W) : Quiet nq G W (ACmd.havoc w x).toCmd := by
   simp only [ACmd.toCmd, Quiet]
   intro σ τ σ' hr hag
@@ -2408,6 +2425,11 @@ theorem quiet_of_quietB {nq : ℕ} {G W : List ℕ} : ∀ c : ACmd, quietCmd nq 
   | havoc w x =>
     intro h; simp only [quietCmd, Bool.not_eq_true'] at h
     exact quiet_havoc (by simpa using h)
+  | read w x a e =>
+    intro h
+    simp only [quietCmd, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true,
+      decide_eq_true_eq] at h
+    exact quiet_read (by simpa using h.1.1) (indep_of_zeroOn h.1.2) h.2
   | havocC w x cs =>
     intro h; simp only [quietCmd, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at h
     exact quiet_havocC (by simpa using h.1) fun g hg => indep_of_zeroOn (h.2 g hg)
