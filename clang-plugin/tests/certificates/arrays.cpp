@@ -9,7 +9,9 @@
 // y = A x for a sparse matrix of `n` rows and `nnz` entries; the row starts only go up
 CROSSCHECK_REALTIME void spmv(int n, int nnz, const int* rowStart, const int* col,
                               const int* val, const int* x, int* y) {
-  CROSSCHECK_REQUIRE(n >= 0);
+  CROSSCHECK_REQUIRE(n >= 0 && nnz >= 0);
+  CROSSCHECK_FORALL(j, 0 <= j && j < n, rowStart[j] <= rowStart[j + 1]);
+  CROSSCHECK_FORALL(j, 0 <= j && j <= n, 0 <= rowStart[j] && rowStart[j] <= nnz);
   for (int i = 0; i < n; i++) {
     int lo = rowStart[i];
     int hi = rowStart[i + 1];

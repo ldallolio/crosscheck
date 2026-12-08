@@ -99,7 +99,7 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
       subst h
       simp only [PCmd.writes, List.mem_singleton] at hx
       exact Function.update_of_ne hx _ _
-  | arrFact _ _ _ _ =>
+  | arrFact _ _ _ _ _ =>
     intro _ _ _ _ _ _ _ s t n _ he x _
     cases he; rfl
   | seq c₁ mid midPot c₂ ih₁ ih₂ =>

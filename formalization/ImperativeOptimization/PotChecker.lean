@@ -40,7 +40,7 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
   | .call w f _ _ _ => Cmd.call w f
   | .frame xs _ _ _ _ _ c => Cmd.frame (restore xs) c.toCmd
   | .read w x a e _ => Cmd.atom w (fun s t => t = Function.update s x (s (arrCode a (e.eval s))))
-  | .arrFact _ _ _ _ => Cmd.skip
+  | .arrFact _ _ _ _ _ => Cmd.skip
   | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
@@ -659,9 +659,11 @@ theorem fold_move_eval (ac : ACtx) (x : ℕ) (a : PExp) (e : Lin) (ρ σ : Env) 
   | [], acc => by simp
   | c :: L, acc => by
       rw [List.foldl_cons, fold_move_eval ac x a e ρ σ L]
+      by_cases h0 : coeff e.sv c.code = 0
+      · cases hp : ac.partner x a c <;> simp [ACtx.moveStep, pTerm, hp, h0]
       cases hp : ac.partner x a c with
       | none => simp [ACtx.moveStep, pTerm, hp]
-      | some p => simp [ACtx.moveStep, pTerm, hp, Lin.move_eval]; ring
+      | some p => simp [ACtx.moveStep, pTerm, hp, h0, Lin.move_eval]; ring
 
 /-- **Assignment with cells.** After `x := v` with `v` the value of `a` in the view, a form
     `e` (each cell whose index mentions `x` having a partner) has the value its substitution
@@ -1192,27 +1194,32 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
       · rw [eval_view_update_free (hQx e' he')]; exact hs.2 e' he'
       · have := qLe_sound hle hs.2
         rwa [qVal_congrL hBx (fun e' he' => eval_view_update_free he' M ρ s _)]
-  | arrFact i t cs certs =>
+  | arrFact i t cs certs cert =>
     intro P A Q B h ρ M _ hpre
     simp only [checkPotR] at h
     split at h
     · next pr hpr =>
       simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨⟨⟨⟨ht, hsl⟩, hg⟩, rfl⟩, rfl⟩ := h
+      obtain ⟨⟨⟨⟨ht, hsl⟩, hg⟩, rfl⟩, hle⟩ := h
       have hpr' : pr ∈ ac.pres := List.mem_of_getElem? hpr
-      refine validPot_conseq (fun s hs => ⟨⟨hs.1, ?_⟩, le_refl _⟩) (validPot_skip _ _)
+      -- the assertion with the fact holds, so the potential after is at most the one before
+      have hQ : ∀ s, ArrAgree M s → holds P ρ (view M ac.cells s) →
+          holds (P ++ [pr.fact.slots (slotExps t cs)]) ρ (view M ac.cells s) := by
+        intro s _ hP e he
+        have henv := slots_env hnd ht hsl M s
+        have hguards := entailsAll_sound hg hP
+        rcases List.mem_append.mp he with he | he
+        · exact hP e he
+        · simp only [List.mem_singleton] at he
+          subst he
+          rw [Lin.slots_eval, henv]
+          refine hpre pr hpr' (t.eval s) (fun g hg' => ?_)
+          have := hguards _ (List.mem_map.mpr ⟨g, hg', rfl⟩)
+          rwa [Lin.slots_eval, henv] at this
+      refine validPot_conseq (fun s hs => ⟨⟨hs.1, hQ s hs.1 hs.2⟩, ?_⟩) (validPot_skip _ _)
         (fun t ht => ⟨ht, le_refl _⟩)
-      have henv := slots_env hnd ht hsl M s
-      have hguards := entailsAll_sound hg hs.2
-      intro e he
-      rcases List.mem_append.mp he with he | he
-      · exact hs.2 e he
-      · simp only [List.mem_singleton] at he
-        subst he
-        rw [Lin.slots_eval, henv]
-        refine hpre pr hpr' (t.eval s) (fun g hg' => ?_)
-        have := hguards _ (List.mem_map.mpr ⟨g, hg', rfl⟩)
-        rwa [Lin.slots_eval, henv] at this
+      have := qLe_sound hle (hQ s hs.1 hs.2)
+      omega
     · simp at h
   | dead cert c _ =>
     intro P A Q B h ρ M _ _ s hs

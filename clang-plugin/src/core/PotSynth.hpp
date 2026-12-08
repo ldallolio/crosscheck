@@ -73,7 +73,8 @@ struct RecCtxC {
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
                                               std::string* why = nullptr,
                                               const std::vector<std::optional<CallSummary>>& contracts = {},
-                                              const RecCtxC* rec = nullptr);
+                                              const RecCtxC* rec = nullptr,
+                                              const ArraysC* arrays = nullptr);
 
 }  // namespace crosscheck::cert
 

@@ -228,6 +228,7 @@ partial def parseCmd (j : Json) : Except String ACmd := do
   | "skip" => pure .skip
   | "assign" => pure (.assign (← getNat j "w") (← getNat j "x") (← parsePExp (← field j "a")))
   | "havoc" => pure (.havoc (← getNat j "w") (← getNat j "x"))
+  | "read" => pure (.read (← getNat j "w") (← getNat j "x") (← getNat j "a") (← parsePExp (← field j "e")))
   | "havocC" => pure (.havocC (← getNat j "w") (← getNat j "x") (← parseArr j "cs" parsePExp))
   | "assume" => pure (.assume (← getNat j "w") (← parseArr j "cs" parsePExp))
   | "seq" =>
@@ -1027,7 +1028,8 @@ partial def parsePCmd (j : Json) : Except String PCmd := do
   | "read" => pure (.read (← getNat j "w") (← getNat j "x") (← getNat j "a")
       (← parsePExp (← field j "e")) (← parsePotCert (← field j "cert")))
   | "arrFact" => pure (.arrFact (← getNat j "i") (← parsePExp (← field j "t"))
-      (← natList (← field j "cells") "cells") (← parseArr j "certs" parseFarkas))
+      (← natList (← field j "cells") "cells") (← parseArr j "certs" parseFarkas)
+      (← parsePotCert (← field j "cert")))
   | "frame" => pure (.frame (← natList (← field j "xs") "xs") (← parseArr j "post" parseLin)
       (← parsePot (← field j "pot")) (← parsePot (← field j "potAfter")) (← parsePot (← field j "kept"))
       (← parsePotCert (← field j "cert")) (← parsePCmd (← field j "c")))

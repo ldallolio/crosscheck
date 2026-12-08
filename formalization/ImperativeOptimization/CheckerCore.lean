@@ -419,7 +419,8 @@ inductive ACmd where
       case of `check` (only of certificates with potentials, `PCmd.frame`). -/
   | frame (xs : List Nat) (c : ACmd) : ACmd
   /-- `x := a[e]`: the element `e` of the array `a` (an array the function does not write), at
-      cost `w`. Not a case of `check` (only of certificates with potentials, `PCmd.read`). -/
+      cost `w`. For `check`, an unknown value (only certificates with potentials, `PCmd.read`,
+      know what it is). -/
   | read (w : Nat) (x : Nat) (a : Nat) (e : PExp) : ACmd
   deriving DecidableEq
 
@@ -753,7 +754,10 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
           SB.le (callBound w F.bound ubs) B &&
           decide (Q = frameOf F.mods P)
   | .frame _ _, _, _ => false
-  | .read _ _ _ _, _, _ => false
+  -- an element of an array: an unknown value for this checker (the certificates with potentials
+  -- know it, `PCmd.read`)
+  | .read w x _ _, B, Q =>
+      decide (P = Q) && Q.all (fun e => decide (coeff e.sv x = 0)) && SB.le (SB.const w) B
 
 /-- The cases of a loop with cases: the tree of tests of shape `sh` from the case numbered
     `idx`, the tests on the way being `path`. At a case (a `weaken` node around its body): the

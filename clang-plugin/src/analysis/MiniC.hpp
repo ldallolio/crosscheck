@@ -40,6 +40,15 @@ const clang::Expr* chainedStore(const clang::BinaryOperator* bo);
 /// The variable that the inner store of `chainedStore` writes (`b`).
 const clang::Expr* chainedTarget(const clang::Expr* inner);
 
+/// `p[e]` stored into a variable of type `xt`: `p` a parameter of the function pointing to
+/// `const` integers of the same signed type as `xt` (not `bool`), so the element is stored
+/// unchanged. Returns the parameter and the index expression, else none. The exporter writes it
+/// as a read of the array numbered by the parameter's position (mini-C `read`), and the
+/// certificate generator lowers it so. That the function does not write the array while it runs
+/// (no other pointer to it is written) is an assumption.
+std::optional<std::pair<const clang::ParmVarDecl*, const clang::Expr*>>
+constElement(const clang::Expr* rhs, clang::QualType xt, const clang::ASTContext& ctx);
+
 /// Where a function is in the certificate file: its number, and the variables of its
 /// tracked integer parameters (the others are not listed). `plain` is false when its
 /// certificate has logical variables other than those of its parameters (option

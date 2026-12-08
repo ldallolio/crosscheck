@@ -251,8 +251,9 @@ def Lin.move (e : Lin) (c p : Nat) (k : Int) : Lin :=
   ⟨vadd e.sv (vsmul k (vadd (unit p) (vsmul (-1) (unit c)))), e.lv, e.c⟩
 
 /-- One step of `Lin.substA`: the coefficient that `e` gives to the cell `c` moved to its
-    partner. -/
+    partner (nothing when it is `0`, so that a form without cells keeps its shape). -/
 def ACtx.moveStep (ac : ACtx) (x : Nat) (a : PExp) (e : Lin) (acc : Lin) (c : Cell) : Lin :=
+  if coeff e.sv c.code = 0 then acc else
   match ac.partner x a c with
   | some p => acc.move c.code p.code (coeff e.sv c.code)
   | none => acc
@@ -338,8 +339,9 @@ inductive PCmd where
   /-- `x := a[e]` at cost `w`: an element of an array the function does not write. -/
   | read (w : Nat) (x : Nat) (a : Nat) (e : PExp) (cert : QCert) : PCmd
   /-- The array property numbered `i` at the index `t`, its elements being the cells `cs`, its
-      guards proved by `certs`: the fact is added to the assertion (no cost, no command). -/
-  | arrFact (i : Nat) (t : PExp) (cs : List Nat) (certs : List (Nat × List Nat)) : PCmd
+      guards proved by `certs`: the fact is added to the assertion (no cost, no command); as
+      `skip`, the potential after it at most the one before (`cert`). -/
+  | arrFact (i : Nat) (t : PExp) (cs : List Nat) (certs : List (Nat × List Nat)) (cert : QCert) : PCmd
   /-- Dead code: the precondition implies `1 ≤ 0`. -/
   | dead (cert : Nat × List Nat) (c : PCmd) : PCmd
   /-- Consequence: a stronger precondition with more potential, a weaker postcondition with
@@ -366,7 +368,7 @@ def PCmd.erase : PCmd → ACmd
   | .call w f inst _ _ => .call w f inst [] [] []
   | .frame xs _ _ _ _ _ c => .frame xs c.erase
   | .read w x a e _ => .read w x a e
-  | .arrFact _ _ _ _ => .skip
+  | .arrFact _ _ _ _ _ => .skip
   | .dead _ c => c.erase
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
@@ -389,7 +391,7 @@ def PCmd.scaleW (d : Nat) : PCmd → PCmd
   | .call w f inst pc c => .call (d * w) f inst pc c
   | .frame xs Q A₀ B₀ K cert c => .frame xs Q A₀ B₀ K cert (c.scaleW d)
   | .read w x a e c => .read (d * w) x a e c
-  | .arrFact i t cs certs => .arrFact i t cs certs
+  | .arrFact i t cs certs c => .arrFact i t cs certs c
   | .dead k c => .dead k (c.scaleW d)
   | .weaken P A Q B kP kA kQ kB c => .weaken P A Q B kP kA kQ kB (c.scaleW d)
 
@@ -456,7 +458,7 @@ def PCmd.writes (Γ : List (Option FunCert)) : PCmd → List Nat
     | _ => []
   | .frame xs _ _ _ _ _ c => (c.writes Γ).filter (fun x => !decide (x ∈ xs))
   | .read _ x _ _ _ => [x]
-  | .arrFact _ _ _ _ => []
+  | .arrFact _ _ _ _ _ => []
   | .dead _ c => c.writes Γ
   | .weaken _ _ _ _ _ _ _ _ c => c.writes Γ
 
@@ -529,11 +531,11 @@ def checkPotR (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (P
               decide (P = Q.map (Lin.substA ac x a)) && qLe P w (B.mapL (Lin.substA ac x a)) A cert
         | none =>
             decide (P = Q) && Q.all (Lin.freeA ac x) && B.allL (Lin.freeA ac x) && qLe P w B A cert
-  | .arrFact i t cs certs, Q, B => match ac.pres[i]? with
+  | .arrFact i t cs certs cert, Q, B => match ac.pres[i]? with
       | some pr =>
           ac.noCell t.sv && slotsOk ac pr t cs &&
             entailsAll P (pr.guards.map (fun g => g.slots (slotExps t cs))) certs &&
-            decide (Q = P ++ [pr.fact.slots (slotExps t cs)]) && decide (B = A)
+            decide (Q = P ++ [pr.fact.slots (slotExps t cs)]) && qLe Q 0 B A cert
       | none => false
   | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>

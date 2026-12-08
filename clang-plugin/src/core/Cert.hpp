@@ -92,6 +92,58 @@ Lin nonnegLin(const PExp& g);  ///< `-g <= 0` (Lean `nonnegLin`)
 Lin neLin(const PExp& g);      ///< `1 - g <= 0`, i.e. `g >= 1` (Lean `neLin`)
 Lin neNegLin(const PExp& g);   ///< `g + 1 <= 0`, i.e. `g <= -1` (Lean `neNegLin`)
 Lin subst(const Lin& e, std::size_t x, const PExp& a);  ///< `e[a/x]`
+
+/// A cell (Lean `Cell`): the variable `code` stands for the element `idx` of the array `arr`.
+struct CellC {
+  std::size_t code = 0;
+  std::size_t arr = 0;
+  PExp idx;
+};
+/// A property assumed of the arrays for every index `j` (Lean `ArrPre`): slot 0 of the program
+/// variables of `guards` and `fact` is `j`, slot `i + 1` the element `j + elems[i].second` of the
+/// array `elems[i].first`; their logical variables are the function's.
+struct ArrPreC {
+  std::vector<std::pair<std::size_t, std::int64_t>> elems;
+  std::vector<Lin> guards;
+  Lin fact;
+};
+/// The arrays of a function (Lean `ACtx`), with their names.
+struct ArraysC {
+  std::vector<std::string> names;
+  std::vector<CellC> cells;
+  std::vector<ArrPreC> pres;
+  bool empty() const { return cells.empty() && pres.empty(); }
+  /// The index mentions no cell (an index of a cell must not: Lean `ACtx.wf`).
+  bool noCellIndex(const PExp& i) const {
+    for (const CellC& c : cells)
+      if (c.code < i.sv.size() && i.sv[c.code] != 0) return false;
+    return true;
+  }
+};
+/// The cells whose index mentions `x` (Lean `ACtx.dep`).
+std::vector<CellC> depCells(const ArraysC& ac, std::size_t x);
+/// After `x := a`, the cell that `c` was before (Lean `ACtx.partner`), if any.
+std::optional<CellC> partnerCell(const ArraysC& ac, std::size_t x, const PExp& a, const CellC& c);
+/// Lean `Lin.substA`: `e[a/x]` with each cell whose index mentions `x` moved to its partner.
+Lin substA(const ArraysC& ac, const Lin& e, std::size_t x, const PExp& a);
+/// Lean `Lin.substOk`: every cell of `e` whose index mentions `x` has a partner.
+bool substOk(const ArraysC& ac, const Lin& e, std::size_t x, const PExp& a);
+/// Lean `Lin.freeA`: `e` depends on `x` neither directly nor through a cell.
+bool freeA(const ArraysC& ac, const Lin& e, std::size_t x);
+/// `p` with `x` and the cells whose index mentions `x` eliminated.
+Assn eliminateA(const ArraysC& ac, const Assn& p, std::size_t x);
+/// The arrays of the function being lowered or searched, if any: while they are set, `subst` is
+/// Lean `Lin.substA` and `eliminate` also forgets the cells whose index mentions the variable.
+const ArraysC* currentArrays();
+struct ArraysScope {
+  const ArraysC* prev;
+  explicit ArraysScope(const ArraysC* a);
+  ~ArraysScope();
+};
+/// `eliminate` without the cells.
+Assn eliminatePlain(const Assn& p, std::size_t x);
+/// Lean `Lin.slots`: `f` with the expressions `sl` for its program-variable slots.
+Lin slotsLin(const Lin& f, const std::vector<PExp>& sl);
 Lin ghost(const PExp& pot, std::size_t j, std::int64_t extra);  ///< `pot - gamma_j + extra <= 0`
 Lin ghostMul(const PExp& pot, std::size_t j, std::uint64_t b);  ///< `b*pot - gamma_j <= 0` (Lean `ghostMul`)
 Lin growEntry(const PExp& pot);                                  ///< `1 - pot <= 0` (Lean `growEntry`)
@@ -174,10 +226,11 @@ struct CaseBody {
 /// are the generator's own: since 2026-12-06 the checker has one node for loops with cases,
 /// `whileP`, and the JSON writer turns each of them into it (`asWhileP` in `Cert.cpp`).
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases, Frame } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases, Frame, Read, ArrFact } kind = Skip;
   /// Frame (certificates with potentials only, Lean `PCmd.frame`): `c1`, then the variables
   /// `keep` put back; `mid` is what is known after `c1`, `post` after the frame.
   std::vector<std::size_t> keep;
+
   std::uint64_t w = 0;          // Assign, Havoc, Ite, While
   std::size_t x = 0;            // Assign, Havoc
   PExp a;                       // Assign: expression; Ite, While: test `g <= 0`
@@ -232,6 +285,11 @@ struct Node {
   bool isEnd = false;
   NodeP c1, c2;                 // children (Seq, Ite, IteEq: both; While, Weaken, Dead: c1; WhileNeD:
                                 // the bodies given `ne >= 1` (c1) and `ne <= -1` (c2))
+  /// Read (Lean `read`): `x := arr[a]`. ArrFact (Lean `arrFact`): the array property `pre` (its
+  /// number in `arr`) at the index `a`, its elements the cells `cells`, its guards proved by
+  /// `preCerts`; `post` is the assertion with the fact added. Certificates with potentials only.
+  std::size_t arr = 0;
+  std::vector<std::size_t> cells;
 };
 
 /// The bound of a `while` node with a constant entry bound `k`: `floor(k/d) * (w + Wb) + w`
@@ -287,6 +345,8 @@ struct FunJson {
   /// The body has a callee's code copied into it (inlined): a certificate with potentials of it
   /// cannot be compared with its source, which calls the callee.
   bool inlines = false;
+  /// The arrays it reads (cells and assumed properties), for certificates with potentials.
+  std::shared_ptr<const ArraysC> arrays;
 };
 
 /// JSON of one program certificate (format version 2).
@@ -398,7 +458,7 @@ struct CallSummary {
 
 /// A node of a certificate with potentials (Lean `PCmd`).
 struct PNode {
-  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Call, Weaken, Dead, Frame } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Call, Weaken, Dead, Frame, Read, ArrFact } kind = Skip;
   std::uint64_t w = 0;
   std::size_t x = 0;
   PExp a;                ///< Assign
@@ -425,6 +485,10 @@ struct PNode {
   /// kept from before `c1` (`cert`: the potential before at least `pot + kept`).
   std::vector<std::size_t> xs;
   Pot kept;
+  /// Read: `x := arr[a]`; ArrFact: the property number `arr` at the index `a`, elements `cells`,
+  /// guards proved by `preCerts`.
+  std::size_t arr = 0;
+  std::vector<std::size_t> cells;
 };
 
 std::string potNodeJson(const PNode& n);
@@ -452,7 +516,8 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const std::optional<std::string>& source = std::nullopt,
                                const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts = {},
                                const std::optional<std::pair<std::uint64_t, QCert>>& numeric = std::nullopt,
-                               std::uint64_t scale = 1, const std::optional<RecJson>& recursive = std::nullopt);
+                               std::uint64_t scale = 1, const std::optional<RecJson>& recursive = std::nullopt,
+                               const ArraysC* arrays = nullptr);
 std::string potFileJson(const std::vector<std::string>& certificates);
 
 }  // namespace crosscheck::cert

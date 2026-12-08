@@ -33,6 +33,20 @@ namespace crosscheck::cert {
 
 namespace {
 
+/// The arrays of the function certified (Lean `ACtx`), while `synthesizePotentials` runs: an
+/// assignment moves the cells whose index it changes to their partners (Lean `Lin.substA`).
+const ArraysC* gArrays = nullptr;
+Lin substT(const Lin& e, std::size_t x, const PExp& a) {
+  return gArrays ? substA(*gArrays, e, x, a) : subst(e, x, a);
+}
+/// The variable `x` and the cells whose index mentions it (Lean `Lin.freeA`).
+std::vector<std::size_t> withCells(std::size_t x) {
+  std::vector<std::size_t> out{x};
+  if (gArrays)
+    for (const CellC& c : depCells(*gArrays, x)) out.push_back(c.code);
+  return out;
+}
+
 std::int64_t at(const Vec& v, std::size_t i) { return i < v.size() ? v[i] : 0; }
 
 /// A potential of the template: a slot of the linear program, possibly with an assignment
@@ -181,6 +195,8 @@ struct Builder {
       case Node::WhileAnd: p.kind = PNode::WhileAnd; p.w = n.w; p.gs = n.gs; break;
       case Node::Weaken: p.kind = PNode::Weaken; p.pre = n.pre; p.post = n.post; break;
       case Node::Dead: p.kind = PNode::Dead; break;
+      case Node::Read: p.kind = PNode::Read; p.w = n.w; p.x = n.x; p.a = n.a; p.arr = n.arr; break;
+      case Node::ArrFact: return nullptr;
       default: return nullptr;
     }
     if (n.kind == Node::Weaken || n.kind == Node::Dead) {
@@ -210,14 +226,42 @@ struct Builder {
         assigns.push_back({n.x, n.a});
         s->ob1 = ob(P, n.w, Term{B, true, n.x, n.a}, Term{A});
         return s;
+      case Node::Read: {
+        // with the cell of the element: an assignment of that cell; without: an unknown value
+        s->kind = PNode::Read; s->w = n.w; s->x = n.x; s->a = n.a; s->f = n.arr;
+        std::optional<std::size_t> k;
+        if (gArrays)
+          for (const CellC& c : gArrays->cells)
+            if (c.arr == n.arr && c.idx.sv == n.a.sv && c.idx.c == n.a.c) { k = c.code; break; }
+        if (k) {
+          const PExp cellV{unitVec(*k), 0};
+          assigns.push_back({n.x, cellV});
+          s->ob1 = ob(P, n.w, Term{B, true, n.x, cellV}, Term{A});
+        } else {
+          for (std::size_t v : withCells(n.x)) zeroSv.push_back({B, v});
+          s->ob1 = ob(P, n.w, Term{B}, Term{A});
+        }
+        return s;
+      }
+      case Node::ArrFact:
+        // a fact of the arrays, which costs nothing; what it bounds is a candidate term
+        s->kind = PNode::ArrFact; s->f = n.arr; s->a = n.a; s->xs = n.cells; s->preCerts = n.preCerts;
+        if (!n.post.empty()) {
+          const Lin& f = n.post.back();
+          if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1')
+            std::fprintf(stderr, "[arr] fact %s\n", linString(f, {}).c_str());
+          invTerms.push_back(Lin{vsmul(-1, f.sv), vsmul(-1, f.lv), -f.c});
+        }
+        s->ob1 = ob(Q, 0, Term{B}, Term{A});
+        return s;
       case Node::Havoc:
         s->kind = PNode::Havoc; s->w = n.w; s->x = n.x;
-        zeroSv.push_back({B, n.x});
+        for (std::size_t v : withCells(n.x)) zeroSv.push_back({B, v});
         s->ob1 = ob(P, n.w, Term{B}, Term{A});
         return s;
       case Node::HavocC:
         s->kind = PNode::HavocC; s->w = n.w; s->x = n.x; s->gs = n.gs;
-        zeroSv.push_back({A, n.x});
+        for (std::size_t v : withCells(n.x)) zeroSv.push_back({A, v});
         s->ob1 = ob(Q, n.w, Term{B}, Term{A});
         return s;
       case Node::Call: {
@@ -232,7 +276,8 @@ struct Builder {
         Assn fr;
         for (const Lin& e : P) {
           bool keep = true;
-          for (std::size_t x : F.mods) keep = keep && at(e.sv, x) == 0;
+          for (std::size_t x : F.mods)
+            for (std::size_t v : withCells(x)) keep = keep && at(e.sv, v) == 0;
           if (keep) fr.push_back(e);
         }
         if (Q != fr) return fail("a call whose postcondition is not the frame of its precondition");
@@ -257,7 +302,8 @@ struct Builder {
             }
         calls.insert(n.f);
         s->kind = PNode::Call; s->w = n.w; s->f = n.f; s->inst = n.inst; s->preCerts = pc;
-        for (std::size_t x : F.mods) zeroSv.push_back({B, x});
+        for (std::size_t x : F.mods)
+          for (std::size_t v : withCells(x)) zeroSv.push_back({B, v});
         s->ob1 = ob(P, n.w + F.bound.c, Term{B}, Term{A});
         for (std::size_t j = 0; j < F.bound.co.size(); ++j)
           if (F.bound.co[j] != 0) {
@@ -420,7 +466,7 @@ struct Builder {
         static const char* names[] = {"skip", "assign", "havoc", "havocC", "seq", "ite", "iteEq", "while",
                                       "whileAnd", "whileLog", "whileGrow", "whileUp", "whileSz", "whileNe",
                                       "whileNeD", "whileOr", "whileCase", "assume", "weaken", "dead", "call", "whileCases",
-                                      "frame"};
+                                      "frame", "read", "arrFact"};
         return fail(std::string("node '") + names[n.kind] + "' not yet in certificates with potentials");
       }
     }
@@ -437,15 +483,15 @@ Lin linOf(const std::vector<std::int64_t>& sv, const std::vector<std::int64_t>& 
 Pot applyTerm(const std::vector<Pot>& val, const Term& t) {
   Pot b = val[t.slot];
   if (t.sub) {
-    for (Lin& e : b.es) e = subst(e, t.x, t.a);
+    for (Lin& e : b.es) e = substT(e, t.x, t.a);
     for (Pot& h : b.hi)
-      for (Lin& e : h.es) e = subst(e, t.x, t.a);
+      for (Lin& e : h.es) e = substT(e, t.x, t.a);
     for (ExpTerm& x : b.ex) {
-      x.e = subst(x.e, t.x, t.a);
-      for (Lin& e : x.pes) e = subst(e, t.x, t.a);
+      x.e = substT(x.e, t.x, t.a);
+      for (Lin& e : x.pes) e = substT(e, t.x, t.a);
     }
     for (MonoPotC& m : b.mo)
-      for (Lin& e : m.pes) e = subst(e, t.x, t.a);
+      for (Lin& e : m.pes) e = substT(e, t.x, t.a);
   }
   return b;
 }
@@ -1077,9 +1123,9 @@ bool provedAll(const Builder& b, const std::vector<Pot>& v, std::uint64_t scale 
     if (o.A.sub || !o.extra.empty()) return false;
     Pot Bv = v[o.B.slot];
     if (o.B.sub) {
-      for (Lin& e : Bv.es) e = subst(e, o.B.x, o.B.a);
+      for (Lin& e : Bv.es) e = substT(e, o.B.x, o.B.a);
       for (auto& t : Bv.po)
-        for (Lin& e : t.second) e = subst(e, o.B.x, o.B.a);
+        for (Lin& e : t.second) e = substT(e, o.B.x, o.B.a);
     }
     std::string pw;
     if (!polyCertificate(o.prem, o.w * scale, toPP({}, Bv), toPP({}, v[o.A.slot]), &pw)) {
@@ -1235,7 +1281,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     sl[s].k.k += static_cast<double>(o.w);
     if (o.B.sub)
       for (SymTerm& t : sl[s].ts)
-        for (Lin& f : t.fs) f = subst(f, o.B.x, o.B.a);
+        for (Lin& f : t.fs) f = substT(f, o.B.x, o.B.a);
   };
   for (int s = 0; s < b.slots; ++s) expand(s);
   // after a frame: no term over both the variables put back and others
@@ -1265,7 +1311,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     SymPot B = sl[o.B.slot];
     if (o.B.sub)
       for (SymTerm& t : B.ts)
-        for (Lin& f : t.fs) f = subst(f, o.B.x, o.B.a);
+        for (Lin& f : t.fs) f = substT(f, o.B.x, o.B.a);
     // a call: the callee's bound at the arguments (Lean `QPot.addCall`)
     for (const auto& [q, e] : o.extra) B.ts.push_back(SymTerm{LinX(static_cast<double>(q)), {e}});
     for (const auto& [q, e1, e2] : o.extra2) B.ts.push_back(SymTerm{LinX(static_cast<double>(q)), {e1, e2}});
@@ -1513,7 +1559,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       sl[s][c] = sl[o.B.slot][c];
       if (c == 0) sl[s][c].k = sl[s][c].k + R_(static_cast<std::int64_t>(o.w));
       if (o.B.sub)
-        for (Coef& q : sl[s][c].cs) q.t = subst(q.t, o.B.x, o.B.a);
+        for (Coef& q : sl[s][c].cs) q.t = substT(q.t, o.B.x, o.B.a);
     }
   };
   for (int s = 0; s < b.slots; ++s) expand(s);
@@ -1558,7 +1604,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       }
       Comp Bc = sl[o.B.slot][c];
       if (o.B.sub)
-        for (Coef& q : Bc.cs) q.t = subst(q.t, o.B.x, o.B.a);
+        for (Coef& q : Bc.cs) q.t = substT(q.t, o.B.x, o.B.a);
       if (c == 0)
         for (const auto& [q, e] : o.extra) Bc.cs.push_back(Coef{e, R_(static_cast<std::int64_t>(q))});
       if (c == 0 && o.keptFrom >= 0) {  // a frame's entry: the kept part too, and the constant
@@ -1851,8 +1897,8 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
       sl[s][c] = sl[o.B.slot][c];
       if (c == 0) sl[s][c].k = sl[s][c].k + R_(static_cast<std::int64_t>(o.w));
       if (o.B.sub) {
-        for (Coef& q : sl[s][c].cs) q.t = subst(q.t, o.B.x, o.B.a);
-        if (c == 1) sl[s][c].e = subst(sl[s][c].e, o.B.x, o.B.a);
+        for (Coef& q : sl[s][c].cs) q.t = substT(q.t, o.B.x, o.B.a);
+        if (c == 1) sl[s][c].e = substT(sl[s][c].e, o.B.x, o.B.a);
       }
     }
   };
@@ -1928,8 +1974,8 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
     std::array<Comp, 2> Bv = sl[o.B.slot];
     if (o.B.sub) {
       for (int c = 0; c < 2; ++c)
-        for (Coef& q : Bv[c].cs) q.t = subst(q.t, o.B.x, o.B.a);
-      Bv[1].e = subst(Bv[1].e, o.B.x, o.B.a);
+        for (Coef& q : Bv[c].cs) q.t = substT(q.t, o.B.x, o.B.a);
+      Bv[1].e = substT(Bv[1].e, o.B.x, o.B.a);
     }
     // the potential after the function has no exponential term (its certificate's is written
     // without one): its exponent is that of the term 0
@@ -2279,8 +2325,12 @@ std::optional<LSolution> solveEBounded(const Builder& b, int A0, int Bz, const s
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
                                               std::string* why,
                                               const std::vector<std::optional<CallSummary>>& contracts,
-                                              const RecCtxC* rec) {
+                                              const RecCtxC* rec, const ArraysC* arrays) {
   const std::uint64_t stopsBefore = clockStops();
+  struct ArraysGuard {
+    explicit ArraysGuard(const ArraysC* a) { gArrays = a && !a->empty() ? a : nullptr; }
+    ~ArraysGuard() { gArrays = nullptr; }
+  } arraysGuard(arrays);
   Builder b;
   b.contracts = contracts;
   b.rec = rec;
@@ -2316,6 +2366,13 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   auto addTerm = [&](const Lin& t0) {
     const Lin t = linOf(t0.sv, t0.lv, t0.c);
     if ((t.sv.empty() && t.lv.empty()) || base.size() >= kTerms) return;
+    if (gArrays)
+      for (const auto& [x, a] : b.assigns)
+        if (!substOk(*gArrays, t, x, a)) {
+          if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1')
+            std::fprintf(stderr, "[arr] term %s left out: no partner for x%zu\n", linString(t, {}).c_str(), x);
+          return;
+        }
     for (const Lin& q : base)
       if (q.sv == t.sv && q.lv == t.lv) return;
     base.push_back(t);
@@ -2325,18 +2382,32 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   for (const Lin& t : b.loopTerms) addTerm(t);
   for (std::size_t k = 0, end = base.size(); k < end; ++k)
     for (const auto& [x, a] : b.assigns)
-      if (at(base[k].sv, x) != 0) addTerm(subst(base[k], x, a));
+      if (at(base[k].sv, x) != 0) addTerm(substT(base[k], x, a));
   for (const Lin& t : b.invTerms) addTerm(t);
+  // with arrays: what the terms over cells were before the assignments that move their cells
+  // (`nnz - a[i]` before `i = i + 1` is `nnz - a[i + 1]`)
+  if (gArrays)
+    for (std::size_t k = 0, end = base.size(); k < end; ++k)
+      for (const auto& [x, a] : b.assigns)
+        if (at(base[k].sv, x) == 0 && !freeA(*gArrays, base[k], x)) addTerm(substT(base[k], x, a));
   for (const Lin& t : b.testTerms) addTerm(t);
   // Frames: the terms over the variables put back last, so that the potential after a frame is
   // written as the part after its body followed by the kept part (Lean `QPot.add`)
   if (!b.frames.empty())
     std::stable_partition(base.begin(), base.end(), [&](const Lin& t) { return !touches(t, b.frames.front().xs); });
+  if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1') {
+    std::fprintf(stderr, "[arr] %zu obligations, %zu cells, terms:\n", b.obs.size(), gArrays ? gArrays->cells.size() : 0);
+    for (const Lin& t : base) std::fprintf(stderr, "[arr]   %s\n", linString(t, {}).c_str());
+  }
   // At the entry, only variables of which the precondition says something (the parameters).
   std::set<std::size_t> known;
   for (const Lin& e : P0)
     for (std::size_t x = 0; x < e.sv.size(); ++x)
       if (e.sv[x] != 0) known.insert(x);
+  // and the cells at a constant index: a fixed element of an array the function does not write
+  if (gArrays)
+    for (const CellC& c : gArrays->cells)
+      if (std::all_of(c.idx.sv.begin(), c.idx.sv.end(), [](std::int64_t v) { return v == 0; })) known.insert(c.code);
   std::vector<Lin> params;
   for (std::size_t i = 0; i < m && params.size() < 3 && !b.ghosts.count(i); ++i) {
     Lin e;
@@ -2505,7 +2576,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
             } else {
               for (const auto& [y, e] : b.assigns)
                 if (y == x) {
-                  t = subst(t, x, e);
+                  t = substT(t, x, e);
                   changed = true;
                   break;
                 }
@@ -2532,7 +2603,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         if (q < b.loopTermDepth.size() && b.loopTermDepth[q] > 0)
           for (const auto& [x, a] : b.assigns)
             if (at(b.loopTerms[q].sv, x) != 0)
-              if (std::optional<Lin> l = overInputs(subst(b.loopTerms[q], x, a))) addCand(*l);
+              if (std::optional<Lin> l = overInputs(substT(b.loopTerms[q], x, a))) addCand(*l);
       auto single = [&](std::size_t i) {
         Lin e;
         e.lv.assign(i + 1, 0);
@@ -2560,7 +2631,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       for (std::size_t k = 0, end = pterms0.size(); k < end; ++k)
         for (const auto& [x, a] : b.assigns)
           if (at(pterms0[k].sv, x) != 0) {
-            const Lin t = subst(pterms0[k], x, a);
+            const Lin t = substT(pterms0[k], x, a);
             pterms0.push_back(linOf(t.sv, t.lv, t.c));
           }
       {
@@ -2577,7 +2648,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       // (`n - i - 1` after `i++`: a triangle is `t (t - 1) / 2`, a product of the two)
       for (std::size_t k = 0, end = b.loopTerms.size(); k < end; ++k)
         for (const auto& [x, a] : b.assigns)
-          if (at(b.loopTerms[k].sv, x) != 0) addP(subst(b.loopTerms[k], x, a));
+          if (at(b.loopTerms[k].sv, x) != 0) addP(substT(b.loopTerms[k], x, a));
       const std::size_t R = cands.size();
       if (const char* dbg = std::getenv("CROSSCHECK_POLY_DEBUG"); dbg && *dbg == '1') {
         std::fprintf(stderr, "POLYSEARCH %zu multipliers:", R);
@@ -2804,13 +2875,13 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     // the potential written in the certificate: the checker compares the factors as written)
     Pot Bv = flatten(mults, val[o.B.slot]);
     if (o.B.sub) {
-      for (Lin& e : Bv.es) e = subst(e, o.B.x, o.B.a);
+      for (Lin& e : Bv.es) e = substT(e, o.B.x, o.B.a);
       for (ExpTerm& t : Bv.ex) {
-        t.e = subst(t.e, o.B.x, o.B.a);
-        for (Lin& e : t.pes) e = subst(e, o.B.x, o.B.a);
+        t.e = substT(t.e, o.B.x, o.B.a);
+        for (Lin& e : t.pes) e = substT(e, o.B.x, o.B.a);
       }
       for (auto& t : Bv.po)
-        for (Lin& e : t.second) e = subst(e, o.B.x, o.B.a);
+        for (Lin& e : t.second) e = substT(e, o.B.x, o.B.a);
     }
     // a call: the callee's bound at the arguments, as the checker adds it (Lean `QPot.addCall`)
     for (const auto& [q, e] : o.extra) Bv.po.push_back({q, {e}});
@@ -2953,6 +3024,14 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         p.cert = potCert(s.ob1);
         p.c1 = inst(*s.c1);
         break;
+      case PNode::Read:
+        p.arr = s.f;
+        p.cert = potCert(s.ob1);
+        break;
+      case PNode::ArrFact:
+        p.arr = s.f; p.cells = s.xs; p.preCerts = s.preCerts;
+        p.cert = potCert(s.ob1);
+        break;
       case PNode::Dead: {
         if (auto f = farkas(s.deadP, Lin{{}, {}, 1})) p.deadCert = *f;
         else if (err.empty()) err = "dead code not shown dead";
@@ -3044,7 +3123,7 @@ bool potReadable(const Node& n) {
   switch (n.kind) {
     case Node::Skip: case Node::Assign: case Node::Havoc: case Node::HavocC: case Node::Assume:
     case Node::Seq: case Node::Ite: case Node::IteEq: case Node::While: case Node::WhileAnd:
-    case Node::Weaken: case Node::Dead: case Node::Call: case Node::Frame:
+    case Node::Weaken: case Node::Dead: case Node::Call: case Node::Frame: case Node::Read: case Node::ArrFact:
       return (!n.c1 || potReadable(*n.c1)) && (!n.c2 || potReadable(*n.c2));
     default:
       return false;
