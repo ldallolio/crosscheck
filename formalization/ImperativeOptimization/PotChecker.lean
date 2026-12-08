@@ -39,6 +39,8 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
       (Cmd.ite 0 (fun s => decide (0 ≤ g.eval s)) c₁.toCmd c₂.toCmd) c₂.toCmd
   | .call w f _ _ _ => Cmd.call w f
   | .frame xs _ _ _ _ _ c => Cmd.frame (restore xs) c.toCmd
+  | .read w x a e _ => Cmd.atom w (fun s t => t = Function.update s x (s (arrCode a (e.eval s))))
+  | .arrFact _ _ _ _ _ => Cmd.skip
   | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
@@ -467,186 +469,632 @@ theorem qVal_frame {B : QPot} {ρ t : Env} :
       · rw [Function.update_of_ne hyx]
         exact ht y (by simp [hyx, hy])
 
-/-- **Soundness of certificates with potentials**, with a function that may call itself
-    (`self`): the callees' summaries are needed only at the valuations where the checker shows the
-    rank falls (`CallsOk`). -/
-theorem checkPotR_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
-    (self : Option RecCtx) (c : PCmd) :
-    ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot), checkPotR self Γ P A c Q B = true →
-      ∀ ρ, CallsOk Φ Γ self ρ →
-      ValidPot Φ (holds P ρ) (qVal A ρ) c.toCmd (holds Q ρ) (qVal B ρ) := by
+/-! ### Arrays: what assertions see
+
+The arrays are part of the valuation (`arrCode`); `M` names their contents, which the program
+never changes (`ArrAgree`). Assertions and potentials are read in `view M cells s`, where the
+variable of a cell holds its element of `M` at its index in `s`. -/
+
+/-- The valuation holds the arrays `M`. -/
+def ArrAgree (M : ℕ → ℤ → ℤ) (s : Env) : Prop := ∀ a j, s (arrCode a j) = M a j
+
+/-- The valuation seen by assertions: the variable of a cell holds its element of `M`. -/
+def view (M : ℕ → ℤ → ℤ) (cs : List Cell) (s : Env) : Env := fun v =>
+  match cs.find? (fun c => c.code == v) with
+  | some c => M c.arr (c.idx.eval s)
+  | none => s v
+
+/-- The slots of an array property at the index `j`: `j`, then its elements. -/
+def ArrPre.env (pr : ArrPre) (M : ℕ → ℤ → ℤ) (j : ℤ) : Env := fun i =>
+  match i with
+  | 0 => j
+  | i + 1 => match pr.elems[i]? with
+    | some ao => M ao.1 (j + ao.2)
+    | none => 0
+
+/-- The arrays `M` have the property `pr` at every index. -/
+def ArrPre.Holds (pr : ArrPre) (ρ : Env) (M : ℕ → ℤ → ℤ) : Prop :=
+  ∀ j : ℤ, holds pr.guards ρ (pr.env M j) → pr.fact.eval ρ (pr.env M j) ≤ 0
+
+theorem view_nil (M : ℕ → ℤ → ℤ) (s : Env) : view M [] s = s := by
+  funext v; simp [view]
+
+theorem arrBase_le_arrCode (a : ℕ) (j : ℤ) : arrBase ≤ arrCode a j := by
+  unfold arrCode; omega
+
+theorem ArrAgree.update {M : ℕ → ℤ → ℤ} {s : Env} (h : ArrAgree M s) {x : ℕ} (hx : x < arrBase)
+    (v : ℤ) : ArrAgree M (Function.update s x v) := by
+  intro a j
+  have : arrCode a j ≠ x := by have := arrBase_le_arrCode a j; omega
+  rw [Function.update_of_ne this]; exact h a j
+
+/-- A valuation that agrees with `s` outside variables below `arrBase` holds the same arrays. -/
+theorem ArrAgree.frame {M : ℕ → ℤ → ℤ} {s t : Env} (h : ArrAgree M s) {xs : List ℕ}
+    (hm : ∀ x ∈ xs, x < arrBase) (ht : ∀ x, x ∉ xs → t x = s x) : ArrAgree M t := by
+  intro a j
+  rw [ht _ (fun hx => by have := hm _ hx; have := arrBase_le_arrCode a j; omega)]
+  exact h a j
+
+theorem find_code {cs : List Cell} (hnd : (cs.map Cell.code).Nodup) {c : Cell} (hc : c ∈ cs) :
+    cs.find? (fun c' => c'.code == c.code) = some c := by
+  induction cs with
+  | nil => simp at hc
+  | cons d cs ih =>
+    simp only [List.map_cons, List.nodup_cons, List.mem_map] at hnd
+    by_cases hd : d.code = c.code
+    · have : d = c := by
+        rcases List.mem_cons.mp hc with h | h
+        · exact h.symm
+        · exact absurd ⟨c, h, hd.symm⟩ hnd.1
+      subst this; simp
+    · have hc' : c ∈ cs := by
+        rcases List.mem_cons.mp hc with h | h
+        · exact absurd (by rw [h]) hd
+        · exact h
+      simp [hd, ih hnd.2 hc']
+
+theorem view_cell (M : ℕ → ℤ → ℤ) {cs : List Cell} (hnd : (cs.map Cell.code).Nodup) {c : Cell}
+    (hc : c ∈ cs) (s : Env) : view M cs s c.code = M c.arr (c.idx.eval s) := by
+  simp only [view, find_code hnd hc]
+
+theorem view_none {M : ℕ → ℤ → ℤ} {cs : List Cell} {s : Env} {v : ℕ}
+    (h : cs.find? (fun c => c.code == v) = none) : view M cs s v = s v := by
+  simp only [view, h]
+
+theorem find_none {ac : ACtx} {x : ℕ} (h : ac.isCell x = false) :
+    ac.cells.find? (fun c => c.code == x) = none := by
+  rw [List.find?_eq_none]
+  intro c hc
+  simp only [ACtx.isCell, List.any_eq_false] at h
+  exact h c hc
+
+/-- Coefficients that give no weight to a cell see the same values in the view. -/
+theorem dot_noCell {ac : ACtx} {l : List ℤ} (h : ac.noCell l = true) {f g : Env}
+    (hfg : ∀ i, ac.cells.find? (fun c => c.code == i) = none → f i = g i) : dot l f = dot l g := by
+  apply dot_congr
+  intro i
+  cases hf : ac.cells.find? (fun c => c.code == i) with
+  | none => exact Or.inr (hfg i hf)
+  | some c =>
+    left
+    have hc := List.mem_of_find?_eq_some hf
+    have hi : c.code = i := by simpa using List.find?_some hf
+    simp only [ACtx.noCell, List.all_eq_true, beq_iff_eq] at h
+    rw [← hi]; exact h c hc
+
+theorem dot_view_noCell {ac : ACtx} {l : List ℤ} (h : ac.noCell l = true) (M : ℕ → ℤ → ℤ)
+    (s : Env) : dot l (view M ac.cells s) = dot l s :=
+  dot_noCell h (fun _ hi => view_none hi)
+
+theorem Lin.eval_view {ac : ACtx} {e : Lin} (h : ac.noCell e.sv = true) (M : ℕ → ℤ → ℤ)
+    (ρ s : Env) : e.eval ρ (view M ac.cells s) = e.eval ρ s := by
+  simp only [Lin.eval, dot_view_noCell h]
+
+theorem PExp.eval_view {ac : ACtx} {a : PExp} (h : ac.noCell a.sv = true) (M : ℕ → ℤ → ℤ)
+    (s : Env) : a.eval (view M ac.cells s) = a.eval s := by
+  simp only [PExp.eval, dot_view_noCell h]
+
+theorem PExp.eval_update (a : PExp) (s : Env) (x : ℕ) (v : ℤ) :
+    a.eval (Function.update s x v) = a.eval s + coeff a.sv x * (v - s x) := by
+  simp only [PExp.eval, dot_update]; ring
+
+theorem PExp.subst_eval (e : PExp) (x : ℕ) (a : PExp) (s : Env) :
+    (e.subst x a).eval s = e.eval (Function.update s x (a.eval s)) := by
+  simp only [PExp.subst, PExp.eval, dot_vadd, dot_vsmul, dot_unit, dot_update]
+  ring
+
+theorem PExp.same_eval {a b : PExp} (h : a.same b = true) (s : Env) : a.eval s = b.eval s := by
+  simp only [PExp.same, Bool.and_eq_true, beq_iff_eq] at h
+  have := dot_isZero h.1 s
+  simp only [dot_vadd, dot_vsmul] at this
+  simp only [PExp.eval]
+  linarith [h.2]
+
+theorem mem_dep {ac : ACtx} {x : ℕ} {c : Cell} :
+    c ∈ ac.dep x ↔ c ∈ ac.cells ∧ coeff c.idx.sv x ≠ 0 := by
+  simp [ACtx.dep, List.mem_filter]
+
+/-- A form that depends on `x` neither directly nor through a cell keeps its value in the view
+    when `x` changes. -/
+theorem eval_view_update_free {ac : ACtx} {x : ℕ} {e : Lin} (h : e.freeA ac x = true)
+    (M : ℕ → ℤ → ℤ) (ρ s : Env) (v : ℤ) :
+    e.eval ρ (view M ac.cells (Function.update s x v)) = e.eval ρ (view M ac.cells s) := by
+  simp only [Lin.freeA, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at h
+  have hd : dot e.sv (view M ac.cells (Function.update s x v)) = dot e.sv (view M ac.cells s) := by
+    apply dot_congr
+    intro i
+    by_cases hi : coeff e.sv i = 0
+    · exact Or.inl hi
+    right
+    cases hf : ac.cells.find? (fun c => c.code == i) with
+    | none =>
+      rw [view_none hf, view_none hf]
+      have : i ≠ x := by rintro rfl; exact hi h.1
+      exact Function.update_of_ne this _ _
+    | some c =>
+      have hc := List.mem_of_find?_eq_some hf
+      have hci : c.code = i := by simpa using List.find?_some hf
+      simp only [view, hf]
+      have hnd : coeff c.idx.sv x = 0 := by
+        by_contra hne
+        exact hi (by rw [← hci]; exact h.2 c (mem_dep.mpr ⟨hc, hne⟩))
+      rw [PExp.eval_update, hnd]; simp
+  simp only [Lin.eval, hd]
+
+/-- Valuations that agree outside the distinct points `D`: the value differs by the
+    coefficients at `D`. -/
+theorem eval_patch (e : Lin) (ρ : Env) : ∀ (D : List ℕ), D.Nodup → ∀ (f g : Env),
+    (∀ i, i ∉ D → f i = g i) →
+      e.eval ρ f = e.eval ρ g + (D.map (fun d => coeff e.sv d * (f d - g d))).sum
+  | [], _, f, g, h => by
+      have : f = g := funext fun i => h i (by simp)
+      simp [this]
+  | d :: D, hnd, f, g, h => by
+      rw [List.nodup_cons] at hnd
+      have ih := eval_patch e ρ D hnd.2 f (Function.update g d (f d)) (fun i hi => by
+        by_cases hid : i = d
+        · subst hid; simp
+        · rw [Function.update_of_ne hid]; exact h i (by simp [hid, hi]))
+      rw [ih, Lin.eval_update]
+      have hm : D.map (fun d' => coeff e.sv d' * (f d' - Function.update g d (f d) d')) =
+          D.map (fun d' => coeff e.sv d' * (f d' - g d')) :=
+        List.map_congr_left (fun d' hd' => by
+          have : d' ≠ d := fun h' => hnd.1 (h' ▸ hd')
+          rw [Function.update_of_ne this])
+      rw [hm]; simp; ring
+
+theorem Lin.move_eval (e : Lin) (c p : ℕ) (k : ℤ) (ρ s : Env) :
+    (e.move c p k).eval ρ s = e.eval ρ s + k * (s p - s c) := by
+  simp only [Lin.move, Lin.eval, dot_vadd, dot_vsmul, dot_unit]; ring
+
+/-- What moving the coefficient of a cell to its partner adds. -/
+def pTerm (ac : ACtx) (x : ℕ) (a : PExp) (e : Lin) (σ : Env) (c : Cell) : ℤ :=
+  match ac.partner x a c with
+  | some p => coeff e.sv c.code * (σ p.code - σ c.code)
+  | none => 0
+
+theorem fold_move_eval (ac : ACtx) (x : ℕ) (a : PExp) (e : Lin) (ρ σ : Env) :
+    ∀ (L : List Cell) (acc : Lin),
+      (L.foldl (ac.moveStep x a e) acc).eval ρ σ = acc.eval ρ σ + (L.map (pTerm ac x a e σ)).sum
+  | [], acc => by simp
+  | c :: L, acc => by
+      rw [List.foldl_cons, fold_move_eval ac x a e ρ σ L]
+      by_cases h0 : coeff e.sv c.code = 0
+      · cases hp : ac.partner x a c <;> simp [ACtx.moveStep, pTerm, hp, h0]
+      cases hp : ac.partner x a c with
+      | none => simp [ACtx.moveStep, pTerm, hp]
+      | some p => simp [ACtx.moveStep, pTerm, hp, h0, Lin.move_eval]; ring
+
+/-- **Assignment with cells.** After `x := v` with `v` the value of `a` in the view, a form
+    `e` (each cell whose index mentions `x` having a partner) has the value its substitution
+    `e.substA` had before. -/
+theorem eval_substA {ac : ACtx} (hwf : ac.wf = true) {x : ℕ} (hx : ac.isCell x = false)
+    (a : PExp) {e : Lin} (hok : e.substOk ac x a = true) (M : ℕ → ℤ → ℤ) (ρ s : Env) {v : ℤ}
+    (hv : v = a.eval (view M ac.cells s)) :
+    (e.substA ac x a).eval ρ (view M ac.cells s) =
+      e.eval ρ (view M ac.cells (Function.update s x v)) := by
+  simp only [ACtx.wf, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hwf
+  obtain ⟨hnd, hidx⟩ := hwf
+  simp only [Lin.substOk, List.all_eq_true, Bool.or_eq_true, beq_iff_eq,
+    Option.isSome_iff_exists] at hok
+  set σ := view M ac.cells s with hσ
+  set τ := view M ac.cells (Function.update s x v) with hτ
+  have hxσ : ∀ c ∈ ac.cells, c.code ≠ x := by
+    intro c hc hcx
+    simp only [ACtx.isCell, List.any_eq_false] at hx
+    exact hx c hc (by simp [hcx])
+  -- the left side
+  rw [Lin.substA, Lin.subst_eval, fold_move_eval, ← hv]
+  -- the right side, by the points where the view changes
+  have hDnd : ((ac.dep x).map Cell.code).Nodup :=
+    List.Nodup.sublist (List.Sublist.map _ (List.filter_sublist)) hnd
+  have hagree : ∀ i, i ∉ (ac.dep x).map Cell.code → τ i = Function.update σ x v i := by
+    intro i hi
+    cases hf : ac.cells.find? (fun c => c.code == i) with
+    | none =>
+      rw [hτ, view_none hf]
+      by_cases hix : i = x
+      · subst hix; simp
+      · rw [Function.update_of_ne hix, Function.update_of_ne hix, hσ, view_none hf]
+    | some c =>
+      have hc := List.mem_of_find?_eq_some hf
+      have hci : c.code = i := by simpa using List.find?_some hf
+      have hix : i ≠ x := by rw [← hci]; exact hxσ c hc
+      rw [Function.update_of_ne hix, hτ, hσ]
+      simp only [view, hf]
+      have h0 : coeff c.idx.sv x = 0 := by
+        by_contra hne
+        exact hi (List.mem_map.mpr ⟨c, mem_dep.mpr ⟨hc, hne⟩, hci⟩)
+      rw [PExp.eval_update, h0]; simp
+  rw [eval_patch e ρ _ hDnd τ (Function.update σ x v) hagree, List.map_map]
+  congr 2
+  refine List.map_congr_left (fun c hc => ?_)
+  obtain ⟨hcm, hcx⟩ := mem_dep.mp hc
+  simp only [Function.comp, pTerm]
+  rcases hok c hc with h0 | ⟨p, hp⟩
+  · rw [h0]; cases ac.partner x a c <;> simp
+  simp only [hp]
+  have hpm := List.mem_of_find?_eq_some hp
+  have hpp := List.find?_some hp
+  simp only [Bool.and_eq_true, beq_iff_eq] at hpp
+  have e1 : Function.update σ x v c.code = σ c.code := Function.update_of_ne (hxσ c hcm) _ _
+  have e2 : Function.update σ x v p.code = σ p.code := Function.update_of_ne (hxσ p hpm) _ _
+  have e3 : τ c.code = σ p.code := by
+    rw [hτ, view_cell M hnd hcm, hσ, view_cell M hnd hpm, hpp.1]
+    congr 1
+    -- the index of `c` after the assignment is the index of `p` before it
+    have i1 : c.idx.eval (Function.update s x v) = c.idx.eval (Function.update σ x v) := by
+      simp only [PExp.eval]
+      congr 1
+      refine dot_noCell (hidx c hcm) (fun i hi => ?_)
+      by_cases hix : i = x
+      · subst hix; simp
+      · rw [Function.update_of_ne hix, Function.update_of_ne hix, hσ, view_none hi]
+    rw [i1, hv, ← PExp.subst_eval, PExp.same_eval hpp.2, PExp.eval_view (hidx p hpm)]
+  rw [e1, e2, e3]
+
+theorem posSum_mapL {f : Lin → Lin} {p : Lin → Bool} {es : List Lin} (h : es.all p = true)
+    {ρ σ τ : Env} (hf : ∀ e, p e = true → (f e).eval ρ σ = e.eval ρ τ) :
+    posSum (es.map f) ρ σ = posSum es ρ τ := by
+  simp only [List.all_eq_true] at h
+  simp only [posSum, List.map_map]
+  congr 1
+  exact List.map_congr_left (fun e he => by simp [hf e (h e he)])
+
+/-- A potential whose forms are each replaced by one of the same value. -/
+theorem qVal_mapL {f : Lin → Lin} {p : Lin → Bool} {A : QPot} (hA : A.allL p = true)
+    {ρ σ τ : Env} (hf : ∀ e, p e = true → (f e).eval ρ σ = e.eval ρ τ) :
+    qVal (A.mapL f) ρ σ = qVal A ρ τ := by
+  simp only [QPot.allL, Bool.and_eq_true, List.all_eq_true] at hA
+  obtain ⟨⟨hb, hx⟩, hp⟩ := hA
+  have h1 : potVal ⟨A.base.k, A.base.es.map f⟩ ρ σ = potVal A.base ρ τ := by
+    simp only [potVal]
+    rw [posSum_mapL (List.all_eq_true.mpr hb) hf]
+  have h2 : exVal ρ σ (A.ex.map (fun t => (⟨t.b, f t.e, ⟨t.p.k, t.p.es.map f⟩⟩ : ExpTerm))) =
+      exVal ρ τ A.ex := by
+    simp only [exVal, List.map_map]
+    congr 1
+    refine List.map_congr_left (fun t ht => ?_)
+    obtain ⟨he, hpe⟩ := hx t ht
+    simp only [Function.comp, termVal, potVal]
+    rw [hf _ he, posSum_mapL (List.all_eq_true.mpr hpe) hf]
+  have h3 : tsVal (A.po.map (fun t => (t.1, t.2.map f))) ρ σ = tsVal A.po ρ τ := by
+    simp only [tsVal, List.map_map]
+    congr 1
+    refine List.map_congr_left (fun t ht => ?_)
+    have : ∀ e ∈ t.2, ((f e).eval ρ σ).toNat = (e.eval ρ τ).toNat :=
+      fun e he => by rw [hf e (hp t ht e he)]
+    simp only [Function.comp, List.map_map]
+    congr 2
+    exact List.map_congr_left this
+  simp only [qVal, QPot.mapL, h1, h2, h3]
+
+/-- A potential whose forms each have the same value in two valuations. -/
+theorem qVal_congrL {p : Lin → Bool} {A : QPot} (hA : A.allL p = true) {ρ σ τ : Env}
+    (hf : ∀ e, p e = true → e.eval ρ σ = e.eval ρ τ) : qVal A ρ σ = qVal A ρ τ := by
+  have := qVal_mapL (f := id) hA hf
+  rw [← this]
+  rcases A with ⟨⟨k, es⟩, ex, po⟩
+  simp [QPot.mapL]
+
+/-- Forms free of every variable of `xs`, valuations that agree outside `xs`. -/
+theorem eval_view_frame {ac : ACtx} {xs : List ℕ} {e : Lin}
+    (he : ∀ x ∈ xs, e.freeA ac x = true) (M : ℕ → ℤ → ℤ) (ρ : Env) {s t : Env}
+    (ht : ∀ x, x ∉ xs → t x = s x) :
+    e.eval ρ (view M ac.cells t) = e.eval ρ (view M ac.cells s) := by
+  have hfree : ∀ x ∈ xs, coeff e.sv x = 0 ∧ ∀ c ∈ ac.dep x, coeff e.sv c.code = 0 := by
+    intro x hx
+    have := he x hx
+    simp only [Lin.freeA, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at this
+    exact this
+  have hd : dot e.sv (view M ac.cells t) = dot e.sv (view M ac.cells s) := by
+    apply dot_congr
+    intro i
+    by_cases hi : coeff e.sv i = 0
+    · exact Or.inl hi
+    right
+    cases hf : ac.cells.find? (fun c => c.code == i) with
+    | none =>
+      rw [view_none hf, view_none hf]
+      exact ht i (fun hx => hi (hfree i hx).1)
+    | some c =>
+      have hc := List.mem_of_find?_eq_some hf
+      have hci : c.code = i := by simpa using List.find?_some hf
+      simp only [view, hf]
+      congr 1
+      simp only [PExp.eval]
+      congr 1
+      apply dot_congr
+      intro k
+      by_cases hk : coeff c.idx.sv k = 0
+      · exact Or.inl hk
+      right
+      exact ht k (fun hx => hi (by rw [← hci]; exact (hfree k hx).2 c (mem_dep.mpr ⟨hc, hk⟩)))
+  simp only [Lin.eval, hd]
+
+theorem holds_frameOfA {ac : ACtx} {xs : List ℕ} {P : List Lin} {M : ℕ → ℤ → ℤ} {ρ s t : Env}
+    (hP : holds P ρ (view M ac.cells s)) (ht : ∀ x, x ∉ xs → t x = s x) :
+    holds (frameOfA ac xs P) ρ (view M ac.cells t) := by
+  intro e he
+  simp only [frameOfA, List.mem_filter, List.all_eq_true] at he
+  rw [eval_view_frame he.2 M ρ ht]
+  exact hP e he.1
+
+theorem qVal_frameA {ac : ACtx} {xs : List ℕ} {B : QPot} {M : ℕ → ℤ → ℤ} {ρ s t : Env}
+    (hB : ∀ x ∈ xs, B.allL (Lin.freeA ac x) = true) (ht : ∀ x, x ∉ xs → t x = s x) :
+    qVal B ρ (view M ac.cells t) = qVal B ρ (view M ac.cells s) := by
+  have hall : B.allL (fun e => xs.all (fun x => e.freeA ac x)) = true := by
+    have h' : ∀ x ∈ xs, _ := hB
+    simp only [QPot.allL, Bool.and_eq_true, List.all_eq_true] at h' ⊢
+    exact ⟨⟨fun e he x hx => (h' x hx).1.1 e he,
+      fun u hu => ⟨fun x hx => ((h' x hx).1.2 u hu).1, fun e he x hx => ((h' x hx).1.2 u hu).2 e he⟩⟩,
+      fun u hu e he x hx => (h' x hx).2 u hu e he⟩
+  exact qVal_congrL hall (fun e he => eval_view_frame (by simpa [List.all_eq_true] using he) M ρ ht)
+
+theorem instEnv_view {ac : ACtx} {inst : List PExp} (h : ∀ a ∈ inst, ac.noCell a.sv = true)
+    (M : ℕ → ℤ → ℤ) (s : Env) : instEnv inst (view M ac.cells s) = instEnv inst s := by
+  funext j
+  simp only [instEnv, List.getD_eq_getElem?_getD]
+  cases hj : inst[j]? with
+  | none => simp [PExp.eval, dot]
+  | some a => simp only [Option.getD_some]; exact PExp.eval_view (h a (List.mem_of_getElem? hj)) M s
+
+theorem Lin.slots_eval (f : Lin) (σl : List PExp) (ρ s : Env) :
+    (f.slots σl).eval ρ s = f.eval ρ (instEnv σl s) := by
+  have := instLv_eval f.sv σl s
+  simp only [Lin.slots, Lin.eval, PExp.eval] at this ⊢
+  linarith
+
+/-- The slots of an accepted instance of an array property are its index and its elements. -/
+theorem slots_env {ac : ACtx} (hnd : (ac.cells.map Cell.code).Nodup) {pr : ArrPre} {t : PExp}
+    {cs : List ℕ} (ht : ac.noCell t.sv = true) (hsl : slotsOk ac pr t cs = true)
+    (M : ℕ → ℤ → ℤ) (s : Env) :
+    instEnv (slotExps t cs) (view M ac.cells s) = pr.env M (t.eval s) := by
+  simp only [slotsOk, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hsl
+  obtain ⟨hlen, hall⟩ := hsl
+  funext i
+  cases i with
+  | zero => simp [instEnv, slotExps, ArrPre.env, PExp.eval_view ht]
+  | succ m =>
+    simp only [ArrPre.env]
+    cases hm : pr.elems[m]? with
+    | none =>
+      have hge : cs.length ≤ m := by rw [hlen]; exact List.getElem?_eq_none_iff.mp hm
+      simp [instEnv, slotExps, List.getElem?_eq_none hge, PExp.eval, dot]
+    | some ao =>
+      have hlt : m < pr.elems.length := (List.getElem?_eq_some_iff.mp hm).1
+      have hao : pr.elems[m] = ao := (List.getElem?_eq_some_iff.mp hm).2
+      have hm' : m < cs.length := by rw [hlen]; exact hlt
+      have hz : (cs[m], ao) ∈ cs.zip pr.elems := by
+        have := List.getElem_mem (l := cs.zip pr.elems) (n := m) (by simp [hlen]; omega)
+        rwa [List.getElem_zip, hao] at this
+      obtain ⟨c, hc, hcond⟩ := List.any_eq_true.mp (hall _ hz)
+      simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+      obtain ⟨⟨hcode, harr⟩, hsame⟩ := hcond
+      have : instEnv (slotExps t cs) (view M ac.cells s) (m + 1) = view M ac.cells s cs[m] := by
+        simp [instEnv, slotExps, List.getElem?_eq_getElem hm', PExp.eval, dot_unit]
+      rw [this, ← hcode, view_cell M hnd hc, harr, PExp.same_eval hsame]
+      simp only [PExp.eval]
+      ring_nf
+
+/-- **Soundness of certificates with potentials and arrays**, with a function that may call
+    itself (`self`): the callees' summaries are needed only at the valuations where the checker
+    shows the rank falls (`CallsOk`). The arrays are `M` and have the properties the function
+    assumes; assertions and potentials are read in the view of the cells. -/
+theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} {ac : ACtx}
+    (hwf : ac.wf = true) (self : Option RecCtx) (c : PCmd) :
+    ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot), checkPotR ac self Γ P A c Q B = true →
+      ∀ ρ (M : ℕ → ℤ → ℤ), CallsOk Φ Γ self ρ → (∀ pr ∈ ac.pres, pr.Holds ρ M) →
+      ValidPot Φ (fun s => ArrAgree M s ∧ holds P ρ (view M ac.cells s))
+        (fun s => qVal A ρ (view M ac.cells s)) c.toCmd
+        (fun t => ArrAgree M t ∧ holds Q ρ (view M ac.cells t))
+        (fun t => qVal B ρ (view M ac.cells t)) := by
+  have hwf' := hwf
+  simp only [ACtx.wf, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hwf'
+  obtain ⟨hnd, _⟩ := hwf'
   induction c with
   | skip cert =>
-    intro P A Q B h ρ hΓ
+    intro P A Q B h ρ M _ _
     simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨rfl, hle⟩ := h
-    exact validPot_conseq (fun s hs => ⟨hs, by have := qLe_sound hle hs; omega⟩)
+    exact validPot_conseq (fun s hs => ⟨hs, by have := qLe_sound hle hs.2; omega⟩)
       (validPot_skip _ _) (fun t ht => ⟨ht, le_refl _⟩)
   | assign w x a cert =>
-    intro P A Q B h ρ hΓ
-    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨rfl, hle⟩ := h
+    intro P A Q B h ρ M _ _
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true',
+      List.all_eq_true] at h
+    obtain ⟨⟨⟨⟨⟨⟨hx, hxc⟩, ha⟩, hQok⟩, hBok⟩, rfl⟩, hle⟩ := h
     refine validPot_atom w _ (fun s t hs ht => ?_)
     subst ht
-    refine ⟨fun e he => ?_, ?_⟩
-    · have := hs (e.subst x a) (List.mem_map.mpr ⟨e, he, rfl⟩)
-      rwa [Lin.subst_eval] at this
-    · have := qLe_sound hle hs
-      rwa [qVal_subst] at this
+    have hv : a.eval s = a.eval (view M ac.cells s) := (PExp.eval_view ha M s).symm
+    refine ⟨⟨hs.1.update hx _, fun e he => ?_⟩, ?_⟩
+    · have := hs.2 (e.substA ac x a) (List.mem_map.mpr ⟨e, he, rfl⟩)
+      rwa [eval_substA hwf hxc a (hQok e he) M ρ s hv] at this
+    · have := qLe_sound hle hs.2
+      rwa [qVal_mapL hBok (fun e he => eval_substA hwf hxc a he M ρ s hv)] at this
   | havoc w x cert =>
-    intro P A Q B h ρ hΓ
-    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
-    obtain ⟨⟨⟨rfl, hQx⟩, hBx⟩, hle⟩ := h
+    intro P A Q B h ρ M _ _
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true',
+      List.all_eq_true] at h
+    obtain ⟨⟨⟨⟨⟨hx, _⟩, rfl⟩, hQx⟩, hBx⟩, hle⟩ := h
     refine validPot_atom w _ (fun s t hs ht => ?_)
     obtain ⟨v, rfl⟩ := ht
-    refine ⟨fun e he => ?_, ?_⟩
-    · rw [Lin.eval_update, hQx e he]; simpa using hs e he
-    · have := qLe_sound hle hs
-      rwa [qVal_update hBx]
+    refine ⟨⟨hs.1.update hx _, fun e he => ?_⟩, ?_⟩
+    · rw [eval_view_update_free (hQx e he)]; exact hs.2 e he
+    · have := qLe_sound hle hs.2
+      rwa [qVal_congrL hBx (fun e he => eval_view_update_free he M ρ s v)]
   | seq c₁ mid midPot c₂ ih₁ ih₂ =>
-    intro P A Q B h ρ hΓ
+    intro P A Q B h ρ M hΓ hpre
     simp only [checkPotR, Bool.and_eq_true] at h
-    exact validPot_seq (ih₁ _ _ _ _ h.1 ρ hΓ) (ih₂ _ _ _ _ h.2 ρ hΓ)
+    exact validPot_seq (ih₁ _ _ _ _ h.1 ρ M hΓ hpre) (ih₂ _ _ _ _ h.2 ρ M hΓ hpre)
   | ite w g A₁ A₂ cert₁ cert₂ c₁ c₂ ih₁ ih₂ =>
-    intro P A Q B h ρ hΓ
+    intro P A Q B h ρ M hΓ hpre
     simp only [checkPotR, Bool.and_eq_true] at h
-    obtain ⟨⟨⟨h₁, h₂⟩, hl₁⟩, hl₂⟩ := h
-    refine validPot_ite (A₁ := qVal A₁ ρ) (A₂ := qVal A₂ ρ)
-      (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih₁ _ _ _ _ h₁ ρ hΓ) (fun t ht => ⟨ht, le_refl _⟩))
-      (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ hΓ) (fun t ht => ⟨ht, le_refl _⟩))
+    obtain ⟨⟨⟨⟨hg, h₁⟩, h₂⟩, hl₁⟩, hl₂⟩ := h
+    have gv : ∀ s, g.eval (view M ac.cells s) = g.eval s := fun s => PExp.eval_view hg M s
+    refine validPot_ite (A₁ := fun s => qVal A₁ ρ (view M ac.cells s))
+      (A₂ := fun s => qVal A₂ ρ (view M ac.cells s))
+      (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih₁ _ _ _ _ h₁ ρ M hΓ hpre)
+        (fun t ht => ⟨ht, le_refl _⟩))
+      (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ M hΓ hpre)
+        (fun t ht => ⟨ht, le_refl _⟩))
       (fun s hs => ⟨fun hb => ?_, fun hb => ?_⟩)
-    · rw [holds_cons_iff, PExp.toLin_eval]
-      exact ⟨by simpa using hs.2, hs.1⟩
-    · rw [holds_cons_iff, PExp.negLin_eval]
+    · refine ⟨hs.1.1, ?_⟩
+      rw [holds_cons_iff, PExp.toLin_eval, gv]
+      exact ⟨by simpa using hs.2, hs.1.2⟩
+    · refine ⟨hs.1.1, ?_⟩
+      rw [holds_cons_iff, PExp.negLin_eval, gv]
       have := hs.2
       simp only [decide_eq_false_iff_not, not_le] at this
-      exact ⟨by omega, hs.1⟩
+      exact ⟨by omega, hs.1.2⟩
     · simp only [decide_eq_true_eq] at hb
-      exact qLe_sound hl₁ ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval]; exact hb, hs⟩)
+      exact qLe_sound hl₁ ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval, gv]; exact hb, hs.2⟩)
     · simp only [decide_eq_false_iff_not, not_le] at hb
       exact qLe_sound hl₂
-        ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hs⟩)
+        ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval, gv]; omega, hs.2⟩)
   | «while» w g Ab certTest certExit body ih =>
-    intro P A Q B h ρ hΓ
+    intro P A Q B h ρ M hΓ hpre
     simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨rfl, hb⟩, ht⟩, he⟩ := h
+    obtain ⟨⟨⟨⟨hg, rfl⟩, hb⟩, ht⟩, he⟩ := h
+    have gv : ∀ s, g.eval (view M ac.cells s) = g.eval s := fun s => PExp.eval_view hg M s
     refine validPot_conseq (fun s hs => ⟨hs, le_refl _⟩)
-      (validPot_while (Ab := qVal Ab ρ)
-        (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih _ _ _ _ hb ρ hΓ)
+      (validPot_while (Ab := fun s => qVal Ab ρ (view M ac.cells s))
+        (validPot_conseq (fun s hs => ⟨?_, le_refl _⟩) (ih _ _ _ _ hb ρ M hΓ hpre)
           (fun t h => ⟨h, le_refl _⟩)) ?_ ?_) (fun t h => ⟨?_, le_refl _⟩)
-    · rw [holds_cons_iff, PExp.toLin_eval]
-      exact ⟨by simpa using hs.2, hs.1⟩
-    · intro s hs hg
-      simp only [decide_eq_true_eq] at hg
-      exact qLe_sound ht ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval]; exact hg, hs⟩)
-    · intro s hs hg
-      simp only [decide_eq_false_iff_not, not_le] at hg
-      exact qLe_sound he ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hs⟩)
-    · obtain ⟨hI, hg⟩ := h
-      simp only [decide_eq_false_iff_not, not_le] at hg
-      exact (holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hI⟩
+    · refine ⟨hs.1.1, ?_⟩
+      rw [holds_cons_iff, PExp.toLin_eval, gv]
+      exact ⟨by simpa using hs.2, hs.1.2⟩
+    · intro s hs hg'
+      simp only [decide_eq_true_eq] at hg'
+      exact qLe_sound ht ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval, gv]; exact hg', hs.2⟩)
+    · intro s hs hg'
+      simp only [decide_eq_false_iff_not, not_le] at hg'
+      exact qLe_sound he ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval, gv]; omega, hs.2⟩)
+    · obtain ⟨hI, hg'⟩ := h
+      simp only [decide_eq_false_iff_not, not_le] at hg'
+      exact ⟨hI.1, (holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval, gv]; omega, hI.2⟩⟩
   | havocC w x cs cert =>
-    intro P A Q B h ρ hΓ
-    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
-    obtain ⟨⟨⟨rfl, hPx⟩, hAx⟩, hle⟩ := h
+    intro P A Q B h ρ M _ _
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true',
+      List.all_eq_true] at h
+    obtain ⟨⟨⟨⟨⟨⟨hx, _⟩, hcs⟩, rfl⟩, hPx⟩, hAx⟩, hle⟩ := h
     refine validPot_atom w _ (fun s t hs ht => ?_)
-    obtain ⟨v, rfl, hcs⟩ := ht
-    have hQ : holds (P ++ cs.map PExp.toLin) ρ (Function.update s x v) := by
+    obtain ⟨v, rfl, hcs'⟩ := ht
+    have hQ : holds (P ++ cs.map PExp.toLin) ρ (view M ac.cells (Function.update s x v)) := by
       intro e he
       rcases List.mem_append.mp he with he | he
-      · rw [Lin.eval_update, hPx e he]; simpa using hs e he
+      · rw [eval_view_update_free (hPx e he)]; exact hs.2 e he
       · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp he
-        simp only [List.all_eq_true, decide_eq_true_eq] at hcs
-        rw [PExp.toLin_eval]; exact hcs g hg
-    refine ⟨hQ, ?_⟩
+        simp only [List.all_eq_true, decide_eq_true_eq] at hcs'
+        rw [PExp.toLin_eval, PExp.eval_view (hcs g hg)]; exact hcs' g hg
+    refine ⟨⟨hs.1.update hx _, hQ⟩, ?_⟩
     have := qLe_sound hle hQ
-    rwa [qVal_update hAx] at this
+    rwa [qVal_congrL hAx (fun e he => eval_view_update_free he M ρ s v)] at this
   | assume w cs cert =>
-    intro P A Q B h ρ hΓ
-    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨rfl, hle⟩ := h
+    intro P A Q B h ρ M _ _
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+    obtain ⟨⟨hcs, rfl⟩, hle⟩ := h
     refine validPot_atom w _ (fun s t hs ht => ?_)
-    obtain ⟨rfl, hcs⟩ := ht
-    have hQ : holds (P ++ cs.map PExp.toLin) ρ t := by
+    obtain ⟨rfl, hcs'⟩ := ht
+    have hQ : holds (P ++ cs.map PExp.toLin) ρ (view M ac.cells t) := by
       intro e he
       rcases List.mem_append.mp he with he | he
-      · exact hs e he
+      · exact hs.2 e he
       · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp he
-        simp only [List.all_eq_true, decide_eq_true_eq] at hcs
-        rw [PExp.toLin_eval]; exact hcs g hg
-    exact ⟨hQ, qLe_sound hle hQ⟩
+        simp only [List.all_eq_true, decide_eq_true_eq] at hcs'
+        rw [PExp.toLin_eval, PExp.eval_view (hcs g hg)]; exact hcs' g hg
+    exact ⟨⟨hs.1, hQ⟩, qLe_sound hle hQ⟩
   | whileAnd w gs Ab certTest certsExit body ih =>
-    intro P A Q B h ρ hΓ
+    intro P A Q B h ρ M hΓ hpre
     simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨rfl, hb⟩, ht⟩, he⟩ := h
-    have hG : ∀ s, holds Q ρ s → gs.all (fun e => decide (e.eval s ≤ 0)) = true →
-        holds (gs.map PExp.toLin ++ Q) ρ s := by
+    obtain ⟨⟨⟨⟨hgs, rfl⟩, hb⟩, ht⟩, he⟩ := h
+    simp only [List.all_eq_true] at hgs
+    have gv : ∀ s, ∀ g ∈ gs, g.eval (view M ac.cells s) = g.eval s :=
+      fun s g hg => PExp.eval_view (hgs g hg) M s
+    have hE : ∀ s, gs.all (fun e => decide (e.eval (view M ac.cells s) ≤ 0)) =
+        gs.all (fun e => decide (e.eval s ≤ 0)) := by
+      intro s
+      rw [Bool.eq_iff_iff]
+      simp only [List.all_eq_true, decide_eq_true_eq]
+      exact ⟨fun h g hg => by rw [← gv s g hg]; exact h g hg,
+        fun h g hg => by rw [gv s g hg]; exact h g hg⟩
+    have hG : ∀ s, holds Q ρ (view M ac.cells s) → gs.all (fun e => decide (e.eval s ≤ 0)) = true →
+        holds (gs.map PExp.toLin ++ Q) ρ (view M ac.cells s) := by
       intro s hs hg e he
       rcases List.mem_append.mp he with he | he
       · obtain ⟨g, hg', rfl⟩ := List.mem_map.mp he
         simp only [List.all_eq_true, decide_eq_true_eq] at hg
-        rw [PExp.toLin_eval]; exact hg g hg'
+        rw [PExp.toLin_eval, gv s g hg']; exact hg g hg'
       · exact hs e he
     refine validPot_conseq (fun s hs => ⟨hs, le_refl _⟩)
-      (validPot_while (Ab := qVal Ab ρ)
-        (validPot_conseq (fun s hs => ⟨hG s hs.1 hs.2, le_refl _⟩) (ih _ _ _ _ hb ρ hΓ)
-          (fun t h => ⟨h, le_refl _⟩))
-        (fun s hs hg => qLe_sound ht (hG s hs hg))
-        (fun s hs hg => exitAll_sound hs gs certsExit he hg)) (fun t h => ⟨h.1, le_refl _⟩)
+      (validPot_while (Ab := fun s => qVal Ab ρ (view M ac.cells s))
+        (validPot_conseq (fun s hs => ⟨⟨hs.1.1, hG s hs.1.2 hs.2⟩, le_refl _⟩)
+          (ih _ _ _ _ hb ρ M hΓ hpre) (fun t h => ⟨h, le_refl _⟩))
+        (fun s hs hg => qLe_sound ht (hG s hs.2 hg))
+        (fun s hs hg => exitAll_sound hs.2 gs certsExit he (by rw [hE]; exact hg)))
+      (fun t h => ⟨h.1, le_refl _⟩)
   | iteEq w g sgn sgnCert A₁ A₂ cert₁ cert₂ c₁ c₂ ih₁ ih₂ =>
-    intro P A Q B h ρ hΓ
+    intro P A Q B h ρ M hΓ hpre
     simp only [checkPotR, Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨hs, h₁⟩, h₂⟩, hl₁⟩, hl₂⟩ := h
-    have pre₁ : ∀ s, holds P ρ s → g.eval s ≤ 0 → 0 ≤ g.eval s →
-        holds (nonnegLin g :: g.toLin :: P) ρ s := by
+    obtain ⟨⟨⟨⟨⟨hg, hs⟩, h₁⟩, h₂⟩, hl₁⟩, hl₂⟩ := h
+    have gv : ∀ s, g.eval (view M ac.cells s) = g.eval s := fun s => PExp.eval_view hg M s
+    have pre₁ : ∀ s, holds P ρ (view M ac.cells s) → g.eval s ≤ 0 → 0 ≤ g.eval s →
+        holds (nonnegLin g :: g.toLin :: P) ρ (view M ac.cells s) := by
       intro s hP hb hb'
-      rw [holds_cons, holds_cons, nonnegLin_eval, PExp.toLin_eval]
+      rw [holds_cons, holds_cons, nonnegLin_eval, PExp.toLin_eval, gv]
       exact ⟨by linarith, hb, hP⟩
+    have pre₂ : ∀ s, holds P ρ (view M ac.cells s) → g.eval s ≠ 0 →
+        holds (eqElse g sgn ++ P) ρ (view M ac.cells s) :=
+      fun s hP hne => holds_eqElse hs hP (by rw [gv]; exact hne)
     refine validPot_ite
-      (A₁ := fun s => if 0 ≤ g.eval s then qVal A₁ ρ s else qVal A₂ ρ s)
-      (A₂ := qVal A₂ ρ)
-      (validPot_ite (A₁ := qVal A₁ ρ) (A₂ := qVal A₂ ρ)
-        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₁ _ _ _ _ h₁ ρ hΓ)
+      (A₁ := fun s => if 0 ≤ g.eval s then qVal A₁ ρ (view M ac.cells s)
+        else qVal A₂ ρ (view M ac.cells s))
+      (A₂ := fun s => qVal A₂ ρ (view M ac.cells s))
+      (validPot_ite (A₁ := fun s => qVal A₁ ρ (view M ac.cells s))
+        (A₂ := fun s => qVal A₂ ρ (view M ac.cells s))
+        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₁ _ _ _ _ h₁ ρ M hΓ hpre)
           (fun t ht => ⟨ht, le_refl _⟩))
-        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ hΓ)
+        (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ M hΓ hpre)
           (fun t ht => ⟨ht, le_refl _⟩))
         (fun s _ => ⟨fun hb => ?_, fun hb => ?_⟩))
-      (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ hΓ)
+      (validPot_conseq (fun s hs' => ⟨?_, le_refl _⟩) (ih₂ _ _ _ _ h₂ ρ M hΓ hpre)
         (fun t ht => ⟨ht, le_refl _⟩))
       (fun s hP => ⟨fun hb => ?_, fun hb => ?_⟩)
     · obtain ⟨⟨hP, hb⟩, hb'⟩ := hs'
       simp only [decide_eq_true_eq] at hb hb'
-      exact pre₁ s hP hb hb'
+      exact ⟨hP.1, pre₁ s hP.2 hb hb'⟩
     · obtain ⟨⟨hP, _⟩, hb'⟩ := hs'
       simp only [decide_eq_false_iff_not] at hb'
-      exact holds_eqElse hs hP (by omega)
+      exact ⟨hP.1, pre₂ s hP.2 (by omega)⟩
     · simp only [decide_eq_true_eq] at hb
       simp [hb]
     · simp only [decide_eq_false_iff_not] at hb
       simp [hb]
     · obtain ⟨hP, hb⟩ := hs'
       simp only [decide_eq_false_iff_not] at hb
-      exact holds_eqElse hs hP (by omega)
+      exact ⟨hP.1, pre₂ s hP.2 (by omega)⟩
     · simp only [decide_eq_true_eq] at hb
       by_cases h0 : 0 ≤ g.eval s
       · simp only [h0, ↓reduceIte]
-        exact qLe_sound hl₁ (pre₁ s hP hb h0)
+        exact qLe_sound hl₁ (pre₁ s hP.2 hb h0)
       · simp only [h0, ↓reduceIte]
-        exact qLe_sound hl₂ (holds_eqElse hs hP (by omega))
+        exact qLe_sound hl₂ (pre₂ s hP.2 (by omega))
     · simp only [decide_eq_false_iff_not] at hb
-      exact qLe_sound hl₂ (holds_eqElse hs hP (by omega))
+      exact qLe_sound hl₂ (pre₂ s hP.2 (by omega))
   | call w f inst preCerts cert =>
-    intro P A Q B h ρ hΓ s hs
+    intro P A Q B h ρ M hΓ _ s hs
     simp only [checkPotR] at h
     split at h
     · next F hF =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨⟨⟨hpre, rfl⟩, hfree⟩, hle⟩ := h
-      have hA := qLe_sound hle hs
-      rw [qVal_addCall] at hA
-      have hgoals := entailsAll_sound hpre hs
-      -- a call of the caller's recursive group: the callee's rank at the arguments is below the
-      -- caller's rank at `ρ`
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+      obtain ⟨⟨⟨⟨⟨⟨hinst, hgc⟩, hmods⟩, hpreC⟩, rfl⟩, hfree⟩, hle⟩ := h
+      -- the goals mention no cell: they hold of the valuation itself
+      have hgoals : holds (F.pre.map (fun e => e.inst inst) ++ rankGoals self f inst) ρ s := by
+        intro e he
+        have := entailsAll_sound hpreC hs.2 e he
+        rwa [Lin.eval_view (hgc e he)] at this
+      have hA := qLe_sound hle hs.2
+      rw [qVal_addCall, instEnv_view hinst] at hA
       have hrank : ∀ grp cur rk, self = some (grp, cur) → grp.lookup f = some rk →
           1 ≤ rankVal cur ρ ∧ dot rk.sv s + rankVal rk (instEnv inst s) + 1 ≤ rankVal cur ρ := by
         intro grp cur rk hself hlook
@@ -664,58 +1112,142 @@ theorem checkPotR_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
         rwa [Lin.inst_eval] at this
       have Hc := valid_call (w := w) hV
       refine ⟨fun n hn => ?_, fun t n he => ?_⟩
-      · have := (Hc s pre_at).1 n hn
+      · beta_reduce
+        have := (Hc s pre_at).1 n hn
         omega
-      · have hn := (Hc s pre_at).1 n (Pre.done he)
+      · beta_reduce
+        have hn := (Hc s pre_at).1 n (Pre.done he)
         cases he with
         | call e =>
           have hfr' := hfr s _ _ pre_at e
-          refine ⟨holds_frameOf hs hfr', ?_⟩
-          rw [qVal_frame hfree hfr']
+          refine ⟨⟨hs.1.frame hmods hfr', holds_frameOfA hs.2 hfr'⟩, ?_⟩
+          rw [qVal_frameA hfree hfr']
           omega
     · simp at h
   | frame xs Q₀ A₀ B₀ K cert c ih =>
-    intro P A Q B h ρ hΓ s hs
+    intro P A Q B h ρ M hΓ hpre s hs
     simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨⟨hc, hfree⟩, hK⟩, rfl⟩, rfl⟩, hle⟩ := h
-    have Hc := ih P A₀ Q₀ B₀ hc ρ hΓ s hs
-    have hA := qLe_sound hle hs
+    obtain ⟨⟨⟨⟨⟨⟨hxs, hc⟩, hfree⟩, hK⟩, rfl⟩, rfl⟩, hle⟩ := h
+    simp only [List.all_eq_true, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hxs
+    have Hc := ih P A₀ Q₀ B₀ hc ρ M hΓ hpre s hs
+    beta_reduce at Hc
+    have hA := qLe_sound hle hs.2
     rw [qVal_add] at hA
+    -- on the variables `xs`, which are no cells, the view is the valuation
+    have hxv : ∀ (u : Env), ∀ x ∈ xs, view M ac.cells u x = u x :=
+      fun u x hx => view_none (find_none (hxs x hx).2)
     refine ⟨fun n hn => ?_, fun t n he => ?_⟩
-    · cases hn with
+    · beta_reduce
+      cases hn with
       | stop => exact Nat.zero_le _
       | done he =>
         cases he with
         | frame e => have := (Hc.2 _ _ e).2; omega
       | frame p => have := Hc.1 _ p; omega
-    · cases he with
+    · beta_reduce
+      cases he with
       | @frame _ _ _ t₀ _ e =>
         obtain ⟨hQ, hn⟩ := Hc.2 _ _ e
-        refine ⟨fun e' he' => ?_, ?_⟩
+        have hr : ∀ x, x ∉ xs → restore xs s t₀ x = t₀ x := fun x hx => restore_not_mem _ _ hx
+        have hm : ∀ x ∈ xs, view M ac.cells (restore xs s t₀) x = view M ac.cells s x := by
+          intro x hx
+          rw [hxv _ x hx, hxv _ x hx, restore_mem _ _ hx]
+        refine ⟨⟨hQ.1.frame (fun x hx => (hxs x hx).1) hr, fun e' he' => ?_⟩, ?_⟩
         · rcases List.mem_append.1 he' with h1 | h2
-          · exact holds_frameOf hQ (fun x hx => restore_not_mem _ _ hx) e' h1
-          · exact holds_keptOf hs (fun x hx => restore_mem _ _ hx) e' h2
-        · -- the leftover of the call, over the other variables, is the same once `xs` is put
-          -- back; the kept part, over `xs` only, has its value from before the call
-          have e1 : qVal B₀ ρ (restore xs s t₀) = qVal B₀ ρ t₀ :=
-            qVal_frame hfree (fun x hx => restore_not_mem s t₀ hx)
-          have e2 : qVal K ρ (restore xs s t₀) = qVal K ρ s :=
-            qVal_onlyIn hK (fun x hx => restore_mem s t₀ hx)
+          · exact holds_frameOfA hQ.2 hr e' h1
+          · exact holds_keptOf hs.2 hm e' h2
+        · have e1 : qVal B₀ ρ (view M ac.cells (restore xs s t₀)) =
+              qVal B₀ ρ (view M ac.cells t₀) :=
+            qVal_frameA (List.all_eq_true.mp hfree) hr
+          have e2 : qVal K ρ (view M ac.cells (restore xs s t₀)) = qVal K ρ (view M ac.cells s) :=
+            qVal_onlyIn hK hm
           rw [qVal_add, e1, e2]
           omega
-  | dead cert c _ =>
-    intro P A Q B h ρ _ s hs
+  | read w x arr e cert =>
+    intro P A Q B h ρ M _ _
+    simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
+    obtain ⟨⟨⟨hx, hxc⟩, _⟩, h⟩ := h
+    split at h
+    · next k hk =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+      obtain ⟨⟨⟨hQok, hBok⟩, rfl⟩, hle⟩ := h
+      have hkm := List.mem_of_find?_eq_some hk
+      have hkp := List.find?_some hk
+      simp only [Bool.and_eq_true, beq_iff_eq] at hkp
+      refine validPot_atom w _ (fun s t hs ht => ?_)
+      subst ht
+      have hu : PExp.eval ⟨unit k.code, 0⟩ (view M ac.cells s) = view M ac.cells s k.code := by
+        simp [PExp.eval, dot_unit]
+      have hv : s (arrCode arr (e.eval s)) = PExp.eval ⟨unit k.code, 0⟩ (view M ac.cells s) := by
+        rw [hs.1 arr (e.eval s), hu, view_cell M hnd hkm, hkp.1, PExp.same_eval hkp.2]
+      refine ⟨⟨hs.1.update hx _, fun e' he' => ?_⟩, ?_⟩
+      · have := hs.2 (e'.substA ac x _) (List.mem_map.mpr ⟨e', he', rfl⟩)
+        rwa [eval_substA hwf hxc _ (hQok e' he') M ρ s hv] at this
+      · have := qLe_sound hle hs.2
+        rwa [qVal_mapL hBok (fun e' he' => eval_substA hwf hxc _ he' M ρ s hv)] at this
+    · next hk =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+      obtain ⟨⟨⟨rfl, hQx⟩, hBx⟩, hle⟩ := h
+      refine validPot_atom w _ (fun s t hs ht => ?_)
+      subst ht
+      refine ⟨⟨hs.1.update hx _, fun e' he' => ?_⟩, ?_⟩
+      · rw [eval_view_update_free (hQx e' he')]; exact hs.2 e' he'
+      · have := qLe_sound hle hs.2
+        rwa [qVal_congrL hBx (fun e' he' => eval_view_update_free he' M ρ s _)]
+  | arrFact i t cs certs cert =>
+    intro P A Q B h ρ M _ hpre
     simp only [checkPotR] at h
-    have := entails1_sound h hs
+    split at h
+    · next pr hpr =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨⟨⟨⟨ht, hsl⟩, hg⟩, rfl⟩, hle⟩ := h
+      have hpr' : pr ∈ ac.pres := List.mem_of_getElem? hpr
+      -- the assertion with the fact holds, so the potential after is at most the one before
+      have hQ : ∀ s, ArrAgree M s → holds P ρ (view M ac.cells s) →
+          holds (P ++ [pr.fact.slots (slotExps t cs)]) ρ (view M ac.cells s) := by
+        intro s _ hP e he
+        have henv := slots_env hnd ht hsl M s
+        have hguards := entailsAll_sound hg hP
+        rcases List.mem_append.mp he with he | he
+        · exact hP e he
+        · simp only [List.mem_singleton] at he
+          subst he
+          rw [Lin.slots_eval, henv]
+          refine hpre pr hpr' (t.eval s) (fun g hg' => ?_)
+          have := hguards _ (List.mem_map.mpr ⟨g, hg', rfl⟩)
+          rwa [Lin.slots_eval, henv] at this
+      refine validPot_conseq (fun s hs => ⟨⟨hs.1, hQ s hs.1 hs.2⟩, ?_⟩) (validPot_skip _ _)
+        (fun t ht => ⟨ht, le_refl _⟩)
+      have := qLe_sound hle (hQ s hs.1 hs.2)
+      omega
+    · simp at h
+  | dead cert c _ =>
+    intro P A Q B h ρ M _ _ s hs
+    simp only [checkPotR] at h
+    have := entails1_sound h hs.2
     simp [Lin.eval, dot] at this
   | weaken P' A' Q' B' certsP certA certsQ certB c ih =>
-    intro P A Q B h ρ hΓ
+    intro P A Q B h ρ M hΓ hpre
     simp only [checkPotR, Bool.and_eq_true] at h
     obtain ⟨⟨⟨⟨hP, hA⟩, hc⟩, hQ⟩, hB⟩ := h
     exact validPot_conseq
-      (fun s hs => ⟨entailsAll_sound hP hs, by have := qLe_sound hA hs; omega⟩)
-      (ih _ _ _ _ hc ρ hΓ)
-      (fun t ht => ⟨entailsAll_sound hQ ht, by have := qLe_sound hB ht; omega⟩)
+      (fun s hs => ⟨⟨hs.1, entailsAll_sound hP hs.2⟩, by have := qLe_sound hA hs.2; omega⟩)
+      (ih _ _ _ _ hc ρ M hΓ hpre)
+      (fun t ht => ⟨⟨ht.1, entailsAll_sound hQ ht.2⟩, by have := qLe_sound hB ht.2; omega⟩)
+
+/-- **Soundness of certificates with potentials**, with a function that may call itself
+    (`self`), without arrays. -/
+theorem checkPotR_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
+    (self : Option RecCtx) (c : PCmd) :
+    ∀ (P : List Lin) (A : QPot) (Q : List Lin) (B : QPot),
+      checkPotR ACtx.empty self Γ P A c Q B = true → ∀ ρ, CallsOk Φ Γ self ρ →
+      ValidPot Φ (holds P ρ) (qVal A ρ) c.toCmd (holds Q ρ) (qVal B ρ) := by
+  intro P A Q B h ρ hΓ s hs
+  have H := checkPotA_sound Φ (ac := ACtx.empty) (by decide) self c P A Q B h ρ
+    (fun a j => s (arrCode a j)) hΓ (by simp [ACtx.empty])
+  simp only [ACtx.empty, view_nil] at H
+  obtain ⟨h1, h2⟩ := H s ⟨fun _ _ => rfl, hs⟩
+  exact ⟨h1, fun t n he => ⟨(h2 t n he).1.2, (h2 t n he).2⟩⟩
 
 /-- **Soundness of certificates with potentials.** -/
 theorem checkPot_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ)

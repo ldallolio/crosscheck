@@ -62,6 +62,8 @@ namespace detail {
 int loop_bound(unsigned long long);
 int require(bool);
 int assume(bool);
+int forall(int);
+int forall_body(bool, bool);
 }  // namespace detail
 }  // namespace crosscheck
 #define CROSSCHECK_DETAIL_(name) ::crosscheck::detail::name
@@ -69,6 +71,8 @@ int assume(bool);
 int crosscheck_detail_loop_bound(unsigned long long);
 int crosscheck_detail_require(int);
 int crosscheck_detail_assume(int);
+int crosscheck_detail_forall(int);
+int crosscheck_detail_forall_body(int, int);
 #define CROSSCHECK_DETAIL_(name) crosscheck_detail_##name
 #endif
 
@@ -87,5 +91,15 @@ int crosscheck_detail_assume(int);
 /// reading a device register: `CROSSCHECK_ASSUME(len <= 64);`. Trusted
 /// (reported as an assumption). The condition is not evaluated at run time.
 #define CROSSCHECK_ASSUME(cond) ((void)sizeof(CROSSCHECK_DETAIL_(assume)(cond)))
+
+/// Leading statement of a function body, with the `CROSSCHECK_REQUIRE`s: a property of the
+/// arrays the function reads, for every integer `j`: if `guard` holds, so does `fact`, e.g.
+/// `CROSSCHECK_FORALL(j, 0 <= j && j < n, rowStart[j] <= rowStart[j + 1]);`. The arrays are
+/// parameters pointing to `const` integers, read at `j` plus a constant; the other names are
+/// integer parameters (their values at entry). Trusted (reported as an assumption, and printed by
+/// the checker); used only by certificates with potentials. Not evaluated at run time (a GNU
+/// statement expression, accepted by GCC and Clang).
+#define CROSSCHECK_FORALL(j, guard, fact) \
+  ((void)sizeof(CROSSCHECK_DETAIL_(forall)(({ long j = 0; CROSSCHECK_DETAIL_(forall_body)((guard), (fact)); }))))
 
 #endif  // CROSSCHECK_ATTRIBUTES_HPP

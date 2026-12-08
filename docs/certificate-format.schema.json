@@ -279,7 +279,8 @@
       "whileP",
       "weaken",
       "dead",
-      "call"
+      "call",
+      "read"
      ]
     }
    },
@@ -1212,6 +1213,46 @@
       ],
       "additionalProperties": false
      }
+    },
+    {
+     "if": {
+      "properties": {
+       "node": {
+        "const": "read"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "node": {
+        "const": "read"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "x": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "a": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "e": {
+        "$ref": "#/$defs/PExp"
+       }
+      },
+      "required": [
+       "node",
+       "w",
+       "x",
+       "a",
+       "e"
+      ],
+      "additionalProperties": false
+     }
     }
    ]
   },
@@ -1601,7 +1642,8 @@
       "seq",
       "if",
       "while",
-      "for"
+      "for",
+      "read"
      ]
     }
    },
@@ -1972,6 +2014,46 @@
        "cs",
        "inc",
        "body"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "read"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "read"
+       },
+       "w": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "x": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "a": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "e": {
+        "$ref": "#/$defs/MExp"
+       }
+      },
+      "required": [
+       "s",
+       "w",
+       "x",
+       "a",
+       "e"
       ],
       "additionalProperties": false
      }

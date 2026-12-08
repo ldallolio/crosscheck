@@ -320,3 +320,34 @@ if grep -q '"function"' "$out/none.json"; then echo "a bound for a function that
 for f in call_second call_first either_one after before up; do
   grep -q "^VALIDATED $f:" "$out/result.txt" && grep -q "^ACCEPTED $f: potential" "$out/result.txt" || { echo "$f not certified"; exit 1; }
 done
+# Arrays (Lean `checkPotA_sound`, `MiniC.potValidatedA_sound`): a loop whose length is read from an
+# array (compressed sparse rows), bounded by `n + nnz`, not `n * nnz`, given the properties of
+# `CROSSCHECK_FORALL`. Must be rejected: the term of the array removed from the potential, the
+# property `rowStart[j] <= nnz` removed, a cell moved to another element.
+"$tool" --opt=symbolic --opt=minic --opt=pot-certificates="$out/arr.json" \
+  "$(dirname "$0")/certificates/arrays.cpp" -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || true
+"$checker" "$out/arr.json" >"$out/arr.chk" || true
+grep -qF 'ACCEPTED spmv: potential 18 + max(0, 15*spmv::n) + max(0, -10*rowStart[0] + 10*γ1)' "$out/arr.chk" &&
+  grep -q '^VALIDATED spmv' "$out/arr.chk" || { cat "$out/arr.chk"; echo "spmv not certified"; exit 1; }
+grep -qF 'ACCEPTED rows: potential 15 + max(0, 15*rows::n) + max(0, -7*rowStart[0] + 7*γ1)' "$out/arr.chk" &&
+  grep -q '^VALIDATED rows' "$out/arr.chk" || { cat "$out/arr.chk"; echo "rows not certified"; exit 1; }
+grep -q '^ASSUMED  array property of spmv' "$out/arr.chk" || { cat "$out/arr.chk"; echo "spmv: properties not shown"; exit 1; }
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/arr.json"))
+f = next(c for c in d["certificates"] if c["function"] == "spmv")
+def no_term(c):
+    c["potential"]["es"] = [e for e in c["potential"]["es"] if not any(e["lv"])]
+def no_bound(c):
+    c["arrays"]["properties"] = [p for p in c["arrays"]["properties"] if not any(p["fact"]["lv"])]
+def moved(c):
+    c["arrays"]["cells"][0]["idx"]["c"] += 1
+for name, change in (("no_term", no_term), ("no_bound", no_bound), ("moved", moved)):
+    c = json.loads(json.dumps(f))
+    change(c)
+    json.dump({**d, "certificates": [c]}, open(f"{out}/arr_{name}.json", "w"))
+PY
+for m in no_term no_bound moved; do
+  if "$checker" "$out/arr_$m.json" | grep -q '^ACCEPTED'; then echo "array mutation $m accepted"; exit 1; fi
+done

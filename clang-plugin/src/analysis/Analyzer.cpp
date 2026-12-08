@@ -1079,6 +1079,12 @@ class Analyzer {
   /// that hold of it (`havocC`), guarded by `y >= 0` where they need it. No value: the
   /// expression is not of that form.
   /// `x = tab[i]` for a constant table: an unknown value in [min, max] of its entries.
+  std::optional<CertPiece> certRead(CertCtx& cc, std::uint64_t w, std::size_t x, const ParmVarDecl* arr,
+                                    const Expr* idx, const cert::Assn& pre);
+  std::optional<CertPiece> certArrFacts(CertCtx& cc, std::size_t arr, const cert::PExp& idx,
+                                        const cert::Assn& pre);
+  void readForall(CertCtx& cc, const FunctionDecl* def, const std::vector<const ParmVarDecl*>& params,
+                  const CallExpr* marker);
   std::optional<CertPiece> certStoreTable(CertCtx& cc, std::uint64_t w, std::size_t x, QualType xt,
                                           const Expr* rhs, const cert::Assn& pre);
   std::optional<CertPiece> certStoreDivision(CertCtx& cc, std::uint64_t w, std::size_t x,
@@ -3515,6 +3521,7 @@ Cost Analyzer::exec(const Stmt* st, std::vector<State>& states) {
   }
   if (const auto* e = dyn_cast<Expr>(st)) {
     if (asMarker(e, "loop_bound")) return Cost{};
+    if (asMarker(e, "forall")) return Cost{};  // a property of the arrays (certificates only)
     if (asMarker(e, "require")) {
       // Leading preconditions are consumed by analyzeFunction.
       FnCtx& fc = cur();
@@ -3523,7 +3530,7 @@ Cost Analyzer::exec(const Stmt* st, std::vector<State>& states) {
       if (body)
         for (const Stmt* s : body->body()) {
           if (s == st) leading = true;
-          if (!asMarker(s, "require")) break;
+          if (!asMarker(s, "require") && !asMarker(s, "forall")) break;
         }
       if (!leading)
         error(e->getExprLoc(), "CROSSCHECK_REQUIRE must come first in the function body; use "
@@ -3930,6 +3937,15 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
 
   if (!fc.summary.requires_.empty())
     assume("preconditions of '" + rep.name + "' hold at its external call sites");
+  // Arrays (certificates with potentials): the properties of `CROSSCHECK_FORALL`, and that the
+  // arrays read through parameters pointing to `const` integers keep their contents while it runs.
+  if (const auto* cb = dyn_cast_or_null<CompoundStmt>(def->getBody()))
+    for (const Stmt* st : cb->body()) {
+      if (asMarker(st, "require")) continue;
+      if (!asMarker(st, "forall")) break;
+      assume("the property of the arrays of '" + rep.name + "' at line " +
+             std::to_string(ctx_.getSourceManager().getExpansionLineNumber(st->getBeginLoc())) + " holds");
+    }
 
   fc.summary.wcet = total;
   rep.bounded = !total.inf && fc.summary.ok;
@@ -4135,6 +4151,18 @@ struct Analyzer::CertCtx {
   std::size_t freshVar(const std::string& name) {
     names.push_back(name);
     return names.size() - 1;
+  }
+  /// The arrays of the function (potential mode): its cells, created as reads need them, and the
+  /// properties of `CROSSCHECK_FORALL` (Lean `ACtx`).
+  cert::ArraysC arrays;
+  /// The variable of the cell `arr[idx]`, created if needed.
+  std::size_t cellFor(std::size_t arr, const cert::PExp& idx) {
+    for (const cert::CellC& c : arrays.cells)
+      if (c.arr == arr && c.idx.sv == idx.sv && c.idx.c == idx.c) return c.code;
+    const std::string an = arr < arrays.names.size() ? arrays.names[arr] : "array" + std::to_string(arr);
+    const std::size_t v = freshVar(prefix + an + "[" + cert::linString(cert::Lin{idx.sv, {}, idx.c}, names) + "]");
+    arrays.cells.push_back(cert::CellC{v, arr, idx});
+    return v;
   }
   /// Flag variables of early exits, by name (`?break<depth>`, `?continue<depth>`,
   /// `?return`, with the prefix of an inlined callee): one variable per name, also when a
@@ -4405,7 +4433,11 @@ void trimP(PExp& p) {
 }
 
 /// Strongest postcondition of `x := a` (exact over the rationals).
-Assn spAssign(const Assn& pre, std::size_t x, const PExp& a, std::size_t temp) {
+Assn spAssign(const Assn& pre0, std::size_t x, const PExp& a, std::size_t temp) {
+  // the cells whose index mentions `x` hold other elements after the assignment: forgotten
+  Assn pre = pre0;
+  if (const cert::ArraysC* ac = cert::currentArrays())
+    for (const cert::CellC& c : cert::depCells(*ac, x)) pre = cert::eliminatePlain(pre, c.code);
   std::int64_t s = cert::coeff(a.sv, x);
   Assn out;
   if (s == 1 || s == -1) {
@@ -4644,6 +4676,201 @@ std::optional<Analyzer::CertPiece> Analyzer::certStoreCond(CertCtx& cc, std::uin
   return r;
 }
 
+std::optional<Analyzer::CertPiece> Analyzer::certRead(CertCtx& cc, std::uint64_t w, std::size_t x,
+                                                     const ParmVarDecl* arr, const Expr* idxE,
+                                                     const cert::Assn& pre) {
+  std::optional<PExp> idx = certAffine(cc, idxE);
+  // an index the fragment does not express: an unknown value (mini-C lowers it so)
+  if (!idx) return certAssign(cc, w, x, std::nullopt, pre);
+  trimP(*idx);
+  Node n;
+  n.kind = Node::Read;
+  n.w = w;
+  n.x = x;
+  n.arr = arr->getFunctionScopeIndex();
+  n.a = *idx;
+  Assn q, pPrime;
+  if (!cc.potMode) {
+    // for the ordinary checker an unknown value (Lean `check`, case `read`)
+    q = cert::eliminate(pre, x);
+    pPrime = q;
+  } else {
+    // with the cell of the element: `x` equals it (Lean `checkPotR`, case `read`), unless the cell
+    // moves with `x` itself
+    const std::size_t k = cc.cellFor(n.arr, *idx);
+    const PExp kv{cert::unitVec(k), 0};
+    q = cert::coeff(idx->sv, x) != 0 ? cert::eliminate(pre, x) : spAssign(pre, x, kv, cc.temp());
+    for (const Lin& e : q) pPrime.push_back(cert::subst(e, x, kv));
+  }
+  std::optional<std::vector<Farkas>> pc = cert::farkasAll(pre, pPrime);
+  if (!pc) return cc.failed("internal: a read of an array could not be justified"), std::nullopt;
+  CertPiece r{weaken(pPrime, *pc, w, q, identityCerts(q), mk(n)), q, w};
+  if (!cc.potMode || cc.arrays.pres.empty()) return r;
+  std::optional<CertPiece> facts = certArrFacts(cc, n.arr, *idx, q);
+  return facts ? seqPiece(r, *facts) : r;
+}
+
+/// After a read of `arr[idx]`: each property of the arrays at each index that puts one of its
+/// elements there, when its guards are proved (Lean `arrFact`).
+std::optional<Analyzer::CertPiece> Analyzer::certArrFacts(CertCtx& cc, std::size_t arr, const cert::PExp& idx,
+                                                         const cert::Assn& pre) {
+  std::optional<CertPiece> acc;
+  Assn cur = pre;
+  for (std::size_t pi = 0; pi < cc.arrays.pres.size(); ++pi) {
+    const cert::ArrPreC pr = cc.arrays.pres[pi];
+    for (const auto& [ea, eo] : pr.elems) {
+      if (ea != arr) continue;
+      PExp t = idx;
+      t.c -= eo;
+      // the guards first, with the elements' slots empty: a guard over elements is not used
+      std::vector<PExp> slots0{t};
+      bool elemGuard = false;
+      for (const Lin& g : pr.guards)
+        for (std::size_t i = 1; i < g.sv.size(); ++i) elemGuard = elemGuard || g.sv[i] != 0;
+      if (elemGuard) continue;
+      std::vector<Farkas> gc;
+      bool ok = true;
+      for (const Lin& g : pr.guards) {
+        std::optional<Farkas> f = cert::farkas(cur, cert::slotsLin(g, slots0));
+        if (!f) { ok = false; break; }
+        gc.push_back(*f);
+      }
+      if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1')
+        llvm::errs() << "[arr] property " << pi << " at " << cert::linString(Lin{t.sv, {}, t.c}, cc.names)
+                     << (ok ? ": used" : ": guards not proved") << "\n";
+      if (!ok) continue;
+      std::vector<PExp> slots{t};
+      std::vector<std::size_t> cells;
+      for (const auto& [a2, o2] : pr.elems) {
+        PExp i2 = t;
+        i2.c += o2;
+        cells.push_back(cc.cellFor(a2, i2));
+        slots.push_back(PExp{cert::unitVec(cells.back()), 0});
+      }
+      const Lin fact = cert::slotsLin(pr.fact, slots);
+      if (std::find(cur.begin(), cur.end(), fact) != cur.end()) continue;
+      Node n;
+      n.kind = Node::ArrFact;
+      n.arr = pi;
+      n.a = t;
+      n.cells = cells;
+      n.preCerts = gc;
+      Assn post = cur;
+      post.push_back(fact);
+      n.post = post;
+      CertPiece piece{mk(n), post, 0};
+      acc = acc ? seqPiece(*acc, piece) : piece;
+      cur = post;
+    }
+  }
+  return acc;
+}
+
+/// `CROSSCHECK_FORALL(j, guard, fact)`: a property of the arrays (Lean `ArrPre`) over `j` (slot 0),
+/// elements `p[j + c]` of parameters pointing to `const` integers (slots from 1), and integer
+/// parameters (their logical variables). Anything else: the property is not used.
+void Analyzer::readForall(CertCtx& cc, const FunctionDecl* def, const std::vector<const ParmVarDecl*>& params,
+                          const CallExpr* marker) {
+  const auto* se = dyn_cast<StmtExpr>(marker->getArg(0)->IgnoreParenImpCasts());
+  if (!se || se->getSubStmt()->size() != 2) return;
+  const auto* ds = dyn_cast<DeclStmt>(se->getSubStmt()->body_front());
+  const auto* jv = ds && ds->isSingleDecl() ? dyn_cast<VarDecl>(ds->getSingleDecl()) : nullptr;
+  const auto* body = dyn_cast<CallExpr>(dyn_cast<Expr>(se->getSubStmt()->body_back())->IgnoreParenImpCasts());
+  if (!jv || !body || body->getNumArgs() != 2) return;
+  cert::ArrPreC pr;
+  // an affine term over the slots and the logical variables
+  std::function<std::optional<Lin>(const Expr*)> term = [&](const Expr* e) -> std::optional<Lin> {
+    e = e->IgnoreParenImpCasts();
+    if (std::optional<std::int64_t> k = constantValue(e)) return Lin{{}, {}, *k};
+    if (const auto* d = dyn_cast<DeclRefExpr>(e)) {
+      if (d->getDecl() == jv) return Lin{cert::unitVec(0), {}, 0};
+      for (std::size_t g = 0; g < params.size(); ++g)
+        if (d->getDecl() == params[g]) return Lin{{}, cert::unitVec(g), 0};
+      return std::nullopt;
+    }
+    if (const auto* as = dyn_cast<ArraySubscriptExpr>(e)) {
+      const auto* bd = dyn_cast<DeclRefExpr>(as->getBase()->IgnoreParenImpCasts());
+      const auto* p = bd ? dyn_cast<ParmVarDecl>(bd->getDecl()) : nullptr;
+      if (!p || p->getDeclContext() != def || !p->getType()->isPointerType()) return std::nullopt;
+      QualType el = p->getType()->getPointeeType();
+      if (!el.isConstQualified() || !el->isSignedIntegerType()) return std::nullopt;
+      std::optional<Lin> ix = term(as->getIdx());
+      // the index must be `j + c`
+      if (!ix || cert::coeff(ix->sv, 0) != 1 || ix->sv.size() > 1 || !ix->lv.empty()) return std::nullopt;
+      const std::pair<std::size_t, std::int64_t> key{p->getFunctionScopeIndex(), ix->c};
+      std::size_t slot = 0;
+      for (std::size_t i = 0; i < pr.elems.size(); ++i)
+        if (pr.elems[i] == key) slot = i + 1;
+      if (!slot) {
+        pr.elems.push_back(key);
+        slot = pr.elems.size();
+      }
+      return Lin{cert::unitVec(slot), {}, 0};
+    }
+    if (const auto* u = dyn_cast<UnaryOperator>(e); u && u->getOpcode() == UO_Minus) {
+      std::optional<Lin> a = term(u->getSubExpr());
+      if (!a) return std::nullopt;
+      return Lin{cert::vsmul(-1, a->sv), cert::vsmul(-1, a->lv), -a->c};
+    }
+    if (const auto* b = dyn_cast<BinaryOperator>(e)) {
+      if (b->getOpcode() == BO_Add || b->getOpcode() == BO_Sub) {
+        std::optional<Lin> a = term(b->getLHS()), c = term(b->getRHS());
+        if (!a || !c) return std::nullopt;
+        const std::int64_t s = b->getOpcode() == BO_Add ? 1 : -1;
+        return Lin{cert::vadd(a->sv, cert::vsmul(s, c->sv)), cert::vadd(a->lv, cert::vsmul(s, c->lv)), a->c + s * c->c};
+      }
+      if (b->getOpcode() == BO_Mul) {
+        std::optional<std::int64_t> k = constantValue(b->getLHS());
+        const Expr* o = b->getRHS();
+        if (!k) { k = constantValue(b->getRHS()); o = b->getLHS(); }
+        std::optional<Lin> a = k ? term(o) : std::nullopt;
+        if (!a) return std::nullopt;
+        return Lin{cert::vsmul(*k, a->sv), cert::vsmul(*k, a->lv), *k * a->c};
+      }
+    }
+    return std::nullopt;
+  };
+  // comparisons as constraints `e <= 0`; `&&` is a conjunction
+  std::function<bool(const Expr*, std::vector<Lin>&)> conds = [&](const Expr* e, std::vector<Lin>& out) {
+    e = e->IgnoreParenImpCasts();
+    const auto* b = dyn_cast<BinaryOperator>(e);
+    if (!b) return false;
+    if (b->getOpcode() == BO_LAnd) return conds(b->getLHS(), out) && conds(b->getRHS(), out);
+    std::optional<Lin> l = term(b->getLHS()), r = term(b->getRHS());
+    if (!l || !r) return false;
+    const Lin d{cert::vadd(l->sv, cert::vsmul(-1, r->sv)), cert::vadd(l->lv, cert::vsmul(-1, r->lv)), l->c - r->c};
+    const Lin nd{cert::vsmul(-1, d.sv), cert::vsmul(-1, d.lv), -d.c};
+    switch (b->getOpcode()) {
+      case BO_LT: out.push_back(Lin{d.sv, d.lv, d.c + 1}); return true;
+      case BO_LE: out.push_back(d); return true;
+      case BO_GT: out.push_back(Lin{nd.sv, nd.lv, nd.c + 1}); return true;
+      case BO_GE: out.push_back(nd); return true;
+      case BO_EQ: out.push_back(d); out.push_back(nd); return true;
+      default: return false;
+    }
+  };
+  std::vector<Lin> guards, facts;
+  if (!conds(body->getArg(0), guards) || !conds(body->getArg(1), facts)) {
+    if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1') {
+      llvm::errs() << "[arr] a property not read; parameters with a logical variable:";
+      for (const ParmVarDecl* q : params) llvm::errs() << " " << q->getNameAsString();
+      llvm::errs() << "\n";
+    }
+    return;
+  }
+  auto trim = [](Lin e) {
+    while (!e.sv.empty() && e.sv.back() == 0) e.sv.pop_back();
+    while (!e.lv.empty() && e.lv.back() == 0) e.lv.pop_back();
+    return e;
+  };
+  for (Lin& g : guards) g = trim(g);
+  pr.guards = guards;
+  for (const Lin& f : facts) {
+    pr.fact = trim(f);
+    cc.arrays.pres.push_back(pr);
+  }
+}
+
 std::optional<Analyzer::CertPiece> Analyzer::certStoreTable(CertCtx& cc, std::uint64_t w,
                                                            std::size_t x, QualType xt,
                                                            const Expr* rhs, const cert::Assn& pre) {
@@ -4863,6 +5090,9 @@ std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, con
     std::optional<PExp> rhs = certValueFor(cc, *t, bo->getRHS());
     if (const VarDecl* tv = TrackScan::varOf(bo->getLHS())) {
       // x = y >> k, y / c, y % c, y & m; x >>= k, x /= c, ...
+      if (bo->getOpcode() == BO_Assign && !rhs)
+        if (auto el = minic::constElement(bo->getRHS(), tv->getType(), ctx_))
+          return certRead(cc, w, *t, el->first, el->second, pre);
       if (bo->getOpcode() == BO_Assign && !rhs)
         if (auto p = certStoreTable(cc, w, *t, tv->getType(), bo->getRHS(), pre)) return p;
       if (bo->getOpcode() == BO_Assign && !rhs)
@@ -7077,8 +7307,12 @@ Assn frameOf(const std::vector<std::size_t>& mods, const Assn& p) {
   Assn out;
   for (const Lin& e : p) {
     bool keep = true;
-    for (std::size_t x : mods)
+    for (std::size_t x : mods) {
       if (cert::coeff(e.sv, x) != 0) keep = false;
+      // with arrays, also the cells whose index mentions `x` (Lean `frameOfA`)
+      if (const cert::ArraysC* ac = cert::currentArrays())
+        if (!cert::freeA(*ac, e, x)) keep = false;
+    }
     if (keep) out.push_back(e);
   }
   return out;
@@ -7431,7 +7665,10 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
       if (it != cc.var.end()) {
         std::optional<PExp> a = init ? certValueFor(cc, it->second, init) : std::nullopt;
         p = std::nullopt;
-        if (!a && init) p = certStoreTable(cc, wd, it->second, vd->getType(), init, before.post);
+        if (!a && init && !sc.calls)
+          if (auto el = minic::constElement(init, vd->getType(), ctx_))
+            p = certRead(cc, wd, it->second, el->first, el->second, before.post);
+        if (!p && !a && init) p = certStoreTable(cc, wd, it->second, vd->getType(), init, before.post);
         if (!p && !a && init) p = certStoreCond(cc, wd, it->second, init, before.post);
         if (!p && !a && init)
           if (const auto* d = dyn_cast<BinaryOperator>(init->IgnoreParenImpCasts()))
@@ -7542,7 +7779,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
     return CertPiece{mk(n), pre, n.w};
   }
   if (const auto* e = dyn_cast<Expr>(st)) {
-    if (asMarker(e, "require")) return CertPiece{mk(Node{}), pre, 0};
+    if (asMarker(e, "require") || asMarker(e, "forall")) return CertPiece{mk(Node{}), pre, 0};
     // A trusted assumption (listed in the report's assumptions): the node `assume` keeps the
     // conjuncts that the fragment expresses (dropping the others only weakens it) and
     // blocks the executions where they fail (Lean `check`, case `assume`).
@@ -7735,6 +7972,30 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     pre.push_back(Lin{cert::unitVec(it->second), cert::vsmul(-1, cert::unitVec(g)), 0});
     pre.push_back(Lin{cert::vsmul(-1, cert::unitVec(it->second)), cert::unitVec(g), 0});
   }
+  // An integer parameter named only by a `CROSSCHECK_FORALL` (potential mode) gets a variable and a
+  // logical variable too, so that the property can mention its value at entry.
+  if (potMode)
+    if (const auto* cb = dyn_cast_or_null<CompoundStmt>(def->getBody()))
+      for (const Stmt* st : cb->body()) {
+        if (asMarker(st, "require")) continue;
+        if (!asMarker(st, "forall")) break;
+        std::function<void(const Stmt*)> visit = [&](const Stmt* x) {
+          if (!x) return;
+          if (const auto* d = dyn_cast<DeclRefExpr>(x))
+            if (const auto* q = dyn_cast<ParmVarDecl>(d->getDecl()))
+              if (q->getDeclContext() == def && q->getType()->isIntegerType() && !cc.var.count(q)) {
+                const std::size_t v = cc.freshVar(cc.prefix + q->getNameAsString());
+                cc.var[q] = v;
+                const std::size_t g = info.ghostVars.size();
+                info.ghostVars.push_back(v);
+                info.ghostParams.push_back(q);
+                pre.push_back(Lin{cert::unitVec(v), cert::vsmul(-1, cert::unitVec(g)), 0});
+                pre.push_back(Lin{cert::vsmul(-1, cert::unitVec(v)), cert::unitVec(g), 0});
+              }
+          for (const Stmt* c : x->children()) visit(c);
+        };
+        visit(st);
+      }
   if (opts_.symbolic && !potMode) {  // (a potential's coefficients may be negative)
     // gamma = -x for each parameter, and gamma = x - y for each pair of up to three.
     auto ghost = [&](const PExp& e, const std::string& name) {
@@ -7757,6 +8018,19 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   cc.gammas = info.ghostVars.size() + info.extraGhosts.size();
   cc.depth = cc.gammas;
   cc.depthBase = cc.gammas;
+  // The arrays the function reads (potential mode): numbered by the parameter's position, with the
+  // properties of the leading `CROSSCHECK_FORALL`s (over the parameters' logical variables).
+  for (unsigned i = 0; i < def->getNumParams(); ++i) cc.arrays.names.push_back(def->getParamDecl(i)->getNameAsString());
+  if (potMode)
+    if (const auto* cb = dyn_cast_or_null<CompoundStmt>(def->getBody()))
+      for (const Stmt* st : cb->body()) {
+        if (asMarker(st, "require")) continue;
+        const CallExpr* m = asMarker(st, "forall");
+        if (!m) break;
+        readForall(cc, def, info.ghostParams, m);
+      }
+  if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1' && potMode)
+    llvm::errs() << "[arr] " << def->getNameAsString() << ": " << cc.arrays.pres.size() << " properties\n";
   std::map<SymId, std::size_t> paramIndex;
   for (unsigned i = 0; i < def->getNumParams(); ++i)
     if (i < fc.summary.paramSyms.size() && fc.summary.paramSyms[i])
@@ -7810,6 +8084,8 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   if (!body) { reason = "no body"; return false; }
   std::vector<const Stmt*> list(body->body_begin(), body->body_end());
   const CertCtx initial = cc;
+  // while it is lowered, substitutions and eliminations follow the cells (`cert::ArraysScope`)
+  cert::ArraysScope arraysScope(&cc.arrays);
   std::optional<CertPiece> p = certList(cc, list, 0, pre);
   if (!p && searchBudgetLeft()) {
     const std::string why = cc.fail;
@@ -7851,7 +8127,9 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     in.assign = w_.assign;
     in.branch = w_.branch;
     in.ret = w_.ret;
-    in.isRequire = [](const Stmt* st) { return asMarker(st, "require") != nullptr; };
+    in.isRequire = [](const Stmt* st) {
+      return asMarker(st, "require") != nullptr || asMarker(st, "forall") != nullptr;
+    };
     in.isTrusted = [](const Stmt* st) {
       return asMarker(st, "assume") != nullptr || asMarker(st, "loop_bound") != nullptr;
     };
@@ -7892,6 +8170,30 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     pj.pre = pre;
     pj.body = top;
     pj.inlines = cc.inlinedCalls > 0;
+    if (!cc.arrays.cells.empty()) {
+      // the partners of the cells at each assignment, once (Lean `ACtx.partner`): the cells that a
+      // potential over the cells read becomes before the assignment (`i = 0`: `a[0]`)
+      std::vector<std::pair<std::size_t, PExp>> asg;
+      std::function<void(const NodeP&)> collect = [&](const NodeP& m) {
+        if (!m) return;
+        if (m->kind == Node::Assign) asg.push_back({m->x, m->a});
+        collect(m->c1);
+        collect(m->c2);
+        for (const cert::CaseBody& cb : m->cases) collect(cb.body);
+      };
+      collect(top);
+      const std::vector<cert::CellC> read = cc.arrays.cells;
+      for (const auto& [x, a] : asg)
+        for (const cert::CellC& c : read)
+          if (cert::coeff(c.idx.sv, x) != 0) {
+            const Lin moved = cert::subst(Lin{c.idx.sv, {}, c.idx.c}, x, a);
+            PExp i2{moved.sv, moved.c};
+            trimP(i2);
+            if (cc.arrays.noCellIndex(i2)) cc.cellFor(c.arr, i2);
+          }
+      pj.arrays = std::make_shared<const cert::ArraysC>(cc.arrays);
+      certNames_ = cc.names;  // the cells created here are variables of the program too
+    }
     if (opts_.minic) exportSource(pj);
     if (lowering_) {  // a function of a group: kept by `certifyGroup`
       pj.mods = cc.recMods;
@@ -8156,8 +8458,10 @@ Report Analyzer::run() {
       } else if (f.inlines)
         why = "a callee's code is copied into it (the checker compares the certificate with the source, "
               "which calls the callee)";
-      else if (f.source)
-        r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why, potContracts);
+      else if (f.source) {
+        cert::ArraysScope arraysScope(f.arrays.get());
+        r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why, potContracts, nullptr, f.arrays.get());
+      }
       else
         why = "no source to compare it with" + (f.sourceRefused.empty() ? std::string() : " (" + f.sourceRefused + ")");
       std::string text;
@@ -8178,7 +8482,7 @@ Report Analyzer::run() {
         }
         report.potCertificates.push_back(cert::potCertificateJson(
             f.name, certNames_, f.pre, r->potential, f.post, cert::Pot{}, r->program, rf ? rf->source : f.source, used,
-            r->numeric, r->scale, rf ? std::optional<cert::RecJson>(rf->rec) : std::nullopt));
+            r->numeric, r->scale, rf ? std::optional<cert::RecJson>(rf->rec) : std::nullopt, f.arrays.get()));
         text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name]);
         if (rf) text = "recursive, bound " + cert::sbString(rf->bound, potGhosts_[f.name]);
         if (r->scale > 1) text = "potential (" + text.substr(10) + ") / " + std::to_string(r->scale);
@@ -8190,6 +8494,15 @@ Report Analyzer::run() {
       }
       for (FunctionReport& rep : report.functions)
         if (rep.name == f.name) {
+          // a certificate that reads elements of arrays: they keep their contents while it runs
+          if (r && f.arrays && !f.arrays->cells.empty()) {
+            std::set<std::size_t> used;
+            for (const cert::CellC& c : f.arrays->cells) used.insert(c.arr);
+            std::string names;
+            for (std::size_t a : used)
+              names += (names.empty() ? "" : ", ") + (a < f.arrays->names.size() ? f.arrays->names[a] : "?");
+            rep.assumptions.push_back("the arrays " + names + " of '" + rep.name + "' are not written while it runs");
+          }
           rep.potCertificate = text;
           rep.potFound = r.has_value();
           if (r && r->numeric) rep.potBound = r->numeric->first;

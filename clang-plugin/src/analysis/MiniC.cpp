@@ -492,6 +492,14 @@ class Exporter {
   static std::string assign(std::uint64_t w, std::size_t x, const std::string& e) {
     return "{\"s\":\"assign\",\"w\":" + unum(w) + ",\"x\":" + unum(x) + ",\"e\":" + e + "}";
   }
+  /// `x = p[e]` with `p` a parameter pointing to `const` integers (`constElement`): the array is
+  /// numbered by the parameter's position.
+  std::optional<std::string> readStore(std::uint64_t w, std::size_t x, QualType xt, const Expr* rhs) const {
+    auto r = constElement(rhs, xt, ctx_);
+    if (!r) return std::nullopt;
+    return "{\"s\":\"read\",\"w\":" + unum(w) + ",\"x\":" + unum(x) + ",\"a\":" +
+           unum(r->first->getFunctionScopeIndex()) + ",\"e\":" + exp(r->second) + "}";
+  }
   /// `x = c ? a : b` into a signed variable `x`, with `c` a comparison and no write or call:
   /// `if (c) x = a; else x = b;`, the test of weight 0 and each store of the whole
   /// expression's weight `w`. Conversions above the operator must keep every value.
@@ -1067,6 +1075,7 @@ class Exporter {
           throw Refused{"a division, shift, remainder or mask outside the forms of the fragment"};
         }
         if (describedByFacts(b->getRHS())) throw Refused{"a table read (not in the fragment yet)"};
+        if (std::optional<std::string> r = readStore(w, *t, xt, b->getRHS())) return *r;
         if (std::optional<unsigned> uw = uwidth(xt)) return assignU(w, *t, *uw, expMod(b->getRHS(), *uw));
         if (!callsDone_)
           if (std::optional<std::string> c = condStore(w, *t, xt, b->getRHS())) return *c;
@@ -1177,7 +1186,10 @@ class Exporter {
           continue;
         }
         if (init && describedByFacts(init)) throw Refused{"a table read (not in the fragment yet)"};
-        if (std::optional<unsigned> uw = init ? uwidth(vd->getType()) : std::nullopt)
+        if (std::optional<std::string> r = init && !withCalls ? readStore(w, *x, vd->getType(), init)
+                                                              : std::nullopt)
+          ss.push_back(*r);
+        else if (std::optional<unsigned> uw = init ? uwidth(vd->getType()) : std::nullopt)
           ss.push_back(assignU(w, *x, *uw, expMod(init, *uw)));
         else if (std::optional<std::string> c = init && !withCalls ? condStore(w, *x, vd->getType(), init)
                                                                    : std::nullopt)
@@ -1315,6 +1327,28 @@ const clang::Expr* chainedTarget(const clang::Expr* inner) {
   if (const auto* u = dyn_cast<UnaryOperator>(inner); u && u->isPrefix() && u->isIncrementDecrementOp())
     return u->getSubExpr();
   return nullptr;
+}
+
+std::optional<std::pair<const clang::ParmVarDecl*, const clang::Expr*>>
+constElement(const clang::Expr* rhs, clang::QualType xt, const clang::ASTContext& ctx) {
+  using namespace clang;
+  if (!rhs) return std::nullopt;
+  // only the read of the value itself (no conversion that could change it)
+  const Expr* e = rhs->IgnoreParens();
+  while (const auto* ce = dyn_cast<ImplicitCastExpr>(e)) {
+    if (ce->getCastKind() != CK_LValueToRValue && ce->getCastKind() != CK_NoOp) return std::nullopt;
+    e = ce->getSubExpr()->IgnoreParens();
+  }
+  const auto* as = dyn_cast<ArraySubscriptExpr>(e);
+  if (!as) return std::nullopt;
+  const auto* d = dyn_cast<DeclRefExpr>(as->getBase()->IgnoreParenImpCasts());
+  const auto* p = d ? dyn_cast<ParmVarDecl>(d->getDecl()) : nullptr;
+  if (!p || !p->getType()->isPointerType()) return std::nullopt;
+  QualType el = p->getType()->getPointeeType();
+  if (!el.isConstQualified() || !el->isIntegerType() || el->isBooleanType() || !el->isSignedIntegerType())
+    return std::nullopt;
+  if (!ctx.hasSameUnqualifiedType(el, xt)) return std::nullopt;
+  return std::make_pair(p, as->getIdx());
 }
 
 const clang::Expr* chainedStore(const clang::BinaryOperator* bo) {

@@ -395,6 +395,32 @@ together, each kept above its potential, then lowered as far as the checker stil
 Example: `clang-plugin/tests/certificates/recursion.cpp`, checked with must-be-rejected
 mutations in `check_certificates.sh`.
 
+**Arrays** (Lean `PotArray`, `checkPotA_sound`, `MiniC.potValidatedA_sound`). A function may read
+arrays that it does not write, such as the row starts of a sparse matrix.
+- In the source and in programs, `{"s": "read", "w", "x", "a", "e"}` and `{"node": "read", "w",
+  "x", "a", "e"}` read element `e` of array `a` into `x` (the array is numbered by the position
+  of its parameter). The ordinary checker treats a read as an unknown value.
+- A certificate with potentials may have a field `"arrays": {"names", "cells", "properties"}`.
+  - A *cell* `{"code", "arr", "idx"}` is a variable that stands for the element `idx` of array
+    `arr`. Its value is read from the array each time, so it changes when the variables of
+    `idx` change. After `x := t`, a cell whose index mentions `x` is checked as its *partner*
+    before: the cell whose index is the old one with `t` for `x` (`a[i]` after `i := i + 1` is
+    `a[i + 1]` before). The partner must be among the cells.
+  - A *property* `{"elems", "guards", "fact"}` holds for every index `j`: if the guards hold at
+    `j`, the fact holds at `j`. Slot 0 of its variables is `j`; slot `k + 1` is the element
+    `j + offset` of the array of `elems[k] = [array, offset]`; its logical variables are the
+    function's. Properties are assumed (the checker prints them as `ASSUMED`).
+- `{"node": "read", "w", "x", "a", "e", "cert"}`: with the cell of `a[e]`, the assignment of that
+  cell to `x`; without one, an unknown value.
+- `{"node": "arrFact", "i", "t", "cells", "certs", "cert"}`: property `i` at the index `t`, its
+  elements the `cells`, its guards proved by `certs`; the fact is added to the assertion, and
+  `cert` compares the potentials as for `skip`.
+
+The plugin writes these for `x = p[e]` with `p` a parameter pointing to `const` integers of
+`x`'s type; the properties come from `CROSSCHECK_FORALL` (see the plugin's README). Example:
+`clang-plugin/tests/certificates/arrays.cpp`, with must-be-rejected mutations in
+`check_certificates.sh`.
+
 The checker prints `ACCEPTED f: potential A` (with `, at most N` when the certificate has a number)
 only if the certificate, its number included, is accepted and its program
 is the lowering of its source, else `REJECTED` (exit status 1). Not yet: the other loop forms. Example and

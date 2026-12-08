@@ -91,6 +91,9 @@ inductive MStmt where
   /-- `s`, then the variables `xs` put back to their values before it: a call of a function
       that may run the caller again, the caller's own locals being its own in C. -/
   | frame (xs : List Nat) (s : MStmt)
+  /-- `x = a[e]`: the element `e` of the array number `a`, an array the function does not
+      write (an unknown value if `e` is not affine). -/
+  | read (w x a : Nat) (e : MExp)
   deriving Repr
 
 def padd (p q : PExp) : PExp := ⟨vadd p.sv q.sv, p.c + q.c⟩
@@ -225,6 +228,9 @@ def lower : MStmt → Option ACmd
   | .assign w x e => some (match e.affine with
       | some a => .assign w x a
       | none => .havoc w x)
+  | .read w x a e => some (match e.affine with
+      | some p => .read w x a p
+      | none => .havoc w x)
   | .assignU w x hi e => some (match e.affine with
       | some a =>
           .ite 0 ⟨a.sv, a.c - hi⟩ noSB noSB
@@ -340,6 +346,7 @@ def nf : ACmd → ACmd
   | .dead _ c => nf c
   | .call w f inst _ _ _ => .call w f (inst.map canon) [] [] []
   | .frame xs c => .frame xs (nf c)
+  | .read w x a e => .read w x a (canon e)
 
 /-- The statements of `p` (a normal form: a right-nested sequence without `skip`) begin
     the sequence `c`: what follows them. -/

@@ -391,7 +391,36 @@ The order agreed on 2026-12-06:
      function with a recursive call, and a callee defined in another file.
 
 Domains: loops bounded by the contents of arrays (sparse matrices, strings, fields of
-structures; the main blocker of CMSIS-DSP), and the cost of CMSIS-NN inference. Also a Lean
+structures; the main blocker of CMSIS-DSP), and the cost of CMSIS-NN inference.
+
+**Arrays (started 2026-12-08, branch `arrays`; the first of the order chosen by the author that
+day: arrays, loops as recursion, squares of differences, divide and conquer).** Done in Lean and
+in the checker program: a *cell* is a variable that stands for an element `a[e]` of an array the
+function does not write; its value is read from the array whenever it is evaluated, so after
+`x := a` a cell whose index mentions `x` is its *partner* before (`Lin.substA`); properties of
+the arrays for every index (`ArrPre`, assumed, printed as ASSUMED) are used at given indices
+(node `arrFact`); `read` nodes in mini-C, `ACmd` and `PCmd`; `checkPotA_sound`,
+`MiniC.potValidatedA_sound`. Next, the plugin:
+1. annotation `CROSSCHECK_FORALL(j, guard, fact)` (statement expression declaring `j`), read at
+   the start of a function into properties over the parameters' logical variables;
+2. lowering: `x = p[e]` with `p` a parameter pointing to `const` integers, `e` affine, `x` a
+   tracked signed variable: node `Read` with a cell for `p[e]` (created on demand); after each
+   read, every property instantiated where its guards are proved (node `ArrFact`); every
+   elimination of `x` (assignments, unknown values, calls) also eliminates the cells whose
+   index mentions `x`; replicas of `substA`, `freeA`, `frameOfA` in `Cert.cpp`;
+3. exporter: the same reads as `{"s":"read"}`, the array number being the parameter's index;
+   `CROSSCHECK_FORALL` skipped like `CROSSCHECK_REQUIRE`;
+4. `PotSynth`: cells as variables; an assignment moves the coefficients of cells to their
+   partners (a term without a partner gets coefficient 0); the negations of the instantiated
+   facts are candidate terms (`nnz - rowStart[i]`);
+5. test `tests/certificates/arrays.cpp` (compressed sparse rows), must-reject mutations, a Lean
+   example made from the generator's certificate (`scratchpad/tools/pot2lean.py`), docs.
+To read before citing: Bradley, Manna and Sipma's array property fragment (VMCAI 2006).
+State 2026-12-08: steps 1-4 done (`spmv`: `18 + 15 n + 10 (nnz - rowStart[0])`, linear in
+`n + nnz`; `rows`). Open: the same nest whose inner loop follows the reads directly, with no
+statement between them, gets no amortised potential (`rowsAfter`, `rowsEmpty` in the session's
+probes: no solution of the linear search, or a comparison without a certificate); no `no_` case
+of mini-C for reads (every other form is an unknown value on both sides). Also a Lean
 checker for the proofs of neural-network verifiers (Marabou), with exact arithmetic. That would
 certify the network with exact numbers, not its floating-point computation; this gap is open.
 

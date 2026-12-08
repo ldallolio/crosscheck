@@ -169,9 +169,91 @@ Lin neLin(const PExp& g) { return Lin{vsmul(-1, g.sv), {}, 1 - g.c}; }
 
 Lin neNegLin(const PExp& g) { return Lin{g.sv, {}, g.c + 1}; }
 
-Lin subst(const Lin& e, std::size_t x, const PExp& a) {
+namespace {
+thread_local const ArraysC* tlArrays = nullptr;
+Lin substPlain(const Lin& e, std::size_t x, const PExp& a) {
   std::int64_t k = coeff(e.sv, x);
   return Lin{vadd(e.sv, vsmul(k, vadd(a.sv, vsmul(-1, unitVec(x))))), e.lv, e.c + k * a.c};
+}
+}  // namespace
+
+const ArraysC* currentArrays() { return tlArrays; }
+ArraysScope::ArraysScope(const ArraysC* a) : prev(tlArrays) { tlArrays = a; }
+ArraysScope::~ArraysScope() { tlArrays = prev; }
+
+Lin subst(const Lin& e, std::size_t x, const PExp& a) {
+  if (tlArrays && !tlArrays->cells.empty()) return substA(*tlArrays, e, x, a);
+  return substPlain(e, x, a);
+}
+
+std::vector<CellC> depCells(const ArraysC& ac, std::size_t x) {
+  std::vector<CellC> out;
+  for (const CellC& c : ac.cells)
+    if (coeff(c.idx.sv, x) != 0) out.push_back(c);
+  return out;
+}
+
+namespace {
+// Lean `PExp.subst` and `PExp.same`.
+PExp substP(const PExp& e, std::size_t x, const PExp& a) {
+  std::int64_t k = coeff(e.sv, x);
+  return PExp{vadd(e.sv, vsmul(k, vadd(a.sv, vsmul(-1, unitVec(x))))), e.c + k * a.c};
+}
+bool sameP(const PExp& a, const PExp& b) {
+  for (std::int64_t v : vadd(a.sv, vsmul(-1, b.sv)))
+    if (v != 0) return false;
+  return a.c == b.c;
+}
+}  // namespace
+
+std::optional<CellC> partnerCell(const ArraysC& ac, std::size_t x, const PExp& a, const CellC& c) {
+  PExp moved = substP(c.idx, x, a);
+  for (const CellC& p : ac.cells)
+    if (p.arr == c.arr && sameP(moved, p.idx)) return p;
+  return std::nullopt;
+}
+
+Lin substA(const ArraysC& ac, const Lin& e, std::size_t x, const PExp& a) {
+  Lin acc = e;
+  for (const CellC& c : depCells(ac, x)) {
+    std::int64_t k = coeff(e.sv, c.code);  // e's coefficient, read before any move
+    if (k == 0) continue;
+    std::optional<CellC> p = partnerCell(ac, x, a, c);
+    if (!p) continue;
+    acc.sv = vadd(acc.sv, vsmul(k, vadd(unitVec(p->code), vsmul(-1, unitVec(c.code)))));
+  }
+  return substPlain(acc, x, a);
+}
+
+bool substOk(const ArraysC& ac, const Lin& e, std::size_t x, const PExp& a) {
+  for (const CellC& c : depCells(ac, x))
+    if (coeff(e.sv, c.code) != 0 && !partnerCell(ac, x, a, c)) return false;
+  return true;
+}
+
+bool freeA(const ArraysC& ac, const Lin& e, std::size_t x) {
+  if (coeff(e.sv, x) != 0) return false;
+  for (const CellC& c : depCells(ac, x))
+    if (coeff(e.sv, c.code) != 0) return false;
+  return true;
+}
+
+Assn eliminateA(const ArraysC& ac, const Assn& p, std::size_t x) {
+  ArraysScope plain(nullptr);
+  Assn q = p;
+  for (const CellC& c : depCells(ac, x)) q = eliminate(q, c.code);
+  return eliminate(q, x);
+}
+
+Lin slotsLin(const Lin& f, const std::vector<PExp>& sl) {
+  // Lean `instLv`: the coefficients paired with the expressions, the rest dropped
+  Vec sv;
+  std::int64_t c = 0;
+  for (std::size_t i = 0; i < f.sv.size() && i < sl.size(); ++i) {
+    sv = vadd(sv, vsmul(f.sv[i], sl[i].sv));
+    c += f.sv[i] * sl[i].c;
+  }
+  return Lin{sv, f.lv, f.c + c};
 }
 
 Lin ghost(const PExp& pot, std::size_t j, std::int64_t extra) {
@@ -461,7 +543,9 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
           if (std::find(m.keep.begin(), m.keep.end(), x) == m.keep.end()) out.push_back(x);
         break;
       }
+      case Node::Read: out.push_back(m.x); break;
       case Node::Skip:
+      case Node::ArrFact:
       case Node::Assume: break;
     }
   };
@@ -771,6 +855,12 @@ bool mentions(const Assn& p, std::size_t x) {
 }
 
 Assn eliminate(const Assn& p, std::size_t x) {
+  // with arrays, the cells whose index mentions `x` are forgotten with it
+  if (tlArrays && !depCells(*tlArrays, x).empty()) return eliminateA(*tlArrays, p, x);
+  return eliminatePlain(p, x);
+}
+
+Assn eliminatePlain(const Assn& p, std::size_t x) {
   Assn keep, pos, neg;
   for (const Lin& e : p) {
     std::int64_t c = at(e.sv, x);
@@ -1282,6 +1372,10 @@ std::string node(const Node& n) {
   }
   switch (n.kind) {
     case Node::Frame: return "{\"node\":\"frame-not-in-program-certificates\"}";
+    case Node::Read:
+      return "{\"node\":\"read\",\"w\":" + std::to_string(n.w) + ",\"x\":" + std::to_string(n.x) +
+             ",\"a\":" + std::to_string(n.arr) + ",\"e\":" + pexp(n.a) + "}";
+    case Node::ArrFact: return "{\"node\":\"arrFact-not-in-program-certificates\"}";
     case Node::Skip: return "{\"node\":\"skip\"}";
     case Node::Assign:
       return "{\"node\":\"assign\",\"w\":" + u(n.w) + ",\"x\":" + u(n.x) + ",\"a\":" + pexp(n.a) + "}";
@@ -1616,6 +1710,15 @@ std::string potNodeJson(const PNode& n) {
              ",\"potAfter\":" + potj(n.potAfter) + ",\"kept\":" + potj(n.kept) + ",\"cert\":" + pc(n.cert) +
              ",\"c\":" + sub(n.c1) + "}";
     }
+    case PNode::Read:
+      return "{\"node\":\"read\",\"w\":" + u(n.w) + ",\"x\":" + std::to_string(n.x) + ",\"a\":" +
+             std::to_string(n.arr) + ",\"e\":" + pexp(n.a) + ",\"cert\":" + pc(n.cert) + "}";
+    case PNode::ArrFact: {
+      std::string cs = "[";
+      for (std::size_t i = 0; i < n.cells.size(); ++i) cs += (i ? "," : "") + std::to_string(n.cells[i]);
+      return "{\"node\":\"arrFact\",\"i\":" + std::to_string(n.arr) + ",\"t\":" + pexp(n.a) +
+             ",\"cells\":" + cs + "],\"certs\":" + fks(n.preCerts) + ",\"cert\":" + pc(n.cert) + "}";
+    }
     case PNode::Weaken:
       return "{\"node\":\"weaken\",\"pre\":" + assn(n.pre) + ",\"pot\":" + potj(n.pot) + ",\"post\":" +
              assn(n.post) + ",\"potAfter\":" + potj(n.potAfter) + ",\"certsPre\":" + fks(n.certsPre) +
@@ -1631,7 +1734,30 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const std::optional<std::string>& source,
                                const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
                                const std::optional<std::pair<std::uint64_t, QCert>>& numeric,
-                               std::uint64_t scale, const std::optional<RecJson>& recursive) {
+                               std::uint64_t scale, const std::optional<RecJson>& recursive,
+                               const ArraysC* arrays) {
+  std::string as;
+  if (arrays && !arrays->empty()) {
+    as = ",\"arrays\":{\"names\":[";
+    for (std::size_t i = 0; i < arrays->names.size(); ++i) as += (i ? "," : "") + str(arrays->names[i]);
+    as += "],\"cells\":[";
+    for (std::size_t i = 0; i < arrays->cells.size(); ++i) {
+      const CellC& c = arrays->cells[i];
+      as += std::string(i ? "," : "") + "{\"code\":" + std::to_string(c.code) + ",\"arr\":" +
+            std::to_string(c.arr) + ",\"idx\":" + pexp(c.idx) + "}";
+    }
+    as += "],\"properties\":[";
+    for (std::size_t i = 0; i < arrays->pres.size(); ++i) {
+      const ArrPreC& pr = arrays->pres[i];
+      std::string es = "[";
+      for (std::size_t k = 0; k < pr.elems.size(); ++k)
+        es += std::string(k ? "," : "") + "[" + std::to_string(pr.elems[k].first) + "," +
+              std::to_string(pr.elems[k].second) + "]";
+      as += std::string(i ? "," : "") + "{\"elems\":" + es + "],\"guards\":" + assn(pr.guards) +
+            ",\"fact\":" + lin(pr.fact) + "}";
+    }
+    as += "]}";
+  }
   std::string rs;
   if (recursive) {
     rs = ",\"recursive\":{\"group\":[";
@@ -1665,7 +1791,7 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
          (scale > 1 ? ",\"scale\":" + std::to_string(scale) : std::string()) +
          (numeric ? ",\"numeric\":{\"bound\":" + std::to_string(numeric->first) + ",\"cert\":" + pc(numeric->second) + "}"
                   : std::string()) +
-         rs + "}";
+         rs + as + "}";
 }
 
 std::string potFileJson(const std::vector<std::string>& certificates) {

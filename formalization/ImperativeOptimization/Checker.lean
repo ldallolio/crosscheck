@@ -701,6 +701,7 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .dead _ c => c.toCmd
   | .call w f _ _ _ _ => Cmd.call w f
   | .frame xs c => Cmd.frame (restore xs) c.toCmd
+  | .read w x a e => Cmd.atom w (fun s t => t = Function.update s x (s (arrCode a (e.eval s))))
 
 /-- What is required of the function `f` with the certificate `F` in the environment `Φ`
     (proved for checked bodies, assumed for contracts): its triple for every valuation of
@@ -2645,6 +2646,24 @@ theorem check_sound_cases (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
     on_goal 2 => exact leaf_only_cases_sound (end_none (fun _ _ _ => by simp [checkEnd])) (fun _ _ _ _ _ => by simp [checkCases])
     intro P Q B h ρ
     simp [check] at h
+  | read w x a e =>
+    -- as `havoc`: the value read is some value
+    refine ⟨?_, ?_, end_none (fun _ _ _ => by simp [checkEnd])⟩
+    on_goal 2 => exact leaf_only_cases_sound (end_none (fun _ _ _ => by simp [checkEnd])) (fun _ _ _ _ _ => by simp [checkCases])
+    intro P Q B h ρ
+    simp only [check, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+    obtain ⟨⟨rfl, hx⟩, hB⟩ := h
+    refine ⟨valid_conseq (fun _ h => h) (valid_atom _ _ _ _ ?_)
+      (by simpa using SB.le_eval hB ρ) (fun _ h => h), ?_⟩
+    · rintro s t hP rfl e he
+      rw [Lin.eval_update, hx e he, zero_mul, add_zero]
+      exact hP e he
+    · intro s t n _ he y hy
+      cases he with
+      | atom h =>
+        subst h
+        simp only [writes, List.mem_singleton] at hy
+        simp [Function.update, hy]
   | call w f inst preCerts ubs ubCerts =>
     refine ⟨?_, ?_, end_none (fun _ _ _ => by simp [checkEnd])⟩
     on_goal 2 => exact leaf_only_cases_sound (end_none (fun _ _ _ => by simp [checkEnd])) (fun _ _ _ _ _ => by simp [checkCases])

@@ -183,6 +183,121 @@ def qLe (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
   | some tree => B.ex.isEmpty && A.ex.isEmpty && polyCheck P w B.toPP A.toPP [] tree
   | none => B.po.isEmpty && qLeExp P w B A c
 
+/-! ### Arrays
+
+A function may read arrays that it does not write (a sparse matrix's row starts, say). A *cell* is
+a variable that stands for one element of an array, `a[e]` with `e` an expression of the
+program variables: its value is never stored, it is read from the array whenever the variable is
+evaluated, so it follows the variables of `e`. Assertions and potentials may mention cells; after
+`i := i + 1`, a cell `a[i + 1]` of the assertion after the assignment is the cell `a[i + 2]`
+before it (its *partner*). Properties of the arrays for every index (`ArrPre`, assumed by the
+function) are used at given indices. This is the instantiation of universally quantified array
+properties at index terms. -/
+
+/-- A cell: the variable `code` stands for the element `idx` of the array `arr`. -/
+structure Cell where
+  code : Nat
+  arr : Nat
+  idx : PExp
+  deriving DecidableEq, Repr
+
+/-- A property assumed of the arrays for every index `j`: if the `guards` hold, so does `fact`.
+    Both are constraints whose program-variable slot `0` is `j` and slot `i + 1` the element
+    `j + elems[i].2` of the array `elems[i].1`; their logical variables are the function's.
+    For example `∀ j, 0 ≤ j < n → a[j] ≤ a[j + 1]`. -/
+structure ArrPre where
+  elems : List (Nat × Int)
+  guards : List Lin
+  fact : Lin
+  deriving DecidableEq, Repr
+
+/-- The arrays of a function: its cells and the properties it assumes of its arrays. -/
+structure ACtx where
+  cells : List Cell
+  pres : List ArrPre
+  deriving DecidableEq, Repr
+
+/-- No array. -/
+def ACtx.empty : ACtx := ⟨[], []⟩
+
+/-- `v` is the variable of a cell. -/
+def ACtx.isCell (ac : ACtx) (v : Nat) : Bool := ac.cells.any (fun c => c.code == v)
+
+/-- The coefficients `l` give no weight to a cell. -/
+def ACtx.noCell (ac : ACtx) (l : List Int) : Bool := ac.cells.all (fun c => coeff l c.code == 0)
+
+/-- Distinct variables, and indices that mention no cell. -/
+def ACtx.wf (ac : ACtx) : Bool :=
+  decide ((ac.cells.map Cell.code).Nodup) && ac.cells.all (fun c => ac.noCell c.idx.sv)
+
+/-- The cells whose index mentions `x`. -/
+def ACtx.dep (ac : ACtx) (x : Nat) : List Cell := ac.cells.filter (fun c => coeff c.idx.sv x != 0)
+
+/-- `e[a/x]` for expressions. -/
+def PExp.subst (e : PExp) (x : Nat) (a : PExp) : PExp :=
+  let k := coeff e.sv x
+  ⟨vadd e.sv (vsmul k (vadd a.sv (vsmul (-1) (unit x)))), e.c + k * a.c⟩
+
+/-- The same coefficients (trailing zeros aside) and the same constant. -/
+def PExp.same (a b : PExp) : Bool := isZero (vadd a.sv (vsmul (-1) b.sv)) && a.c == b.c
+
+/-- After `x := a`, the cell `c` holds what its partner held before: the cell of the same array
+    whose index is `c`'s with `a` for `x`. -/
+def ACtx.partner (ac : ACtx) (x : Nat) (a : PExp) (c : Cell) : Option Cell :=
+  ac.cells.find? (fun p => p.arr == c.arr && (c.idx.subst x a).same p.idx)
+
+/-- `e` with `k` added to the coefficient of `p` and taken from that of `c`. -/
+def Lin.move (e : Lin) (c p : Nat) (k : Int) : Lin :=
+  ⟨vadd e.sv (vsmul k (vadd (unit p) (vsmul (-1) (unit c)))), e.lv, e.c⟩
+
+/-- One step of `Lin.substA`: the coefficient that `e` gives to the cell `c` moved to its
+    partner (nothing when it is `0`, so that a form without cells keeps its shape). -/
+def ACtx.moveStep (ac : ACtx) (x : Nat) (a : PExp) (e : Lin) (acc : Lin) (c : Cell) : Lin :=
+  if coeff e.sv c.code = 0 then acc else
+  match ac.partner x a c with
+  | some p => acc.move c.code p.code (coeff e.sv c.code)
+  | none => acc
+
+/-- `e[a/x]` with cells: each cell whose index mentions `x` becomes its partner (the coefficients
+    are `e`'s, read before any move). -/
+def Lin.substA (ac : ACtx) (x : Nat) (a : PExp) (e : Lin) : Lin :=
+  ((ac.dep x).foldl (ac.moveStep x a e) e).subst x a
+
+/-- Every cell of `e` whose index mentions `x` has a partner. -/
+def Lin.substOk (ac : ACtx) (x : Nat) (a : PExp) (e : Lin) : Bool :=
+  (ac.dep x).all (fun c => coeff e.sv c.code == 0 || (ac.partner x a c).isSome)
+
+/-- `e` depends on `x` neither directly nor through a cell. -/
+def Lin.freeA (ac : ACtx) (x : Nat) (e : Lin) : Bool :=
+  coeff e.sv x == 0 && (ac.dep x).all (fun c => coeff e.sv c.code == 0)
+
+/-- The facts of `P` that depend on no variable of `M`. -/
+def frameOfA (ac : ACtx) (M : List Nat) (P : List Lin) : List Lin :=
+  P.filter (fun e => M.all (fun x => e.freeA ac x))
+
+/-- A potential with `f` applied to each of its affine forms. -/
+def QPot.mapL (f : Lin → Lin) (p : QPot) : QPot :=
+  ⟨⟨p.base.k, p.base.es.map f⟩, p.ex.map (fun t => ⟨t.b, f t.e, ⟨t.p.k, t.p.es.map f⟩⟩),
+    p.po.map (fun t => (t.1, t.2.map f))⟩
+
+/-- Every affine form of the potential passes `f`. -/
+def QPot.allL (f : Lin → Bool) (p : QPot) : Bool :=
+  p.base.es.all f && p.ex.all (fun t => f t.e && t.p.es.all f) && p.po.all (fun t => t.2.all f)
+
+/-- The constraint `f` with the expressions `σ` for its program-variable slots. -/
+def Lin.slots (f : Lin) (σ : List PExp) : Lin :=
+  let r := instLv f.sv σ
+  ⟨r.sv, f.lv, f.c + r.c⟩
+
+/-- The slots of an array property at the index `t`: `t`, then the cells `cs`. -/
+def slotExps (t : PExp) (cs : List Nat) : List PExp := t :: cs.map (fun k => ⟨unit k, 0⟩)
+
+/-- The cells `cs` are the elements of the property `pr` at the index `t`. -/
+def slotsOk (ac : ACtx) (pr : ArrPre) (t : PExp) (cs : List Nat) : Bool :=
+  decide (cs.length = pr.elems.length) &&
+    (cs.zip pr.elems).all (fun ko => ac.cells.any (fun c =>
+      c.code == ko.1 && c.arr == ko.2.1 && c.idx.same ⟨t.sv, t.c + ko.2.2⟩))
+
 /-- A program annotated with assertions and potentials. -/
 inductive PCmd where
   /-- `skip`, the potential before paying for the one after. -/
@@ -221,6 +336,12 @@ inductive PCmd where
       the potential `A₀` to `Q₀` and `B₀`; the part `K` of the potential, over `xs` only, is
       set aside before `c` and is the same after the frame. -/
   | frame (xs : List Nat) (Q₀ : List Lin) (A₀ B₀ K : QPot) (cert : QCert) (c : PCmd) : PCmd
+  /-- `x := a[e]` at cost `w`: an element of an array the function does not write. -/
+  | read (w : Nat) (x : Nat) (a : Nat) (e : PExp) (cert : QCert) : PCmd
+  /-- The array property numbered `i` at the index `t`, its elements being the cells `cs`, its
+      guards proved by `certs`: the fact is added to the assertion (no cost, no command); as
+      `skip`, the potential after it at most the one before (`cert`). -/
+  | arrFact (i : Nat) (t : PExp) (cs : List Nat) (certs : List (Nat × List Nat)) (cert : QCert) : PCmd
   /-- Dead code: the precondition implies `1 ≤ 0`. -/
   | dead (cert : Nat × List Nat) (c : PCmd) : PCmd
   /-- Consequence: a stronger precondition with more potential, a weaker postcondition with
@@ -246,6 +367,8 @@ def PCmd.erase : PCmd → ACmd
       .iteEq w g none (1, []) (SB.const 0) (SB.const 0) c₁.erase c₂.erase
   | .call w f inst _ _ => .call w f inst [] [] []
   | .frame xs _ _ _ _ _ c => .frame xs c.erase
+  | .read w x a e _ => .read w x a e
+  | .arrFact _ _ _ _ _ => .skip
   | .dead _ c => c.erase
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
@@ -267,6 +390,8 @@ def PCmd.scaleW (d : Nat) : PCmd → PCmd
   | .iteEq w g sg sc A₁ A₂ k₁ k₂ c₁ c₂ => .iteEq (d * w) g sg sc A₁ A₂ k₁ k₂ (c₁.scaleW d) (c₂.scaleW d)
   | .call w f inst pc c => .call (d * w) f inst pc c
   | .frame xs Q A₀ B₀ K cert c => .frame xs Q A₀ B₀ K cert (c.scaleW d)
+  | .read w x a e c => .read (d * w) x a e c
+  | .arrFact i t cs certs c => .arrFact i t cs certs c
   | .dead k c => .dead k (c.scaleW d)
   | .weaken P A Q B kP kA kQ kB c => .weaken P A Q B kP kA kQ kB (c.scaleW d)
 
@@ -332,56 +457,89 @@ def PCmd.writes (Γ : List (Option FunCert)) : PCmd → List Nat
     | some (some F) => F.mods
     | _ => []
   | .frame xs _ _ _ _ _ c => (c.writes Γ).filter (fun x => !decide (x ∈ xs))
+  | .read _ x _ _ _ => [x]
+  | .arrFact _ _ _ _ _ => []
   | .dead _ c => c.writes Γ
   | .weaken _ _ _ _ _ _ _ _ c => c.writes Γ
 
-/-- The checker: `checkPotR self Γ P A c Q B`, with the summaries `Γ` of the functions that
+/-- The checker: `checkPotR ac self Γ P A c Q B`, with the summaries `Γ` of the functions that
     calls may refer to (none: not callable), accepts the triple `{P; A} c {Q; B}`. With
     `self = (grp, cur)`, the function checked belongs to the recursive group `grp` with the rank
-    `cur`, and its calls of the group must lower the rank (theorem `recGroup_sound`). -/
-def checkPotR (self : Option RecCtx) (Γ : List (Option FunCert)) (P : List Lin) (A : QPot) :
-    PCmd → List Lin → QPot → Bool
+    `cur`, and its calls of the group must lower the rank (theorem `recGroup_sound`). The arrays of the
+    function are `ac`: its assertions and potentials may mention cells (`x := a` then moves each
+    cell whose index mentions `x` to its partner, `Lin.substA`), and the tests, assumptions and
+    arguments mention none. -/
+def checkPotR (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (P : List Lin)
+    (A : QPot) : PCmd → List Lin → QPot → Bool
   | .skip cert, Q, B => decide (P = Q) && qLe P 0 B A cert
   | .assign w x a cert, Q, B =>
-      decide (P = Q.map (fun e => e.subst x a)) && qLe P w (B.subst x a) A cert
+      decide (x < arrBase) && !ac.isCell x && ac.noCell a.sv &&
+        Q.all (Lin.substOk ac x a) && B.allL (Lin.substOk ac x a) &&
+        decide (P = Q.map (Lin.substA ac x a)) && qLe P w (B.mapL (Lin.substA ac x a)) A cert
   | .havoc w x cert, Q, B =>
-      decide (P = Q) && Q.all (fun e => decide (coeff e.sv x = 0)) &&
-        B.free x && qLe P w B A cert
+      decide (x < arrBase) && !ac.isCell x && decide (P = Q) && Q.all (Lin.freeA ac x) &&
+        B.allL (Lin.freeA ac x) && qLe P w B A cert
   | .seq c₁ mid midPot c₂, Q, B =>
-      checkPotR self Γ P A c₁ mid midPot && checkPotR self Γ mid midPot c₂ Q B
+      checkPotR ac self Γ P A c₁ mid midPot && checkPotR ac self Γ mid midPot c₂ Q B
   | .ite w g A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
-      checkPotR self Γ (g.toLin :: P) A₁ c₁ Q B && checkPotR self Γ (g.negLin :: P) A₂ c₂ Q B &&
+      ac.noCell g.sv &&
+        checkPotR ac self Γ (g.toLin :: P) A₁ c₁ Q B && checkPotR ac self Γ (g.negLin :: P) A₂ c₂ Q B &&
         qLe (g.toLin :: P) w A₁ A cert₁ && qLe (g.negLin :: P) w A₂ A cert₂
   | .while w g Ab certTest certExit body, Q, B =>
-      decide (Q = g.negLin :: P) && checkPotR self Γ (g.toLin :: P) Ab body P A &&
+      ac.noCell g.sv &&
+        decide (Q = g.negLin :: P) && checkPotR ac self Γ (g.toLin :: P) Ab body P A &&
         qLe (g.toLin :: P) w Ab A certTest && qLe (g.negLin :: P) w B A certExit
   | .havocC w x cs cert, Q, B =>
-      decide (Q = P ++ cs.map PExp.toLin) && P.all (fun e => decide (coeff e.sv x = 0)) &&
-        A.free x && qLe Q w B A cert
-  | .assume w cs cert, Q, B => decide (Q = P ++ cs.map PExp.toLin) && qLe Q w B A cert
+      decide (x < arrBase) && !ac.isCell x && cs.all (fun g => ac.noCell g.sv) &&
+        decide (Q = P ++ cs.map PExp.toLin) && P.all (Lin.freeA ac x) &&
+        A.allL (Lin.freeA ac x) && qLe Q w B A cert
+  | .assume w cs cert, Q, B =>
+      cs.all (fun g => ac.noCell g.sv) && decide (Q = P ++ cs.map PExp.toLin) && qLe Q w B A cert
   | .whileAnd w gs Ab certTest certsExit body, Q, B =>
-      decide (Q = P) && checkPotR self Γ (gs.map PExp.toLin ++ P) Ab body P A &&
+      gs.all (fun g => ac.noCell g.sv) &&
+        decide (Q = P) && checkPotR ac self Γ (gs.map PExp.toLin ++ P) Ab body P A &&
         qLe (gs.map PExp.toLin ++ P) w Ab A certTest && exitAll P w B A gs certsExit
   | .iteEq w g sgn sgnCert A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
-      eqSignOk P g sgn sgnCert && checkPotR self Γ (nonnegLin g :: g.toLin :: P) A₁ c₁ Q B &&
-        checkPotR self Γ (eqElse g sgn ++ P) A₂ c₂ Q B &&
+      ac.noCell g.sv &&
+        eqSignOk P g sgn sgnCert && checkPotR ac self Γ (nonnegLin g :: g.toLin :: P) A₁ c₁ Q B &&
+        checkPotR ac self Γ (eqElse g sgn ++ P) A₂ c₂ Q B &&
         qLe (nonnegLin g :: g.toLin :: P) w A₁ A cert₁ && qLe (eqElse g sgn ++ P) w A₂ A cert₂
   | .call w f inst preCerts cert, Q, B => match Γ[f]? with
       | some (some F) =>
+          inst.all (fun a => ac.noCell a.sv) &&
+          (F.pre.map (fun e => e.inst inst) ++ rankGoals self f inst).all (fun e => ac.noCell e.sv) &&
+          F.mods.all (fun x => decide (x < arrBase)) &&
           entailsAll P (F.pre.map (fun e => e.inst inst) ++ rankGoals self f inst) preCerts &&
-          decide (Q = frameOf F.mods P) && F.mods.all (fun x => B.free x) &&
+          decide (Q = frameOfA ac F.mods P) && F.mods.all (fun x => B.allL (Lin.freeA ac x)) &&
           qLe P w (B.addCall F.bound inst) A cert
       | _ => false
   -- after the frame, the facts of `c`'s postcondition that do not mention `xs`, and the facts
   -- known before over `xs` only; the potential left by `c` must not mention `xs`, and the part
   -- `K` over `xs` only is paid before and kept after
   | .frame xs Q₀ A₀ B₀ K cert c, Q, B =>
-      checkPotR self Γ P A₀ c Q₀ B₀ && xs.all (fun x => B₀.free x) && K.onlyIn xs &&
-        decide (Q = frameOf xs Q₀ ++ keptOf xs P) && decide (B = B₀.add K) &&
+      xs.all (fun x => decide (x < arrBase) && !ac.isCell x) &&
+        checkPotR ac self Γ P A₀ c Q₀ B₀ && xs.all (fun x => B₀.allL (Lin.freeA ac x)) &&
+        K.onlyIn xs && decide (Q = frameOfA ac xs Q₀ ++ keptOf xs P) && decide (B = B₀.add K) &&
         qLe P 0 (A₀.add K) A cert
+  -- `x := a[e]`: with the cell of `a[e]`, an assignment of that cell; without, an unknown value
+  | .read w x arr e cert, Q, B =>
+      decide (x < arrBase) && !ac.isCell x && ac.noCell e.sv &&
+        match ac.cells.find? (fun c => c.arr == arr && c.idx.same e) with
+        | some k =>
+            let a : PExp := ⟨unit k.code, 0⟩
+            Q.all (Lin.substOk ac x a) && B.allL (Lin.substOk ac x a) &&
+              decide (P = Q.map (Lin.substA ac x a)) && qLe P w (B.mapL (Lin.substA ac x a)) A cert
+        | none =>
+            decide (P = Q) && Q.all (Lin.freeA ac x) && B.allL (Lin.freeA ac x) && qLe P w B A cert
+  | .arrFact i t cs certs cert, Q, B => match ac.pres[i]? with
+      | some pr =>
+          ac.noCell t.sv && slotsOk ac pr t cs &&
+            entailsAll P (pr.guards.map (fun g => g.slots (slotExps t cs))) certs &&
+            decide (Q = P ++ [pr.fact.slots (slotExps t cs)]) && qLe Q 0 B A cert
+      | none => false
   | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>
-      entailsAll P P' certsP && qLe P 0 A' A certA && checkPotR self Γ P' A' c Q' B' &&
+      entailsAll P P' certsP && qLe P 0 A' A certA && checkPotR ac self Γ P' A' c Q' B' &&
         entailsAll Q' Q certsQ && qLe Q' 0 B B' certB
 
 /-- The terms `a · max(0, γⱼ)` of a symbolic bound, from `γ_j0` on. -/
@@ -413,7 +571,7 @@ structure RecCert where
 def recCertOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rc : RecCert) : Bool :=
   match Γ[rc.idx]? with
   | some (some F) =>
-      checkPotR (some (grp, rc.rank)) Γ F.pre rc.pot rc.body rc.post rc.potAfter &&
+      checkPotR ACtx.empty (some (grp, rc.rank)) Γ F.pre rc.pot rc.body rc.post rc.potAfter &&
       qLe F.pre 0 rc.pot (sbPot F.bound) rc.boundCert && entailsAll rc.post F.post rc.postCerts &&
       (rc.body.writes Γ).all (fun x => decide (x ∈ F.mods)) && decide (rc.rank.sv = []) &&
       decide (grp.lookup rc.idx = some rc.rank)
@@ -423,9 +581,14 @@ def recCertOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rc : RecCe
 def recGroupOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rcs : List RecCert) : Bool :=
   rcs.all (recCertOk Γ grp) && grp.all (fun g => rcs.any (fun rc => rc.idx == g.1))
 
-/-- The checker without recursion. -/
+/-- The checker without recursion, for a function whose arrays are `ac`. -/
+def checkPotA (ac : ACtx) (Γ : List (Option FunCert)) (P : List Lin) (A : QPot) (c : PCmd)
+    (Q : List Lin) (B : QPot) : Bool :=
+  ac.wf && checkPotR ac none Γ P A c Q B
+
+/-- The checker without recursion and without arrays. -/
 def checkPot (Γ : List (Option FunCert)) (P : List Lin) (A : QPot) (c : PCmd) (Q : List Lin)
     (B : QPot) : Bool :=
-  checkPotR none Γ P A c Q B
+  checkPotR ACtx.empty none Γ P A c Q B
 
 end ImperativeOptimization.Checker

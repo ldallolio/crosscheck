@@ -97,6 +97,7 @@ def MStmt.vars : MStmt → List Nat
   | .for_ init _ cs inc body =>
       init.vars ++ cs.foldr (fun c acc => c.vars ++ acc) [] ++ inc.vars ++ body.vars
   | .frame xs s => xs ++ s.vars
+  | .read _ x _ e => x :: e.vars
 
 /-! ### Scans (the same as the exporter's) -/
 
@@ -213,11 +214,22 @@ def MStmt.callsBelow (n : Nat) : MStmt → Bool
   | .frame _ s => s.callsBelow n
   | _ => true
 
+/-- Where `s` reads an array, the variables `G` lie below the array elements (`arrBase`), so the
+    value read does not depend on them. -/
+def MStmt.readsOk (G : List Nat) : MStmt → Bool
+  | .read _ _ _ _ => G.all (fun g => decide (g < arrBase))
+  | .seq a b => a.readsOk G && b.readsOk G
+  | .ite _ _ a b => a.readsOk G && b.readsOk G
+  | .while _ _ body => body.readsOk G
+  | .for_ init _ _ inc body => init.readsOk G && inc.readsOk G && body.readsOk G
+  | .frame _ s => s.readsOk G
+  | _ => true
+
 /-- A statement of the source may name no ghost variable (`G`) and not the variable of
     statements that only cost, and calls only functions numbered below `n` (those before
-    it in the certificate file). -/
+    it in the certificate file); its array reads lie above the ghost variables. -/
 def cleanS (n : Nat) (G : List Nat) (s : MStmt) : Bool :=
-  disjoint s.vars (costVar :: G) && s.callsBelow n
+  disjoint s.vars (costVar :: G) && s.callsBelow n && s.readsOk (costVar :: G)
 def cleanC (G : List Nat) (c : MCond) : Bool := disjoint c.vars (costVar :: G)
 
 /-- One case group under the unknown test `sc`: `sc := ?; if (sc <= 0) g`. -/
@@ -394,5 +406,6 @@ def quietCmd (n : Nat) (G W : List Nat) : ACmd → Bool
   | .dead _ c => quietCmd n G W c
   | .call _ f _ _ _ _ => decide (f < n)
   | .frame _ c => quietCmd n G W c
+  | .read _ x _ e => !W.contains x && zeroOn G e.sv && G.all (fun g => decide (g < arrBase))
 
 end ImperativeOptimization.MiniC

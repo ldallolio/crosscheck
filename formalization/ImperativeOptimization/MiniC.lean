@@ -329,6 +329,8 @@ theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
   | skip => exact CEquiv.refl _
   | assign w x a =>
     simp only [nf, ACmd.toCmd, canon_eval]; exact CEquiv.refl _
+  | read w x a e =>
+    simp only [nf, ACmd.toCmd, canon_eval]; exact CEquiv.refl _
   | havoc w x => exact CEquiv.refl _
   | havocC w x cs =>
     simp only [nf, ACmd.toCmd, all_canon]; exact CEquiv.refl _

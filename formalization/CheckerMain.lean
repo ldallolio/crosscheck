@@ -228,6 +228,7 @@ partial def parseCmd (j : Json) : Except String ACmd := do
   | "skip" => pure .skip
   | "assign" => pure (.assign (← getNat j "w") (← getNat j "x") (← parsePExp (← field j "a")))
   | "havoc" => pure (.havoc (← getNat j "w") (← getNat j "x"))
+  | "read" => pure (.read (← getNat j "w") (← getNat j "x") (← getNat j "a") (← parsePExp (← field j "e")))
   | "havocC" => pure (.havocC (← getNat j "w") (← getNat j "x") (← parseArr j "cs" parsePExp))
   | "assume" => pure (.assume (← getNat j "w") (← parseArr j "cs" parsePExp))
   | "seq" =>
@@ -334,6 +335,7 @@ partial def parseMStmt (j : Json) : Except String MStmt := do
       pure ((← getNat a "x"), hi, (← parseMExp (← field a "e"))))
     pure (.call (← getNat j "f") args)
   | "frame" => pure (.frame (← natList (← field j "xs") "xs") (← parseMStmt (← field j "body")))
+  | "read" => pure (.read (← getNat j "w") (← getNat j "x") (← getNat j "a") (← parseMExp (← field j "e")))
   | "assignU" =>
     pure (.assignU (← getNat j "w") (← getNat j "x") (← getInt j "hi") (← parseMExp (← field j "e")))
   | "div" =>
@@ -914,6 +916,8 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
   | .frame xs c =>
       s!"{ind}frame (then put back {", ".intercalate (xs.map (varName vars))}) \{\n" ++
       showCmd vars (ind ++ "  ") c ++ s!"{ind}}\n"
+  | .read w x a e =>
+      s!"{ind}{varName vars x} := array#{a}[{showAffine vars e.sv [] e.c}]    [cost {w}]\n"
 
 /-! ### Certificates with potentials (`PotCheckerCore`, theorem `checkPot_sound`) -/
 
@@ -1021,6 +1025,11 @@ partial def parsePCmd (j : Json) : Except String PCmd := do
           | .error _ => pure [])
         (← parsePotCert (← field j "cert")))
   | "dead" => pure (.dead (← parseFarkas (← field j "cert")) (← parsePCmd (← field j "c")))
+  | "read" => pure (.read (← getNat j "w") (← getNat j "x") (← getNat j "a")
+      (← parsePExp (← field j "e")) (← parsePotCert (← field j "cert")))
+  | "arrFact" => pure (.arrFact (← getNat j "i") (← parsePExp (← field j "t"))
+      (← natList (← field j "cells") "cells") (← parseArr j "certs" parseFarkas)
+      (← parsePotCert (← field j "cert")))
   | "frame" => pure (.frame (← natList (← field j "xs") "xs") (← parseArr j "post" parseLin)
       (← parsePot (← field j "pot")) (← parsePot (← field j "potAfter")) (← parsePot (← field j "kept"))
       (← parsePotCert (← field j "cert")) (← parsePCmd (← field j "c")))
@@ -1055,6 +1064,22 @@ structure PotCertificate where
       `contracts` with their ranks), its own index, its rank, the certificate that the potential
       at the entry is at most its summary's bound, and those of its summary's postcondition. -/
   recur : Option (List (Nat × Lin) × Nat × Lin × QCert × List (Nat × List Nat))
+  /-- The arrays the function reads (theorem `checkPotA_sound`): its cells and the properties it
+      assumes of its arrays, with the arrays' names. -/
+  arrays : ACtx
+  arrayNames : List String
+
+/-- `{"code": v, "arr": a, "idx": expression}`. -/
+def parseCell (j : Json) : Except String Cell := do
+  pure ⟨← getNat j "code", ← getNat j "arr", ← parsePExp (← field j "idx")⟩
+
+/-- `{"elems": [[array, offset], ...], "guards": [...], "fact": ...}`. -/
+def parseArrPre (j : Json) : Except String ArrPre := do
+  pure ⟨← parseArr j "elems" (fun e => do
+      match ← intList e "elems" with
+      | [a, o] => if a < 0 then throw "an array number is a natural number" else pure (a.toNat, o)
+      | _ => throw "an element of an array property is [array, offset]"),
+    ← parseArr j "guards" parseLin, ← parseLin (← field j "fact")⟩
 
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   let ver ← getNat j "version"
@@ -1087,7 +1112,13 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
         | .ok k => do
           let grp ← parseArr k "group" fun g => do pure (← getNat g "index", ← parseLin (← field g "rank"))
           pure (some (grp, ← getNat k "index", ← parseLin (← field k "rank"),
-            ← parsePotCert (← field k "bound_cert"), ← parseArr k "post_certs" parseFarkas))⟩
+            ← parsePotCert (← field k "bound_cert"), ← parseArr k "post_certs" parseFarkas)),
+      ← match c.getObjVal? "arrays" with
+        | .error _ => pure ACtx.empty
+        | .ok k => do pure ⟨← parseArr k "cells" parseCell, ← parseArr k "properties" parseArrPre⟩,
+      match c.getObjVal? "arrays" with
+        | .error _ => []
+        | .ok k => strList k "names"⟩
 
 /-- The same summaries (precondition, bound, postcondition, variables modified). -/
 def sameContracts (a b : List (Option FunCert)) : Bool :=
@@ -1111,6 +1142,14 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
       if let some (name, F) := k then
         if grpIdx.contains i then IO.println s!"SUMMARY  {name} (recursive group): bound {showSB F.bound}"
         else IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
+    -- the properties assumed of the arrays: for every index `j`, if the guards hold, the fact does
+    for pr in c.arrays.pres do
+      let arrName (a : Nat) : String := c.arrayNames.getD a s!"array#{a}"
+      let slots := "j" :: pr.elems.map fun (a, o) =>
+        s!"{arrName a}[j{if o = 0 then "" else if o > 0 then s!" + {o}" else s!" - {-o}"}]"
+      let showL (e : Lin) : String := showAffine (slots ++ c.vars) e.sv e.lv e.c ++ " <= 0"
+      let gs := if pr.guards.isEmpty then "" else s!"if {" and ".intercalate (pr.guards.map showL)} then "
+      IO.println s!"ASSUMED  array property of {c.name}: for every j, {gs}{showL pr.fact}"
     -- with a divisor (theorem `MiniC.scaledValidated_sound`): the program with every cost
     -- multiplied by it, the contracts' bounds too
     let d := c.scale
@@ -1126,7 +1165,9 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
           (⟨i, rk, m.pot, m.post, m.potAfter, m.body, bc, pcs⟩ : RecCert))
         d = 1 && recGroupOk Γ grp rcs
       | none =>
-        if d = 1 then checkPot Γ c.pre c.pot c.body c.post c.potAfter
+        -- with arrays, theorem `checkPotA_sound` (no divisor)
+        if c.arrays != ACtx.empty then d = 1 && checkPotA c.arrays Γ c.pre c.pot c.body c.post c.potAfter
+        else if d = 1 then checkPot Γ c.pre c.pot c.body c.post c.potAfter
         else decide (0 < d) &&
           checkPot (Γ.map (Option.map (FunCert.scaleB d))) c.pre c.pot (c.body.scaleW d) c.post c.potAfter
     let show1 (p : Pot) : String :=

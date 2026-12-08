@@ -358,6 +358,23 @@ theorem quiet_assign {w x : ℕ} {a : PExp} (hx : x ∉ W) (ha : Indep G a) :
   refine ⟨_, rfl, ?_, Keeps.update σ' hx _⟩
   rw [ha σ σ' hag]; exact hag.update x _
 
+/-- A read of an array: the ghost variables are below the array elements, so the value read
+    does not depend on them. -/
+theorem quiet_read {w x a : ℕ} {e : PExp} (hx : x ∉ W) (he : Indep G e)
+    (hG : ∀ g ∈ G, g < arrBase) : Quiet nq G W (ACmd.read w x a e).toCmd := by
+  simp only [ACmd.toCmd, Quiet]
+  intro σ τ σ' hr hag
+  subst hr
+  have h1 : e.eval σ' = e.eval σ := (he σ σ' hag).symm
+  have h2 : σ' (arrCode a (e.eval σ)) = σ (arrCode a (e.eval σ)) := by
+    refine (hag _ (fun hm => ?_)).symm
+    have := hG _ hm
+    have : arrBase ≤ arrCode a (e.eval σ) := by unfold arrCode; omega
+    omega
+  refine ⟨_, rfl, ?_, Keeps.update σ' hx _⟩
+  rw [h1, h2]
+  exact hag.update x _
+
 theorem quiet_havoc {w x : ℕ} (hx : x ∉ W) : Quiet nq G W (ACmd.havoc w x).toCmd := by
   simp only [ACmd.toCmd, Quiet]
   intro σ τ σ' hr hag
@@ -548,20 +565,29 @@ theorem quiet_foldr (hW : ∀ x ∈ W, x ∈ G) (args : List (ℕ × Option ℤ 
     that `choiceVar` is not among them and that `W ⊆ G` and `costVar ∉ W`. -/
 theorem lower_quiet (hW : ∀ x ∈ W, x ∈ G) (h0 : choiceVar ∉ G) (h1 : costVar ∉ W) :
     ∀ (s : MStmt) (c : ACmd), (∀ x ∈ s.vars, x ∉ G) → s.callsBelow nq = true →
-      lower s = some c → Quiet nq G W c.toCmd := by
+      s.readsOk G = true → lower s = some c → Quiet nq G W c.toCmd := by
   intro s
   induction s with
-  | skip => intro c _ _ h; simp [lower] at h; subst h; trivial
+  | skip => intro c _ _ _ h; simp [lower] at h; subst h; trivial
   | assign w x e =>
-    intro c hv _ h
+    intro c hv _ _ h
     simp only [lower, Option.some.injEq] at h; subst h
     have hx : x ∉ G := hv x (by simp [MStmt.vars])
     have he : ∀ y ∈ e.vars, y ∉ G := fun y hy => hv y (by simp [MStmt.vars, hy])
     split
     · next p hp => exact quiet_assign (fun h => hx (hW _ h)) (e.affine_indep he p hp)
     · exact quiet_havoc (fun h => hx (hW _ h))
+  | read w x a e =>
+    intro c hv _ hr h
+    simp only [lower, Option.some.injEq] at h; subst h
+    have hx : x ∉ G := hv x (by simp [MStmt.vars])
+    have he : ∀ y ∈ e.vars, y ∉ G := fun y hy => hv y (by simp [MStmt.vars, hy])
+    have hG : ∀ g ∈ G, g < arrBase := by simpa [MStmt.readsOk] using hr
+    split
+    · next p hp => exact quiet_read (fun h => hx (hW _ h)) (e.affine_indep he p hp) hG
+    · exact quiet_havoc (fun h => hx (hW _ h))
   | assignU w x hi e =>
-    intro c hv _ h
+    intro c hv _ _ h
     simp only [lower, Option.some.injEq] at h; subst h
     have hx : x ∉ G := hv x (by simp [MStmt.vars])
     have hxW : x ∉ W := fun h => hx (hW _ h)
@@ -573,7 +599,7 @@ theorem lower_quiet (hW : ∀ x ∈ W, x ∈ G) (h0 : choiceVar ∉ G) (h1 : cos
         (quiet_havoc hxW)) (quiet_havoc hxW)
     · exact quiet_havoc hxW
   | frame xs s ih =>
-    intro c hv hcb h
+    intro c hv hcb hrd h
     simp only [lower] at h
     cases hl : lower s with
     | none => simp [hl] at h
@@ -581,18 +607,18 @@ theorem lower_quiet (hW : ∀ x ∈ W, x ∈ G) (h0 : choiceVar ∉ G) (h1 : cos
       simp only [hl, Option.bind_eq_bind, Option.bind_some] at h
       obtain rfl : ACmd.frame xs ls = c := Option.some.inj h
       refine ⟨ih ls (fun x hx => hv x (by simp [MStmt.vars, hx]))
-        (by simpa [MStmt.callsBelow] using hcb) hl, ?_, ?_⟩
+        (by simpa [MStmt.callsBelow] using hcb) (by simpa [MStmt.readsOk] using hrd) hl, ?_, ?_⟩
       · intro σ σ' τ τ' ha ht x hx
         by_cases hm : x ∈ xs <;> simp [restore, hm, ha x hx, ht x hx]
       · intro σ τ hk x hx
         by_cases hm : x ∈ xs <;> simp [restore, hm, hk x hx]
   | call f args =>
-    intro c hv hcb h
+    intro c hv hcb _ h
     simp only [lower, Option.some.injEq] at h; subst h
     exact quiet_foldr hW args (fun a ha => ⟨hv _ (mem_call_vars ha f).1,
       fun x hx => hv x ((mem_call_vars ha f).2 x hx)⟩) _ (by simpa [MStmt.callsBelow, Quiet, ACmd.toCmd] using hcb)
   | divStore w x op y c old =>
-    intro d hv _hcb h
+    intro d hv _hcb _hrd h
     have hx : x ∉ G := hv x (by simp [MStmt.vars])
     have hxW : x ∉ W := fun h => hx (hW _ h)
     have hy : ∀ z ∈ y.vars, z ∉ G := fun z hz => hv z (by simp [MStmt.vars, hz])
@@ -613,49 +639,53 @@ theorem lower_quiet (hW : ∀ x ∈ W, x ∈ G) (h0 : choiceVar ∉ G) (h1 : cos
         exact quiet_seqOf (quiet_assign (fun h => ht (hW _ h)) ip)
           (quiet_divOf hx hxW (Indep.var ht))
   | cost w =>
-    intro c _ _ h
+    intro c _ _ _ h
     simp only [lower, Option.some.injEq] at h; subst h
     exact quiet_havoc h1
   | seq a b iha ihb =>
-    intro c hv hcb h
+    intro c hv hcb hrd h
     simp only [MStmt.callsBelow, Bool.and_eq_true] at hcb
+    simp only [MStmt.readsOk, Bool.and_eq_true] at hrd
     simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
       Option.some.injEq] at h
     obtain ⟨la, ha, lb, hb, rfl⟩ := h
-    exact quiet_seqOf (iha la (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.1 ha)
-      (ihb lb (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.2 hb)
+    exact quiet_seqOf (iha la (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.1 hrd.1 ha)
+      (ihb lb (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.2 hrd.2 hb)
   | ite w c a b iha ihb =>
-    intro d hv hcb h
+    intro d hv hcb hrd h
     simp only [MStmt.callsBelow, Bool.and_eq_true] at hcb
+    simp only [MStmt.readsOk, Bool.and_eq_true] at hrd
     simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨la, ha, lb, hb, h⟩ := h
-    have qa := iha la (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.1 ha
-    have qb := ihb lb (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.2 hb
+    have qa := iha la (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.1 hrd.1 ha
+    have qb := ihb lb (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.2 hrd.2 hb
     simp only [Option.pure_def, Option.some.injEq] at h; subst h
     have hcv : ∀ x ∈ c.vars, x ∉ G := fun x hx => hv x (by simp [MStmt.vars, hx])
     exact quiet_lowerCond c hcv (quiet_havoc (fun h => h0 (hW _ h))) (Indep.var h0) qa qb
   | «while» w cs body ih =>
-    intro d hv hcb h
+    intro d hv hcb hrd h
     simp only [MStmt.callsBelow] at hcb
+    simp only [MStmt.readsOk] at hrd
     simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
       Option.some.injEq] at h
     obtain ⟨gs, hgs, lb, hb, rfl⟩ := h
     have hcs : ∀ c ∈ cs, ∀ x ∈ c.vars, x ∉ G := fun c hc x hx =>
       hv x (by have := mem_foldr_vars hc hx; simp only [MStmt.vars, List.mem_append]; tauto)
     exact quiet_loopOf (mapM_test_indep hcs gs hgs)
-      (ih lb (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb hb)
+      (ih lb (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb hrd hb)
   | for_ init w cs inc body ihi ihc ihb =>
-    intro d hv hcb h
+    intro d hv hcb hrd h
     simp only [MStmt.callsBelow, Bool.and_eq_true] at hcb
+    simp only [MStmt.readsOk, Bool.and_eq_true] at hrd
     simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
       Option.some.injEq] at h
     obtain ⟨li, hi, gs, hgs, lb, hb, lc, hinc, rfl⟩ := h
     have hcs : ∀ c ∈ cs, ∀ x ∈ c.vars, x ∉ G := fun c hc x hx =>
       hv x (by have := mem_foldr_vars hc hx; simp only [MStmt.vars, List.mem_append]; tauto)
-    exact quiet_seqOf (ihi li (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.1.1 hi)
+    exact quiet_seqOf (ihi li (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.1.1 hrd.1.1 hi)
       (quiet_loopOf (mapM_test_indep hcs gs hgs)
-        (quiet_seqOf (ihb lb (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.2 hb)
-          (ihc lc (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.1.2 hinc)))
+        (quiet_seqOf (ihb lb (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.2 hrd.2 hb)
+          (ihc lc (fun x hx => hv x (by simp [MStmt.vars, hx])) hcb.1.2 hrd.1.2 hinc)))
 
 end LowerQuiet
 
@@ -1309,14 +1339,18 @@ theorem basic_exec (hΦ : ∀ p, p < nb → Quiet nb (costVar :: Gh) Gh (Φ p)) 
     (ha : Agree (costVar :: Gh) σ σ') :
     ∃ τ', Exec Φ c.toCmd σ' τ' n ∧ Agree (costVar :: Gh) τ τ' ∧ Keeps Gh σ' τ' :=
   exec_transfer hΦ he (lower_quiet (fun _ hx => List.mem_cons_of_mem _ hx) (choice_notin h0) h1
-    s c (disjoint_spec (Bool.and_eq_true .. |>.mp hs).1) (Bool.and_eq_true .. |>.mp hs).2 hl) σ' ha
+    s c (disjoint_spec (Bool.and_eq_true .. |>.mp (Bool.and_eq_true .. |>.mp hs).1).1)
+    (Bool.and_eq_true .. |>.mp (Bool.and_eq_true .. |>.mp hs).1).2
+    (Bool.and_eq_true .. |>.mp hs).2 hl) σ' ha
 
 theorem basic_pre (hΦ : ∀ p, p < nb → Quiet nb (costVar :: Gh) Gh (Φ p)) (h0 : choiceVar ∉ Gh)
     (h1 : costVar ∉ Gh) {s : MStmt} {c : ACmd} {σ σ' : Env} {n : ℕ}
     (hs : cleanS nb Gh s = true) (hl : lower s = some c) (he : Pre Φ c.toCmd σ n)
     (ha : Agree (costVar :: Gh) σ σ') : Pre Φ c.toCmd σ' n :=
   pre_transfer hΦ he (lower_quiet (fun _ hx => List.mem_cons_of_mem _ hx) (choice_notin h0) h1
-    s c (disjoint_spec (Bool.and_eq_true .. |>.mp hs).1) (Bool.and_eq_true .. |>.mp hs).2 hl) σ' ha
+    s c (disjoint_spec (Bool.and_eq_true .. |>.mp (Bool.and_eq_true .. |>.mp hs).1).1)
+    (Bool.and_eq_true .. |>.mp (Bool.and_eq_true .. |>.mp hs).1).2
+    (Bool.and_eq_true .. |>.mp hs).2 hl) σ' ha
 
 theorem FlagsOK.keeps (hr : r ∈ Gh) {ctx : List Frame} {σ σ₂ : Env} (hw : WF Gh ctx)
     (hk : Keeps Gh σ σ₂) (h : FlagsOK r ctx σ) : FlagsOK r ctx σ₂ :=
@@ -2164,7 +2198,7 @@ theorem sim (hΦ : ∀ p, p < nb → Quiet nb (costVar :: Gh) Gh (Φ p)) (hr : r
     obtain ⟨c, hc, he⟩ := hm
     rw [hc] at hc4; cases hc4
     exact ⟨0 + n, by omega, Pre.seqRight e1 (Pre.seqLeft (Pre.seqLeft
-      (basic_pre hΦ h0 h1 (by simp [cleanS, MStmt.vars, MStmt.callsBelow, disjoint]) hc he ha1)))⟩
+      (basic_pre hΦ h0 h1 (by simp [cleanS, MStmt.vars, MStmt.callsBelow, MStmt.readsOk, disjoint]) hc he ha1)))⟩
   | @switch w sc gs σ σ₁ τ o n i h₀ hi hf ih =>
     refine ⟨?_, notLoop (by intros; simp), notFall (by intros; simp)⟩
     intro ctx k m cm hw hg htr hl σ' ha hok
@@ -2194,7 +2228,7 @@ theorem sim (hΦ : ∀ p, p < nb → Quiet nb (costVar :: Gh) Gh (Φ p)) (hr : r
     have hcc : c = c4 := Option.some.inj (hc.symm.trans hc4)
     subst hcc
     obtain ⟨σ₂', e2, ha2, hk2⟩ :=
-      basic_exec hΦ h0 h1 (by simp [cleanS, MStmt.vars, MStmt.callsBelow, disjoint]) hc he ha1
+      basic_exec hΦ h0 h1 (by simp [cleanS, MStmt.vars, MStmt.callsBelow, MStmt.readsOk, disjoint]) hc he ha1
     obtain ⟨dr, hdr, hrun⟩ := chain_drop (Φ := Φ) sc i groups cch hcch
     obtain ⟨σ₃, hk3, hE, hP⟩ := hrun σ₂'
     have ha3 : Agree (costVar :: Gh) σ₁ σ₃ := fun x hx => by
@@ -2408,6 +2442,11 @@ theorem quiet_of_quietB {nq : ℕ} {G W : List ℕ} : ∀ c : ACmd, quietCmd nq 
   | havoc w x =>
     intro h; simp only [quietCmd, Bool.not_eq_true'] at h
     exact quiet_havoc (by simpa using h)
+  | read w x a e =>
+    intro h
+    simp only [quietCmd, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true,
+      decide_eq_true_eq] at h
+    exact quiet_read (by simpa using h.1.1) (indep_of_zeroOn h.1.2) h.2
   | havocC w x cs =>
     intro h; simp only [quietCmd, Bool.and_eq_true, Bool.not_eq_true', List.all_eq_true] at h
     exact quiet_havocC (by simpa using h.1) fun g hg => indep_of_zeroOn (h.2 g hg)
