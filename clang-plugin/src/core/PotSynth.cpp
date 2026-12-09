@@ -71,6 +71,9 @@ struct Ob {
   /// A frame's entry (Lean `PCmd.frame`): the smaller side also has the kept part of the
   /// potential after the frame (slot `keptFrom`): its terms over the variables put back.
   int keptFrom = -1;
+  /// The potential before is a slot of its own, not the one after copied back (an array fact:
+  /// the comparison is made where the fact is known, not before the reads that give it).
+  bool cut = false;
 };
 
 /// The program variables of `e` (its nonzero coefficients).
@@ -217,6 +220,9 @@ struct Builder {
   }
 
   std::unique_ptr<Skel> conv(const Node& n, const Assn& P, int A, const Assn& Q, int B) {
+    if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '2')
+      std::fprintf(stderr, "[conv] kind %d x%zu |P|=%zu |Q|=%zu A=%d B=%d\n", static_cast<int>(n.kind), n.x,
+                   P.size(), Q.size(), A, B);
     auto s = std::make_unique<Skel>();
     switch (n.kind) {
       case Node::Skip:
@@ -258,6 +264,7 @@ struct Builder {
             factTerms.push_back(Lin{vsmul(-1, f.sv), vsmul(-1, f.lv), -f.c});
         }
         s->ob1 = ob(Q, 0, Term{B}, Term{A});
+        obs[s->ob1].cut = true;
         return s;
       case Node::Havoc:
         s->kind = PNode::Havoc; s->w = n.w; s->x = n.x;
@@ -630,7 +637,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    if (++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0) def[o.A.slot] = static_cast<int>(k);
+    if (++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut) def[o.A.slot] = static_cast<int>(k);
     else def[o.A.slot] = -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
@@ -868,7 +875,7 @@ std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n,
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -1180,7 +1187,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -1516,7 +1523,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {
@@ -1859,7 +1866,7 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 ? static_cast<int>(k) : -1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   for (int s = 0; s < b.slots; ++s) {

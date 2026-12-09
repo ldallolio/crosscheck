@@ -34,3 +34,15 @@ CROSSCHECK_REALTIME void rows(int n, int nnz, const int* rowStart, int* out) {
     out[i] = s;
   }
 }
+
+// the inner loop right after the reads (the facts of the arrays are known only from there on)
+CROSSCHECK_REALTIME void clearRows(int n, int nnz, const int* rowStart, int* out) {
+  CROSSCHECK_REQUIRE(n >= 0 && nnz >= 0);
+  CROSSCHECK_FORALL(j, 0 <= j && j < n, rowStart[j] <= rowStart[j + 1]);
+  CROSSCHECK_FORALL(j, 0 <= j && j <= n, 0 <= rowStart[j] && rowStart[j] <= nnz);
+  for (int i = 0; i < n; i++) {
+    int lo = rowStart[i];
+    int hi = rowStart[i + 1];
+    for (int k = lo; k < hi; k++) out[k] = 0;
+  }
+}
