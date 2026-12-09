@@ -2440,6 +2440,15 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     for (const CellC& c : gArrays->cells)
       if (std::all_of(c.idx.sv.begin(), c.idx.sv.end(), [](std::int64_t v) { return v == 0; })) known.insert(c.code);
   std::vector<Lin> params;
+  // a recursive function with variables defined from its parameters (`hi - lo`): those first
+  if (rec && rec->rankDef) {
+    const std::size_t g = rec->vars.size() + *rec->rankDef;
+    Lin e;
+    e.lv.assign(g + 1, 0);
+    e.lv[g] = 1;
+    params.push_back(e);
+    m = std::max(m, g + 1);
+  }
   for (std::size_t i = 0; i < m && params.size() < 3 && !b.ghosts.count(i); ++i) {
     Lin e;
     e.lv.assign(i + 1, 0);
@@ -2670,6 +2679,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         e.lv[i] = 1;
         addCand(e);
       };
+      // a recursive function's variables defined from its parameters (`hi - lo`): multipliers first
+      if (rec && rec->rankDef) single(rec->vars.size() + *rec->rankDef);
       const std::vector<Lin> forms = cands;
       for (const Lin& f : forms)
         for (std::size_t i = 0; i < f.lv.size(); ++i)

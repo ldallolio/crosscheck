@@ -1165,6 +1165,7 @@ class Analyzer {
   /// Why a function of a group got no certificate with potentials (by name).
   std::map<std::string, std::string> potFail_;
   std::map<const FunctionDecl*, std::vector<const FunctionDecl*>> calleesOf_;
+  std::map<std::string, std::vector<cert::Lin>> potDefs_;  ///< recursive functions: logical variables defined from the parameters
   std::map<std::string, std::vector<std::string>> potGhosts_;  ///< the logical variables: parameters
   std::map<const FunctionDecl*, CertFunInfo> certFunOf_;
   std::map<const FunctionDecl*, CertFunInfo> certContractOf_;
@@ -8017,6 +8018,26 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
             ghost(PExp{cert::vadd(cert::unitVec(info.ghostVars[i]), cert::vsmul(-1, cert::unitVec(info.ghostVars[j]))), 0},
                   info.ghostParams[i]->getNameAsString() + "-" + info.ghostParams[j]->getNameAsString());
   }
+  if (potMode && lowering_) {
+    // A function of a recursive group: gamma = x - y for each pair of up to three parameters,
+    // defined from the parameters (Lean `FunCert.defs`, computed by the checker at each call), so
+    // that its summary's bound may be in `hi - lo` (its facts are in the precondition from the start).
+    std::vector<Lin>& defs = potDefs_[def->getQualifiedNameAsString()];
+    defs.clear();
+    const std::size_t n = info.ghostVars.size();
+    if (n >= 2 && n <= 3)
+      for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+          if (i != j) {
+            const std::size_t g = info.ghostVars.size() + info.extraGhosts.size();
+            const PExp e{cert::vadd(cert::unitVec(info.ghostVars[i]), cert::vsmul(-1, cert::unitVec(info.ghostVars[j]))), 0};
+            info.extraGhosts.push_back(e);
+            info.extraNames.push_back(info.ghostParams[i]->getNameAsString() + " - " + info.ghostParams[j]->getNameAsString());
+            pre.push_back(Lin{e.sv, cert::vsmul(-1, cert::unitVec(g)), 0});
+            pre.push_back(Lin{cert::vsmul(-1, e.sv), cert::unitVec(g), 0});
+            defs.push_back(Lin{{}, cert::vadd(cert::unitVec(i), cert::vsmul(-1, cert::unitVec(j))), 0});
+          }
+  }
   cc.gammas = info.ghostVars.size() + info.extraGhosts.size();
   cc.depth = cc.gammas;
   cc.depthBase = cc.gammas;
@@ -8198,6 +8219,11 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     }
     if (opts_.minic) exportSource(pj);
     if (lowering_) {  // a function of a group: kept by `certifyGroup`
+      // the names of its logical variables: parameters, then those defined from them
+      std::vector<std::string>& gn = potGhosts_[def->getQualifiedNameAsString()];
+      gn.clear();
+      for (const ParmVarDecl* q : info.ghostParams) gn.push_back(q->getNameAsString());
+      for (const std::string& q : info.extraNames) gn.push_back(q);
       pj.mods = cc.recMods;
       lowering_->saved[def->getCanonicalDecl()] = GroupLowering::Saved{cc.var, cc.flagIdx, cc.oldVar};
       lowering_->out = std::move(pj);
@@ -8919,36 +8945,28 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
   std::vector<cert::RecCtxC> rc(n);
   std::vector<std::pair<std::size_t, Lin>> grpRanks;
   for (std::size_t i = 0; i < n; ++i) grpRanks.push_back({K[i], rank[i]});
-  // A rank over several parameters (`hi - lo`): a logical variable defined as it, after the
-  // parameters' (Lean `FunCert.defs`, computed by the checker at each call), in which the summary's
+  // A rank over several parameters (`hi - lo`): the logical variable defined as it from the start
+  // (`potDefs_`, Lean `FunCert.defs`, computed by the checker at each call), in which the summary's
   // bound is written: `t max(0, hi - lo)` and its square.
   std::vector<cert::Assn> preA(n);
   std::vector<std::vector<Lin>> defs(n);
   std::vector<std::optional<std::size_t>> defIdx(n);
   for (std::size_t i = 0; i < n; ++i) {
     preA[i] = fs[i]->pre;
-    const std::size_t nz = std::count_if(rank[i].lv.begin(), rank[i].lv.end(), [](std::int64_t v) { return v != 0; });
-    if (nz < 2 || rank[i].lv.size() > grp[i]->params) continue;
+    defs[i] = potDefs_[fs[i]->name];
     const std::size_t g = grp[i]->params;
-    defIdx[i] = g;
-    defs[i].push_back(Lin{{}, rank[i].lv, rank[i].c});
-    const Lin eq{{}, cert::vadd(rank[i].lv, cert::vsmul(-1, cert::unitVec(g))), rank[i].c};
-    preA[i].push_back(eq);
-    preA[i].push_back(Lin{{}, cert::vsmul(-1, eq.lv), -eq.c});
-    Lin term{{}, {}, rank[i].c};
-    std::string name;
-    for (std::size_t j = 0; j < rank[i].lv.size(); ++j)
-      if (rank[i].lv[j]) {
-        term.sv = cert::vadd(term.sv, cert::vsmul(rank[i].lv[j], cert::unitVec(grp[i]->vars[j])));
-        const std::string pn = j < potGhosts_[fs[i]->name].size() ? potGhosts_[fs[i]->name][j] : "g" + std::to_string(j);
-        name += (rank[i].lv[j] < 0 ? (name.empty() ? "-" : " - ") : (name.empty() ? "" : " + ")) +
-                (std::llabs(rank[i].lv[j]) == 1 ? std::string() : std::to_string(std::llabs(rank[i].lv[j])) + "*") + pn;
+    for (std::size_t d = 0; d < defs[i].size(); ++d) {
+      Lin term{{}, {}, 0};
+      for (std::size_t j = 0; j < defs[i][d].lv.size() && j < grp[i]->vars.size(); ++j)
+        if (defs[i][d].lv[j]) term.sv = cert::vadd(term.sv, cert::vsmul(defs[i][d].lv[j], cert::unitVec(grp[i]->vars[j])));
+      rc[i].defTerms.push_back(term);
+      auto trim = [](std::vector<std::int64_t> v) { while (!v.empty() && v.back() == 0) v.pop_back(); return v; };
+      if (!defIdx[i] && trim(defs[i][d].lv) == trim(rank[i].lv)) {
+        defIdx[i] = g + d;
+        rc[i].rankDef = d;
+        rc[i].terms.push_back(term);
       }
-    if (rank[i].c) name += (rank[i].c < 0 ? " - " : " + ") + std::to_string(std::llabs(rank[i].c));
-    rc[i].defTerms.push_back(term);
-    rc[i].terms.push_back(term);
-    potGhosts_[fs[i]->name].resize(g);
-    potGhosts_[fs[i]->name].push_back(name);
+    }
   }
   for (std::size_t i = 0; i < n; ++i) {
     rc[i].grp = grpRanks;
@@ -8970,7 +8988,7 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
     for (std::size_t i = 0; i < n; ++i) cs[K[i]] = cert::CallSummary{preA[i], B[i], fs[i]->mods, defs[i]};
     t.all = t.below = true;
     for (std::size_t i = 0; i < n && t.all; ++i) {
-      rc[i].cap = capped ? std::optional<cert::SB>(B[i]) : std::nullopt;
+      rc[i].cap = capped && !std::getenv("CROSSCHECK_REC_NOCAP") ? std::optional<cert::SB>(B[i]) : std::nullopt;
       std::optional<cert::PotResult> r = cert::synthesizePotentials(*bodies[i], preA[i], fs[i]->post, &why, cs, &rc[i]);
       if (r && (r->scale != 1 || !r->potential.ex.empty())) {
         why = "recursive, and its potential has a divisor or exponential terms";
@@ -8986,7 +9004,8 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
       }
       if (std::getenv("CROSSCHECK_REC_DEBUG"))
         std::fprintf(stderr, "%s, bound %s: %s\n", fs[i]->name.c_str(), cert::sbString(B[i]).c_str(),
-                     r ? (cert::potString(r->potential, certNames_, {}) + (q.poly ? " (below)" : "")).c_str() : "none");
+                     r ? (cert::potString(r->potential, certNames_, {}) + (q.poly ? " (below)" : "")).c_str()
+                       : ("none: " + why).c_str());
       t.r.push_back(std::move(r));
       t.qc.push_back(q);
     }
