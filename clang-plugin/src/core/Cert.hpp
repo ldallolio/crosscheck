@@ -454,7 +454,12 @@ struct CallSummary {
   Assn pre;
   SB bound;
   std::vector<std::size_t> mods;
+  /// Logical variables defined from the others (Lean `FunCert.defs`): the one numbered
+  /// `arguments + k` is `defs[k]` at the arguments, computed by the checker (`instX`).
+  std::vector<Lin> defs;
 };
+/// The callee's logical variables at a call (Lean `instX`): the arguments, then the defined ones.
+std::vector<PExp> instX(const CallSummary& F, const std::vector<PExp>& inst);
 
 /// A node of a certificate with potentials (Lean `PCmd`).
 struct PNode {

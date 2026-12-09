@@ -186,6 +186,19 @@ Lin subst(const Lin& e, std::size_t x, const PExp& a) {
   return substPlain(e, x, a);
 }
 
+std::vector<PExp> instX(const CallSummary& F, const std::vector<PExp>& inst) {
+  std::vector<PExp> out = inst;
+  for (const Lin& d : F.defs) {
+    PExp r{{}, d.c};  // Lean `instLv`: the coefficients paired with the arguments
+    for (std::size_t j = 0; j < d.lv.size() && j < inst.size(); ++j) {
+      r.sv = vadd(vsmul(d.lv[j], inst[j].sv), r.sv);
+      r.c += d.lv[j] * inst[j].c;
+    }
+    out.push_back(r);
+  }
+  return out;
+}
+
 std::vector<CellC> depCells(const ArraysC& ac, std::size_t x) {
   std::vector<CellC> out;
   for (const CellC& c : ac.cells)
@@ -1778,7 +1791,8 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
     for (std::size_t m = 0; m < cs.mods.size(); ++m) mods += (m ? "," : "") + std::to_string(cs.mods[m]);
     mods += "]";
     ks += std::string(i ? "," : "") + "{\"name\":" + str(contracts[i]->first) + ",\"pre\":" + assn(cs.pre) +
-          ",\"bound\":" + sb(cs.bound) + ",\"mods\":" + mods + "}";
+          ",\"bound\":" + sb(cs.bound) + ",\"mods\":" + mods +
+          (cs.defs.empty() ? std::string() : ",\"defs\":" + assn(cs.defs)) + "}";
   }
   std::string vs = "[";
   for (std::size_t i = 0; i < variables.size(); ++i) vs += (i ? "," : "") + str(variables[i]);
