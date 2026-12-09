@@ -410,6 +410,11 @@ def coTerms : List Nat → List PExp → Nat → List (Nat × List Lin)
 def qTerms (q : List (Nat × Nat × Nat)) (inst : List PExp) : List (Nat × List Lin) :=
   q.map (fun t => (t.1, [argLin inst t.2.1, argLin inst t.2.2]))
 
+/-- The callee's logical variables at a call: the arguments `inst`, then each logical variable
+    the callee defines from the others (`FunCert.defs`), computed from the arguments. -/
+def instX (F : FunCert) (inst : List PExp) : List PExp :=
+  inst ++ F.defs.map (fun d => let r := instLv d.lv inst; ⟨r.sv, r.c + d.c⟩)
+
 /-- `B` plus a callee's bound `b` at the arguments `inst`, as polynomial terms. -/
 def QPot.addCall (B : QPot) (b : SB) (inst : List PExp) : QPot :=
   ⟨⟨B.base.k + b.c, B.base.es⟩, B.ex, B.po ++ coTerms b.co inst 0 ++ qTerms b.q inst⟩
@@ -506,12 +511,14 @@ def checkPotR (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (P
         qLe (nonnegLin g :: g.toLin :: P) w A₁ A cert₁ && qLe (eqElse g sgn ++ P) w A₂ A cert₂
   | .call w f inst preCerts cert, Q, B => match Γ[f]? with
       | some (some F) =>
-          inst.all (fun a => ac.noCell a.sv) &&
-          (F.pre.map (fun e => e.inst inst) ++ rankGoals self f inst).all (fun e => ac.noCell e.sv) &&
+          (instX F inst).all (fun a => ac.noCell a.sv) &&
+          (F.pre.map (fun e => e.inst (instX F inst)) ++ rankGoals self f (instX F inst)).all
+            (fun e => ac.noCell e.sv) &&
           F.mods.all (fun x => decide (x < arrBase)) &&
-          entailsAll P (F.pre.map (fun e => e.inst inst) ++ rankGoals self f inst) preCerts &&
+          entailsAll P (F.pre.map (fun e => e.inst (instX F inst)) ++ rankGoals self f (instX F inst))
+            preCerts &&
           decide (Q = frameOfA ac F.mods P) && F.mods.all (fun x => B.allL (Lin.freeA ac x)) &&
-          qLe P w (B.addCall F.bound inst) A cert
+          qLe P w (B.addCall F.bound (instX F inst)) A cert
       | _ => false
   -- after the frame, the facts of `c`'s postcondition that do not mention `xs`, and the facts
   -- known before over `xs` only; the potential left by `c` must not mention `xs`, and the part

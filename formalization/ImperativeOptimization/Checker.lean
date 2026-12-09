@@ -3855,7 +3855,7 @@ theorem countSym_cost (s : Env) (h0 : s 0 = 0) (n : ℕ)
   rcases he with rfl | rfl | rfl <;> simp [Lin.eval, dot] <;> omega
 
 /-- The function `count` (variables `x₀ = i`, `x₁ = n`): it may modify `i`. -/
-def countF : FunCert := ⟨countPre, ⟨1, [2], []⟩, [], [0], some countSym⟩
+def countF : FunCert := ⟨countPre, ⟨1, [2], []⟩, [], [0], some countSym, []⟩
 
 /-- `main`: `n := 7; i := 0; count()`. The call instantiates `γ₀` by `n` and bounds it by
     `7`; the call costs `1 + (1 + 2·7) = 16` and `main` `18`, without inlining `count`. -/
@@ -3876,13 +3876,13 @@ def mainBody : ACmd :=
         (.call 1 0 [⟨[0, 1], 0⟩] [(1, [1, 0, 0, 0]), (1, [0, 1, 0, 0]), (1, [])] [⟨7, [], []⟩]
           [(1, [0, 0, 1, 0])])))
 
-def mainF : FunCert := ⟨[], ⟨18, [], []⟩, [], [0, 1], some mainBody⟩
+def mainF : FunCert := ⟨[], ⟨18, [], []⟩, [], [0, 1], some mainBody, []⟩
 
 theorem exProgram_checks : checkProgram [countF, mainF] = true := by decide
 
 /-- The same program with the bound `17` for `main` is rejected. -/
 theorem exProgram_17_rejected :
-    checkProgram [countF, ⟨[], ⟨17, [], []⟩, [], [0, 1], some mainBody⟩] = false := by decide
+    checkProgram [countF, ⟨[], ⟨17, [], []⟩, [], [0, 1], some mainBody, []⟩] = false := by decide
 
 /-- The procedures of the example: function `0` is `count`, function `1` is `main`. -/
 def exΦ : ℕ → Cmd ℕ Env := fun i => if i = 0 then countSym.toCmd else mainBody.toCmd
