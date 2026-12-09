@@ -446,7 +446,7 @@ def parseFun (j : Json) : Except String (String × FunCert) := do
     | .error _ => false
   let body ← if contract then pure none else some <$> parseCmd (← field j "body")
   pure (nameOf j "name", ⟨← parseArr j "pre" parseLin, ← getSB j "bound",
-    ← parseArr j "post" parseLin, ← natList (← field j "mods") "mods", body⟩)
+    ← parseArr j "post" parseLin, ← natList (← field j "mods") "mods", body, []⟩)
 
 def parseFile (j : Json) : Except String (List Program) := do
   let fmt := match j.getObjValAs? String "format" with
@@ -1100,7 +1100,9 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
             let mods ← match k.getObjVal? "mods" with
               | .ok v => natList v "mods"
               | .error _ => pure []
-            pure (some (nameOf k "name", ⟨pre, ← getSB k "bound", [], mods, none⟩)),
+            pure (some (nameOf k "name", ⟨pre, ← getSB k "bound", [], mods, none, ← match k.getObjVal? "defs" with
+              | .ok _ => parseArr k "defs" parseLin
+              | .error _ => pure []⟩)),
       ← match c.getObjVal? "numeric" with
         | .error _ => pure none
         | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert"))),

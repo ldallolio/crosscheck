@@ -152,7 +152,8 @@ for e in 'ACCEPTED fac: potential 5 + max(0, 8*fac::n) (recursive group of 1 fun
          'ACCEPTED walk: potential 3 + max(0, 6*walk::b) (recursive group of 1 function(s))' \
          'ACCEPTED poll: potential 22 + max(0, 27*poll::n) (recursive group of 1 function(s), relative to the assumed contracts)' \
          'ACCEPTED split: potential 6 + max(0, 40*split::n) (recursive group of 1 function(s))' \
-         'ACCEPTED sorter: potential 3 + max(0, 18*sorter::n) + 30 * max(0, sorter::n) * max(0, sorter::n) (recursive group of 1 function(s))'; do
+         'ACCEPTED sorter: potential 3 + max(0, 18*sorter::n) + 30 * max(0, sorter::n) * max(0, sorter::n) (recursive group of 1 function(s))' \
+         'ACCEPTED rangeDown: potential 6 + max(0, -8*rangeDown::lo + 8*rangeDown::hi) + 8 * max(0, γ3) * max(0, -rangeDown::lo + rangeDown::hi) (recursive group of 1 function(s))'; do
   grep -qF "$e" "$out/rec.chk" || { cat "$out/rec.chk"; echo "recursive function not certified: $e"; exit 1; }
 done
 if grep -q '^REJECTED\|^NOT VALIDATED' "$out/rec.chk"; then cat "$out/rec.chk"; echo "a recursive certificate was rejected"; exit 1; fi
@@ -180,6 +181,27 @@ for name, change in (("rank_const", const_rank), ("rank_other", other_rank), ("b
     change(c)
     json.dump({**d, "certificates": [c]}, open(f"{out}/rec_{name}.json", "w"))
 PY
+# rangeDown: its summary's bound is in hi - lo, a value the summary defines from its parameters
+# (Lean `FunCert.defs`). Must be rejected: the definition removed, the square's coefficient lowered.
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/rec.json"))
+f = next(c for c in d["certificates"] if c["function"] == "rangeDown")
+k = f["recursive"]["index"]
+def no_defs(c):
+    del c["contracts"][k]["defs"]
+def lower_sq(c):
+    c["contracts"][k]["bound"]["q"][0][0] -= 1
+for name, change in (("no_defs", no_defs), ("lower_sq", lower_sq)):
+    c = json.loads(json.dumps(f))
+    change(c)
+    json.dump({**d, "certificates": [c]}, open(f"{out}/range_{name}.json", "w"))
+PY
+for m in no_defs lower_sq; do
+  if "$checker" "$out/range_$m.json" | grep -q '^ACCEPTED'; then echo "range mutation $m accepted"; exit 1; fi
+done
+grep -q '^VALIDATED rangeDown' "$out/rec.chk" || { cat "$out/rec.chk"; echo "rangeDown not validated"; exit 1; }
 for m in rank_const rank_other bound_c bound_co; do
   if "$checker" "$out/rec_$m.json" | grep -q '^VALIDATED' && "$checker" "$out/rec_$m.json" | grep -q '^ACCEPTED'; then
     echo "recursion mutation $m accepted"; exit 1

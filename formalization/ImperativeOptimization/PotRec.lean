@@ -192,7 +192,7 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
       obtain ⟨pre_at, hrank⟩ := call_at hpre hs
       simp only [PCmd.writes, hF] at hx
       cases he with
-      | call e => exact (hΓ f F hF (instEnv inst s) s hrank).2 s t _ pre_at e x hx
+      | call e => exact (hΓ f F hF (instEnv (instX F inst) s) s hrank).2 s t _ pre_at e x hx
     · simp at h
   | dead cert c _ =>
     intro P A Q B h ρ _ s t n hs _ x _
@@ -389,7 +389,7 @@ def recDownBody : PCmd :=
           (.havoc 2 1 (qc (.leaf 1 0 [])))))))
 
 /-- Its summary: precondition, bound, the variables it may change. -/
-def recDownF : FunCert := ⟨[⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩], ⟨3, [4], []⟩, [], [1, 2], none⟩
+def recDownF : FunCert := ⟨[⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩], ⟨3, [4], []⟩, [], [1, 2], none, []⟩
 
 /-- Its certificate in the group: rank, potentials, program, the comparison with the bound. -/
 def recDownRC : RecCert := ⟨0, ⟨[], [1], 0⟩, ⟨⟨3, [⟨[0, 0, 4], [], 0⟩]⟩, [], []⟩, [], ⟨⟨0, []⟩, [], []⟩, recDownBody,
@@ -402,7 +402,7 @@ theorem recDown_checks : recGroupOk [some recDownF] recDownGrp [recDownRC] = tru
 
 /-- Refused: a bound one unit smaller, and a constant rank (which does not fall). -/
 theorem recDown_rejected :
-    recGroupOk [some ⟨recDownF.pre, ⟨2, [4], []⟩, [], recDownF.mods, none⟩] recDownGrp [recDownRC] = false ∧
+    recGroupOk [some ⟨recDownF.pre, ⟨2, [4], []⟩, [], recDownF.mods, none, []⟩] recDownGrp [recDownRC] = false ∧
     recGroupOk [some recDownF] [(0, ⟨[], [], 1⟩)] [{ recDownRC with rank := ⟨[], [], 1⟩ }] = false := by
   decide
 
@@ -536,7 +536,7 @@ def recSplitBody : PCmd :=
                   (.havoc 3 1 (qc (.leaf 1 0 [])))))))))))
 
 /-- Its summary: precondition, bound, the variables it may change. -/
-def recSplitF : FunCert := ⟨[⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩, ⟨[0, 0, 0, 1], [0, -1], 0⟩, ⟨[0, 0, 0, -1], [0, 1], 0⟩], ⟨6, [40], []⟩, [], [1, 2, 3, 4], none⟩
+def recSplitF : FunCert := ⟨[⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩, ⟨[0, 0, 0, 1], [0, -1], 0⟩, ⟨[0, 0, 0, -1], [0, 1], 0⟩], ⟨6, [40], []⟩, [], [1, 2, 3, 4], none, []⟩
 
 /-- Its certificate in the group: rank, potentials, program, the comparison with the bound. -/
 def recSplitRC : RecCert := ⟨0, ⟨[], [1], 0⟩, ⟨⟨6, [⟨[0, 0, 40], [], 0⟩]⟩, [], []⟩, [], ⟨⟨0, []⟩, [], []⟩, recSplitBody,

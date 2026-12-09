@@ -279,11 +279,12 @@ struct Builder {
       case Node::Call: {
         if (n.f >= contracts.size() || !contracts[n.f]) return fail("a call of a function without a summary");
         const CallSummary& F = *contracts[n.f];
+        const std::vector<PExp> ext = instX(F, n.inst);  // with the callee's defined variables
         for (const QT& t : F.bound.q)
-          if (t.a != 0 && (t.i >= n.inst.size() || t.j >= n.inst.size()))
+          if (t.a != 0 && (t.i >= ext.size() || t.j >= ext.size()))
             return fail("a call without the arguments of its bound");
         for (std::size_t j = 0; j < F.bound.co.size(); ++j)
-          if (F.bound.co[j] != 0 && j >= n.inst.size()) return fail("a call without the argument of its bound");
+          if (F.bound.co[j] != 0 && j >= ext.size()) return fail("a call without the argument of its bound");
         // what is known after the call: the facts that mention no variable the callee may change
         Assn fr;
         for (const Lin& e : P) {
@@ -295,7 +296,7 @@ struct Builder {
         if (Q != fr) return fail("a call whose postcondition is not the frame of its precondition");
         std::vector<Farkas> pc;
         for (const Lin& e : F.pre) {
-          std::optional<Farkas> f = farkas(P, instLinP(e, n.inst));
+          std::optional<Farkas> f = farkas(P, instLinP(e, ext));
           if (!f) return fail("the precondition of a callee at the call");
           pc.push_back(*f);
         }
@@ -303,7 +304,7 @@ struct Builder {
         if (rec)
           for (const auto& [g, rk] : rec->grp)
             if (g == n.f) {
-              const Lin a = instLinP(rk, n.inst);
+              const Lin a = instLinP(rk, ext);
               for (const Lin& goal : {Lin{{}, vsmul(-1, rec->cur.lv), 1 - rec->cur.c},
                                       Lin{a.sv, vsmul(-1, rec->cur.lv), a.c - rec->cur.c + 1}}) {
                 std::optional<Farkas> f = farkas(P, goal);
@@ -319,14 +320,14 @@ struct Builder {
         s->ob1 = ob(P, n.w + F.bound.c, Term{B}, Term{A});
         for (std::size_t j = 0; j < F.bound.co.size(); ++j)
           if (F.bound.co[j] != 0) {
-            obs[s->ob1].extra.push_back({F.bound.co[j], argLin(n.inst, j)});
-            testTerms.push_back(argLin(n.inst, j));
+            obs[s->ob1].extra.push_back({F.bound.co[j], argLin(ext, j)});
+            testTerms.push_back(argLin(ext, j));
           }
         for (const QT& t : F.bound.q)
           if (t.a != 0) {
-            obs[s->ob1].extra2.push_back({t.a, argLin(n.inst, t.i), argLin(n.inst, t.j)});
-            testTerms.push_back(argLin(n.inst, t.i));
-            testTerms.push_back(argLin(n.inst, t.j));
+            obs[s->ob1].extra2.push_back({t.a, argLin(ext, t.i), argLin(ext, t.j)});
+            testTerms.push_back(argLin(ext, t.i));
+            testTerms.push_back(argLin(ext, t.j));
           }
         return s;
       }
@@ -1702,9 +1703,21 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       for (const Coef& q : sl[A0][c].cs) opt.add(q.q == 0);
     }
     z3::expr k = sl[A0][0].k;
-    std::vector<z3::expr> co(vars.size(), R_(0));
+    const std::vector<Lin>& defs = b.rec->defTerms;
+    std::vector<z3::expr> co(vars.size() + defs.size(), R_(0));
     for (const Coef& q : sl[A0][0].cs) {
       const Lin& t = q.t;
+      // a term that is a defined variable's expression (`hi - lo`), with a constant
+      bool isDef = false;
+      for (std::size_t d = 0; d < defs.size() && !isDef; ++d) {
+        Lin a = linOf(t.sv, t.lv, 0), e = linOf(defs[d].sv, defs[d].lv, 0);
+        if (a.sv == e.sv && a.lv == e.lv) {
+          if (t.c - defs[d].c > 0) k = k + q.q * R_(t.c - defs[d].c);
+          co[vars.size() + d] = co[vars.size() + d] + q.q;
+          isDef = true;
+        }
+      }
+      if (isDef) continue;
       std::optional<std::size_t> j;
       bool ok = std::all_of(t.lv.begin(), t.lv.end(), [](std::int64_t v) { return v == 0; });
       for (std::size_t x = 0; ok && x < t.sv.size(); ++x)
@@ -1721,7 +1734,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       if (j) co[*j] = co[*j] + q.q * R_(t.sv[vars[*j]]);
     }
     opt.add(k <= R_(static_cast<std::int64_t>(cap.c)));
-    for (std::size_t j = 0; j < vars.size(); ++j)
+    for (std::size_t j = 0; j < co.size(); ++j)
       opt.add(co[j] <= R_(static_cast<std::int64_t>(j < cap.co.size() ? cap.co[j] : 0)));
   }
   z3::expr goal = R_(0);
@@ -2427,6 +2440,15 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     for (const CellC& c : gArrays->cells)
       if (std::all_of(c.idx.sv.begin(), c.idx.sv.end(), [](std::int64_t v) { return v == 0; })) known.insert(c.code);
   std::vector<Lin> params;
+  // a recursive function with variables defined from its parameters (`hi - lo`): those first
+  if (rec && rec->rankDef) {
+    const std::size_t g = rec->vars.size() + *rec->rankDef;
+    Lin e;
+    e.lv.assign(g + 1, 0);
+    e.lv[g] = 1;
+    params.push_back(e);
+    m = std::max(m, g + 1);
+  }
   for (std::size_t i = 0; i < m && params.size() < 3 && !b.ghosts.count(i); ++i) {
     Lin e;
     e.lv.assign(i + 1, 0);
@@ -2657,11 +2679,13 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         e.lv[i] = 1;
         addCand(e);
       };
+      // a recursive function's variables defined from its parameters (`hi - lo`): multipliers first
+      if (rec && rec->rankDef) single(rec->vars.size() + *rec->rankDef);
       const std::vector<Lin> forms = cands;
       for (const Lin& f : forms)
         for (std::size_t i = 0; i < f.lv.size(); ++i)
           if (f.lv[i] > 0 && !b.ghosts.count(i)) single(i);
-      for (std::size_t i = 0; i < m && forms.empty(); ++i)
+      for (std::size_t i = 0; i < m && (forms.empty() || (rec && rec->rankDef && forms.size() == 1)); ++i)
         if (!b.ghosts.count(i)) single(i);
       std::vector<Lin> pterms;
       auto addP = [&](const Lin& t0) {

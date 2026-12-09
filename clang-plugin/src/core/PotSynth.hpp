@@ -67,6 +67,11 @@ struct RecCtxC {
   /// `max(0, a vars[j] + d)` counted as `a max(0, vars[j]) + max(0, d)`; other terms left out).
   std::optional<SB> cap;
   std::vector<std::size_t> vars;
+  /// The logical variables after the parameters' (`CallSummary::defs`), each as the expression of
+  /// the parameters' variables it is equal to at the entry (`hi - lo`).
+  std::vector<Lin> defTerms;
+  /// Which of them is the rank, if one is (the first multiplier of the searches).
+  std::optional<std::size_t> rankDef;
   Assn pre;  ///< the precondition, under which the polynomial search compares with `cap`
 };
 

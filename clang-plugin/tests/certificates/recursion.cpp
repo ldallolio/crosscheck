@@ -106,3 +106,12 @@ CROSSCHECK_REALTIME int sorter(int n, int k) {
   int b = sorter(n - 1 - p, k);
   return a + b + s;
 }
+
+// A range lo..hi: a loop over the range, then a call of itself on the range without its first
+// element (a bound in hi - lo, a value the summary defines from its parameters)
+CROSSCHECK_REALTIME int rangeDown(int lo, int hi) {
+  if (lo >= hi) return 0;
+  int s = 0;
+  for (int i = lo; i < hi; i++) s += i;
+  return s + rangeDown(lo + 1, hi);
+}

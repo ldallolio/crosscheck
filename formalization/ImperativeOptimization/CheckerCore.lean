@@ -433,6 +433,10 @@ structure FunCert where
   post : List Lin
   mods : List Nat
   body : Option ACmd
+  /-- Logical variables defined from the others (certificates with potentials): the logical
+      variable numbered `inst.length + k` at a call is `defs[k]` at the arguments, computed by the
+      checker (`instX`), e.g. `γ₂ = γ₁ - γ₀` for a bound in `hi - lo`. -/
+  defs : List Lin := []
 
 /-- Iterations of `v ↦ ⌊(v - c) / a⌋` from `v` until `v ≤ 0`, with at most `fuel` steps. -/
 def downF : Nat → Nat → Nat → Int → Nat

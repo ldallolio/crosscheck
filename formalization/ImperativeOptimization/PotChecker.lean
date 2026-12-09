@@ -1089,26 +1089,26 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
       simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
       obtain ⟨⟨⟨⟨⟨⟨hinst, hgc⟩, hmods⟩, hpreC⟩, rfl⟩, hfree⟩, hle⟩ := h
       -- the goals mention no cell: they hold of the valuation itself
-      have hgoals : holds (F.pre.map (fun e => e.inst inst) ++ rankGoals self f inst) ρ s := by
+      have hgoals : holds (F.pre.map (fun e => e.inst (instX F inst)) ++ rankGoals self f (instX F inst)) ρ s := by
         intro e he
         have := entailsAll_sound hpreC hs.2 e he
         rwa [Lin.eval_view (hgc e he)] at this
       have hA := qLe_sound hle hs.2
       rw [qVal_addCall, instEnv_view hinst] at hA
       have hrank : ∀ grp cur rk, self = some (grp, cur) → grp.lookup f = some rk →
-          1 ≤ rankVal cur ρ ∧ dot rk.sv s + rankVal rk (instEnv inst s) + 1 ≤ rankVal cur ρ := by
+          1 ≤ rankVal cur ρ ∧ dot rk.sv s + rankVal rk (instEnv (instX F inst) s) + 1 ≤ rankVal cur ρ := by
         intro grp cur rk hself hlook
-        have hg : rankGoals self f inst = [rankPos cur, rankDec rk cur inst] := by
+        have hg : rankGoals self f (instX F inst) = [rankPos cur, rankDec rk cur (instX F inst)] := by
           subst hself; simp [rankGoals, hlook]
         have h1 := hgoals (rankPos cur) (List.mem_append_right _ (by rw [hg]; simp))
-        have h2 := hgoals (rankDec rk cur inst) (List.mem_append_right _ (by rw [hg]; simp))
+        have h2 := hgoals (rankDec rk cur (instX F inst)) (List.mem_append_right _ (by rw [hg]; simp))
         rw [rankPos_eval] at h1
         rw [rankDec_eval] at h2
         constructor <;> omega
-      obtain ⟨hV, hfr⟩ := hΓ f F hF (instEnv inst s) s hrank
-      have pre_at : holds F.pre (instEnv inst s) s := by
+      obtain ⟨hV, hfr⟩ := hΓ f F hF (instEnv (instX F inst) s) s hrank
+      have pre_at : holds F.pre (instEnv (instX F inst) s) s := by
         intro e he
-        have := hgoals (e.inst inst) (List.mem_append_left _ (List.mem_map_of_mem he))
+        have := hgoals (e.inst (instX F inst)) (List.mem_append_left _ (List.mem_map_of_mem he))
         rwa [Lin.inst_eval] at this
       have Hc := valid_call (w := w) hV
       refine ⟨fun n hn => ?_, fun t n he => ?_⟩
@@ -1423,7 +1423,7 @@ theorem eqPot_rejected :
 /-! ### Calls of functions with a summary -/
 
 /-- A contract of constant cost 3 that changes nothing. -/
-def three : FunCert := ⟨[], SB.const 3, [], [], none⟩
+def three : FunCert := ⟨[], SB.const 3, [], [], none, []⟩
 
 /-- `f₀(); f₀()`, each call costing at most 3. -/
 def callPot : PCmd :=
@@ -1454,7 +1454,7 @@ theorem callPot_contract : ContractsOk (fun _ => Cmd.atom 3 (fun s t => t = s)) 
     | atom hr => rw [hr]
 
 /-- A callee whose bound is in its argument: `1 + 2·max(0, γ₀)`, it changes `x₁`. -/
-def lin2 : FunCert := ⟨[], ⟨1, [2], []⟩, [], [1], none⟩
+def lin2 : FunCert := ⟨[], ⟨1, [2], []⟩, [], [1], none, []⟩
 
 /-- The comparison by the sign of `x₀`: where `x₀ ≥ 0`, `A − B = 2·(max(0, x₀) − x₀)` (twice the
     third fact); where `x₀ ≤ 0`, `A − B = 2·max(0, x₀)` (twice the second fact). -/

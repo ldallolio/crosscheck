@@ -395,6 +395,14 @@ together, each kept above its potential, then lowered as far as the checker stil
 Example: `clang-plugin/tests/certificates/recursion.cpp`, checked with must-be-rejected
 mutations in `check_certificates.sh`.
 
+A summary (an entry of `contracts`) may have a field `"defs"`: logical variables defined from the
+others (Lean `FunCert.defs`). With `k` arguments, the logical variable numbered `k + i` is `defs[i]`
+at the arguments; the checker computes it at each call (Lean `instX`), so the certificate does not
+give it. The plugin gives a function of a recursive group with two or three parameters the
+differences of its parameters (`hi - lo`), with their facts in its precondition, and writes its
+bound in the difference that is its rank (`rangeDown` in `recursion.cpp`: `6 + 8 (hi - lo) +
+8 (hi - lo)^2`). A function that calls itself twice on the parts of its range gets no bound yet.
+
 **Arrays** (Lean `PotArray`, `checkPotA_sound`, `MiniC.potValidatedA_sound`). A function may read
 arrays that it does not write, such as the row starts of a sparse matrix.
 - In the source and in programs, `{"s": "read", "w", "x", "a", "e"}` and `{"node": "read", "w",
