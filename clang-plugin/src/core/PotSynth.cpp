@@ -2685,7 +2685,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       for (const Lin& f : forms)
         for (std::size_t i = 0; i < f.lv.size(); ++i)
           if (f.lv[i] > 0 && !b.ghosts.count(i)) single(i);
-      for (std::size_t i = 0; i < m && forms.empty(); ++i)
+      for (std::size_t i = 0; i < m && (forms.empty() || (rec && rec->rankDef && forms.size() == 1)); ++i)
         if (!b.ghosts.count(i)) single(i);
       std::vector<Lin> pterms;
       auto addP = [&](const Lin& t0) {

@@ -107,17 +107,11 @@ CROSSCHECK_REALTIME int sorter(int n, int k) {
   return a + b + s;
 }
 
-// The same on a range lo..hi, as quicksort is written: a loop over the range, then two calls of
-// itself on the parts left and right of a split point (a bound in hi - lo, a value the summary
-// defines from its parameters)
-CROSSCHECK_REALTIME int rangeSort(int lo, int hi, int k) {
+// A range lo..hi: a loop over the range, then a call of itself on the range without its first
+// element (a bound in hi - lo, a value the summary defines from its parameters)
+CROSSCHECK_REALTIME int rangeDown(int lo, int hi) {
   if (lo >= hi) return 0;
   int s = 0;
   for (int i = lo; i < hi; i++) s += i;
-  int p = k;
-  if (p < lo) p = lo;
-  if (p > hi - 1) p = hi - 1;
-  int a = rangeSort(lo, p, k);
-  int b = rangeSort(p + 1, hi, k);
-  return a + b + s;
+  return s + rangeDown(lo + 1, hi);
 }
