@@ -417,10 +417,11 @@ the arrays for every index (`ArrPre`, assumed, printed as ASSUMED) are used at g
    example made from the generator's certificate (`scratchpad/tools/pot2lean.py`), docs.
 To read before citing: Bradley, Manna and Sipma's array property fragment (VMCAI 2006).
 State 2026-12-08: steps 1-4 done (`spmv`: `18 + 15 n + 10 (nnz - rowStart[0])`, linear in
-`n + nnz`; `rows`). Open: the same nest whose inner loop follows the reads directly, with no
-statement between them, gets no amortised potential (`rowsAfter`, `rowsEmpty` in the session's
-probes: no solution of the linear search, or a comparison without a certificate); no `no_` case
-of mini-C for reads (every other form is an unknown value on both sides). Also a Lean
+`n + nnz`; `rows`). Fixed 2026-12-09: an inner loop right after the reads (`clearRows`) got no amortised
+potential, because the search copied the potential back through the reads to the top of the outer
+body, where the facts of the arrays are not known; each fact now keeps a potential of its own
+(`Ob::cut`). Open: no `no_` case of mini-C for reads (every other form is an unknown value on both
+sides). Also a Lean
 checker for the proofs of neural-network verifiers (Marabou), with exact arithmetic. That would
 certify the network with exact numbers, not its floating-point computation; this gap is open.
 
