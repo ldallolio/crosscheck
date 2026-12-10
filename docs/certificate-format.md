@@ -279,6 +279,9 @@ provides, where the product of the iteration counts is a looser bound.
   `max(0, γ0) * max(0, i)` for an outer loop over `i` whose turns each pay `γ0`.
 - `"ex": [{"b": base, "e": Lin, "p": {"k", "es"}}, ...]`: terms `b^max(0, e) * p` (Lean
   `ExpTerm`, Paper I `prop:pot-exp`).
+- `"lg": [{"q": n, "e": Lin}, ...]`: terms `q * floor(log2 max(1, e))` (Lean `QPot.lg`, Paper I
+  `prop:pot-log`). The plugin writes them for a function that calls itself on half of its
+  argument (`bits` in `clang-plugin/tests/certificates/recursion.cpp`: `3 + 6 log2(2 n)`).
 
 **Comparisons.** Each node proves `w + B <= A` under the current assertion (Lean `qLe`) in one
 of two ways (since 2026-12-06; before, potentials without products had a third form, one
@@ -308,6 +311,14 @@ Farkas certificate per sublist of the terms, Lean `potLe`):
    base when `e_B <= E`, or `p_B` must be `0`); `base` then compares the linear parts with
    what the exponential terms give them. Both `p` and `base` are trees as in form 1, for
    potentials `k + sum max(0, e)` (Lean `potLeT`).
+
+With logarithmic terms, either form has a field `"lg": [...]` (Lean `QCert.lg`, `lgLe`): one entry
+per logarithmic term `q' log2(x)` of `B`, compared with the term `q log2(y)` of `A` at the same
+position (a missing term is `0`), each inequality a Farkas certificate `f` under the assertion:
+`{"same": f}` (`x <= y`, `q' <= q`), `{"half": [f1, f2]}` (`2x <= y` and `2 <= y`, `q' <= q`;
+frees `q'`, added to `A`'s constant), `{"small": f}` (`x <= 1`: the term is `0`) or `{"dbl": f}`
+(`x <= 2y`, `q' <= q`; costs `q'`, added to `B`'s constant). The rest of the potentials is then
+compared as above, without their logarithmic terms (Lean `qLe`, `qLe0`).
 
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |
 |---|---|---|
@@ -402,6 +413,12 @@ give it. The plugin gives a function of a recursive group with two or three para
 differences of its parameters (`hi - lo`), with their facts in its precondition, and writes its
 bound in the difference that is its rank (`rangeDown` in `recursion.cpp`: `6 + 8 (hi - lo) +
 8 (hi - lo)^2`). A function that calls itself twice on the parts of its range gets no bound yet.
+
+A summary may also have a field `"lgb": [[a, j], ...]`: logarithmic terms `a * floor(log2 max(1,
+γj))` of its bound (Lean `FunCert.lgb`). A call pays them at the arguments (Lean `QPot.addLg`); a
+program certificate (`check`) refuses a call of a summary with such terms. The plugin tries them
+first for a recursive group whose calls each at least halve the rank `p`, with the logical
+variable `2 p` defined from the start (`bits`: `"defs"` gives `γ1 = 2 γ0`, `"lgb": [[6, 1]]`).
 
 **Arrays** (Lean `PotArray`, `checkPotA_sound`, `MiniC.potValidatedA_sound`). A function may read
 arrays that it does not write, such as the row starts of a sparse matrix.
