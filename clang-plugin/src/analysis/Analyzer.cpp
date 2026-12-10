@@ -194,9 +194,24 @@ bool isIntType(QualType t) {
   return !t.isNull() && t->isIntegralOrEnumerationType();
 }
 
+/// A pointer to an object of known size (not `void *`, not a function pointer, not to a
+/// variably modified type). Such a pointer is followed as its address, an integer: C defines
+/// comparisons, differences and arithmetic of pointers only inside one array (or one past its
+/// end), where they are those of the positions times the element's size, and never wrap
+/// (undefined behaviour otherwise, assumed absent as for signed overflow).
+bool isPtrType(QualType t) {
+  if (t.isNull() || !t->isPointerType()) return false;
+  const QualType e = t->getPointeeType();
+  return e->isObjectType() && !e->isIncompleteType() && !e->isVoidType() && !e->isVariablyModifiedType();
+}
+
+/// An integer, or a pointer followed as its address.
+bool isNumType(QualType t) { return isIntType(t) || isPtrType(t); }
+
 /// Inclusive range of an integer type, as far as it fits in int64.
 std::pair<std::optional<std::int64_t>, std::optional<std::int64_t>> typeRange(QualType t,
                                                                               ASTContext& ctx) {
+  if (t->isPointerType()) return {std::nullopt, std::nullopt};  // addresses: no limits used
   if (t->isBooleanType()) return {0, 1};
   unsigned width = ctx.getIntWidth(t);
   bool isUnsigned = t->isUnsignedIntegerOrEnumerationType();
@@ -214,6 +229,7 @@ std::pair<std::optional<std::int64_t>, std::optional<std::int64_t>> typeRange(Qu
 /// "because the counter cannot overflow" is not a real-time guarantee).
 std::pair<std::optional<std::int64_t>, std::optional<std::int64_t>> symbolRange(QualType t,
                                                                                 ASTContext& ctx) {
+  if (t->isPointerType()) return {std::nullopt, std::nullopt};
   if (t->isBooleanType() || ctx.getIntWidth(t) < 32) return typeRange(t, ctx);
   if (t->isUnsignedIntegerOrEnumerationType()) return {0, std::nullopt};
   return {std::nullopt, std::nullopt};
@@ -859,7 +875,7 @@ class Analyzer {
 
   /// A value about which nothing is known beyond its type.
   LinExpr unknown(QualType t, const char* name = "tmp") {
-    if (!isIntType(t)) return LinExpr::poison();
+    if (!isNumType(t)) return LinExpr::poison();
     return freshInt(t, name);
   }
 
@@ -893,6 +909,7 @@ class Analyzer {
   /// `v` if it provably lies in the range of `t`, an unknown of type `t`
   /// otherwise (this is where wrap-around and truncation are accounted for).
   LinExpr fit(const LinExpr& v, QualType t, State& s) {
+    if (isPtrType(t)) return v.poisoned() ? unknown(t) : v;  // an address: no wrap-around
     if (!isIntType(t)) return LinExpr::poison();
     if (v.poisoned()) return unknown(t);
     auto [lo, hi] = typeRange(t, ctx_);
@@ -911,6 +928,7 @@ class Analyzer {
   /// must be proved in range; signed overflow is undefined behaviour and is
   /// assumed not to happen.
   LinExpr arithResult(const LinExpr& v, QualType t, State& s) {
+    if (isPtrType(t)) return v.poisoned() ? unknown(t) : v;  // pointer overflow is undefined
     if (!isIntType(t)) return LinExpr::poison();
     if (v.poisoned()) return unknown(t);
     if (t->isUnsignedIntegerOrEnumerationType() || t->isBooleanType()) return fit(v, t, s);
@@ -922,6 +940,27 @@ class Analyzer {
   /// and the facts `arith` states about it describe the C value exactly.
   static bool shrinking(BinaryOperatorKind op) {
     return op == BO_Div || op == BO_Shr || op == BO_Rem || op == BO_And;
+  }
+
+  /// The size in bytes of what a followed pointer of type `t` points to.
+  std::int64_t elemSize(QualType t) {
+    return ctx_.getTypeSizeInChars(t->getPointeeType()).getQuantity();
+  }
+
+  /// `p + k` (or `p - k`) for a pointer `p` of type `t` and an integer `k`: the address moves
+  /// by `k` elements.
+  LinExpr ptrMove(const LinExpr& p, const LinExpr& k, QualType t, bool sub) {
+    if (p.poisoned() || k.poisoned()) return unknown(t);
+    const LinExpr d = k.scaled(elemSize(t));
+    return sub ? p - d : p + d;
+  }
+
+  /// Pointers compared or subtracted are followed as addresses, which is right only when both
+  /// point into one array (or one past its end), as C requires: stated as an assumption.
+  void assumeSameArray() {
+    if (!stack_.empty())
+      assume("the pointers that '" + cur().fn->getQualifiedNameAsString() +
+             "' compares or subtracts point into the same array (or one past its end), as C requires");
   }
 
   /// Does every value of `from` fit in `to`?
@@ -1306,6 +1345,14 @@ LinExpr Analyzer::evalBinary(const BinaryOperator* bo, State& s) {
       eval(bo->getLHS(), s);
       return unknown(t);
     }
+    // a pointer moved by `+=` / `-=`: by elements
+    if (isPtrType(var->getType())) {
+      LinExpr v = (op == BO_AddAssign || op == BO_SubAssign) && isIntType(bo->getRHS()->getType())
+                      ? ptrMove(lookup(var, s), rhs, var->getType(), op == BO_SubAssign)
+                      : unknown(var->getType());
+      assignVar(var, v, s);
+      return v;
+    }
     const auto* cao = cast<CompoundAssignOperator>(bo);
     QualType compTy = cao->getComputationResultType();
     LinExpr curVal = lookup(var, s);
@@ -1329,6 +1376,26 @@ LinExpr Analyzer::evalBinary(const BinaryOperator* bo, State& s) {
   }
   LinExpr a = eval(bo->getLHS(), s);
   LinExpr b = eval(bo->getRHS(), s);
+  // pointers: `p + k`, `k + p`, `p - k` move by elements, `p - q` counts the elements between
+  {
+    const QualType lt = bo->getLHS()->getType(), rt = bo->getRHS()->getType();
+    if (op == BO_Add && isPtrType(lt) && isIntType(rt)) return ptrMove(a, b, lt, false);
+    if (op == BO_Add && isIntType(lt) && isPtrType(rt)) return ptrMove(b, a, rt, false);
+    if (op == BO_Sub && isPtrType(lt) && isIntType(rt)) return ptrMove(a, b, lt, true);
+    if (op == BO_Sub && isPtrType(lt) && isPtrType(rt) && isIntType(t)) {
+      if (a.poisoned() || b.poisoned() || elemSize(lt) != elemSize(rt)) return unknown(t);
+      assumeSameArray();
+      const std::int64_t z = elemSize(lt);
+      if (z == 1) return a - b;
+      // both in one array: the difference of the addresses is exactly z times the result
+      LinExpr q = unknown(t, "ptrdiff");
+      if (q.poisoned()) return q;
+      s.facts.push_back(le(q.scaled(z), a - b));
+      s.facts.push_back(ge(q.scaled(z), a - b));
+      return q;
+    }
+    if (isPtrType(lt) || isPtrType(rt) || isPtrType(t)) return unknown(t);
+  }
   if (!isIntType(t)) return LinExpr::poison();
   if (shrinking(op) && t->isUnsignedIntegerType() &&
       ctx_.hasSameUnqualifiedType(bo->getLHS()->getType(), t)) {
@@ -1466,6 +1533,11 @@ LinExpr Analyzer::eval(const Expr* e, State& s) {
         return unknown(t);
       }
       LinExpr old = lookup(v, s);
+      if (isPtrType(v->getType())) {  // a pointer moves by one element
+        LinExpr nw = ptrMove(old, LinExpr::constant(1), v->getType(), !uo->isIncrementOp());
+        assignVar(v, nw, s);
+        return uo->isPrefix() ? nw : old;
+      }
       LinExpr nw = old + LinExpr::constant(uo->isIncrementOp() ? 1 : -1);
       QualType vt = v->getType();
       // Types narrower than int are promoted, then converted back.
@@ -1692,11 +1764,13 @@ CondResult Analyzer::evalCond(const Expr* e, State& s) {
       }
       return r;
     }
-    if (bo->isComparisonOp() && op != BO_Cmp && isIntType(bo->getLHS()->getType()) &&
-        isIntType(bo->getRHS()->getType())) {
+    if (bo->isComparisonOp() && op != BO_Cmp &&
+        ((isIntType(bo->getLHS()->getType()) && isIntType(bo->getRHS()->getType())) ||
+         (isPtrType(bo->getLHS()->getType()) && isPtrType(bo->getRHS()->getType())))) {
       LinExpr a = eval(bo->getLHS(), s);
       LinExpr b = eval(bo->getRHS(), s);
       if (a.poisoned() || b.poisoned()) return r;
+      if (isPtrType(bo->getLHS()->getType())) assumeSameArray();
       switch (op) {
         case BO_LT: r.ifTrue.push_back(lt(a, b)); r.ifFalse.push_back(ge(a, b)); break;
         case BO_LE: r.ifTrue.push_back(le(a, b)); r.ifFalse.push_back(gt(a, b)); break;
@@ -3581,8 +3655,8 @@ State Analyzer::enterFunction(const FunctionDecl* def, FnCtx& fc) {
   ts.TraverseStmt(def->getBody());
   auto trackable = [&](const VarDecl* v) {
     QualType t = v->getType();
-    return isIntType(t) && !t.isVolatileQualified() &&
-           (v->hasLocalStorage() || trackableGlobal(v)) &&
+    return isNumType(t) && !t.isVolatileQualified() &&
+           (v->hasLocalStorage() || (isIntType(t) && trackableGlobal(v))) &&
            !ts.escaped.count(v) && ts.total[v] == ts.benign[v];
   };
   // A global referred to through two declarations would be two variables: not tracked.
@@ -3605,7 +3679,7 @@ State Analyzer::enterFunction(const FunctionDecl* def, FnCtx& fc) {
   fc.summary.paramSyms.assign(def->getNumParams(), std::nullopt);
   for (unsigned i = 0; i < def->getNumParams(); ++i) {
     const ParmVarDecl* p = def->getParamDecl(i);
-    if (!isIntType(p->getType()) || p->getType().isVolatileQualified()) continue;
+    if (!isNumType(p->getType()) || p->getType().isVolatileQualified()) continue;
     auto [lo, hi] = symbolRange(p->getType(), ctx_);
     SymId id = syms_.fresh(p->getNameAsString().empty() ? "param" : p->getNameAsString(), lo, hi);
     fc.summary.paramSyms[i] = id;

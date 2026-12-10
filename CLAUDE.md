@@ -242,6 +242,10 @@ expressions over immutable symbols + linear facts) → Z3 via Farkas (`src/core/
     certificate generator are hints that it must prove again);
   - unsigned results are used only when proved not to wrap; signed overflow is assumed absent (UB);
   - limits of 32/64-bit types are never given to symbols (`symbolRange`), so they cannot become bounds;
+  - pointers to objects of known size (`isPtrType`) are tracked as addresses (2026-12-10): moves
+    by elements (`ptrMove`), differences divided exactly by the element size, comparisons; no range;
+    every function that compares or subtracts pointers lists the same-array assumption
+    (`assumeSameArray`); mini-C refuses tracked pointers (`checkVariables`);
   - a static local is initialised once, before the first call: its declaration does nothing
     at a call and its value on entry is unknown (as for a global); never re-run its initialiser;
   - the search budget (option `budget`, in solver work) may only stop optional searches or

@@ -684,6 +684,72 @@ TEST(Budget, CertificateBudgetSpent) {
 // A static local is initialised once, before the first call: at each call its value is
 // whatever the previous calls left, so a loop bounded by a static counter that grows from
 // call to call has no bound (the analysis once re-ran the initialiser at every call).
+// Pointers are followed as addresses: moving by elements, compared inside one array (an
+// assumption of the report). A pointer walking an array is bounded; two pointers that meet too.
+TEST(Loops, PointerWalksArray) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(const int *a, int n) {
+      CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
+      int s = 0;
+      for (const int *p = a; p < a + n; p++) s += *p;
+      return s;
+    })");
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded);
+  bool stated = false;
+  for (const std::string& a : f.assumptions) stated = stated || a.find("same array") != std::string::npos;
+  EXPECT_TRUE(stated);
+}
+
+TEST(Loops, PointersMeet) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(char *a, int n) {
+      CROSSCHECK_REQUIRE(n >= 1 && n <= 100);
+      char *pi = a, *pj = a + n;
+      int k = 0;
+      while (pi < pj) { pi++; pj--; k++; }
+      return k;
+    })");
+  EXPECT_TRUE(fn(r, "f").bounded);
+}
+
+// Pointers that never reach their end must not get a bound.
+TEST(Unsound, PointerNeverMoves) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(char *a, int n) {
+      CROSSCHECK_REQUIRE(n >= 1 && n <= 100);
+      char *p = a;
+      int k = 0;
+      while (p < a + n) k++;
+      return k;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+TEST(Unsound, PointerMovesAway) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(char *a, int n) {
+      CROSSCHECK_REQUIRE(n >= 1 && n <= 100);
+      char *p = a + n;
+      int k = 0;
+      while (p > a) { p++; k++; }
+      return k;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// Steps of two elements, stopping only on equality: with n odd the end is skipped.
+TEST(Unsound, PointerStepSkipsEnd) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(int *a, int n) {
+      CROSSCHECK_REQUIRE(n >= 1 && n <= 100);
+      int k = 0;
+      for (int *p = a; p != a + n; p += 2) k++;
+      return k;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
 TEST(Unsound, StaticLocalCounterGrowsAcrossCalls) {
   Options o;
   ASSERT_TRUE(o.parse("certificates=unused.json"));
