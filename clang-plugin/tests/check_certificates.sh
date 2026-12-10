@@ -224,6 +224,9 @@ PY
 for m in lower_sq no_defs; do
   if "$checker" "$out/sort_$m.json" | grep -q '^ACCEPTED'; then echo "rangeSort mutation $m accepted"; exit 1; fi
 done
+# copyBytes: a loop up to a 64-bit unsigned size, certified with es <= 2^62 in its precondition.
+grep -q '^ACCEPTED copyBytes: potential' "$out/rec.chk" && grep -q '^VALIDATED copyBytes' "$out/rec.chk" ||
+  { cat "$out/rec.chk"; echo "copyBytes not certified"; exit 1; }
 # splitLoop: quicksort's loop, a call of itself inside a loop on one part of the range. Must be
 # rejected: the coefficient of the summary's bound lowered.
 grep -q '^ACCEPTED splitLoop: potential .*(recursive group of 1 function(s))' "$out/rec.chk" &&
