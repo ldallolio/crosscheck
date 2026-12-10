@@ -392,9 +392,12 @@ The order agreed on 2026-12-06:
      bounds with squares (`sorter`, `3 + 30 n + 30 n^2`);
    - squares of differences of parameters, such as `(hi - lo)^2`: done 2026-12-09 for a function that
      calls itself once (summaries define logical variables from the others, `FunCert.defs`, computed
-     by the checker at each call; `rangeDown`). Open: a function that calls itself twice on the parts
-     of its range (`rangeSort`, quicksort): the search finds no potential below the summary's bound
-     (without the bound, potentials of degree 3-4 that are false for short ranges);
+     by the checker at each call; `rangeDown`), and on 2026-12-10 for a function that calls itself twice
+     on the parts of its range (`rangeSort`, quicksort's shape: `3 + 29 d + 29 d^2`, `d = hi - lo`).
+     The search adds the sizes of the parts at two calls (`hi - lo - 1`, taken before the arguments
+     are stored into the parameters) and leaves out the parameters as terms when the rank is a
+     defined difference (their unknown signs made the linear search give up after its 250 cases).
+     Open: the middle coefficient 29 is not lowered (the potential needs only 3);
    - TACLeBench `quicksort`: pointers, partition loops that depend on the data, `break` in a
      function with a recursive call, and a callee defined in another file.
 

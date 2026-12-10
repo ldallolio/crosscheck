@@ -9034,7 +9034,10 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
   for (std::size_t i = 0; i < n; ++i) {
     rc[i].grp = grpRanks;
     rc[i].cur = rank[i];
-    for (std::size_t x : grp[i]->vars) rc[i].terms.push_back(Lin{cert::unitVec(x), {}, 0});
+    // the parameters as terms, unless the rank is a defined difference (`hi - lo`): their signs
+    // are unknown, and each such term doubles the cases of every comparison
+    if (!defIdx[i])
+      for (std::size_t x : grp[i]->vars) rc[i].terms.push_back(Lin{cert::unitVec(x), {}, 0});
     rc[i].vars = grp[i]->vars;
     rc[i].pre = preA[i];
   }

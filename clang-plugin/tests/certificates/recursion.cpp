@@ -116,6 +116,20 @@ CROSSCHECK_REALTIME int rangeDown(int lo, int hi) {
   return s + rangeDown(lo + 1, hi);
 }
 
+// Quicksort's shape on a range: a loop over the range, then a call on each side of a split point
+// (a bound in the square of hi - lo: the two parts together are one shorter than the range)
+CROSSCHECK_REALTIME int rangeSort(int lo, int hi, int k) {
+  if (lo >= hi) return 0;
+  int s = 0;
+  for (int i = lo; i < hi; i++) s += i;
+  int p = k;
+  if (p < lo) p = lo;
+  if (p > hi - 1) p = hi - 1;
+  int a = rangeSort(lo, p, k);
+  int b = rangeSort(p + 1, hi, k);
+  return a + b + s;
+}
+
 // A call of itself on n / 2: the argument is first stored into a scratch variable, with the facts
 // 2 t <= n <= 2 t + 1 (mini-C `div`), so that n falls at each call (a linear bound for now)
 CROSSCHECK_REALTIME int bits(int n) {

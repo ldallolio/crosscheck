@@ -193,6 +193,11 @@ struct Builder {
   /// Candidate terms of the potentials, by kind: tests of loops, tests of conditionals,
   /// relations kept by loops.
   std::vector<Lin> loopTerms, testTerms, invTerms;
+  /// The terms of the callees' bounds at the arguments of each call (sizes of the parts of a
+  /// divide and conquer function: `p - lo`, `hi - p - 1`).
+  std::vector<Lin> callTerms;
+  std::vector<std::pair<std::size_t, std::size_t>> callTermOf;  ///< (call, term of the callee's bound)
+  std::size_t callCount = 0;
   /// Arrays: what the facts of the arrays bound by a logical variable leave (`nnz - a[i]`).
   std::vector<Lin> factTerms;
   std::vector<int> loopTermDepth;  ///< the loops around each loop of `loopTerms`
@@ -385,6 +390,8 @@ struct Builder {
           if (F.bound.co[j] != 0) {
             obs[s->ob1].extra.push_back({F.bound.co[j], argLin(ext, j)});
             testTerms.push_back(argLin(ext, j));
+            callTerms.push_back(argLin(ext, j));
+            callTermOf.push_back({callCount, j});
           }
         // the callee's logarithmic terms at the arguments (Lean `QPot.addLg`), as cells
         for (const auto& [a, j] : F.lgb) {
@@ -393,6 +400,7 @@ struct Builder {
           if (!lc) return fail("a call of a function with a logarithmic bound at an argument without a cell");
           obs[s->ob1].extra.push_back({a, Lin{unitVec(*lc), {}, 0}});
         }
+        ++callCount;
         for (const QT& t : F.bound.q)
           if (t.a != 0) {
             obs[s->ob1].extra2.push_back({t.a, argLin(ext, t.i), argLin(ext, t.j)});
@@ -2557,7 +2565,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   // the program (`p = r`: the term of `r`), the other tests, the relations kept by loops. A
   // term with the linear part of an earlier one is left out.
   std::vector<Lin> base;
-  auto addTerm = [&](const Lin& t0) {
+  auto addTerm = [&](const Lin& t0, bool keepConst = false) {
     const Lin t = linOf(t0.sv, t0.lv, t0.c);
     // with arrays, room for the terms over cells too (only functions that read arrays)
     if ((t.sv.empty() && t.lv.empty()) || base.size() >= kTerms + (gArrays ? kArrayTerms : 0)) return;
@@ -2569,12 +2577,37 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
           return;
         }
     for (const Lin& q : base)
-      if (q.sv == t.sv && q.lv == t.lv) return;
+      if (q.sv == t.sv && q.lv == t.lv && (!keepConst || q.c == t.c)) return;
     base.push_back(t);
   };
   if (rec)  // a recursive function: the terms of its summary's bound first
     for (const Lin& t : rec->terms) addTerm(t);
   for (std::size_t c : ownLogs) addTerm(Lin{unitVec(c), {}, 0});  // its own logarithms
+  // The sizes of two calls added up, when a variable cancels: `(p - lo) + (hi - p - 1) = hi - lo - 1`,
+  // the size of all the parts, known before the split point is chosen. A call's arguments are
+  // stored into the callee's parameters first (`hi := p`), so its sizes are taken as they are
+  // before those assignments.
+  {
+    // the same term of the callee's bound (its size) at two different calls
+    std::vector<Lin> sizes;
+    std::vector<std::pair<std::size_t, std::size_t>> of;
+    for (std::size_t k = 0; k < b.callTerms.size(); ++k)
+      for (const auto& [x, a] : b.assigns)
+        if (at(b.callTerms[k].sv, x) != 0) sizes.push_back(substT(b.callTerms[k], x, a)), of.push_back(b.callTermOf[k]);
+    for (std::size_t i = 0; i < sizes.size(); ++i)
+      for (std::size_t j = i + 1; j < sizes.size(); ++j) {
+        if (of[i].first == of[j].first || of[i].second != of[j].second) continue;
+        const Lin& u = sizes[i];
+        const Lin& v = sizes[j];
+        const Lin sum{vadd(u.sv, v.sv), vadd(u.lv, v.lv), u.c + v.c};
+        bool cancels = false;
+        for (std::size_t x = 0; x < u.sv.size() && !cancels; ++x) cancels = u.sv[x] != 0 && at(sum.sv, x) == 0;
+        if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '2')
+          std::fprintf(stderr, "[arr] call sizes %s + %s: %s\n", linString(u, {}).c_str(), linString(v, {}).c_str(),
+                       cancels ? "added" : "no");
+        if (cancels) addTerm(sum, true);  // kept apart from `hi - lo`: the parts are one shorter
+      }
+  }
   for (const Lin& t : b.loopTerms) addTerm(t);
   for (std::size_t k = 0, end = base.size(); k < end; ++k)
     for (const auto& [x, a] : b.assigns)
