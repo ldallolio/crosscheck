@@ -9261,12 +9261,18 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
       }
     }
   };
-  for (std::size_t i = 0; i < n && !logBest; ++i) {
-    for (std::size_t j = 0; j < grp[i]->params; ++j)
-      lower(i, [](cert::SB& b, std::size_t k) { return &b.co[k]; }, j);
-    for (std::size_t j = 0; j < best->first[i].q.size(); ++j)
-      lower(i, [](cert::SB& b, std::size_t k) { return &b.q[k].a; }, j);
-    lower(i, [](cert::SB& b, std::size_t) { return &b.c; }, 0);
+  // again while a number falls: a smaller constant lets a coefficient fall that could not before
+  // (each part's constant is paid from the coefficient)
+  for (int pass = 0; pass < 3 && !logBest; ++pass) {
+    const std::vector<cert::SB> before = best->first;
+    for (std::size_t i = 0; i < n; ++i) {
+      for (std::size_t j = 0; j < best->first[i].co.size(); ++j)  // the defined differences too (`hi - lo`)
+        lower(i, [](cert::SB& b, std::size_t k) { return &b.co[k]; }, j);
+      for (std::size_t j = 0; j < best->first[i].q.size(); ++j)
+        lower(i, [](cert::SB& b, std::size_t k) { return &b.q[k].a; }, j);
+      lower(i, [](cert::SB& b, std::size_t) { return &b.c; }, 0);
+    }
+    if (best->first == before) break;
   }
   // then each bound lowered to its potential, while that still passes
   for (int round = 0; round < 3 && !logBest; ++round) {
