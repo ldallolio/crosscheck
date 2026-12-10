@@ -1030,6 +1030,8 @@ class Analyzer {
     std::map<std::string, std::size_t> flags;
     std::map<const Expr*, std::size_t> olds;
   };
+  std::optional<std::pair<CertPiece, std::size_t>> certDivArg(CertCtx& cc, const Expr* arg, QualType pt,
+                                                             const cert::Assn& pre);
   std::optional<CertPiece> certCallNode(CertCtx& cc, const CertFunInfo& ci,
                                         const std::vector<const Expr*>& args, const cert::Assn& pre);
   std::optional<CertFunInfo> contractFun(CertCtx& cc, const FunctionDecl* fd);
@@ -7325,6 +7327,32 @@ Assn frameOf(const std::vector<std::size_t>& mods, const Assn& p) {
 /// A call of the function `ci` of the program certificate: its parameters (variables
 /// of the callee) are set to the arguments, its precondition and the bounds of its
 /// arguments are proved, and only the facts that do not mention its variables survive.
+/// An argument `y / c` (`>>`, `%`, `&` by a constant) of a call, for a parameter of the same signed
+/// type: first stored into a scratch variable (one per argument expression, as the mini-C exporter
+/// numbers it, `in.scratch`), then passed. Returns the step and the scratch variable, else none.
+std::optional<std::pair<Analyzer::CertPiece, std::size_t>> Analyzer::certDivArg(CertCtx& cc, const Expr* arg,
+                                                                              QualType pt, const cert::Assn& pre) {
+  if (!signedInt(pt) || pt->isBooleanType()) return std::nullopt;
+  if (constantValue(arg)) return std::nullopt;
+  const auto* d = dyn_cast<BinaryOperator>(arg->IgnoreParenImpCasts());
+  if (!d) return std::nullopt;
+  switch (d->getOpcode()) {
+    case BO_Shr: case BO_Div: case BO_Rem: case BO_And: break;
+    default: return std::nullopt;
+  }
+  std::size_t t;
+  if (auto it = cc.oldVar.find(d); it != cc.oldVar.end()) {
+    t = it->second;
+  } else {
+    t = cc.oldVar[d] = cc.freshVar(cc.prefix + "?arg" + std::to_string(cc.names.size()));
+    cc.oldOrder.push_back(t);
+  }
+  std::optional<CertPiece> p = certStoreDivision(cc, 0, t, pt, d->getLHS(), d->getOpcode(), d->getRHS(),
+                                                 d->getType(), pre);
+  if (!p) return std::nullopt;
+  return std::make_pair(*p, t);
+}
+
 std::optional<Analyzer::CertPiece> Analyzer::certCallNode(CertCtx& cc, const CertFunInfo& ci,
                                                          const std::vector<const Expr*>& args,
                                                          const cert::Assn& pre) {
@@ -7339,6 +7367,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certCallNode(CertCtx& cc, const Cer
                                     widens(args[i]->getType(), p->getType()) || cc.uwidth.count(x)
                                 ? certValueFor(cc, x, args[i])
                                 : std::nullopt;
+    if (!a && !cc.uwidth.count(x))
+      if (auto da = certDivArg(cc, args[i], p->getType(), acc.post)) {
+        acc = seqPiece(acc, da->first);
+        a = PExp{cert::unitVec(da->second), 0};
+      }
     std::optional<CertPiece> b = certStore(cc, 0, x, a, acc.post);
     if (!b) return std::nullopt;
     acc = seqPiece(acc, *b);
@@ -7478,6 +7511,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
       cc.potMode && cc.recGroup && rm != cc.recGroup->end()) {
     std::optional<CertPiece> before = argCalls(pre);
     if (!before) return std::nullopt;
+    // Before the frame: each argument `y / c` stored into its scratch variable.
+    std::map<std::size_t, std::size_t> divArg;  // parameter's variable -> scratch variable
+    for (const auto& [p, x] : rm->second.params) {
+      unsigned i = p->getFunctionScopeIndex();
+      if (i >= cargs.size()) return cc.failed("a recursive call with fewer arguments than parameters"), std::nullopt;
+      if (cc.uwidth.count(x) || certValueFor(cc, x, cargs[i])) continue;
+      if (auto da = certDivArg(cc, cargs[i], p->getType(), before->post)) {
+        before = seqPiece(*before, da->first);
+        divArg[x] = da->second;
+      }
+    }
     // Inside the frame: the arguments stored into the callee's parameters, then the call.
     CertPiece acc{mk(Node{}), before->post, 0};
     for (const auto& [p, x] : rm->second.params) {
@@ -7487,6 +7531,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
                                       widens(cargs[i]->getType(), p->getType()) || cc.uwidth.count(x)
                                   ? certValueFor(cc, x, cargs[i])
                                   : std::nullopt;
+      if (auto it = divArg.find(x); !a && it != divArg.end()) a = PExp{cert::unitVec(it->second), 0};
       std::optional<CertPiece> b = certStore(cc, 0, x, a, acc.post);
       if (!b) return std::nullopt;
       acc = seqPiece(acc, *b);

@@ -990,6 +990,9 @@ class Exporter {
       }
       std::string s = "{\"s\":\"call\",\"f\":" + unum(ci->index) + ",\"args\":[";
       bool first = true;
+      // an argument `y / c` (`>>`, `%`, `&` by a constant) is first stored into a scratch variable
+      // (Lean `divStore`), then passed: as C computes it before the call
+      std::vector<std::string> before;
       // The arguments are stored one after the other (Lean `lower`): an argument must not read
       // a parameter stored before it (possible when the callee is the function itself).
       std::set<std::size_t> stored;
@@ -1006,7 +1009,17 @@ class Exporter {
         s += "{\"x\":" + unum(x);
         if (std::optional<unsigned> uw = uwidth(pt))
           s += ",\"hi\":" + num(uhi(*uw)) + ",\"e\":" + expMod(a, *uw) + "}";
-        else if (signedNonBool(pt) && preserves(a->getType(), pt))
+        else if (const BinaryOperator* d = signedNonBool(pt) ? divisionLike(a) : nullptr;
+                 d && in_.scratch.count(d)) {
+          std::size_t t = in_.scratch.at(d);
+          for (const auto& [v, i] : *in_.vars)
+            if (i == t) throw Refused{"internal: a scratch variable that is a variable of the source"};
+          if (t < 2) throw Refused{"internal: a scratch variable that is reserved"};
+          std::optional<std::string> ds = divStore(0, t, pt, d->getLHS(), d->getOpcode(), d->getRHS(), d->getType());
+          if (!ds) throw Refused{"a division, shift, remainder or mask outside the forms of the fragment"};
+          before.push_back(*ds);
+          s += ",\"e\":{\"e\":\"var\",\"x\":" + unum(t) + "}}";
+        } else if (signedNonBool(pt) && preserves(a->getType(), pt))
           s += ",\"e\":" + exp(a) + "}";
         else
           s += ",\"e\":" + other() + "}";
@@ -1024,6 +1037,7 @@ class Exporter {
         for (std::size_t k = 0; k < own.size(); ++k) xs += (k ? "," : "") + unum(own[k]);
         s = "{\"s\":\"frame\",\"xs\":" + xs + "],\"body\":" + s + "}";
       }
+      for (const std::string& b : before) out.push_back(b);
       out.push_back(s);
     }
   }

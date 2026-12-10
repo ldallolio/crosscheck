@@ -115,3 +115,10 @@ CROSSCHECK_REALTIME int rangeDown(int lo, int hi) {
   for (int i = lo; i < hi; i++) s += i;
   return s + rangeDown(lo + 1, hi);
 }
+
+// A call of itself on n / 2: the argument is first stored into a scratch variable, with the facts
+// 2 t <= n <= 2 t + 1 (mini-C `div`), so that n falls at each call (a linear bound for now)
+CROSSCHECK_REALTIME int bits(int n) {
+  if (n <= 0) return 0;
+  return 1 + bits(n / 2);
+}
