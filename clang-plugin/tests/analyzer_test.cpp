@@ -497,6 +497,20 @@ TEST(Contexts, ReportGivesTheInContextBounds) {
   EXPECT_TRUE(fn(r, "f").ok);
 }
 
+// A function that calls itself, passing a parameter along unchanged: that parameter has the
+// outside call's value in every activation, so its range from the call site holds throughout.
+TEST(Contexts, PassedThroughParameterOfARecursiveCallee) {
+  Report r = check(R"(
+    static int walk(CROSSCHECK_RANGE(0, 5) int n, int k) {
+      if (n <= 0) return 0;
+      int s = 0;
+      for (int i = 0; i < k; i++) s++;
+      return s + walk(n - 1, k);
+    }
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 5) int n) { return walk(n, 8); })");
+  EXPECT_TRUE(fn(r, "f").bounded);
+}
+
 struct ContextRejectCase {
   const char* name;
   const char* code;  // defines CROSSCHECK_REALTIME f
@@ -526,6 +540,16 @@ INSTANTIATE_TEST_SUITE_P(
         ContextRejectCase{"RecursiveCalleeIsNotSpecialised",
                           "static int down(int n) { return n <= 0 ? 0 : 1 + down(n - 1); }\n"
                           "CROSSCHECK_REALTIME int f() { return down(5); }"},
+        // the parameter changes at the call of itself: no context for it
+        ContextRejectCase{"RecursiveCalleeChangesTheParameter",
+                          "static int walk(CROSSCHECK_RANGE(0, 5) int n, int k) { if (n <= 0) return 0; int s = 0;"
+                          "  for (int i = 0; i < k; i++) s++; return s + walk(n - 1, k + 1); }\n"
+                          "CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 5) int n) { return walk(n, 8); }"},
+        // the parameter is written in the body: no context for it
+        ContextRejectCase{"RecursiveCalleeWritesTheParameter",
+                          "static int walk(CROSSCHECK_RANGE(0, 5) int n, int k) { if (n <= 0) return 0; k = k * 2; int s = 0;"
+                          "  for (int i = 0; i < k; i++) s++; return s + walk(n - 1, k); }\n"
+                          "CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 5) int n) { return walk(n, 8); }"},
         ContextRejectCase{"CalleeThroughUnknownGlobal",
                           "int g;\n"
                           "static int cnt(int n) { int s = 0; for (int i = 0; i < n; i++) s++; return s; }\n"
@@ -711,6 +735,19 @@ TEST(Loops, PointersMeet) {
       return k;
     })");
   EXPECT_TRUE(fn(r, "f").bounded);
+}
+
+// A factor pinned to one number by the facts multiplies like a constant.
+TEST(Loops, ProductWithAPinnedFactor) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 10) int n, int k) {
+      CROSSCHECK_REQUIRE(k == 3);
+      int s = 0;
+      for (int i = 0; i < n * k; i++) s++;
+      return s;
+    })");
+  ASSERT_TRUE(fn(r, "f").ok);
+  EXPECT_EQ(fn(r, "f").loops[0].bound, 30u);
 }
 
 // Pointers that never reach their end must not get a bound.

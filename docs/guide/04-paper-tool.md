@@ -138,7 +138,7 @@ flow fact.
 | What | Result (2026-11-16/17) | How to read it |
 |---|---|---|
 | 29 kernels, 220 loops, for every call | 133 bounded, 105 equal to the flow fact | the rest are bounded only in context, or not at all |
-| … in context | 142 bounded, 131 equal to the flow fact; 12 of 29 `main` functions bounded | the calling contexts recover helper loops |
+| … in context | 143 bounded, 132 equal to the flow fact; 12 of 29 `main` functions bounded | the calling contexts recover helper loops |
 | Certificates | 164 of 165 bounded functions certified, all accepted | the other: an assignment inside an expression |
 | Validation against mini-C | 156 of the 164 validated, none failing | two with a call inlined by the generator, accepted as the callee's certified body; the rest are not exported (callees outside the file or calls in tests) |
 

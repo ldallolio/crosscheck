@@ -68,12 +68,12 @@ function a bound, and one more loop is bounded in context.
 | minver | 21 | 17 | 8 | 9 | 0 | 4 | 0 | — | 20 | 20 | 0 | 0 |
 | pm | 30 | 5 | 5 | 0 | 0 | 25 | 0 | — | 5 | 5 | 0 | 0 |
 | prime | 1 | 0 | 0 | 0 | 0 | 1 | 0 | — | 0 | 0 | 0 | 0 |
-| quicksort | 16 | 5 | 4 | 0 | 1 | 11 | 0 | — | 5 | 4 | 0 | 1 |
+| quicksort | 16 | 5 | 4 | 0 | 1 | 11 | 0 | — | 6 | 5 | 0 | 1 |
 | rad2deg | 1 | 0 | 0 | 0 | 0 | 1 | 0 | — | 0 | 0 | 0 | 0 |
 | recursion | 0 | 0 | 0 | 0 | 0 | 0 | 0 | — | 0 | 0 | 0 | 0 |
 | sha | 17 | 10 | 6 | 4 | 0 | 7 | 0 | — | 11 | 6 | 4 | 1 |
 | st | 5 | 5 | 5 | 0 | 0 | 0 | 0 | 65 074 | 5 | 5 | 0 | 0 |
-| **Total** | **220** | **133** | **105** | **27** | **1** | **87** | **0** | **12 kernels** | **142** | **131** | **9** | **2** |
+| **Total** | **220** | **133** | **105** | **27** | **1** | **87** | **0** | **12 kernels** | **143** | **132** | **9** | **2** |
 
 ## Certificates
 
@@ -281,7 +281,7 @@ python3 benchmarks/tacle/compare_ffx.py DIR                             # vs res
 Both FFX files are read the same way (every `<loop>` with `source`, `line` and a numeric
 `maxcount`; for oRange the maximum over its calling contexts). On the 29 kernels:
 **116 loops bounded in both files, 115 equal** (the loop of `binarysearch`: 29 against
-oRange's 5); 29 only in CrossCheck's, 16 only in oRange's. (These are all loops of the files; `tab:tools` counts the 220 loops that have a
+oRange's 5); 30 only in CrossCheck's, 16 only in oRange's. (These are all loops of the files; `tab:tools` counts the 220 loops that have a
 flow fact, 114 of them bounded by both.)
 
 ## Reading the results
@@ -298,23 +298,23 @@ flow fact, 114 of them bounded by both.)
   `sha` loops and one `bitcount` loop whose flow facts hold for the built-in input only.
 - **Smaller than the pragma in context (2 loops).** `quicksort_init` (above) and a
   `sha` loop bounded by 8 where the flow fact says 16; the run observes 8.
-- **No bound (87 loops for every call, 78 in context).** `classify_unbounded.py` reads
+- **No bound (87 loops for every call, 77 in context).** `classify_unbounded.py` reads
   the reports of the last run and classifies these loops by the cause that the analyser
   states in its diagnostic (a hint computed where the loop starts, not a proof that no
   bound exists); `--list` prints every loop:
-  - **55: a variable of the test has no known range where the loop starts**: a parameter
-    with no range known at the call either, a global, a struct field or a value read
-    from memory (most of `pm`, `md5`, `sha`; the loops of `lms`, `minver` and part of
+  - **61: a variable of the test has no known range where the loop starts**: a parameter
+    with no range known at the call either, a global, a struct field, a value read
+    from memory, or a pointer whose range is not known (the partition steps and the string
+    comparison of `quicksort`, a pointer comparison in `pm`) (most of `pm`, `md5`, `sha`; the loops of `lms`, `minver` and part of
     `md5` are bounded in context); annotations (`CROSSCHECK_RANGE` /
     `CROSSCHECK_REQUIRE`) would supply these ranges. The guard `i * i <= n` of `prime`
     and the bit normalisation of the soft-float library (`(ix & 0x00800000) == 0`) are
     in this class too, although a range would not be enough for them;
-  - **27: the test does not depend on a tracked integer variable**. By reading the
+  - **21: the test does not depend on a tracked variable**. By reading the
     sources: 17 have a floating-point or `volatile` counter (`fir2dim` declares its
     counters `register float`; `cosf`, `cubic`, `deg2rad`, `rad2deg`, one loop of `pm`,
-    one of `insertsort`), which the analyser does not model; 10 are driven by data
-    (partitioning in `quicksort`, string comparison, a pointer comparison in `pm`,
-    `while (1)` left by `break` in `md5` and `minver`);
+    one of `insertsort`), which the analyser does not model; 4 are `while (1)` loops left by `break`
+    (two in `quicksort`, one in `md5`, one in `minver`);
   - **5: the variables of the test are bounded but no potential is found**: a limit held
     in a `volatile` global (`fac`) or in a `float` (`fft_exp2f`), a test combined with
     `&` (`filterbank`, 2 loops), insertion sort.
@@ -350,8 +350,8 @@ are never called, which Clang does not emit, so ScalarEvolution never sees them)
 
 | | CrossCheck, every call | CrossCheck, in context | ScalarEvolution | oRange |
 |---|---:|---:|---:|---:|
-| bounded | 133 | 142 | 113 (+46 type range only) | 131 |
-| equal to the flow fact | 105 | 131 | 108 | 127 |
+| bounded | 133 | 143 | 113 (+46 type range only) | 131 |
+| equal to the flow fact | 105 | 132 | 108 | 127 |
 | larger | 27 | 9 | 5 | 3 |
 | smaller | 1 (loose flow fact) | 2 (loose flow facts) | 0 | 1 (wrong bound, see below) |
 
@@ -379,9 +379,9 @@ loops, recursion, a body that never runs, `while (n-- > 0)`); it is run in CI.
 
 | loops reached (208) | CrossCheck, every call | CrossCheck, in context | ScalarEvolution | oRange | flow fact |
 |---|---:|---:|---:|---:|---:|
-| bounded | 131 | 142 | 113 | 131 | 208 |
+| bounded | 131 | 143 | 113 | 131 | 208 |
 | below the observed count | **0** | **0** | **0** | 1 | 2 |
-| equal to it | 103 | 132 | 107 | 127 | 198 |
+| equal to it | 103 | 133 | 107 | 127 | 198 |
 | above it | 28 | 10 | 6 | 3 | 8 |
 | bound / observed: median, geometric mean, max | 1.00, 1.85, 166.7 | 1.00, 1.04, 7.2 | 1.00, 1.02, 3.5 | 1.00, 1.00, 1.2 | 1.00, 1.01, 2.5 |
 

@@ -1038,6 +1038,10 @@ class Analyzer {
   State enterFunction(const FunctionDecl* def, FnCtx& fc);
   const Contract& contractOf(const FunctionDecl* def);
   bool callsItself(const FunctionDecl* def);
+  /// The parameters of a function that calls itself whose value is the same in every
+  /// activation: never written nor taken by address in its body, and passed unchanged as
+  /// the same argument by each of its calls of itself.
+  std::vector<bool> passedThrough(const FunctionDecl* def);
   void recordCall(const CallExpr* call, const FunctionDecl* fd, const std::vector<LinExpr>& args,
                   const std::vector<const Expr*>& argExprs, State& s);
   Context contextFor(const CallExpr* call, const FunctionDecl* def);
@@ -1276,10 +1280,20 @@ LinExpr Analyzer::arith(BinaryOperatorKind op, const LinExpr& a, const LinExpr& 
   switch (op) {
     case BO_Add: return a + b;
     case BO_Sub: return a - b;
-    case BO_Mul:
+    case BO_Mul: {
       if (a.isConstant()) return b.scaled(a.constantTerm());
       if (b.isConstant()) return a.scaled(b.constantTerm());
+      // a factor that the facts pin to one number is that number (`n * es` where the calling
+      // context gives `es = 24`)
+      auto pinned = [&](const LinExpr& x) -> std::optional<std::int64_t> {
+        const std::optional<Interval> r = boundsOf(syms_, s.facts, x);
+        if (r && r->lo && r->hi && *r->lo == *r->hi) return *r->lo;
+        return std::nullopt;
+      };
+      if (auto c = pinned(a)) return b.scaled(*c);
+      if (auto c = pinned(b)) return a.scaled(*c);
       return unknown(t);
+    }
     case BO_Div:
       return b.isConstant() ? divide(b.constantTerm()) : unknown(t);
     case BO_Rem: {
@@ -3790,8 +3804,9 @@ const Contract& Analyzer::contractOf(const FunctionDecl* def) {
   return contracts_.emplace(key, std::move(ct)).first->second;
 }
 
-/// Does the body of `def` call `def`? (Such functions are never specialised:
-/// the facts of a calling context hold for the first activation only.)
+/// Does the body of `def` call `def`? (Such functions are specialised only on the parameters
+/// that keep their value in every activation, `passedThrough`:
+/// for the others, the facts of a calling context hold for the first activation only.)
 bool Analyzer::callsItself(const FunctionDecl* def) {
   const FunctionDecl* key = def->getCanonicalDecl();
   if (auto it = selfRecursive_.find(key); it != selfRecursive_.end()) return it->second;
@@ -3809,6 +3824,46 @@ bool Analyzer::callsItself(const FunctionDecl* def) {
   return selfRecursive_[key] = scan.found;
 }
 
+std::vector<bool> Analyzer::passedThrough(const FunctionDecl* def) {
+  const unsigned n = def->getNumParams();
+  std::vector<bool> keep(n, true);
+  struct Scan : RecursiveASTVisitor<Scan> {
+    const FunctionDecl* self = nullptr;
+    std::vector<bool>* keep = nullptr;
+    int indexOf(const Expr* e) const {
+      if (const auto* d = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts()))
+        if (const auto* p = dyn_cast<ParmVarDecl>(d->getDecl()))
+          if (p->getDeclContext() == self) return static_cast<int>(p->getFunctionScopeIndex());
+      return -1;
+    }
+    void written(const Expr* e) {
+      if (int i = indexOf(e); i >= 0) (*keep)[static_cast<unsigned>(i)] = false;
+    }
+    bool VisitBinaryOperator(BinaryOperator* b) {
+      if (b->isAssignmentOp()) written(b->getLHS());
+      return true;
+    }
+    bool VisitUnaryOperator(UnaryOperator* u) {
+      if (u->isIncrementDecrementOp() || u->getOpcode() == UO_AddrOf) written(u->getSubExpr());
+      return true;
+    }
+    bool VisitCallExpr(CallExpr* c) {
+      const FunctionDecl* fd = c->getDirectCallee();
+      if (!fd || fd->getCanonicalDecl() != self->getCanonicalDecl()) return true;
+      for (unsigned i = 0; i < keep->size(); ++i)
+        if (i >= c->getNumArgs() || indexOf(c->getArg(i)) != static_cast<int>(i)) (*keep)[i] = false;
+      return true;
+    }
+  } scan;
+  scan.self = def;
+  scan.keep = &keep;
+  scan.TraverseStmt(def->getBody());
+  // a reference parameter could be written through another name: never kept
+  for (unsigned i = 0; i < n; ++i)
+    if (def->getParamDecl(i)->getType()->isReferenceType()) keep[i] = false;
+  return keep;
+}
+
 /// Joins into the record of `call` the interval of every integer argument in
 /// state `s`. Only done outside speculative walks: the costs computed there
 /// are discarded.
@@ -3823,13 +3878,18 @@ void Analyzer::recordCall(const CallExpr* call, const FunctionDecl* fd,
     def = fd;  // a library function: its contract needs the arguments' bounds
   } else {
     if (!fd->hasBody(def) || !def->getBody() || def->isDependentContext()) return;
-    if (def->getCanonicalDecl() == fc.fn->getCanonicalDecl() || callsItself(def)) return;
+    if (def->getCanonicalDecl() == fc.fn->getCanonicalDecl()) return;
   }
+  // A function that calls itself: only the parameters that keep their value in every
+  // activation get a context (the facts of the first activation then hold in all of them).
+  const std::vector<bool> fixed = !contract && callsItself(def) ? passedThrough(def) : std::vector<bool>{};
+  if (!contract && callsItself(def) && std::none_of(fixed.begin(), fixed.end(), [](bool b) { return b; })) return;
 
   Context here(def->getNumParams());
   for (unsigned i = 0; i < def->getNumParams() && i < args.size(); ++i) {
     QualType pt = def->getParamDecl(i)->getType();
     if (!isIntType(pt) || pt.isVolatileQualified() || args[i].poisoned()) continue;
+    if (!fixed.empty() && !fixed[i]) continue;
     // The argument must already have the parameter's type, so that its value
     // is the parameter's value (no conversion in between). For a contract, a
     // conversion is allowed when the interval fits the parameter's type.
@@ -3936,7 +3996,8 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
     }
   }
   // Calling context: facts on the parameter symbols, proved at the call sites
-  // this analysis is used for (never for functions that call themselves).
+  // this analysis is used for (for a function that calls itself, only on the parameters
+  // that keep their value in every activation, `passedThrough`).
   for (std::size_t i = 0; i < context.size() && i < fc.summary.paramSyms.size(); ++i) {
     if (!fc.summary.paramSyms[i]) continue;
     LinExpr p = LinExpr::symbol(*fc.summary.paramSyms[i]);
