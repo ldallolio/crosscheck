@@ -1118,6 +1118,8 @@ class Analyzer {
   struct RecFound {
     cert::PotResult r;
     cert::SB bound;
+    /// The bound's logarithmic terms (Lean `FunCert.lgb`).
+    std::vector<std::pair<std::uint64_t, std::size_t>> lgb;
     /// The precondition, with the facts of the logical variables defined from the parameters.
     cert::Assn pre;
     cert::RecJson rec;
@@ -8557,7 +8559,16 @@ Report Analyzer::run() {
             f.name, certNames_, rf ? rf->pre : f.pre, r->potential, f.post, cert::Pot{}, r->program, rf ? rf->source : f.source, used,
             r->numeric, r->scale, rf ? std::optional<cert::RecJson>(rf->rec) : std::nullopt, f.arrays.get()));
         text = "potential " + cert::potString(r->potential, certNames_, potGhosts_[f.name]);
-        if (rf) text = "recursive, bound " + cert::sbString(rf->bound, potGhosts_[f.name]);
+        if (rf) {
+          text = "recursive, bound " + cert::sbString(rf->bound, potGhosts_[f.name]);
+          // the logarithm is of twice the rank's parameter
+          const std::vector<std::string>& g = potGhosts_[f.name];
+          std::string p = "rank";
+          for (std::size_t j = 0; j < rf->rec.rank.lv.size(); ++j)
+            if (rf->rec.rank.lv[j] && j < g.size()) p = g[j];
+          for (const auto& [a, j] : rf->lgb)
+            text += " + " + (a != 1 ? std::to_string(a) + " * " : std::string()) + "log2(2 * " + p + ")";
+        }
         if (r->scale > 1) text = "potential (" + text.substr(10) + ") / " + std::to_string(r->scale);
         if (r->numeric) text += ", at most " + std::to_string(r->numeric->first);
         if (!names.empty()) text += ", assuming the contracts" + names;
@@ -8625,6 +8636,13 @@ cert::Pot sbPotC(const cert::SB& b) {
     if (b.co[j]) p.po.push_back({b.co[j], {Lin{{}, cert::unitVec(j), 0}}});
   for (const cert::QT& t : b.q)
     if (t.a) p.po.push_back({t.a, {Lin{{}, cert::unitVec(t.i), 0}, Lin{{}, cert::unitVec(t.j), 0}}});
+  return p;
+}
+
+/// `sbPotC(b)` with the logarithmic terms `a * log2 max(1, gamma_j)` of a summary (Lean `funPot`).
+cert::Pot sbPotL(const cert::SB& b, const std::vector<std::pair<std::uint64_t, std::size_t>>& lgb) {
+  cert::Pot p = sbPotC(b);
+  for (const auto& [a, j] : lgb) p.lg.push_back({a, cert::Lin{{}, cert::unitVec(j), 0}});
   return p;
 }
 
@@ -9020,6 +9038,8 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
     rc[i].vars = grp[i]->vars;
     rc[i].pre = preA[i];
   }
+  // the logarithmic terms of the bounds being tried (Lean `FunCert.lgb`), none outside the search below
+  std::vector<std::vector<std::pair<std::uint64_t, std::size_t>>> lgbNow(n);
   struct Try {
     std::vector<std::optional<cert::PotResult>> r;
     std::vector<cert::QCert> qc;
@@ -9030,7 +9050,12 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
     Try t;
     std::vector<std::optional<cert::CallSummary>> cs = contracts;
     cs.resize(size);
-    for (std::size_t i = 0; i < n; ++i) cs[K[i]] = cert::CallSummary{preA[i], B[i], fs[i]->mods, defs[i]};
+    for (std::size_t i = 0; i < n; ++i) {
+      cs[K[i]] = cert::CallSummary{preA[i], B[i], fs[i]->mods, defs[i]};
+      cs[K[i]]->lgb = lgbNow[i];
+      rc[i].capLg.clear();
+      for (const auto& [a, j] : lgbNow[i]) rc[i].capLg.push_back(a);
+    }
     t.all = t.below = true;
     for (std::size_t i = 0; i < n && t.all; ++i) {
       rc[i].cap = capped && !std::getenv("CROSSCHECK_REC_NOCAP") ? std::optional<cert::SB>(B[i]) : std::nullopt;
@@ -9042,8 +9067,8 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
       cert::QCert q;
       if (!r) {
         t.all = t.below = false;
-      } else if (auto c = cert::polyCertificate(preA[i], 0, cert::toPP({}, r->potential), cert::toPP({}, sbPotC(B[i])))) {
-        q.poly = c;
+      } else if (auto c = cert::potLeCert(preA[i], 0, r->potential, sbPotL(B[i], lgbNow[i]))) {
+        q = *c;
       } else {
         t.below = false;
       }
@@ -9086,14 +9111,105 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
     }
     return B;
   };
+  // Halving: every rank one parameter `p`, at most half of it at every call of the group (`bits(n /
+  // 2)`). The bounds tried first are `c + a log2 max(1, 2 p)`: `2 p` a logical variable defined from
+  // the start (`FunCert.defs`), so that a call on `p = 1` (an argument 0) still frees `a` (Lean
+  // `LgCert.half`: `2 * 0 <= 2` and `2 <= 2`). If none is found, the search below as before.
+  std::optional<std::pair<std::vector<cert::SB>, Try>> best;
+  bool logBest = false;
+  {
+    bool halving = true;
+    for (std::size_t i = 0; i < n && halving; ++i) {
+      std::size_t ones = 0;
+      for (std::int64_t c : rank[i].lv) ones += c == 1 ? 1 : c == 0 ? 0 : 100;
+      halving = rank[i].c == 0 && ones == 1;
+      for (const cert::Node* st : sites[i]) {
+        if (!halving) break;
+        const Lin& cur = rank[i];
+        const Lin& rk = rank[member.at(st->f)];
+        Lin a{{}, {}, rk.c};
+        for (std::size_t j = 0; j < rk.lv.size() && j < st->inst.size(); ++j)
+          if (rk.lv[j]) a.sv = cert::vadd(a.sv, cert::vsmul(rk.lv[j], st->inst[j].sv)), a.c += rk.lv[j] * st->inst[j].c;
+        halving = cert::farkas(st->pre, Lin{cert::vsmul(2, a.sv), cert::vsmul(-1, cur.lv), 2 * a.c - cur.c}).has_value();
+      }
+    }
+    if (halving) {
+      const auto preS = preA;
+      const auto defsS = defs;
+      const auto rcS = rc;
+      std::vector<std::size_t> idx(n);
+      for (std::size_t i = 0; i < n; ++i) {
+        idx[i] = grp[i]->params + defs[i].size();
+        defs[i].push_back(Lin{{}, cert::vsmul(2, rank[i].lv), 0});
+        const std::vector<std::int64_t> d = cert::vadd(cert::unitVec(idx[i]), cert::vsmul(-2, rank[i].lv));
+        preA[i].push_back(Lin{{}, d, 0});
+        preA[i].push_back(Lin{{}, cert::vsmul(-1, d), 0});
+        Lin term{{}, {}, 0};
+        for (std::size_t j = 0; j < rank[i].lv.size() && j < grp[i]->vars.size(); ++j)
+          if (rank[i].lv[j]) term.sv = cert::vadd(term.sv, cert::vsmul(2 * rank[i].lv[j], cert::unitVec(grp[i]->vars[j])));
+        rc[i].defTerms.push_back(term);
+        rc[i].logTerms = {term};
+      }
+      auto logB = [&](std::uint64_t c, std::uint64_t a) {
+        std::vector<cert::SB> B;
+        for (std::size_t i = 0; i < n; ++i) {
+          cert::SB b(c);
+          b.co.assign(idx[i] + 1, 0);
+          B.push_back(b);
+          lgbNow[i] = {{a, idx[i]}};
+        }
+        return B;
+      };
+      for (std::uint64_t t = 1; t <= (std::uint64_t{1} << 12) && !best; t *= 2) {
+        std::vector<cert::SB> B = logB(t, t);
+        Try a = attempt(B, true);
+        if (a.below) best = std::make_pair(B, std::move(a));
+        else if (!a.all && t == 1 && !attempt(logB(t, t), false).all) break;  // no potentials at all
+      }
+      if (best) {
+        logBest = true;
+        // the coefficient of the logarithm, then each constant, lowered by bisection
+        auto bisect = [&](auto get, auto set) {
+          std::uint64_t lo = 0, hi = get();
+          while (hi - lo > 1) {
+            const std::uint64_t mid = lo + (hi - lo) / 2;
+            const auto keepB = best->first;
+            const auto keepL = lgbNow;
+            set(mid);
+            Try a = attempt(best->first, true);
+            if (a.below) {
+              hi = mid;
+              best->second = std::move(a);
+            } else {
+              lo = mid;
+              best->first = keepB;
+              lgbNow = keepL;
+            }
+          }
+          set(hi);
+        };
+        bisect([&] { return lgbNow[0][0].first; }, [&](std::uint64_t v) { for (auto& l : lgbNow) l[0].first = v; });
+        for (std::size_t i = 0; i < n; ++i)
+          bisect([&] { return best->first[i].c; }, [&](std::uint64_t v) { best->first[i].c = v; });
+        // the potentials of the bounds finally kept
+        best->second = attempt(best->first, true);
+        if (!best->second.below) logBest = false, best.reset();
+      }
+      if (!best) {
+        preA = preS;
+        defs = defsS;
+        rc = rcS;
+        for (auto& l : lgbNow) l.clear();
+      }
+    }
+  }
   // first without the limits: whether the programs have potentials at all
   // (with a defined variable, also with its terms only: those of the other parameters may make
   // the comparisons harder, `lo` being of any sign)
-  if (!attempt(uniform(1, true), false).all &&
+  if (!logBest && !attempt(uniform(1, true), false).all &&
       !(std::any_of(defIdx.begin(), defIdx.end(), [](const auto& d) { return d.has_value(); }) &&
         attempt(uniform(1, false), false).all))
     return {};
-  std::optional<std::pair<std::vector<cert::SB>, Try>> best;
   for (const bool sq0 : {false, true})
   for (const std::uint64_t f0 : {1, 2, 4})
   for (const bool all : {false, true}) {
@@ -9142,7 +9258,7 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
       }
     }
   };
-  for (std::size_t i = 0; i < n; ++i) {
+  for (std::size_t i = 0; i < n && !logBest; ++i) {
     for (std::size_t j = 0; j < grp[i]->params; ++j)
       lower(i, [](cert::SB& b, std::size_t k) { return &b.co[k]; }, j);
     for (std::size_t j = 0; j < best->first[i].q.size(); ++j)
@@ -9150,7 +9266,7 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
     lower(i, [](cert::SB& b, std::size_t) { return &b.c; }, 0);
   }
   // then each bound lowered to its potential, while that still passes
-  for (int round = 0; round < 3; ++round) {
+  for (int round = 0; round < 3 && !logBest; ++round) {
     std::vector<cert::SB> B = best->first;
     bool changed = false;
     for (std::size_t i = 0; i < n; ++i)
@@ -9173,12 +9289,14 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
     f.rec.rank = rank[i];
     f.rec.boundCert = best->second.qc[i];
     // the number: of the summary's bound (what the checker compares it with)
-    f.r.numeric = cert::numericBound(preA[i], sbPotC(f.bound));
+    f.lgb = lgbNow[i];
+    f.r.numeric = cert::numericBound(preA[i], sbPotL(f.bound, lgbNow[i]));
     f.pre = preA[i];
     f.calls = calls;
     for (std::size_t k = 0; k < n; ++k) {
       calls.insert(K[k]);
       f.summaries[K[k]] = {fs[k]->name, cert::CallSummary{preA[k], best->first[k], fs[k]->mods, defs[k]}};
+      f.summaries[K[k]].second.lgb = lgbNow[k];
     }
     f.calls = calls;
     if (fs[i]->source) {

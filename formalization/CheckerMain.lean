@@ -831,6 +831,11 @@ def showSB (b : SB) : String :=
       (if k == 1 then "" else s!"{k}*") ++ s!"max(0,γ{i})*max(0,γ{j})")
   " + ".intercalate (if b.c != 0 || terms.isEmpty then toString b.c :: terms else terms)
 
+/-- A summary's bound with its logarithmic terms (`FunCert.lgb`). -/
+def showFB (F : FunCert) : String :=
+  showSB F.bound ++ String.join (F.lgb.map fun (a, j) =>
+    " + " ++ (if a == 1 then "" else s!"{a}*") ++ s!"log2(max(1,γ{j}))")
+
 def varName (vars : List String) (i : Nat) : String := vars.getD i s!"x{i}"
 
 def showAffine (vars : List String) (sv lv : List Int) (c : Int) : String :=
@@ -1173,8 +1178,8 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
       | none => []
     for (k, i) in c.contracts.zip (List.range c.contracts.length) do
       if let some (name, F) := k then
-        if grpIdx.contains i then IO.println s!"SUMMARY  {name} (recursive group): bound {showSB F.bound}"
-        else IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
+        if grpIdx.contains i then IO.println s!"SUMMARY  {name} (recursive group): bound {showFB F}"
+        else IO.println s!"ASSUMED  contract {name}: bound {showFB F}"
     -- the properties assumed of the arrays: for every index `j`, if the guards hold, the fact does
     for pr in c.arrays.pres do
       let arrName (a : Nat) : String := c.arrayNames.getD a s!"array#{a}"
@@ -1212,7 +1217,9 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let pos := c.pot.po.map fun t =>
       " * ".intercalate ((if t.1 = 1 then [] else [toString t.1]) ++
         t.2.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})")
-    let A := " + ".intercalate (show1 c.pot.base :: exs ++ pos)
+    let lgs := c.pot.lg.map fun t =>
+      (if t.1 = 1 then "" else s!"{t.1} * ") ++ s!"log2(max(1, {showAffine c.vars t.2.sv t.2.lv t.2.c}))"
+    let A := " + ".intercalate (show1 c.pot.base :: exs ++ pos ++ lgs)
     let A := if d = 1 then A else s!"({A}) / {d}"
     -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
     -- contracts are assumed not to touch the source's flags): a bound for a
@@ -1232,7 +1239,7 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     -- at most the bound, theorem `MiniC.recValidated_sound`)
     let numPot := match c.recur with
       | some (_, i, _, _, _) => match Γ[i]? with
-        | some (some F) => some (sbPot F.bound)
+        | some (some F) => some (funPot F)
         | _ => none
       | none => some c.pot
     let (okN, num) := match c.numeric, numPot with
@@ -1344,10 +1351,10 @@ def main (args : List String) : IO UInt32 := do
         for ((name, F), i) in p.funs.zip (List.range p.funs.length) do
           match F.body with
           | none =>
-            IO.println s!"ASSUMED  {name} (contract): bound {showSB F.bound}"
+            IO.println s!"ASSUMED  {name} (contract): bound {showFB F}"
           | some b =>
             let ok := checkFun (fs.take i) F
-            IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {name}: bound {showSB F.bound}"
+            IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {name}: bound {showFB F}"
             if printIt then
               IO.println s!"  pre:  {showAssn p.vars F.pre}"
               IO.print (showCmd p.vars "    " b)

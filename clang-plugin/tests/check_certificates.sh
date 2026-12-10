@@ -202,6 +202,49 @@ for m in no_defs lower_sq; do
   if "$checker" "$out/range_$m.json" | grep -q '^ACCEPTED'; then echo "range mutation $m accepted"; exit 1; fi
 done
 grep -q '^VALIDATED rangeDown' "$out/rec.chk" || { cat "$out/rec.chk"; echo "rangeDown not validated"; exit 1; }
+# bits: a call of itself on n / 2, bound 3 + 6 log2 max(1, 2 n) (Lean `FunCert.lgb`, `LgCert`).
+# Must be rejected: the logarithm's coefficient or the constant lowered, the logarithm removed,
+# the value 2 n defined as n (the last call, on 0, no longer frees a unit), a rule `half` (which
+# frees a unit) replaced by `same`.
+grep -qF 'ACCEPTED bits: potential 3 + 6 * log2(max(1, 2*bits::n))' "$out/rec.chk" &&
+  grep -q '^VALIDATED bits' "$out/rec.chk" || { cat "$out/rec.chk"; echo "bits not certified with a logarithm"; exit 1; }
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/rec.json"))
+f = next(c for c in d["certificates"] if c["function"] == "bits")
+k = f["recursive"]["index"]
+def lower_lg(c):
+    c["contracts"][k]["lgb"][0][0] -= 1
+def lower_c(c):
+    b = c["contracts"][k]["bound"]
+    if isinstance(b, int): c["contracts"][k]["bound"] = b - 1
+    else: b["c"] -= 1
+def no_lgb(c):
+    del c["contracts"][k]["lgb"]
+def def_n(c):
+    for e in c["contracts"][k]["defs"]:
+        e["lv"] = [x // 2 for x in e["lv"]]
+def half_same(c):
+    def walk(x):
+        if isinstance(x, dict):
+            if "half" in x:
+                x["same"] = x.pop("half")[0]
+                return True
+            return any(walk(v) for v in x.values())
+        if isinstance(x, list):
+            return any(walk(v) for v in x)
+        return False
+    assert walk({k2: v for k2, v in c.items() if k2 != "contracts"})
+for name, change in (("lower_lg", lower_lg), ("lower_c", lower_c), ("no_lgb", no_lgb), ("def_n", def_n),
+                     ("half_same", half_same)):
+    c = json.loads(json.dumps(f))
+    change(c)
+    json.dump({**d, "certificates": [c]}, open(f"{out}/bits_{name}.json", "w"))
+PY
+for m in lower_lg lower_c no_lgb def_n half_same; do
+  if "$checker" "$out/bits_$m.json" | grep -q '^ACCEPTED'; then echo "bits mutation $m accepted"; exit 1; fi
+done
 for m in rank_const rank_other bound_c bound_co; do
   if "$checker" "$out/rec_$m.json" | grep -q '^VALIDATED' && "$checker" "$out/rec_$m.json" | grep -q '^ACCEPTED'; then
     echo "recursion mutation $m accepted"; exit 1
