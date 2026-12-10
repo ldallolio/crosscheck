@@ -741,3 +741,34 @@ int ok_read(const int *row, const short *narrow, int *out, int n) {
   }
   return s;
 }
+
+/* Pointers to objects, as addresses: p + k moves by k elements, comparisons of addresses. */
+int ok_pointer_walk(const int *a, int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 64);
+  int s = 0;
+  for (const int *p = a; p < a + n; p++) s += *p;
+  return s;
+}
+
+int ok_pointers_meet(char *a, int n) {
+  CROSSCHECK_REQUIRE(n >= 1 && n <= 64);
+  char *pi = a, *pj = a + n;
+  int k = 0;
+  while (pi < pj) { pi++; pj--; k++; }
+  return k;
+}
+
+int ok_pointer_step(const int *a, int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 64);
+  int k = 0;
+  for (const int *p = a; p < a + n; p += 2) k++;
+  return k;
+}
+
+/* The difference of two pointers to ints is a quotient by the element's size: refused. */
+int no_pointer_wide_difference(const int *p, const int *q) {
+  CROSSCHECK_REQUIRE(q - p >= 0 && q - p <= 10);
+  int k = 0;
+  for (long i = 0; i < q - p; i++) k++;
+  return k;
+}

@@ -732,11 +732,11 @@ machine) the analysis without certificates went from 202 to 86 s with Z3 5.1.0 a
   every activation). The analysis' bounds are
   numbers (certificates add summaries in the parameters).
 - **Integers and pointers only.** Loop counters that are iterators or floating-point
-  values are not tracked; iterate by index or state the bound. Pointers are tracked for
-  the bounds of the analysis only: mini-C refuses them, so a function with a tracked
-  pointer gets no validated certificate. A difference of pointers to elements larger than
-  one byte is a new unknown each time it is computed (a precondition on `b - a` does not
-  reach a loop over `b - a`). Range-`for` is
+  values are not tracked; iterate by index or state the bound. Pointers to objects are
+  tracked as addresses, also in certificates and in mini-C (`p + k` adds `k` times the
+  element's size). A difference of pointers to elements larger than one byte is refused in
+  certificates (it is a division), and in the analysis it is a new unknown each time it is
+  computed (a precondition on `b - a` does not reach a loop over `b - a`). Range-`for` is
   supported over C arrays and `std::array`.
 - **Not supported:** `goto`, mutual recursion, concurrency, condition variables in
   `while`/`for`, `if consteval`.
