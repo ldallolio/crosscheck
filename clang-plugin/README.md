@@ -727,7 +727,9 @@ machine) the analysis without certificates went from 202 to 86 s with Z3 5.1.0 a
   more (the examples of `tests/certificates/triangular.cpp` take 12 s instead of 5).
 - **Calling contexts are intervals of integer arguments.** Relations between
   arguments, values of globals, and what a callee leaves in memory are not passed
-  to the callee or back; recursive functions get no context. The analysis' bounds are
+  to the callee or back; a function that calls itself gets a context only for the parameters
+  it never writes and passes unchanged to every call of itself (their value is the same in
+  every activation). The analysis' bounds are
   numbers (certificates add summaries in the parameters).
 - **Integers and pointers only.** Loop counters that are iterators or floating-point
   values are not tracked; iterate by index or state the bound. Pointers are tracked for

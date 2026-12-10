@@ -277,7 +277,7 @@ expressions over immutable symbols + linear facts) → Z3 via Farkas (`src/core/
 - Known imprecision (documented, not bugs): affine potentials, plus logarithmic ones on a
   single variable divided or multiplied up to a constant limit (`whileGeo`; the generator writes it with `c = 0` only)
   by a constant (constant bounds, no early exit); binary search still gets a linear bound, amortisation only in certificates and only for triangular nests whose inner entry bound is the outer potential (`triOk`) or what it has lost (`j < i`, node `whileUp`), with constant entry bounds (merge sort is quadratic), calling contexts are intervals of integer
-  arguments only (no relations, globals or callee effects; none for self-recursive functions),
+  arguments only (no relations, globals or callee effects; for a function that calls itself, only the parameters it never writes and passes unchanged to every call of itself, `passedThrough`, 2026-12-10), a factor pinned to one value by the facts multiplies like a constant,
   numeric bounds only, `switch` = sum of cases.
 
 ## Responsible release of AI-assisted mathematics (MANDATORY)
