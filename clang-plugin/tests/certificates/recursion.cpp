@@ -147,6 +147,12 @@ CROSSCHECK_REALTIME void splitLoop(long n, long k) {
   }
 }
 
+// A loop counted by a 64-bit unsigned size: the certificate states es <= 2^62 (proved at each
+// call), so that the counter is stored without wrap-around (quicksort's swap of two elements)
+CROSSCHECK_REALTIME void copyBytes(char *a, const char *b, unsigned long es) {
+  for (unsigned long i = 0; i < es; i++) a[i] = b[i];
+}
+
 // A call of itself on n / 2: the argument is first stored into a scratch variable, with the facts
 // 2 t <= n <= 2 t + 1 (mini-C `div`), so that n falls at each call (a linear bound for now)
 CROSSCHECK_REALTIME int bits(int n) {

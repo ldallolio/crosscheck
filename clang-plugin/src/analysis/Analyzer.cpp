@@ -8416,6 +8416,14 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       up.sv = cert::unitVec(it->second);
       up.c = -((std::int64_t(1) << uw->second) - 1);
       pre.push_back(up);
+    } else {
+      // A 64-bit unsigned parameter: at most 2^62, a condition of the certificate (not given by
+      // its type), proved at every call; so that a counter up to it can be stored without
+      // wrap-around (the stores of certStore are checked up to 2^62)
+      Lin up;
+      up.sv = cert::unitVec(it->second);
+      up.c = -(std::int64_t(1) << 62);
+      pre.push_back(up);
     }
   }
   pre = cert::normalize(pre);
