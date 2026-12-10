@@ -121,13 +121,17 @@ inductive ExCert where
   deriving Repr
 
 /-- How a logarithmic term of the smaller potential compares with the one of the larger at the same
-    position: `same` (its argument at most the other's, its coefficient too), `half` (its argument at
-    least 1 and at most half the other's: its logarithm is one less, which frees its coefficient,
-    certificates of `2 e_B ≤ e_A` and `1 ≤ e_B`), `small` (its argument at most 1: it is `0`). -/
+    position (`x` its argument, `y` the other's):
+    - `same`: `x ≤ y`, and its coefficient at most the other's;
+    - `half`: `2 x ≤ y` and `2 ≤ y`: its logarithm is at least one less, which frees its coefficient
+      (certificates of `2 x ≤ y` and `2 ≤ y`; if `x ≤ 0` its logarithm is `0` and the other's at least 1);
+    - `small`: `x ≤ 1`: it is `0`;
+    - `dbl`: `x ≤ 2 y`: its logarithm is at most one more, which costs its coefficient. -/
 inductive LgCert where
   | same (c : Nat × List Nat)
   | half (c₁ c₂ : Nat × List Nat)
   | small (c : Nat × List Nat)
+  | dbl (c : Nat × List Nat)
   deriving Repr
 
 /-- A certificate of `w + B ≤ A`: the comparison of the whole potentials as polynomials
@@ -203,31 +207,32 @@ def qLe0 (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
 /-- The logarithmic term `0`. -/
 def lgZero : Nat × Lin := (0, Lin.const 0)
 
-/-- One logarithmic term of `B` against the one of `A` at the same position: whether it is shown, and
-    what it frees (`half`). -/
-def lgOne (P : List Lin) (tB tA : Nat × Lin) : LgCert → Bool × Nat
-  | .same c => (decide (tB.1 ≤ tA.1) && entails1 P (tB.2.add (tA.2.smul (-1))) c, 0)
+/-- One logarithmic term of `B` against the one of `A` at the same position: whether it is shown,
+    what it frees on `A`'s side (`half`) and what it costs on `B`'s side (`dbl`). -/
+def lgOne (P : List Lin) (tB tA : Nat × Lin) : LgCert → Bool × Nat × Nat
+  | .same c => (decide (tB.1 ≤ tA.1) && entails1 P (tB.2.add (tA.2.smul (-1))) c, 0, 0)
   | .half c₁ c₂ =>
       (decide (tB.1 ≤ tA.1) && entails1 P ((tB.2.smul 2).add (tA.2.smul (-1))) c₁ &&
-        entails1 P ((Lin.const 1).add (tB.2.smul (-1))) c₂, tB.1)
-  | .small c => (entails1 P (tB.2.add (Lin.const (-1))) c, 0)
+        entails1 P ((Lin.const 2).add (tA.2.smul (-1))) c₂, tB.1, 0)
+  | .small c => (entails1 P (tB.2.add (Lin.const (-1))) c, 0, 0)
+  | .dbl c => (decide (tB.1 ≤ tA.1) && entails1 P (tB.2.add (tA.2.smul (-2))) c, 0, tB.1)
 
 /-- The logarithmic terms of `B` against those of `A`, one certificate per term of `B` (a missing term
     of `A` is `0`; the other terms of `A` are left out, being at least `0`): whether they are shown,
-    and what they free. -/
-def lgLe (P : List Lin) : List (Nat × Lin) → List (Nat × Lin) → List LgCert → Bool × Nat
-  | [], _, _ => (true, 0)
-  | _ :: _, _, [] => (false, 0)
+    what they free on `A`'s side and what they cost on `B`'s side. -/
+def lgLe (P : List Lin) : List (Nat × Lin) → List (Nat × Lin) → List LgCert → Bool × Nat × Nat
+  | [], _, _ => (true, 0, 0)
+  | _ :: _, _, [] => (false, 0, 0)
   | tB :: Bs, As, c :: cs =>
       let r := lgOne P tB (As.headD lgZero) c
       let s := lgLe P Bs As.tail cs
-      (r.1 && s.1, r.2 + s.2)
+      (r.1 && s.1, r.2.1 + s.2.1, r.2.2 + s.2.2)
 
 /-- Under `P`, `w + B ≤ A`: the logarithmic terms of `B` against those of `A` (`lgLe`), what they
     free added to `A`'s constant, then the rest (`qLe0`). -/
 def qLe (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
   let r := lgLe P B.lg A.lg c.lg
-  r.1 && qLe0 P w ⟨B.base, B.ex, B.po, []⟩ ⟨⟨A.base.k + r.2, A.base.es⟩, A.ex, A.po, []⟩ c
+  r.1 && qLe0 P w ⟨⟨B.base.k + r.2.2, B.base.es⟩, B.ex, B.po, []⟩ ⟨⟨A.base.k + r.2.1, A.base.es⟩, A.ex, A.po, []⟩ c
 
 /-! ### Arrays
 

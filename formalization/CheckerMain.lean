@@ -960,13 +960,40 @@ def parseExCert (j : Json) : Except String ExCert := do
         | _ => pure (some (← getNat b "E", ← parseFarkas (← field b "f")))
       pure (.split (← (← field sp "a").getBool?) relB)
 
+/-- The logarithmic terms of a summary's bound, `"lgb": [[a, j], ...]` (optional):
+    `a · ⌊log₂ max(1, γⱼ)⌋` (Lean `FunCert.lgb`). -/
+def parseLgb (k : Json) : Except String (List (Nat × Nat)) := do
+  match k.getObjVal? "lgb" with
+  | .error _ => pure []
+  | .ok v =>
+    let rows ← match v.getArr? with
+      | .ok a => pure a.toList
+      | .error _ => throw "lgb must be an array"
+    rows.mapM fun r => do
+      match ← natList r "lgb" with
+      | [a, g] => pure (a, g)
+      | _ => throw "a logarithmic term of a bound is [coefficient, variable]"
+
+/-- A comparison of logarithmic terms: `{"same": farkas}`, `{"half": [farkas, farkas]}` or
+    `{"small": farkas}` (Lean `LgCert`). -/
+def parseLgCert (j : Json) : Except String LgCert := do
+  match j.getObjVal? "same", j.getObjVal? "half", j.getObjVal? "small", j.getObjVal? "dbl" with
+  | .ok c, _, _, _ => pure (.same (← parseFarkas c))
+  | _, .ok (.arr #[c₁, c₂]), _, _ => pure (.half (← parseFarkas c₁) (← parseFarkas c₂))
+  | _, _, .ok c, _ => pure (.small (← parseFarkas c))
+  | _, _, _, .ok c => pure (.dbl (← parseFarkas c))
+  | _, _, _, _ => throw "a comparison of logarithmic terms is same, half, small or dbl"
+
 /-- The certificate of a comparison: `{"poly": tree}` (the potentials compared as polynomials,
     by a tree of cases) or `{"base": tree, "ex": [...]}` (with exponential terms: one comparison
     per exponential term, and the linear parts by a tree of cases). -/
 def parsePotCert (j : Json) : Except String QCert := do
+  let lg ← match j.getObjVal? "lg" with
+    | .ok _ => parseArr j "lg" parseLgCert
+    | .error _ => pure []
   match j.getObjVal? "poly" with
-  | .ok t => pure (qc (← parseCaseTree t))
-  | .error _ => pure ⟨← parseCaseTree (← field j "base"), ← parseArr j "ex" parseExCert, none⟩
+  | .ok t => pure { qc (← parseCaseTree t) with lg := lg }
+  | .error _ => pure ⟨← parseCaseTree (← field j "base"), ← parseArr j "ex" parseExCert, none, lg⟩
 
 def parsePot1 (j : Json) : Except String Pot := do
   pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩
@@ -984,7 +1011,11 @@ def parsePot (j : Json) : Except String QPot := do
   let po ← match j.getObjVal? "po" with
     | .ok _ => parseArr j "po" fun t => do pure (← getNat t "q", ← parseArr t "fs" parseLin)
     | .error _ => pure []
-  pure ⟨← parsePot1 j, ex, po⟩
+  -- logarithmic terms `{"q", "e"}`: `q · ⌊log₂ max(1, e)⌋`
+  let lg ← match j.getObjVal? "lg" with
+    | .ok _ => parseArr j "lg" fun t => do pure (← getNat t "q", ← parseLin (← field t "e"))
+    | .error _ => pure []
+  pure ⟨← parsePot1 j, ex, po, lg⟩
 
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with
@@ -1102,7 +1133,7 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
               | .error _ => pure []
             pure (some (nameOf k "name", ⟨pre, ← getSB k "bound", [], mods, none, ← match k.getObjVal? "defs" with
               | .ok _ => parseArr k "defs" parseLin
-              | .error _ => pure []⟩)),
+              | .error _ => pure [], ← parseLgb k⟩)),
       ← match c.getObjVal? "numeric" with
         | .error _ => pure none
         | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert"))),

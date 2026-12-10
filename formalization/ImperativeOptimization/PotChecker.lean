@@ -311,7 +311,7 @@ abbrev lgOf (e : Lin) (ρ s : Env) : ℕ := Nat.log 2 (e.eval ρ s).toNat
 /-- One comparison of logarithmic terms. -/
 theorem lgOne_sound {P : List Lin} {tB tA : ℕ × Lin} {c : LgCert}
     (h : (lgOne P tB tA c).1 = true) {ρ s : Env} (hP : holds P ρ s) :
-    tB.1 * lgOf tB.2 ρ s + (lgOne P tB tA c).2 ≤ tA.1 * lgOf tA.2 ρ s := by
+    tB.1 * lgOf tB.2 ρ s + (lgOne P tB tA c).2.1 ≤ tA.1 * lgOf tA.2 ρ s + (lgOne P tB tA c).2.2 := by
   cases c with
   | same c =>
     simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
@@ -327,13 +327,20 @@ theorem lgOne_sound {P : List Lin} {tB tA : ℕ × Lin} {c : LgCert}
     have e₂ := entails1_sound h₂ hP
     rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at e₁
     rw [Lin.add_eval, Lin.smul_eval, Lin.const_eval] at e₂
-    -- the argument of `B` at least 1, twice it at most that of `A`: its logarithm is one less
-    have hpos : (tB.2.eval ρ s).toNat ≠ 0 := by omega
-    have hdbl : Nat.log 2 ((tB.2.eval ρ s).toNat * 2) = lgOf tB.2 ρ s + 1 :=
-      Nat.log_mul_base (by norm_num) hpos
-    have hle : (tB.2.eval ρ s).toNat * 2 ≤ (tA.2.eval ρ s).toNat := by omega
+    -- the logarithm of `x` is at least one below that of `y`, or `x ≤ 0` and `y ≥ 2`
     have hmono : lgOf tB.2 ρ s + 1 ≤ lgOf tA.2 ρ s := by
-      rw [← hdbl]; exact Nat.log_mono_right hle
+      by_cases hx : (tB.2.eval ρ s).toNat = 0
+      · have : lgOf tB.2 ρ s = 0 := by simp [lgOf, hx]
+        rw [this]
+        have h2 : 2 ≤ (tA.2.eval ρ s).toNat := by omega
+        have := Nat.log_mono_right (b := 2) h2
+        have h22 : Nat.log 2 2 = 1 := by decide
+        rw [h22] at this
+        simpa [lgOf] using this
+      · have hdbl : Nat.log 2 ((tB.2.eval ρ s).toNat * 2) = lgOf tB.2 ρ s + 1 :=
+          Nat.log_mul_base (by norm_num) hx
+        have hle : (tB.2.eval ρ s).toNat * 2 ≤ (tA.2.eval ρ s).toNat := by omega
+        rw [← hdbl]; exact Nat.log_mono_right hle
     have := Nat.mul_le_mul_left tB.1 hmono
     have := Nat.mul_le_mul_right (lgOf tA.2 ρ s) hq
     nlinarith
@@ -345,6 +352,23 @@ theorem lgOne_sound {P : List Lin} {tB tA : ℕ × Lin} {c : LgCert}
       have : (tB.2.eval ρ s).toNat ≤ 1 := by omega
       exact Nat.le_zero.mp (le_trans (Nat.log_mono_right this) (by simp))
     simp [h0]
+  | dbl c =>
+    simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
+    obtain ⟨hq, h₁⟩ := h
+    have e₁ := entails1_sound h₁ hP
+    rw [Lin.add_eval, Lin.smul_eval] at e₁
+    -- the logarithm of `x` is at most one above that of `y`
+    have hmono : lgOf tB.2 ρ s ≤ lgOf tA.2 ρ s + 1 := by
+      by_cases hy : (tA.2.eval ρ s).toNat = 0
+      · have : (tB.2.eval ρ s).toNat = 0 := by omega
+        simp [lgOf, this]
+      · have hdbl : Nat.log 2 ((tA.2.eval ρ s).toNat * 2) = lgOf tA.2 ρ s + 1 :=
+          Nat.log_mul_base (by norm_num) hy
+        have hle : (tB.2.eval ρ s).toNat ≤ (tA.2.eval ρ s).toNat * 2 := by omega
+        rw [← hdbl]; exact Nat.log_mono_right hle
+    have := Nat.mul_le_mul_left tB.1 hmono
+    have := Nat.mul_le_mul_right (lgOf tA.2 ρ s) hq
+    nlinarith
 
 theorem lgVal_head (ρ s : Env) (ts : List (ℕ × Lin)) :
     lgVal ts ρ s = (ts.headD lgZero).1 * lgOf (ts.headD lgZero).2 ρ s + lgVal ts.tail ρ s := by
@@ -355,7 +379,7 @@ theorem lgVal_head (ρ s : Env) (ts : List (ℕ × Lin)) :
 /-- The logarithmic terms of `B` and what they free are at most those of `A`. -/
 theorem lgLe_sound {P : List Lin} {ρ s : Env} (hP : holds P ρ s) :
     ∀ (Bs As : List (ℕ × Lin)) (cs : List LgCert), (lgLe P Bs As cs).1 = true →
-      lgVal Bs ρ s + (lgLe P Bs As cs).2 ≤ lgVal As ρ s
+      lgVal Bs ρ s + (lgLe P Bs As cs).2.1 ≤ lgVal As ρ s + (lgLe P Bs As cs).2.2
   | [], As, _, _ => by simp [lgLe, lgVal]
   | _ :: _, _, [], h => by simp [lgLe] at h
   | tB :: Bs, As, c :: cs, h => by
