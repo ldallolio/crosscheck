@@ -240,6 +240,7 @@ except for the following, each with the assumption it needs listed in the report
 | `tab[i]` from a `const` integer array with a constant initializer | an unknown value in [min, max] of the entries | none (an out-of-bounds read is undefined behaviour, like signed overflow) |
 | `y >> k`, `y / c`, `y % c`, `y & m` with constants | facts `c·q ≤ y ≤ c·q + c − 1` etc., when `y ≥ 0` is proved | none |
 | `while (--j)`, `if (x)` | tests `!= 0` (also in C, where they have no conversion to `bool`) | none |
+| local or parameter pointer to an object of known size (not `void *`, not a function pointer) | tracked as its address: `p + k` moves by `k` elements, `p - q` counts the elements between, `p < q` compares addresses (no range, never wraps) | the pointers a function compares or subtracts point into the same array or one past its end, as C requires |
 
 The option `input-range=LO,HI` assumes every integer input without a declared range
 (parameters and such fields) in `[LO, HI]` (unsigned) or `[-HI, HI]` (signed): a harness
@@ -728,8 +729,12 @@ machine) the analysis without certificates went from 202 to 86 s with Z3 5.1.0 a
   arguments, values of globals, and what a callee leaves in memory are not passed
   to the callee or back; recursive functions get no context. The analysis' bounds are
   numbers (certificates add summaries in the parameters).
-- **Integers only.** Loop counters that are pointers, iterators or floating-point
-  values are not tracked; iterate by index or state the bound. Range-`for` is
+- **Integers and pointers only.** Loop counters that are iterators or floating-point
+  values are not tracked; iterate by index or state the bound. Pointers are tracked for
+  the bounds of the analysis only: mini-C refuses them, so a function with a tracked
+  pointer gets no validated certificate. A difference of pointers to elements larger than
+  one byte is a new unknown each time it is computed (a precondition on `b - a` does not
+  reach a loop over `b - a`). Range-`for` is
   supported over C arrays and `std::array`.
 - **Not supported:** `goto`, mutual recursion, concurrency, condition variables in
   `while`/`for`, `if consteval`.
