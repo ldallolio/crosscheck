@@ -403,11 +403,21 @@ struct CaseTreeC {
 
 /// Lean `QCert`: a comparison of potentials, as polynomials (`poly`), or, with exponential terms,
 /// one comparison per exponential term (`ex`) and the linear parts (`base`, a tree of cases).
+/// Lean `LgCert`: how one logarithmic term of the smaller potential compares with the one of the
+/// larger at the same position (`x` its argument, `y` the other's): `Same` (`x <= y`), `Half`
+/// (`2 x <= y` and `2 <= y`: frees its coefficient), `Small` (`x <= 1`: it is 0), `Dbl` (`x <= 2 y`:
+/// costs its coefficient).
+struct LgCertC {
+  enum Kind { Same, Half, Small, Dbl } kind = Same;
+  Farkas c1, c2;
+};
+
 struct QCert {
   std::shared_ptr<const CaseTreeC> base;
   std::vector<ExCert> ex;  ///< one per exponential term (Lean `QCert.ex`)
   /// The whole potentials compared as polynomials (Lean `QCert.poly`); the other fields then unused.
   std::shared_ptr<const CaseTreeC> poly;
+  std::vector<LgCertC> lg;  ///< one per logarithmic term of the smaller potential (Lean `QCert.lg`)
   QCert() = default;
 };
 
@@ -442,6 +452,7 @@ struct Pot {
   std::vector<ExpTerm> ex;
   std::vector<MonoPotC> mo;
   std::vector<std::pair<std::uint64_t, std::vector<Lin>>> po;  ///< polynomial terms (Lean `QPot.po`)
+  std::vector<std::pair<std::uint64_t, Lin>> lg;  ///< logarithmic terms `q * floor(log2 max(1, e))` (Lean `QPot.lg`)
   Pot() = default;
   Pot(Lin l) : es{std::move(l)} {}  // NOLINT: a Lin is the potential max(0, l)
   Pot(std::uint64_t k0, std::vector<Lin> l) : k(k0), es(std::move(l)) {}
@@ -457,6 +468,8 @@ struct CallSummary {
   /// Logical variables defined from the others (Lean `FunCert.defs`): the one numbered
   /// `arguments + k` is `defs[k]` at the arguments, computed by the checker (`instX`).
   std::vector<Lin> defs;
+  /// Logarithmic terms of the bound (Lean `FunCert.lgb`): `(a, j)` is `a * floor(log2 max(1, gamma_j))`.
+  std::vector<std::pair<std::uint64_t, std::size_t>> lgb;
 };
 /// The callee's logical variables at a call (Lean `instX`): the arguments, then the defined ones.
 std::vector<PExp> instX(const CallSummary& F, const std::vector<PExp>& inst);
