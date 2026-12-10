@@ -224,6 +224,22 @@ PY
 for m in lower_sq no_defs; do
   if "$checker" "$out/sort_$m.json" | grep -q '^ACCEPTED'; then echo "rangeSort mutation $m accepted"; exit 1; fi
 done
+# splitLoop: quicksort's loop, a call of itself inside a loop on one part of the range. Must be
+# rejected: the coefficient of the summary's bound lowered.
+grep -q '^ACCEPTED splitLoop: potential .*(recursive group of 1 function(s))' "$out/rec.chk" &&
+  grep -q '^VALIDATED splitLoop' "$out/rec.chk" || { cat "$out/rec.chk"; echo "splitLoop not certified"; exit 1; }
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/rec.json"))
+f = next(c for c in d["certificates"] if c["function"] == "splitLoop")
+k = f["recursive"]["index"]
+b = f["contracts"][k]["bound"]
+if isinstance(b, dict):
+    b["co"] = [max(0, x - 1) if x else x for x in b["co"]]
+json.dump({**d, "certificates": [f]}, open(f"{out}/split_lower.json", "w"))
+PY
+if "$checker" "$out/split_lower.json" | grep -q '^ACCEPTED'; then echo "splitLoop mutation lower accepted"; exit 1; fi
 # bits: a call of itself on n / 2, bound 3 + 6 log2 max(1, 2 n) (Lean `FunCert.lgb`, `LgCert`).
 # Must be rejected: the logarithm's coefficient or the constant lowered, the logarithm removed,
 # the value 2 n defined as n (the last call, on 0, no longer frees a unit), a rule `half` (which
