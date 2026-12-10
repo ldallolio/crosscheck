@@ -437,6 +437,9 @@ structure FunCert where
       variable numbered `inst.length + k` at a call is `defs[k]` at the arguments, computed by the
       checker (`instX`), e.g. `γ₂ = γ₁ - γ₀` for a bound in `hi - lo`. -/
   defs : List Lin := []
+  /-- Logarithmic terms of the bound (certificates with potentials): `(a, j)` is
+      `a · ⌊log₂ max(1, γⱼ)⌋`; a call of a function with such terms is refused by `check`. -/
+  lgb : List (Nat × Nat) := []
 
 /-- Iterations of `v ↦ ⌊(v - c) / a⌋` from `v` until `v ≤ 0`, with at most `fuel` steps. -/
 def downF : Nat → Nat → Nat → Int → Nat
@@ -756,7 +759,7 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
           F.bound.q.all (fun t => decide (t.2.1 < ubs.length) && decide (t.2.2 < ubs.length)) &&
           entailsAll P (ubGoals inst ubs) ubCerts &&
           SB.le (callBound w F.bound ubs) B &&
-          decide (Q = frameOf F.mods P)
+          decide (Q = frameOf F.mods P) && decide (F.lgb = [])
   | .frame _ _, _, _ => false
   -- an element of an array: an unknown value for this checker (the certificates with potentials
   -- know it, `PCmd.read`)

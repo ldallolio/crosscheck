@@ -420,7 +420,8 @@ def PCmd.erase : PCmd → ACmd
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
 /-- A summary with its bound multiplied by `d` (the contracts of a certificate with a divisor). -/
-def FunCert.scaleB (d : Nat) (F : FunCert) : FunCert := { F with bound := F.bound.smul d }
+def FunCert.scaleB (d : Nat) (F : FunCert) : FunCert :=
+  { F with bound := F.bound.smul d, lgb := F.lgb.map (fun t => (d * t.1, t.2)) }
 
 /-- Every cost of the program multiplied by `d` (a certificate with a divisor: it proves
     `d · cost ≤ potential`; theorem `PotScale.scaled_cost_le`). -/
@@ -465,6 +466,10 @@ def instX (F : FunCert) (inst : List PExp) : List PExp :=
 /-- `B` plus a callee's bound `b` at the arguments `inst`, as polynomial terms. -/
 def QPot.addCall (B : QPot) (b : SB) (inst : List PExp) : QPot :=
   ⟨⟨B.base.k + b.c, B.base.es⟩, B.ex, B.po ++ coTerms b.co inst 0 ++ qTerms b.q inst, B.lg⟩
+
+/-- `B` plus a callee's logarithmic terms `(a, j)` at the arguments `inst`. -/
+def QPot.addLg (B : QPot) (lgb : List (Nat × Nat)) (inst : List PExp) : QPot :=
+  ⟨B.base, B.ex, B.po, B.lg ++ lgb.map (fun t => (t.1, argLin inst t.2))⟩
 
 /-- `qLe` under `P` and the negation of each test. -/
 def exitAll (P : List Lin) (w : Nat) (B A : QPot) : List PExp → List QCert → Bool
@@ -565,7 +570,7 @@ def checkPotR (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (P
           entailsAll P (F.pre.map (fun e => e.inst (instX F inst)) ++ rankGoals self f (instX F inst))
             preCerts &&
           decide (Q = frameOfA ac F.mods P) && F.mods.all (fun x => B.allL (Lin.freeA ac x)) &&
-          qLe P w (B.addCall F.bound (instX F inst)) A cert
+          qLe P w ((B.addCall F.bound (instX F inst)).addLg F.lgb (instX F inst)) A cert
       | _ => false
   -- after the frame, the facts of `c`'s postcondition that do not mention `xs`, and the facts
   -- known before over `xs` only; the potential left by `c` must not mention `xs`, and the part
@@ -605,6 +610,11 @@ def coT : List Nat → Nat → List (Nat × List Lin)
 def sbPot (b : SB) : QPot :=
   ⟨⟨b.c, []⟩, [], coT b.co 0 ++ b.q.map (fun t => (t.1, [⟨[], unit t.2.1, 0⟩, ⟨[], unit t.2.2, 0⟩])), []⟩
 
+/-- A summary's bound as a potential: its symbolic bound and its logarithmic terms. -/
+def funPot (F : FunCert) : QPot :=
+  let p := sbPot F.bound
+  ⟨p.base, p.ex, p.po, F.lgb.map (fun t => (t.1, ⟨[], unit t.2, 0⟩))⟩
+
 /-- The certificate of one function of a recursive group: its index, its rank, its body with its
     precondition, potentials and postcondition; `boundCert` shows the potential at the entry at
     most the summary's bound, `postCerts` the summary's postcondition from the body's. -/
@@ -626,7 +636,7 @@ def recCertOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rc : RecCe
   match Γ[rc.idx]? with
   | some (some F) =>
       checkPotR ACtx.empty (some (grp, rc.rank)) Γ F.pre rc.pot rc.body rc.post rc.potAfter &&
-      qLe F.pre 0 rc.pot (sbPot F.bound) rc.boundCert && entailsAll rc.post F.post rc.postCerts &&
+      qLe F.pre 0 rc.pot (funPot F) rc.boundCert && entailsAll rc.post F.post rc.postCerts &&
       (rc.body.writes Γ).all (fun x => decide (x ∈ F.mods)) && decide (rc.rank.sv = []) &&
       decide (grp.lookup rc.idx = some rc.rank)
   | _ => false

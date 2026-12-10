@@ -483,7 +483,7 @@ theorem contractsOk_nil (Φ : ℕ → Cmd ℕ Env) : ContractsOk Φ [] := by
 
 /-- The summary of `f` at one valuation `ρ'` of its logical variables. -/
 def FunSpecAt (Φ : ℕ → Cmd ℕ Env) (f : ℕ) (F : FunCert) (ρ' : Env) : Prop :=
-  Valid Φ (holds F.pre ρ') (Φ f) (F.bound.eval ρ') (holds F.post ρ') ∧
+  Valid Φ (holds F.pre ρ') (Φ f) (F.cost ρ') (holds F.post ρ') ∧
     (∀ s t n, holds F.pre ρ' s → Exec Φ (Φ f) s t n → ∀ x, x ∉ F.mods → t x = s x)
 
 /-- The value of a rank: its part over the logical variables. -/
@@ -550,6 +550,17 @@ theorem qVal_addCall (B : QPot) (b : SB) (inst : List PExp) (ρ s : Env) :
     rw [coTerms_val]
     rfl
   simp only [qVal, QPot.addCall, potVal, tsVal_append, h1, qTerms_val, SB.eval]
+  omega
+
+/-- The value of `B` plus a callee's logarithmic terms at the arguments. -/
+theorem qVal_addLg (B : QPot) (lgb : List (ℕ × ℕ)) (inst : List PExp) (ρ s : Env) :
+    qVal (B.addLg lgb inst) ρ s =
+      qVal B ρ s + (lgb.map (fun t => t.1 * Nat.log 2 (instEnv inst s t.2).toNat)).sum := by
+  simp only [qVal, QPot.addLg, lgVal, List.map_append, List.sum_append, List.map_map]
+  have : (lgb.map ((fun t => t.1 * Nat.log 2 (t.2.eval ρ s).toNat) ∘ fun t => (t.1, argLin inst t.2))) =
+      lgb.map (fun t => t.1 * Nat.log 2 (instEnv inst s t.2).toNat) :=
+    List.map_congr_left (fun t _ => by simp [argLin_eval])
+  rw [this]
   omega
 
 /-- A potential that does not mention the variables of `M` has the same value in two states
@@ -1199,7 +1210,9 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
         have := entailsAll_sound hpreC hs.2 e he
         rwa [Lin.eval_view (hgc e he)] at this
       have hA := qLe_sound hle hs.2
-      rw [qVal_addCall, instEnv_view hinst] at hA
+      rw [qVal_addLg, qVal_addCall, instEnv_view hinst] at hA
+      have hcost : F.cost (instEnv (instX F inst) s) = F.bound.eval (instEnv (instX F inst) s) +
+          (F.lgb.map (fun t => t.1 * Nat.log 2 (instEnv (instX F inst) s t.2).toNat)).sum := rfl
       have hrank : ∀ grp cur rk, self = some (grp, cur) → grp.lookup f = some rk →
           1 ≤ rankVal cur ρ ∧ dot rk.sv s + rankVal rk (instEnv (instX F inst) s) + 1 ≤ rankVal cur ρ := by
         intro grp cur rk hself hlook
@@ -1528,7 +1541,7 @@ theorem eqPot_rejected :
 /-! ### Calls of functions with a summary -/
 
 /-- A contract of constant cost 3 that changes nothing. -/
-def three : FunCert := ⟨[], SB.const 3, [], [], none, []⟩
+def three : FunCert := ⟨[], SB.const 3, [], [], none, [], []⟩
 
 /-- `f₀(); f₀()`, each call costing at most 3. -/
 def callPot : PCmd :=
@@ -1552,14 +1565,14 @@ theorem callPot_contract : ContractsOk (fun _ => Cmd.atom 3 (fun s t => t = s)) 
   subst hF
   refine ⟨fun ρ s _ => ⟨fun n hn => ?_, fun t n he => ?_⟩, fun ρ s t n _ he x _ => ?_⟩
   · cases hn with
-    | stop => simp [three, SB.eval, SB.const, dotN]
-    | done he => cases he; simp [three, SB.eval, SB.const, dotN]
+    | stop => simp
+    | done he => cases he; simp [three, FunCert.cost, SB.eval, SB.const, dotN]
   · cases he; intro e he; simp [three] at he
   · cases he with
     | atom hr => rw [hr]
 
 /-- A callee whose bound is in its argument: `1 + 2·max(0, γ₀)`, it changes `x₁`. -/
-def lin2 : FunCert := ⟨[], ⟨1, [2], []⟩, [], [1], none, []⟩
+def lin2 : FunCert := ⟨[], ⟨1, [2], []⟩, [], [1], none, [], []⟩
 
 /-- The comparison by the sign of `x₀`: where `x₀ ≥ 0`, `A − B = 2·(max(0, x₀) − x₀)` (twice the
     third fact); where `x₀ ≤ 0`, `A − B = 2·max(0, x₀)` (twice the second fact). -/

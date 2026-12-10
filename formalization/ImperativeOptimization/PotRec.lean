@@ -212,7 +212,7 @@ structure RecMember (Φ : ℕ → Cmd ℕ Env) (Γ : List (Option FunCert)) (grp
     (f : ℕ) (rk : Lin) : Prop where
   cert : ∃ F c A Q B, Γ[f]? = some (some F) ∧ Φ f = c.toCmd ∧
     checkPotR ACtx.empty (some (grp, rk)) Γ F.pre A c Q B = true ∧
-    (∀ ρ s, holds F.pre ρ s → qVal A ρ s ≤ F.bound.eval ρ) ∧
+    (∀ ρ s, holds F.pre ρ s → qVal A ρ s ≤ F.cost ρ) ∧
     (∀ ρ t, holds Q ρ t → holds F.post ρ t) ∧ (∀ x ∈ c.writes Γ, x ∈ F.mods)
 
 /-- **Soundness of a recursive group.** Every function of the group (each with a rank over its
@@ -289,6 +289,17 @@ theorem qVal_sbPot (b : SB) (ρ s : Env) : qVal (sbPot b) ρ s = b.eval ρ := by
   simp only [qVal, sbPot, potVal, posSum, exVal, SB.eval, tsVal_append, h1, tsVal_q, hn]
   simp only [List.map_nil, List.sum_nil, Nat.add_zero, Nat.add_assoc]
 
+/-- The potential of a summary's bound has the summary's cost. -/
+theorem qVal_funPot (F : FunCert) (ρ s : Env) : qVal (funPot F) ρ s = F.cost ρ := by
+  have h := qVal_sbPot F.bound ρ s
+  have hl : lgVal (F.lgb.map (fun t => (t.1, (⟨[], unit t.2, 0⟩ : Lin)))) ρ s =
+      (F.lgb.map (fun t => t.1 * Nat.log 2 (ρ t.2).toNat)).sum := by
+    simp [lgVal, Lin.eval, dot, dot_unit, Function.comp_def]
+  simp only [qVal, funPot] at h ⊢
+  have hn : lgVal (sbPot F.bound).lg ρ s = 0 := by simp [sbPot, lgVal]
+  rw [hl, FunCert.cost]
+  omega
+
 theorem grp_lookup_mem {l : List (ℕ × Lin)} {a : ℕ} {b : Lin} (h : l.lookup a = some b) : (a, b) ∈ l := by
   induction l with
   | nil => simp at h
@@ -341,7 +352,7 @@ theorem recGroupOk_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
       refine ⟨⟨F, rc.body, rc.pot, rc.post, rc.potAfter, hF, hΦ rc hrcm, hc,
         fun ρ s hs => ?_, fun ρ t ht => entailsAll_sound hp ht, fun x hx => hw x hx⟩⟩
       have := qLe_sound hb hs
-      rw [qVal_sbPot] at this
+      rw [qVal_funPot] at this
       omega
     · simp at this
 
@@ -390,7 +401,7 @@ def recDownBody : PCmd :=
           (.havoc 2 1 (qc (.leaf 1 0 [])))))))
 
 /-- Its summary: precondition, bound, the variables it may change. -/
-def recDownF : FunCert := ⟨[⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩], ⟨3, [4], []⟩, [], [1, 2], none, []⟩
+def recDownF : FunCert := ⟨[⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩], ⟨3, [4], []⟩, [], [1, 2], none, [], []⟩
 
 /-- Its certificate in the group: rank, potentials, program, the comparison with the bound. -/
 def recDownRC : RecCert := ⟨0, ⟨[], [1], 0⟩, ⟨⟨3, [⟨[0, 0, 4], [], 0⟩]⟩, [], [], []⟩, [], ⟨⟨0, []⟩, [], [], []⟩, recDownBody,
@@ -403,7 +414,7 @@ theorem recDown_checks : recGroupOk [some recDownF] recDownGrp [recDownRC] = tru
 
 /-- Refused: a bound one unit smaller, and a constant rank (which does not fall). -/
 theorem recDown_rejected :
-    recGroupOk [some ⟨recDownF.pre, ⟨2, [4], []⟩, [], recDownF.mods, none, []⟩] recDownGrp [recDownRC] = false ∧
+    recGroupOk [some ⟨recDownF.pre, ⟨2, [4], []⟩, [], recDownF.mods, none, [], []⟩] recDownGrp [recDownRC] = false ∧
     recGroupOk [some recDownF] [(0, ⟨[], [], 1⟩)] [{ recDownRC with rank := ⟨[], [], 1⟩ }] = false := by
   decide
 
@@ -537,7 +548,7 @@ def recSplitBody : PCmd :=
                   (.havoc 3 1 (qc (.leaf 1 0 [])))))))))))
 
 /-- Its summary: precondition, bound, the variables it may change. -/
-def recSplitF : FunCert := ⟨[⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩, ⟨[0, 0, 0, 1], [0, -1], 0⟩, ⟨[0, 0, 0, -1], [0, 1], 0⟩], ⟨6, [40], []⟩, [], [1, 2, 3, 4], none, []⟩
+def recSplitF : FunCert := ⟨[⟨[0, 0, 1], [-1], 0⟩, ⟨[0, 0, -1], [1], 0⟩, ⟨[0, 0, 0, 1], [0, -1], 0⟩, ⟨[0, 0, 0, -1], [0, 1], 0⟩], ⟨6, [40], []⟩, [], [1, 2, 3, 4], none, [], []⟩
 
 /-- Its certificate in the group: rank, potentials, program, the comparison with the bound. -/
 def recSplitRC : RecCert := ⟨0, ⟨[], [1], 0⟩, ⟨⟨6, [⟨[0, 0, 40], [], 0⟩]⟩, [], [], []⟩, [], ⟨⟨0, []⟩, [], [], []⟩, recSplitBody,
@@ -575,7 +586,7 @@ theorem recValidated_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert
     {r : ℕ} {j : JStmt} (hv : validateJ [] Γ.length rc.body.erase r j = true)
     (hq : ∀ p, p < Γ.length → Quiet Γ.length (costVar :: ghostSet r j) (ghostSet r j) (Φ p))
     (ρ σ : Env) (hσ : holds F.pre ρ σ) :
-    (∀ τ n, JExecD Φ j σ τ .stop n → n ≤ F.bound.eval ρ) ∧
+    (∀ τ n, JExecD Φ j σ τ .stop n → n ≤ F.cost ρ) ∧
       (∀ τ o n, JExecD Φ j σ τ o n → o ≠ .stop →
         ∃ τ', Agree (costVar :: ghostSet r j) τ τ' ∧ holds F.post ρ τ') := by
   have hok := h
@@ -584,7 +595,7 @@ theorem recValidated_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert
   simp only [recCertOk, hF, Bool.and_eq_true, decide_eq_true_eq] at hc
   have hspec := recGroupOk_sound Φ h hΦ hother rc.idx rc.rank F hc.2 hF
   refine validateJ_transfer (Φ := Φ) (by simp) hv hq (I := holds F.pre ρ) (O := holds F.post ρ)
-    (K := fun _ => F.bound.eval ρ) (fun s hs => ?_) σ hσ
+    (K := fun _ => F.cost ρ) (fun s hs => ?_) σ hσ
   rw [erase_toCmd, ← hΦ rc hrc]
   exact hspec.1 ρ s hs
 
