@@ -16,6 +16,7 @@
 #include "MiniC.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <cctype>
 #include <functional>
 #include <map>
@@ -598,6 +599,7 @@ class Analyzer {
     c.summary.ok = false;
     if (!loopError) c.summary.loopErrorsOnly = c.summary.report.loopErrorsOnly = false;
     if (c.summary.reason.empty()) c.summary.reason = root.empty() ? msg : root;
+    if (quiet_ > 0) return;  // a silent analysis (`monotoneContext`): nothing is reported
     if (!c.emitted.insert({loc.getRawEncoding(), msg}).second) return;
     const SourceManager& sm = ctx_.getSourceManager();
     if (loc.isValid() && sm.isInSystemHeader(sm.getExpansionLoc(loc))) return;
@@ -1190,6 +1192,19 @@ class Analyzer {
   /// recursive). Certified at the end of the run, once all their functions are analysed
   /// (`certifyGroup`).
   std::vector<const FunctionDecl*> recGroupOf(const FunctionDecl* def);
+  /// Silent analyses (`monotoneContext`): errors not printed, results not cached.
+  int quiet_ = 0;
+  std::deque<Summary> quietStore_;
+  /// For the function being checked by `monotoneContext`: per parameter, whether every call
+  /// of itself passes a value at most (first) / at least (second) the parameter's value at
+  /// its entry.
+  const FunctionDecl* monoTarget_ = nullptr;
+  std::vector<std::pair<bool, bool>> monotone_;
+  /// The calling context of a function that calls itself, keeping a parameter's upper end
+  /// only if every call of itself passes a value at most the parameter's value at the entry
+  /// (then no activation gets more than the first), and its lower end only if at least;
+  /// checked on a silent analysis in that context.
+  Context monotoneContext(const FunctionDecl* def, const Context& context);
   std::map<const FunctionDecl*, std::vector<const FunctionDecl*>> recGroups_;
   std::vector<std::vector<const FunctionDecl*>> pendingGroups_;
   void certifyGroup(const std::vector<const FunctionDecl*>& group);
@@ -1299,8 +1314,13 @@ LinExpr Analyzer::arith(BinaryOperatorKind op, const LinExpr& a, const LinExpr& 
       if (auto c = pinned(b)) return a.scaled(*c);
       return unknown(t);
     }
-    case BO_Div:
-      return b.isConstant() ? divide(b.constantTerm()) : unknown(t);
+    case BO_Div: {
+      if (b.isConstant()) return divide(b.constantTerm());
+      // a divisor that the facts pin to one number is that number (`(pj - a) / es`, `es = 24`)
+      const std::optional<Interval> r = boundsOf(syms_, s.facts, b);
+      if (r && r->lo && r->hi && *r->lo == *r->hi) return divide(*r->lo);
+      return unknown(t);
+    }
     case BO_Rem: {
       if (!b.isConstant() || b.constantTerm() <= 0) return unknown(t);
       std::int64_t c = b.constantTerm();
@@ -3885,16 +3905,13 @@ void Analyzer::recordCall(const CallExpr* call, const FunctionDecl* fd,
     if (!fd->hasBody(def) || !def->getBody() || def->isDependentContext()) return;
     if (def->getCanonicalDecl() == fc.fn->getCanonicalDecl()) return;
   }
-  // A function that calls itself: only the parameters that keep their value in every
-  // activation get a context (the facts of the first activation then hold in all of them).
-  const std::vector<bool> fixed = !contract && callsItself(def) ? passedThrough(def) : std::vector<bool>{};
-  if (!contract && callsItself(def) && std::none_of(fixed.begin(), fixed.end(), [](bool b) { return b; })) return;
+  // A function that calls itself: every parameter's interval is recorded; `analyzeFunction`
+  // keeps only those that hold in every activation (`monotoneContext`).
 
   Context here(def->getNumParams());
   for (unsigned i = 0; i < def->getNumParams() && i < args.size(); ++i) {
     QualType pt = def->getParamDecl(i)->getType();
     if (!isIntType(pt) || pt.isVolatileQualified() || args[i].poisoned()) continue;
-    if (!fixed.empty() && !fixed[i]) continue;
     // The argument must already have the parameter's type, so that its value
     // is the parameter's value (no conversion in between). For a contract, a
     // conversion is allowed when the interval fits the parameter's type.
@@ -3949,6 +3966,17 @@ Context Analyzer::contextFor(const CallExpr* call, const FunctionDecl* def) {
 const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context& context) {
   SummaryKey key{def->getCanonicalDecl(), context};
   if (auto it = cache_.find(key); it != cache_.end()) return it->second;
+  // A function that calls itself, in a context: only the ends that hold in every activation.
+  if (quiet_ == 0 && !context.empty() && callsItself(def)) {
+    const Context kept = monotoneContext(def, context);
+    if (!(kept == context)) {
+      const bool none = std::all_of(kept.begin(), kept.end(), [](const Interval& i) { return i.unconstrained(); });
+      // the analysis in the context that holds, also filed under the context asked for (the
+      // callers find their calls' analyses by it)
+      Summary copy = analyzeFunction(def, none ? Context{} : kept);
+      return cache_.emplace(std::move(key), std::move(copy)).first->second;
+    }
+  }
 
   stack_.push_back(std::make_unique<FnCtx>());
   FnCtx& fc = cur();
@@ -4003,12 +4031,16 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
   // Calling context: facts on the parameter symbols, proved at the call sites
   // this analysis is used for (for a function that calls itself, only on the parameters
   // that keep their value in every activation, `passedThrough`).
+  // For a function that calls itself, these ends hold in every activation (`monotoneContext`
+  // kept only those), so the bounds of its recursion may use them too.
+  std::vector<Constraint> contextFacts;
   for (std::size_t i = 0; i < context.size() && i < fc.summary.paramSyms.size(); ++i) {
     if (!fc.summary.paramSyms[i]) continue;
     LinExpr p = LinExpr::symbol(*fc.summary.paramSyms[i]);
-    if (context[i].lo) init.facts.push_back(ge(p, LinExpr::constant(*context[i].lo)));
-    if (context[i].hi) init.facts.push_back(le(p, LinExpr::constant(*context[i].hi)));
+    if (context[i].lo) contextFacts.push_back(ge(p, LinExpr::constant(*context[i].lo)));
+    if (context[i].hi) contextFacts.push_back(le(p, LinExpr::constant(*context[i].hi)));
   }
+  init.facts.insert(init.facts.end(), contextFacts.begin(), contextFacts.end());
 
   // Walk the body.
   Cost cost{};
@@ -4025,6 +4057,27 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
   }
   cost = flat(seq(cost, exec(def->getBody(), states)));
 
+  // The function checked by `monotoneContext`: does each parameter only shrink (grow) along
+  // the calls of itself? (the value passed, under the facts at the call, against the value at
+  // the entry)
+  if (monoTarget_ && def->getCanonicalDecl() == monoTarget_ && quiet_ > 0) {
+    monotone_.assign(def->getNumParams(), {true, true});
+    for (std::size_t j = 0; j < fc.slotParams.size() && j < fc.slotSyms.size(); ++j) {
+      const LinExpr p = LinExpr::symbol(fc.slotSyms[j]);
+      auto& [down, up] = monotone_[fc.slotParams[j]];
+      for (const RecSite& site : fc.recSites) {
+        if (j >= site.args.size() || site.args[j].poisoned()) { down = up = false; break; }
+        down = down && entails(syms_, site.premises, le(site.args[j], p));
+        up = up && entails(syms_, site.premises, ge(site.args[j], p));
+      }
+    }
+    // parameters without a slot: nothing known
+    std::vector<bool> slotted(def->getNumParams(), false);
+    for (unsigned i : fc.slotParams) slotted[i] = true;
+    for (unsigned i = 0; i < def->getNumParams(); ++i)
+      if (!slotted[i]) monotone_[i] = {false, false};
+  }
+
   // Recursion.
   Sat total = cost.units;
   if (!(cost.rec == Sat::of(0))) {
@@ -4039,6 +4092,7 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
     depth.slots = entry.size();
     depth.entry = entry;
     depth.entryFacts = fc.summary.requires_;
+    depth.entryFacts.insert(depth.entryFacts.end(), contextFacts.begin(), contextFacts.end());
     for (const RecSite& site : fc.recSites)
       depth.steps.push_back(RankingProblem::Step{entry, site.args, site.premises});
     std::optional<RankingResult> d = synthesizeRanking(syms_, depth);
@@ -4049,6 +4103,7 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
       size.slots = entry.size();
       size.entry = entry;
       size.entryFacts = fc.summary.requires_;
+      size.entryFacts.insert(size.entryFacts.end(), contextFacts.begin(), contextFacts.end());
       for (const State& s : states)
         size.paths.push_back(SizeProblem::Path{entry, s.selfCalls, s.facts});
       u = synthesizeSizePotential(syms_, size);
@@ -4167,7 +4222,49 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
   fc.summary.callKeys = fc.callKeys;
   Summary done = std::move(fc.summary);
   stack_.pop_back();
+  if (quiet_ > 0) {  // a silent analysis: kept apart, never reused
+    quietStore_.push_back(std::move(done));
+    return quietStore_.back();
+  }
   return cache_.emplace(std::move(key), std::move(done)).first->second;
+}
+
+Context Analyzer::monotoneContext(const FunctionDecl* def, const Context& context) {
+  const std::vector<bool> fixed = passedThrough(def);
+  bool check = false;
+  for (std::size_t i = 0; i < context.size(); ++i)
+    if (!context[i].unconstrained() && !(i < fixed.size() && fixed[i])) check = true;
+  if (!check) return context;  // only parameters passed through unchanged
+  const FunctionDecl* before = monoTarget_;
+  monoTarget_ = def->getCanonicalDecl();
+  monotone_.clear();
+  // the silent analysis must leave no trace: the count of analyses in context per function
+  // (`contextFor`, at most 8) is restored afterwards
+  const auto specialisationsBefore = specialisations_;
+  ++quiet_;
+  analyzeFunction(def, context);
+  --quiet_;
+  specialisations_ = specialisationsBefore;
+  monoTarget_ = before;
+  if (quiet_ == 0) quietStore_.clear();
+  Context kept = context;
+  for (std::size_t i = 0; i < kept.size(); ++i) {
+    if (i < fixed.size() && fixed[i]) continue;
+    const bool down = i < monotone_.size() && monotone_[i].first;
+    const bool up = i < monotone_.size() && monotone_[i].second;
+    if (!down) kept[i].hi.reset();
+    if (!up) kept[i].lo.reset();
+  }
+  if (std::getenv("CROSSCHECK_CTX_DEBUG")) {
+    std::string a, b;
+    auto show = [](const Interval& v) {
+      return "[" + (v.lo ? std::to_string(*v.lo) : std::string("-")) + "," + (v.hi ? std::to_string(*v.hi) : std::string("-")) + "]";
+    };
+    for (const Interval& v : context) a += show(v);
+    for (const Interval& v : kept) b += show(v);
+    std::fprintf(stderr, "monotone %s: %s -> %s\n", def->getNameAsString().c_str(), a.c_str(), b.c_str());
+  }
+  return kept;
 }
 
 // ===========================================================================
