@@ -412,7 +412,7 @@ at the arguments; the checker computes it at each call (Lean `instX`), so the ce
 give it. The plugin gives a function of a recursive group with two or three parameters the
 differences of its parameters (`hi - lo`), with their facts in its precondition, and writes its
 bound in the difference that is its rank (`rangeDown` in `recursion.cpp`: `6 + 8 (hi - lo) +
-8 (hi - lo)^2`). A function that calls itself twice on the parts of its range gets no bound yet.
+8 (hi - lo)^2`). A function that calls itself on both parts of its range (`rangeSort`, quicksort's shape) gets `3 + 29 (hi - lo) + 29 (hi - lo)^2`.
 
 A summary may also have a field `"lgb": [[a, j], ...]`: logarithmic terms `a * floor(log2 max(1,
 γj))` of its bound (Lean `FunCert.lgb`). A call pays them at the arguments (Lean `QPot.addLg`); a

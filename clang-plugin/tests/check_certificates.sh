@@ -151,8 +151,8 @@ for e in 'ACCEPTED fac: potential 5 + max(0, 8*fac::n) (recursive group of 1 fun
          'ACCEPTED sumto: potential 68 + max(0, 70*sumto::n) (recursive group of 1 function(s))' \
          'ACCEPTED walk: potential 3 + max(0, 6*walk::b) (recursive group of 1 function(s))' \
          'ACCEPTED poll: potential 22 + max(0, 27*poll::n) (recursive group of 1 function(s), relative to the assumed contracts)' \
-         'ACCEPTED split: potential 6 + max(0, 40*split::n) (recursive group of 1 function(s))' \
-         'ACCEPTED sorter: potential 3 + max(0, 18*sorter::n) + 30 * max(0, sorter::n) * max(0, sorter::n) (recursive group of 1 function(s))' \
+         'ACCEPTED split: potential 3 + max(0, 40*split::n) (recursive group of 1 function(s))' \
+         'ACCEPTED sorter: potential 3 + max(0, 3*sorter::n) + 30 * max(0, sorter::n) * max(0, sorter::n) (recursive group of 1 function(s))' \
          'ACCEPTED rangeDown: potential 6 + max(0, -8*rangeDown::lo + 8*rangeDown::hi) + 8 * max(0, γ3) * max(0, -rangeDown::lo + rangeDown::hi) (recursive group of 1 function(s))'; do
   grep -qF "$e" "$out/rec.chk" || { cat "$out/rec.chk"; echo "recursive function not certified: $e"; exit 1; }
 done
@@ -202,6 +202,28 @@ for m in no_defs lower_sq; do
   if "$checker" "$out/range_$m.json" | grep -q '^ACCEPTED'; then echo "range mutation $m accepted"; exit 1; fi
 done
 grep -q '^VALIDATED rangeDown' "$out/rec.chk" || { cat "$out/rec.chk"; echo "rangeDown not validated"; exit 1; }
+# rangeSort: quicksort's shape, two calls on the parts of the range, a bound with the square of
+# hi - lo. Must be rejected: the square's coefficient lowered, the definition of hi - lo removed.
+grep -q '^ACCEPTED rangeSort: .*\* max(0, -rangeSort::lo + rangeSort::hi) \* max(0, -rangeSort::lo + rangeSort::hi) (recursive group of 1 function(s))' "$out/rec.chk" &&
+  grep -q '^VALIDATED rangeSort' "$out/rec.chk" || { cat "$out/rec.chk"; echo "rangeSort not certified with a square"; exit 1; }
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/rec.json"))
+f = next(c for c in d["certificates"] if c["function"] == "rangeSort")
+k = f["recursive"]["index"]
+def lower_sq(c):
+    c["contracts"][k]["bound"]["q"][0][0] -= 1
+def no_defs(c):
+    del c["contracts"][k]["defs"]
+for name, change in (("lower_sq", lower_sq), ("no_defs", no_defs)):
+    c = json.loads(json.dumps(f))
+    change(c)
+    json.dump({**d, "certificates": [c]}, open(f"{out}/sort_{name}.json", "w"))
+PY
+for m in lower_sq no_defs; do
+  if "$checker" "$out/sort_$m.json" | grep -q '^ACCEPTED'; then echo "rangeSort mutation $m accepted"; exit 1; fi
+done
 # bits: a call of itself on n / 2, bound 3 + 6 log2 max(1, 2 n) (Lean `FunCert.lgb`, `LgCert`).
 # Must be rejected: the logarithm's coefficient or the constant lowered, the logarithm removed,
 # the value 2 n defined as n (the last call, on 0, no longer frees a unit), a rule `half` (which
