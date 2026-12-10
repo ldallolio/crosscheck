@@ -381,7 +381,9 @@ The order agreed on 2026-12-06:
    writes them for functions that call themselves and for groups of functions that call each
    other (`tests/certificates/recursion.cpp`: TACLeBench `fac` with `n >= 0` required,
    `even`/`odd`, `ping`/`pong` whose ranks `2m - 3`, `2k` come from a linear program). Not done:
-   - an argument like `n / 2`: mini-C stores it as an unknown value;
+   - an argument like `n / 2`: done 2026-12-10 (stored first into a scratch variable with the facts
+     of `div`, in the exporter and the generator; `bits`: `3 + 12 n`, linear); next: logarithmic
+     terms in potentials for the tight bound;
    - potentials with halves, which would need a divisor in recursive certificates;
    - done since (2026-12-07): calls that give the caller its locals back (frames, `split`), and
      bounds with squares (`sorter`, `3 + 30 n + 30 n^2`);
