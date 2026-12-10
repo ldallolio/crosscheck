@@ -150,8 +150,8 @@ class Exporter {
         // first call, and is exported as nothing (see `decl`).
         if (v->hasLocalStorage() && v->getDeclContext() != def) bad = "a tracked variable of another function";
         else if (v->getType().isVolatileQualified()) bad = "a volatile tracked variable";
-        else if (!signedNonBool(v->getType()) && !ex->uwidth(v->getType()))
-          bad = "a tracked variable that is neither a signed integer nor unsigned int or wider";
+        else if (!signedNonBool(v->getType()) && !ex->uwidth(v->getType()) && !ptrObj(v->getType()))
+          bad = "a tracked variable that is neither a signed integer, unsigned int or wider, nor a pointer to an object";
         else if (v->getType()->isReferenceType()) bad = "a reference";
         return true;
       }
@@ -173,6 +173,16 @@ class Exporter {
     vis.TraverseStmt(def->getBody());
     if (!vis.bad.empty()) throw Refused{vis.bad};
   }
+
+  /// A pointer to an object of known size, followed as its address: an integer that never
+  /// wraps (pointer arithmetic outside one array is undefined behaviour, assumed absent).
+  static bool ptrObj(QualType t) {
+    if (t.isNull() || !t->isPointerType()) return false;
+    const QualType e = t->getPointeeType();
+    return e->isObjectType() && !e->isIncompleteType() && !e->isVoidType() && !e->isVariablyModifiedType();
+  }
+  /// The size in bytes of what a pointer of type `t` points to.
+  std::int64_t esize(QualType t) const { return ctx_.getTypeSizeInChars(t->getPointeeType()).getQuantity(); }
 
   static bool signedNonBool(QualType t) {
     return !t.isNull() && t->isIntegerType() && t->isSignedIntegerType() && !t->isBooleanType() &&
@@ -309,6 +319,25 @@ class Exporter {
       if (const auto* v = dyn_cast<VarDecl>(d->getDecl()))
         if (std::optional<std::size_t> x = tracked(v)) return "{\"e\":\"var\",\"x\":" + unum(*x) + "}";
       return other();
+    }
+    // Pointers, as addresses: `p + k`, `k + p`, `p - k` move by k elements; `p - q` counts the
+    // elements between, a difference of addresses only for elements of one byte.
+    if (const auto* b = dyn_cast<BinaryOperator>(e); b && (b->getOpcode() == BO_Add || b->getOpcode() == BO_Sub)) {
+      const QualType lt = b->getLHS()->getType(), rt = b->getRHS()->getType();
+      const bool sub = b->getOpcode() == BO_Sub;
+      if (ptrObj(lt) && ptrObj(rt)) {
+        if (!sub || esize(lt) != 1 || esize(rt) != 1) return other();
+        return "{\"e\":\"sub\",\"a\":" + exp(b->getLHS()) + ",\"b\":" + exp(b->getRHS()) + "}";
+      }
+      if (ptrObj(lt) || ptrObj(rt)) {
+        if (sub && !ptrObj(lt)) return other();
+        const Expr* pe = ptrObj(lt) ? b->getLHS() : b->getRHS();
+        const Expr* ke = ptrObj(lt) ? b->getRHS() : b->getLHS();
+        if (!(ke->getType()->isIntegerType() && !ke->getType()->isBooleanType())) return other();
+        return std::string("{\"e\":\"") + (sub ? "sub" : "add") + "\",\"a\":" + exp(pe) +
+               ",\"b\":{\"e\":\"mul\",\"a\":" + exp(ke) + ",\"b\":{\"e\":\"lit\",\"k\":" +
+               num(esize(pe->getType())) + "}}}";
+      }
     }
     // Arithmetic is exact in signed types only (unsigned arithmetic wraps).
     if (!signedNonBool(e->getType())) return other();
@@ -1021,6 +1050,8 @@ class Exporter {
           s += ",\"e\":{\"e\":\"var\",\"x\":" + unum(t) + "}}";
         } else if (signedNonBool(pt) && preserves(a->getType(), pt))
           s += ",\"e\":" + exp(a) + "}";
+        else if (ptrObj(pt))  // a pointer passes its address (`exp` keeps only casts that keep it)
+          s += ",\"e\":" + exp(a) + "}";
         else
           s += ",\"e\":" + other() + "}";
       }
@@ -1133,6 +1164,14 @@ class Exporter {
                                       expMod(b->getRHS(), *uw) + "}");
       }
       const auto* ca = cast<CompoundAssignOperator>(b);
+      if (ptrObj(xt)) {  // a pointer moved by `+=` / `-=`: by elements
+        if (b->getOpcode() != BO_AddAssign && b->getOpcode() != BO_SubAssign) return assign(w, *t, other());
+        const QualType kt = b->getRHS()->getType();
+        if (!(kt->isIntegerType() && !kt->isBooleanType())) return assign(w, *t, other());
+        return assign(w, *t, std::string("{\"e\":\"") + (b->getOpcode() == BO_AddAssign ? "add" : "sub") +
+                                 "\",\"a\":{\"e\":\"var\",\"x\":" + unum(*t) + "},\"b\":{\"e\":\"mul\",\"a\":" +
+                                 exp(b->getRHS()) + ",\"b\":{\"e\":\"lit\",\"k\":" + num(esize(xt)) + "}}}");
+      }
       // x op= e is x = (T) (x op e), computed in the computation type: exact only if
       // that type is signed and converting back to x's type preserves values.
       QualType ct = ca->getComputationResultType();
@@ -1156,6 +1195,10 @@ class Exporter {
       std::optional<std::size_t> t = targetOf(u->getSubExpr());
       if (!t) throw Refused{"an assignment inside an expression"};
       QualType xt = u->getSubExpr()->getType();
+      if (ptrObj(xt))  // a pointer moves by one element (no wrap-around)
+        return assign(w, *t, std::string("{\"e\":\"") + (u->isIncrementOp() ? "add" : "sub") +
+                                 "\",\"a\":{\"e\":\"var\",\"x\":" + unum(*t) + "},\"b\":{\"e\":\"lit\",\"k\":" +
+                                 num(esize(xt)) + "}}");
       if (!unpromoted(xt)) return assign(w, *t, other());  // x + 1 converted back: may wrap
       std::string self = "{\"e\":\"var\",\"x\":" + unum(*t) + "}";
       if (std::optional<unsigned> uw = uwidth(xt))

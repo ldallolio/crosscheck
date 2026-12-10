@@ -245,7 +245,7 @@ expressions over immutable symbols + linear facts) → Z3 via Farkas (`src/core/
   - pointers to objects of known size (`isPtrType`) are tracked as addresses (2026-12-10): moves
     by elements (`ptrMove`), differences divided exactly by the element size, comparisons; no range;
     every function that compares or subtracts pointers lists the same-array assumption
-    (`assumeSameArray`); mini-C refuses tracked pointers (`checkVariables`);
+    (`assumeSameArray`); certificates and mini-C follow them too (2026-12-10: `certNum`, `certStep`, pointer cases of `certAffine` and of `MiniC.exp`, `ptrObj`, `esize`; a difference of pointers to elements wider than one byte is refused there); tests `ok_pointer_*`, `no_pointer_wide_difference` in `tests/c/minic.c`;
   - a static local is initialised once, before the first call: its declaration does nothing
     at a call and its value on entry is unknown (as for a global); never re-run its initialiser;
   - the search budget (option `budget`, in solver work) may only stop optional searches or

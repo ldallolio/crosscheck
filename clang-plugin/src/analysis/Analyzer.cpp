@@ -947,6 +947,11 @@ class Analyzer {
     return ctx_.getTypeSizeInChars(t->getPointeeType()).getQuantity();
   }
 
+  /// What `++` adds to the value of `e` in a certificate: the element's size for a pointer, else 1.
+  std::int64_t certStep(const Expr* e) {
+    return isPtrType(e->getType()) ? elemSize(e->getType()) : 1;
+  }
+
   /// `p + k` (or `p - k`) for a pointer `p` of type `t` and an integer `k`: the address moves
   /// by `k` elements.
   LinExpr ptrMove(const LinExpr& p, const LinExpr& k, QualType t, bool sub) {
@@ -4444,6 +4449,9 @@ bool certInt(QualType t) {
   return !t.isNull() && t->isIntegerType() && !t->isBooleanType() && !t->isEnumeralType();
 }
 
+/// A variable of a certificate: an integer, or a pointer followed as its address (`isPtrType`).
+bool certNum(QualType t) { return certInt(t) || isPtrType(t); }
+
 struct Scan : RecursiveASTVisitor<Scan> {
   const std::map<const VarDecl*, std::size_t>* vars = nullptr;
   bool writes = false, calls = false, jumps = false, markers = false;
@@ -4649,6 +4657,29 @@ std::optional<cert::PExp> Analyzer::certAffine(CertCtx& cc, const Expr* e) {
   if (auto key = fieldOf(e))
     if (auto it = cc.fieldVar.find(*key); it != cc.fieldVar.end())
       return PExp{cert::unitVec(it->second), 0};
+  // pointers, as addresses: `p + k`, `k + p`, `p - k` move by k elements; `p - q` counts the
+  // elements between, exactly a difference of addresses for elements of one byte (else refused)
+  if (const auto* bo = dyn_cast<BinaryOperator>(e);
+      bo && (bo->getOpcode() == BO_Add || bo->getOpcode() == BO_Sub)) {
+    const QualType lt = bo->getLHS()->getType(), rt = bo->getRHS()->getType();
+    const bool sub = bo->getOpcode() == BO_Sub;
+    if (isPtrType(lt) || isPtrType(rt)) {
+      if (isPtrType(lt) && isPtrType(rt)) {
+        if (!sub || elemSize(lt) != 1 || elemSize(rt) != 1) return std::nullopt;
+        auto a = certAffine(cc, bo->getLHS()), b = certAffine(cc, bo->getRHS());
+        if (a && b) return addP(*a, *b, -1);
+        return std::nullopt;
+      }
+      const Expr* pe = isPtrType(lt) ? bo->getLHS() : bo->getRHS();
+      const Expr* ke = isPtrType(lt) ? bo->getRHS() : bo->getLHS();
+      if (sub && !isPtrType(lt)) return std::nullopt;
+      auto a = certAffine(cc, pe), k = certAffine(cc, ke);
+      if (!a || !k) return std::nullopt;
+      std::optional<PExp> d = scaleP(*k, elemSize(pe->getType()));
+      if (!d) return std::nullopt;
+      return addP(*a, *d, sub ? -1 : 1);
+    }
+  }
   if (!signedInt(e->getType())) return std::nullopt;
   if (const auto* uo = dyn_cast<UnaryOperator>(e)) {
     if (uo->getOpcode() == UO_Minus)
@@ -5228,7 +5259,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, con
     bool isUnsigned = cc.uwidth.count(*t) > 0;
     // For a signed target, a compound assignment computed in an unsigned type may wrap.
     bool exact = isUnsigned || !isa<CompoundAssignOperator>(bo) ||
-                 signedInt(cast<CompoundAssignOperator>(bo)->getComputationResultType());
+                 signedInt(cast<CompoundAssignOperator>(bo)->getComputationResultType()) ||
+                 isPtrType(cast<CompoundAssignOperator>(bo)->getComputationResultType());  // never wraps
     std::optional<PExp> rhs = certValueFor(cc, *t, bo->getRHS());
     if (const VarDecl* tv = TrackScan::varOf(bo->getLHS())) {
       // x = y >> k, y / c, y % c, y & m; x >>= k, x /= c, ...
@@ -5254,8 +5286,15 @@ std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, con
     PExp self{cert::unitVec(*t), 0};
     switch (bo->getOpcode()) {
       case BO_Assign: a = rhs; break;
-      case BO_AddAssign: if (rhs && exact) a = addP(self, *rhs, 1); break;
-      case BO_SubAssign: if (rhs && exact) a = addP(self, *rhs, -1); break;
+      case BO_AddAssign:
+      case BO_SubAssign:
+        if (rhs && exact) {
+          // a pointer moves by elements
+          const QualType lt = bo->getLHS()->getType();
+          std::optional<PExp> d = isPtrType(lt) ? scaleP(*rhs, elemSize(lt)) : rhs;
+          if (d) a = addP(self, *d, bo->getOpcode() == BO_AddAssign ? 1 : -1);
+        }
+        break;
       case BO_MulAssign:
         if (rhs && exact) {
           trimP(*rhs);
@@ -5276,7 +5315,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, con
   if (const auto* uo = dyn_cast<UnaryOperator>(x); uo && uo->isIncrementDecrementOp()) {
     std::optional<std::size_t> t = targetOf(uo->getSubExpr());
     if (!t) return cc.failed("assignment inside an expression"), std::nullopt;
-    PExp a{cert::unitVec(*t), uo->isIncrementOp() ? 1 : -1};
+    PExp a{cert::unitVec(*t), (uo->isIncrementOp() ? 1 : -1) * certStep(uo->getSubExpr())};
     return certStore(cc, w, *t, a, pre);
   }
   if (const auto* co = dyn_cast<BinaryOperator>(x); co && co->getOpcode() == BO_Comma) {
@@ -5972,7 +6011,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
     // as in the exporter's `v = v - 1` of weight 0 (`minic::postfixLoopTest`).
     if (cc.potMode)
       if (std::optional<std::size_t> x = incVar(ti, cc.var))
-        return certAssign(cc, 0, *x, PExp{cert::unitVec(*x), ti->isIncrementOp() ? 1 : -1}, q);
+        return certAssign(cc, 0, *x, PExp{cert::unitVec(*x), (ti->isIncrementOp() ? 1 : -1) * certStep(ti->getSubExpr())}, q);
     return certExpr(cc, ti, q);
   };
   for (std::size_t x : exitFlags) {
@@ -6179,7 +6218,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     };
     if (incAfter) {
       std::optional<std::size_t> x = cc.potMode ? incVar(testInc, cc.var) : std::nullopt;
-      add(x ? certAssign(cc, 0, *x, PExp{cert::unitVec(*x), testInc->isIncrementOp() ? 1 : -1}, acc.post)
+      add(x ? certAssign(cc, 0, *x, PExp{cert::unitVec(*x), (testInc->isIncrementOp() ? 1 : -1) * certStep(testInc->getSubExpr())}, acc.post)
             : certExpr(cc, testInc, acc.post));
     }
     if (ok && ex.cnt != CertCtx::none) add(certAssign(cc, 0, ex.cnt, PExp{{}, 0}, acc.post));
@@ -6995,7 +7034,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (const auto* dr = dyn_cast<DeclRefExpr>(testInc->getSubExpr()->IgnoreParenImpCasts()))
       if (const auto* v = dyn_cast<VarDecl>(dr->getDecl()); v && cc.var.count(v)) {
         const std::int64_t a = cert::coeff(pot.sv, cc.var.at(v));
-        const std::int64_t delta = testInc->isIncrementOp() ? 1 : -1;
+        const std::int64_t delta = (testInc->isIncrementOp() ? 1 : -1) * certStep(testInc->getSubExpr());
         if (a != 0) potentials.push_back({PExp{pot.sv, pot.c - a * delta}, dA});
       }
   // A potential whose entry bound is a fraction of a parameter (`blockSize >> 2`) has a
@@ -7771,7 +7810,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   std::vector<std::pair<std::size_t, std::optional<PExp>>> binds;
   for (unsigned i = 0; i < def->getNumParams() && i < args.size(); ++i) {
     const ParmVarDecl* p = def->getParamDecl(i);
-    if (!sm.tracked.count(p) || !certInt(p->getType())) continue;
+    if (!sm.tracked.count(p) || !certNum(p->getType())) continue;
     cc.addVar(p);
     if (!cc.var.count(p)) continue;
     std::size_t x = cc.var.at(p);
@@ -7784,7 +7823,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
     binds.push_back({x, a});
   }
   for (const VarDecl* v : sm.tracked)
-    if (!isa<ParmVarDecl>(v) && certInt(v->getType())) cc.addVar(v);
+    if (!isa<ParmVarDecl>(v) && certNum(v->getType())) cc.addVar(v);
   // Simultaneous binding: arguments only mention the caller's variables.
   for (const auto& [x, a] : binds) {
     std::optional<CertPiece> b = certStore(cc, 0, x, a, acc.post);
@@ -8131,11 +8170,11 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   // Variables: integer parameters, then tracked locals (signed or unsigned).
   for (unsigned i = 0; i < def->getNumParams(); ++i) {
     const ParmVarDecl* p = def->getParamDecl(i);
-    if (fc.tracked.count(p) && certInt(p->getType())) cc.addVar(p);
+    if (fc.tracked.count(p) && certNum(p->getType())) cc.addVar(p);
   }
   std::vector<const VarDecl*> locals;
   for (const VarDecl* v : fc.tracked)
-    if (!isa<ParmVarDecl>(v) && certInt(v->getType())) locals.push_back(v);
+    if (!isa<ParmVarDecl>(v) && certNum(v->getType())) locals.push_back(v);
   std::sort(locals.begin(), locals.end(),
             [](const VarDecl* a, const VarDecl* b) { return a->getLocation() < b->getLocation(); });
   for (const VarDecl* v : locals) cc.addVar(v);
@@ -9005,7 +9044,7 @@ void Analyzer::certifyGroup(const std::vector<const FunctionDecl*>& group) {
     m.placeholder = kRecPlaceholder + potRec_.size() + i;
     for (unsigned k = 0; k < d->getNumParams(); ++k) {
       const ParmVarDecl* q = d->getParamDecl(k);
-      if (!sms[i]->tracked.count(q) || !certInt(q->getType())) continue;
+      if (!sms[i]->tracked.count(q) || !certNum(q->getType())) continue;
       const std::size_t x = certNames_.size();
       certNames_.push_back(d->getQualifiedNameAsString() + "::" + q->getNameAsString());
       if (q->getType()->isUnsignedIntegerType()) certUWidth_[x] = ctx_.getIntWidth(q->getType());

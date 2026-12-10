@@ -163,7 +163,7 @@ Lean, the figures, the bibliography and the trusted parts.
 - **Trusted parts, stated in the papers.** The analyser and the certificate generator
   (unverified C++); the exporter to mini-C for validated certificates, with its hypotheses
   (no signed overflow, no aliasing of tracked variables, no concurrent writes of tracked
-  globals); the Lean specification of the Cortex-M0, compared with an interpreter written for
+  globals, compared or subtracted pointers in the same array); the Lean specification of the Cortex-M0, compared with an interpreter written for
   the purpose (whose semantics agree with QEMU's on the instructions that 50 programs execute)
   and with the L3 timings, not with hardware; that the binary is loaded as the checker reads
   its ELF file (`crosscheck-check --elf` compares the certificate's code and function entries
