@@ -151,7 +151,7 @@ for e in 'ACCEPTED fac: potential 5 + max(0, 8*fac::n) (recursive group of 1 fun
          'ACCEPTED sumto: potential 68 + max(0, 70*sumto::n) (recursive group of 1 function(s))' \
          'ACCEPTED walk: potential 3 + max(0, 6*walk::b) (recursive group of 1 function(s))' \
          'ACCEPTED poll: potential 22 + max(0, 27*poll::n) (recursive group of 1 function(s), relative to the assumed contracts)' \
-         'ACCEPTED split: potential 3 + max(0, 40*split::n) (recursive group of 1 function(s))' \
+         'ACCEPTED split: potential 3 + max(0, 23*split::n) (recursive group of 1 function(s))' \
          'ACCEPTED sorter: potential 3 + max(0, 3*sorter::n) + 30 * max(0, sorter::n) * max(0, sorter::n) (recursive group of 1 function(s))' \
          'ACCEPTED rangeDown: potential 6 + max(0, -8*rangeDown::lo + 8*rangeDown::hi) + 8 * max(0, γ3) * max(0, -rangeDown::lo + rangeDown::hi) (recursive group of 1 function(s))'; do
   grep -qF "$e" "$out/rec.chk" || { cat "$out/rec.chk"; echo "recursive function not certified: $e"; exit 1; }

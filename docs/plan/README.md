@@ -393,11 +393,12 @@ The order agreed on 2026-12-06:
    - squares of differences of parameters, such as `(hi - lo)^2`: done 2026-12-09 for a function that
      calls itself once (summaries define logical variables from the others, `FunCert.defs`, computed
      by the checker at each call; `rangeDown`), and on 2026-12-10 for a function that calls itself twice
-     on the parts of its range (`rangeSort`, quicksort's shape: `3 + 29 d + 29 d^2`, `d = hi - lo`).
+     on the parts of its range (`rangeSort`, quicksort's shape: `3 + 18 d + 14 d^2`, `d = hi - lo`).
      The search adds the sizes of the parts at two calls (`hi - lo - 1`, taken before the arguments
      are stored into the parameters) and leaves out the parameters as terms when the rank is a
      defined difference (their unknown signs made the linear search give up after its 250 cases).
-     Open: the middle coefficient 29 is not lowered (the potential needs only 3);
+     Each number of the bound is lowered again while one falls (a smaller constant lets a
+     coefficient fall); `split` then gets `3 + 23 n`;
    - TACLeBench `quicksort`: pointers, partition loops that depend on the data, `break` in a
      function with a recursive call, and a callee defined in another file.
 
