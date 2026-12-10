@@ -511,6 +511,15 @@ TEST(Contexts, PassedThroughParameterOfARecursiveCallee) {
   EXPECT_TRUE(fn(r, "f").bounded);
 }
 
+// A parameter that only shrinks along the calls of itself keeps the caller's upper end in every
+// activation: down(5) recurses at most 5 times.
+TEST(Contexts, ShrinkingParameterOfARecursiveCallee) {
+  Report r = check(R"(
+    static int down(int n) { return n <= 0 ? 0 : 1 + down(n - 1); }
+    CROSSCHECK_REALTIME int f() { return down(5); })");
+  EXPECT_TRUE(fn(r, "f").bounded);
+}
+
 struct ContextRejectCase {
   const char* name;
   const char* code;  // defines CROSSCHECK_REALTIME f
@@ -537,9 +546,12 @@ INSTANTIATE_TEST_SUITE_P(
         ContextRejectCase{"ArgumentWrapsInConversion",
                           "static int cnt(unsigned n) { int s = 0; for (unsigned i = 0; i < n; i++) s++; return s; }\n"
                           "CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1, 3) int n) { return cnt(n); }"},
-        ContextRejectCase{"RecursiveCalleeIsNotSpecialised",
-                          "static int down(int n) { return n <= 0 ? 0 : 1 + down(n - 1); }\n"
-                          "CROSSCHECK_REALTIME int f() { return down(5); }"},
+        // the argument grows at each call of itself (n + 1): the caller's upper end of n is not
+        // kept, so the loop over n gets no bound
+        ContextRejectCase{"RecursiveCalleeGrowsTheParameter",
+                          "static int h(int n, CROSSCHECK_RANGE(0, 3) int k) { if (k <= 0) return 0; int s = 0;"
+                          "  for (int i = 0; i < n; i++) s++; return s + h(n + 1, k - 1); }\n"
+                          "CROSSCHECK_REALTIME int f() { return h(5, 3); }"},
         // the parameter changes at the call of itself: no context for it
         ContextRejectCase{"RecursiveCalleeChangesTheParameter",
                           "static int walk(CROSSCHECK_RANGE(0, 5) int n, int k) { if (n <= 0) return 0; int s = 0;"
