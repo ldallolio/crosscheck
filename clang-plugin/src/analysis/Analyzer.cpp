@@ -9329,6 +9329,7 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
     std::vector<std::optional<cert::PotResult>> r;
     std::vector<cert::QCert> qc;
     bool all = false;    // every function has potentials
+    bool some = false;   // a potential with a divisor or exponential terms was found (not kept)
     bool below = false;  // and each potential is at most its bound
   };
   auto attempt = [&](const std::vector<cert::SB>& B, bool capped) {
@@ -9346,6 +9347,7 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
       rc[i].cap = capped && !std::getenv("CROSSCHECK_REC_NOCAP") ? std::optional<cert::SB>(B[i]) : std::nullopt;
       std::optional<cert::PotResult> r = cert::synthesizePotentials(*bodies[i], preA[i], fs[i]->post, &why, cs, &rc[i]);
       if (r && (r->scale != 1 || !r->potential.ex.empty())) {
+        t.some = true;  // potentials exist, if not of this form: a tighter bound may give one
         if (std::getenv("CROSSCHECK_REC_DEBUG"))
           std::fprintf(stderr, "%s: refused potential (%s) / %llu\n", fs[i]->name.c_str(),
                        cert::potString(r->potential, certNames_, {}).c_str(), static_cast<unsigned long long>(r->scale));
@@ -9494,9 +9496,10 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
   // first without the limits: whether the programs have potentials at all
   // (with a defined variable, also with its terms only: those of the other parameters may make
   // the comparisons harder, `lo` being of any sign)
-  if (!logBest && !attempt(uniform(1, true), false).all &&
+  auto any = [](const Try& a) { return a.all || a.some; };
+  if (!logBest && !any(attempt(uniform(1, true), false)) &&
       !(std::any_of(defIdx.begin(), defIdx.end(), [](const auto& d) { return d.has_value(); }) &&
-        attempt(uniform(1, false), false).all))
+        any(attempt(uniform(1, false), false))))
     return {};
   for (const bool sq0 : {false, true})
   for (const std::uint64_t f0 : {1, 2, 4})

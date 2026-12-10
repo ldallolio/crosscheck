@@ -130,6 +130,23 @@ CROSSCHECK_REALTIME int rangeSort(int lo, int hi, int k) {
   return a + b + s;
 }
 
+// Quicksort's loop: a call of itself on one part of the range, the loop goes on with the other
+// (a call of itself inside a loop)
+CROSSCHECK_REALTIME void splitLoop(long n, long k) {
+  while (n > 1) {
+    long j = k;
+    if (j < 0) j = 0;
+    if (j > n - 1) j = n - 1;
+    n = n - j - 1;
+    if (j >= n) {
+      splitLoop(j, k);
+    } else {
+      splitLoop(n, k);
+      n = j;
+    }
+  }
+}
+
 // A call of itself on n / 2: the argument is first stored into a scratch variable, with the facts
 // 2 t <= n <= 2 t + 1 (mini-C `div`), so that n falls at each call (a linear bound for now)
 CROSSCHECK_REALTIME int bits(int n) {
