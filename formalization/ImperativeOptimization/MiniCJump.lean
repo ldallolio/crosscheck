@@ -2990,7 +2990,7 @@ theorem validatedJ_sound (fs : List FunCert) (h : checkProgram fs = true)
     {r : ℕ} {j : JStmt} (hv : validateJ (fs.map FunCert.body) i b r j = true)
     (hΦ : ∀ p, p < i → Quiet i (costVar :: ghostSet r j) (ghostSet r j) (Φ p)) :
     ∀ ρ σ, holds F.pre ρ σ →
-      (∀ τ n, JExecD Φ j σ τ .stop n → n ≤ F.bound.eval ρ) ∧
+      (∀ τ n, JExecD Φ j σ τ .stop n → n ≤ F.cost ρ) ∧
       (∀ τ o n, JExecD Φ j σ τ o n → o ≠ .stop →
         ∃ τ', Agree (costVar :: ghostSet r j) τ τ' ∧ holds F.post ρ τ') :=
   fun ρ => validateJ_transfer (bodies_of fs hbody) hv hΦ (fun σ hσ => by

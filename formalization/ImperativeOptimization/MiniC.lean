@@ -563,7 +563,7 @@ theorem validated_sound (fs : List FunCert) (h : checkProgram fs = true)
     {i : ℕ} {F : FunCert} {b : ACmd} (hF : fs[i]? = some F) (hb : F.body = some b)
     {s : MStmt} (hv : validate (fs.map FunCert.body) b s = true) :
     ∃ d, lower s = some d ∧ ∀ ρ σ, holds F.pre ρ σ →
-      (∀ n, Pre Φ d.toCmd σ n → n ≤ F.bound.eval ρ) ∧
+      (∀ n, Pre Φ d.toCmd σ n → n ≤ F.cost ρ) ∧
       (∀ t n, Exec Φ d.toCmd σ t n → holds F.post ρ t) := by
   obtain ⟨d, hd, heq⟩ := validate_lower (bodies_of fs hbody) hv
   refine ⟨d, hd, fun ρ σ hσ => ?_⟩

@@ -39,6 +39,65 @@ const ArraysC* gArrays = nullptr;
 Lin substT(const Lin& e, std::size_t x, const PExp& a) {
   return gArrays ? substA(*gArrays, e, x, a) : subst(e, x, a);
 }
+/// Logarithms `log2 max(1, e)` are cells of a pretend array: a variable that follows `e` through
+/// assignments as an array element follows its index (`substT`).
+constexpr std::size_t kLogArr = static_cast<std::size_t>(-2);
+/// The logarithm cell whose variable is `v`, if `v` is one.
+const CellC* logCellOf(std::size_t v) {
+  if (gArrays)
+    for (const CellC& c : gArrays->cells)
+      if (c.arr == kLogArr && c.code == v) return &c;
+  return nullptr;
+}
+/// The logarithm cell of the expression `e`, if there is one.
+std::optional<std::size_t> logCellFor(const PExp& e) {
+  if (gArrays) {
+    PExp t = e;
+    while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+    for (const CellC& c : gArrays->cells) {
+      PExp u = c.idx;
+      while (!u.sv.empty() && u.sv.back() == 0) u.sv.pop_back();
+      if (c.arr == kLogArr && u.sv == t.sv && u.c == t.c) return c.code;
+    }
+  }
+  return std::nullopt;
+}
+/// `p` with its terms `k max(0, log cell)` written as logarithmic terms (Lean `QPot.lg`); false if a
+/// term mixes a logarithm with anything else.
+bool splitLg(Pot& p) {
+  bool ok = true;
+  auto pure = [&](const Lin& e, std::uint64_t& k, const CellC*& c) {
+    c = nullptr;
+    for (std::size_t v = 0; v < e.sv.size(); ++v)
+      if (e.sv[v] != 0) {
+        const CellC* lc = logCellOf(v);
+        if (!lc) return false;
+        if (c || e.sv[v] < 0) return ok = false, false;
+        c = lc;
+        k = static_cast<std::uint64_t>(e.sv[v]);
+      }
+    return c != nullptr && (std::all_of(e.lv.begin(), e.lv.end(), [](std::int64_t x) { return x == 0; }) && e.c == 0
+                                ? true : (ok = false, false));
+  };
+  std::vector<Lin> es;
+  for (const Lin& e : p.es) {
+    std::uint64_t k = 0;
+    const CellC* c = nullptr;
+    if (pure(e, k, c)) p.lg.push_back({k, Lin{c->idx.sv, {}, c->idx.c}});
+    else es.push_back(e);
+  }
+  p.es = es;
+  std::vector<std::pair<std::uint64_t, std::vector<Lin>>> po;
+  for (const auto& t : p.po) {
+    std::uint64_t k = 0;
+    const CellC* c = nullptr;
+    if (t.second.size() == 1 && pure(t.second[0], k, c)) p.lg.push_back({t.first * k, Lin{c->idx.sv, {}, c->idx.c}});
+    else po.push_back(t);
+  }
+  p.po = po;
+  return ok;
+}
+
 /// The variable `x` and the cells whose index mentions it (Lean `Lin.freeA`).
 std::vector<std::size_t> withCells(std::size_t x) {
   std::vector<std::size_t> out{x};
@@ -74,6 +133,8 @@ struct Ob {
   /// The potential before is a slot of its own, not the one after copied back (an array fact:
   /// the comparison is made where the fact is known, not before the reads that give it).
   bool cut = false;
+  /// The premises that are the certificate's assertion (the facts of logarithms come after them).
+  std::size_t premN = static_cast<std::size_t>(-1);
 };
 
 /// The program variables of `e` (its nonzero coefficients).
@@ -148,6 +209,8 @@ struct Builder {
     std::vector<std::size_t> xs;
   };
   std::vector<FrameC> frames;
+  /// The cells of the function's own logarithmic terms (`RecCtxC::logTerms`), in order.
+  std::vector<std::size_t> ownLogs;
   std::set<std::size_t> calls;
   std::set<std::size_t> ghosts;
   std::vector<Ob> obs;
@@ -323,6 +386,13 @@ struct Builder {
             obs[s->ob1].extra.push_back({F.bound.co[j], argLin(ext, j)});
             testTerms.push_back(argLin(ext, j));
           }
+        // the callee's logarithmic terms at the arguments (Lean `QPot.addLg`), as cells
+        for (const auto& [a, j] : F.lgb) {
+          if (a == 0) continue;
+          std::optional<std::size_t> lc = j < ext.size() ? logCellFor(ext[j]) : std::nullopt;
+          if (!lc) return fail("a call of a function with a logarithmic bound at an argument without a cell");
+          obs[s->ob1].extra.push_back({a, Lin{unitVec(*lc), {}, 0}});
+        }
         for (const QT& t : F.bound.q)
           if (t.a != 0) {
             obs[s->ob1].extra2.push_back({t.a, argLin(ext, t.i), argLin(ext, t.j)});
@@ -1705,8 +1775,19 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     z3::expr k = sl[A0][0].k;
     const std::vector<Lin>& defs = b.rec->defTerms;
     std::vector<z3::expr> co(vars.size() + defs.size(), R_(0));
+    std::vector<z3::expr> lgCo(b.ownLogs.size(), R_(0));
     for (const Coef& q : sl[A0][0].cs) {
       const Lin& t = q.t;
+      // a term that is one of the function's own logarithms: at most the summary's coefficient
+      bool isLog = false;
+      for (std::size_t d = 0; d < b.ownLogs.size() && !isLog; ++d) {
+        const Lin a = linOf(t.sv, t.lv, t.c);
+        if (a.sv == unitVec(b.ownLogs[d]) && a.lv.empty() && a.c == 0) {
+          lgCo[d] = lgCo[d] + q.q;
+          isLog = true;
+        }
+      }
+      if (isLog) continue;
       // a term that is a defined variable's expression (`hi - lo`), with a constant
       bool isDef = false;
       for (std::size_t d = 0; d < defs.size() && !isDef; ++d) {
@@ -1736,6 +1817,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     opt.add(k <= R_(static_cast<std::int64_t>(cap.c)));
     for (std::size_t j = 0; j < co.size(); ++j)
       opt.add(co[j] <= R_(static_cast<std::int64_t>(j < cap.co.size() ? cap.co[j] : 0)));
+    for (std::size_t d = 0; d < lgCo.size(); ++d)
+      opt.add(lgCo[d] <= R_(static_cast<std::int64_t>(d < b.rec->capLg.size() ? b.rec->capLg[d] : 0)));
   }
   z3::expr goal = R_(0);
   for (std::size_t c = 0; c < C; ++c) {
@@ -2353,13 +2436,65 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
                                               const std::vector<std::optional<CallSummary>>& contracts,
                                               const RecCtxC* rec, const ArraysC* arrays) {
   const std::uint64_t stopsBefore = clockStops();
+  // Logarithms `log2 max(1, e)` as cells of a pretend array (`kLogArr`): the function's own terms,
+  // the callees' at the arguments of each call, and what they become before each assignment.
+  ArraysC logAc = arrays ? *arrays : ArraysC{};
+  std::vector<std::size_t> ownLogs;
+  {
+    std::size_t top = 0;  // a variable number above every variable of the program
+    auto see = [&](const Vec& v) { top = std::max(top, v.size()); };
+    auto seeA = [&](const Assn& a) { for (const Lin& e : a) see(e.sv); };
+    std::vector<std::pair<std::size_t, PExp>> asg;
+    std::vector<PExp> callArgs;
+    std::function<void(const Node&)> walk = [&](const Node& m) {
+      see(m.a.sv);
+      top = std::max(top, m.x + 1);
+      for (const PExp& g : m.gs) see(g.sv);
+      for (const PExp& g : m.inst) see(g.sv);
+      seeA(m.pre); seeA(m.post); seeA(m.mid); seeA(m.inv);
+      if (m.kind == Node::Assign) asg.push_back({m.x, m.a});
+      if (m.kind == Node::Call && m.f < contracts.size() && contracts[m.f] && !contracts[m.f]->lgb.empty()) {
+        const std::vector<PExp> ext = instX(*contracts[m.f], m.inst);
+        for (const auto& [a, j] : contracts[m.f]->lgb)
+          if (j < ext.size()) callArgs.push_back(ext[j]);
+      }
+      if (m.c1) walk(*m.c1);
+      if (m.c2) walk(*m.c2);
+      for (const CaseBody& cb : m.cases)
+        if (cb.body) walk(*cb.body);
+    };
+    walk(body);
+    seeA(pre); seeA(post);
+    for (const CellC& c : logAc.cells) top = std::max(top, c.code + 1);
+    auto cellFor = [&](PExp e) {
+      while (!e.sv.empty() && e.sv.back() == 0) e.sv.pop_back();
+      for (const CellC& c : logAc.cells)
+        if (c.arr == kLogArr && c.idx.sv == e.sv && c.idx.c == e.c) return c.code;
+      logAc.cells.push_back(CellC{top, kLogArr, e});
+      return top++;
+    };
+    if (rec)
+      for (const Lin& t : rec->logTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}));
+    for (const PExp& e : callArgs) cellFor(e);
+    // what each becomes before an assignment (once)
+    const std::vector<CellC> first = logAc.cells;
+    for (const auto& [x, a] : asg)
+      for (const CellC& c : first)
+        if (c.arr == kLogArr && coeff(c.idx.sv, x) != 0) {
+          const Lin moved = subst(Lin{c.idx.sv, {}, c.idx.c}, x, a);
+          bool noCell = true;
+          for (const CellC& d : logAc.cells) noCell = noCell && coeff(moved.sv, d.code) == 0;
+          if (noCell) cellFor(PExp{moved.sv, moved.c});
+        }
+  }
   struct ArraysGuard {
     explicit ArraysGuard(const ArraysC* a) { gArrays = a && !a->empty() ? a : nullptr; }
     ~ArraysGuard() { gArrays = nullptr; }
-  } arraysGuard(arrays);
+  } arraysGuard(&logAc);
   Builder b;
   b.contracts = contracts;
   b.rec = rec;
+  b.ownLogs = ownLogs;
   b.collectGhosts(body);
   const int A0 = b.slot(), Bz = b.slot();
   const Assn P0 = b.filt(pre), Q0 = b.filt(post);
@@ -2367,6 +2502,39 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   if (!sk) {
     if (why) *why = b.why;
     return std::nullopt;
+  }
+  // The facts of the logarithms, from the premises (Lean `LgCert`): each at least 0; one at least 1
+  // below another whose argument is at least 2 and at least twice its own (`half`); at most another
+  // whose argument is at least its own (`same`); 0 when its argument is at most 1 (`small`); at most
+  // 1 above another whose argument is at least half its own (`dbl`). Only the searches read them: the
+  // certificate's comparisons prove them again (`potCert`).
+  std::vector<CellC> logs;
+  {
+    for (const CellC& c : logAc.cells)
+      if (c.arr == kLogArr) logs.push_back(c);
+    for (Ob& o : b.obs) {
+      o.premN = o.prem.size();
+      if (logs.empty()) continue;
+      const Assn P(o.prem.begin(), o.prem.end());
+      auto el = [](const CellC& c) { return Lin{c.idx.sv, {}, c.idx.c}; };
+      auto comb = [](const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k) {
+        return Lin{vadd(vsmul(ka, a.sv), vsmul(kc, c.sv)), vadd(vsmul(ka, a.lv), vsmul(kc, c.lv)), ka * a.c + kc * c.c + k};
+      };
+      for (const CellC& ci : logs) {
+        o.prem.push_back(Lin{vsmul(-1, unitVec(ci.code)), {}, 0});
+        if (farkas(P, comb(el(ci), 1, Lin{}, 0, -1))) o.prem.push_back(Lin{unitVec(ci.code), {}, 0});
+        for (const CellC& cj : logs) {
+          if (ci.code == cj.code) continue;
+          const Lin d{vadd(unitVec(ci.code), vsmul(-1, unitVec(cj.code))), {}, 0};
+          if (farkas(P, comb(el(ci), 2, el(cj), -1, 0)) && farkas(P, comb(el(cj), -1, Lin{}, 0, 2)))
+            o.prem.push_back(Lin{d.sv, {}, 1});
+          else if (farkas(P, comb(el(ci), 1, el(cj), -1, 0)))
+            o.prem.push_back(d);
+          else if (farkas(P, comb(el(ci), 1, el(cj), -2, 0)))
+            o.prem.push_back(Lin{d.sv, {}, -1});
+        }
+      }
+    }
   }
   // The dimensions: program and logical variables mentioned anywhere.
   std::size_t n = 0, m = 0;
@@ -2406,6 +2574,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   };
   if (rec)  // a recursive function: the terms of its summary's bound first
     for (const Lin& t : rec->terms) addTerm(t);
+  for (std::size_t c : ownLogs) addTerm(Lin{unitVec(c), {}, 0});  // its own logarithms
   for (const Lin& t : b.loopTerms) addTerm(t);
   for (std::size_t k = 0, end = base.size(); k < end; ++k)
     for (const auto& [x, a] : b.assigns)
@@ -2435,6 +2604,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   for (const Lin& e : P0)
     for (std::size_t x = 0; x < e.sv.size(); ++x)
       if (e.sv[x] != 0) known.insert(x);
+  for (std::size_t c : ownLogs) known.insert(c);  // its own logarithms (of its parameters)
   // and the cells at a constant index: a fixed element of an array the function does not write
   if (gArrays)
     for (const CellC& c : gArrays->cells)
@@ -2939,6 +3109,12 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       }
     return K;
   };
+  // a potential as written: its logarithm cells as logarithmic terms (Lean `QPot.lg`)
+  auto flatL = [&](const auto& v) {
+    Pot q = flatten(mults, v);
+    if (!logs.empty() && !splitLg(q) && err.empty()) err = "a logarithm mixed with other terms";
+    return q;
+  };
   auto potCert = [&](int k) -> QCert {
     if (k < 0) return {};
     const Ob& o = b.obs[k];
@@ -2965,6 +3141,32 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       Bv.po.insert(Bv.po.end(), K.po.begin(), K.po.end());
     }
     Pot Av = flatten(mults, applyTerm(val, o.A));
+    // The logarithms: cells written as logarithmic terms, B's against A's at the same position by
+    // one of the checker's rules (Lean `lgOne`), under the assertion alone (not the facts of the
+    // logarithms added for the search); what they free or cost goes to the constants (Lean `qLe`).
+    QCert lgc;
+    if (!logs.empty()) {
+      if (!splitLg(Bv) || !splitLg(Av)) {
+        if (err.empty()) err = "a logarithm mixed with other terms";
+        return {};
+      }
+      const Assn P(o.prem.begin(), o.prem.begin() + static_cast<std::ptrdiff_t>(std::min(o.premN, o.prem.size())));
+      const std::optional<LgCmp> m = lgCompare(P, Bv.lg, Av.lg);
+      if (!m) {
+        if (err.empty()) err = "a comparison of logarithms without a certificate";
+        return {};
+      }
+      lgc.lg = m->certs;
+      const std::uint64_t gain = m->gain, cost = m->cost;
+      Bv.lg.clear();
+      Av.lg.clear();
+      Bv.k += cost;
+      Av.k += gain;
+    }
+    auto withLg = [&](QCert q) {
+      q.lg = lgc.lg;
+      return q;
+    };
     const char* pe = std::getenv("CROSSCHECK_POLY_CERTS");
     const bool test = pe && *pe == '1';
     // every comparison without exponential terms as polynomials (a tree of cases); the old
@@ -2975,7 +3177,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         if (test) std::fprintf(stderr, "POLYSTAT ok\n");
         QCert qc;
         qc.poly = t;
-        return qc;
+        return withLg(qc);
       }
       if (test) std::fprintf(stderr, "POLYSTAT miss %s\n", pwhy.c_str());
       if (err.empty()) err = "a comparison of potentials without a certificate (" + pwhy + ")";
@@ -3037,7 +3239,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       }
       qc.ex.push_back(std::move(xc));
       qc.base = compare(o.prem, o.w * scale, Bb, Ab);
-      return qc;
+      return withLg(qc);
     }
     return {};
   };
@@ -3052,7 +3254,7 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         p.cert = potCert(s.ob1);
         break;
       case PNode::Seq:
-        p.mid = s.mid; p.midPot = flatten(mults, val[s.sMid]);
+        p.mid = s.mid; p.midPot = flatL(val[s.sMid]);
         p.c1 = inst(*s.c1); p.c2 = inst(*s.c2);
         break;
       case PNode::IteEq:
@@ -3063,18 +3265,18 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
         }
         [[fallthrough]];
       case PNode::Ite:
-        p.A1 = flatten(mults, val[s.sA1]); p.A2 = flatten(mults, val[s.sA2]);
+        p.A1 = flatL(val[s.sA1]); p.A2 = flatL(val[s.sA2]);
         p.cert = potCert(s.ob1); p.cert2 = potCert(s.ob2);
         p.c1 = inst(*s.c1); p.c2 = inst(*s.c2);
         break;
       case PNode::While: case PNode::WhileAnd:
-        p.Ab = flatten(mults, val[s.sAb]);
+        p.Ab = flatL(val[s.sAb]);
         for (int k : s.obExit) p.certsExit.push_back(potCert(k));
         p.cert = potCert(s.ob1); p.cert2 = potCert(s.ob2);
         p.c1 = inst(*s.c1);
         break;
       case PNode::Weaken:
-        p.pre = s.pre; p.post = s.post; p.pot = flatten(mults, val[s.sPot]); p.potAfter = flatten(mults, val[s.sPotAfter]);
+        p.pre = s.pre; p.post = s.post; p.pot = flatL(val[s.sPot]); p.potAfter = flatL(val[s.sPotAfter]);
         for (const Lin& e : s.pre) {
           if (auto f = farkas(s.entP, e)) p.certsPre.push_back(*f);
           else if (err.empty()) err = "a weakening of the precondition without a Farkas certificate";
@@ -3089,8 +3291,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       case PNode::Frame:
         p.xs = s.xs;
         p.post = s.mid;
-        p.pot = flatten(mults, val[s.sA1]);
-        p.potAfter = flatten(mults, val[s.sA2]);
+        p.pot = flatL(val[s.sA1]);
+        p.potAfter = flatL(val[s.sA2]);
         p.kept = keptPart(s.sAfter);
         p.cert = potCert(s.ob1);
         p.c1 = inst(*s.c1);
@@ -3135,11 +3337,12 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     });
   }
   std::shared_ptr<const PNode> prog = inst(*sk);
+  Pot entryPot = flatL(val[A0]);
   if (!err.empty()) {
     if (why) *why = err;
     return std::nullopt;
   }
-  PotResult res{*prog, b.calls, clockStops() != stopsBefore, flatten(mults, val[A0]), std::nullopt};
+  PotResult res{*prog, b.calls, clockStops() != stopsBefore, entryPot, std::nullopt};
   res.scale = scale;
   res.numeric = numericBound(pre, res.potential);
   if (scale > 1) {
@@ -3201,7 +3404,54 @@ bool potReadable(const Node& n) {
   }
 }
 
+std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<std::pair<std::uint64_t, Lin>>& B,
+                               const std::vector<std::pair<std::uint64_t, Lin>>& A) {
+  auto lc = [](const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k) {
+    return Lin{vadd(vsmul(ka, a.sv), vsmul(kc, c.sv)), vadd(vsmul(ka, a.lv), vsmul(kc, c.lv)), ka * a.c + kc * c.c + k};
+  };
+  LgCmp m;
+  for (std::size_t i = 0; i < B.size(); ++i) {
+    const auto& [qB, x] = B[i];
+    const std::pair<std::uint64_t, Lin> tA = i < A.size() ? A[i] : std::pair<std::uint64_t, Lin>{0, Lin{}};
+    const auto& [qA, y] = tA;
+    LgCertC g;
+    std::optional<Farkas> f1, f2;
+    // preferred: `half` (frees the coefficient), then `small`, `same`, `dbl` (costs it)
+    if (qB <= qA && (f1 = farkas(P, lc(x, 2, y, -1, 0))) && (f2 = farkas(P, lc(y, -1, Lin{}, 0, 2)))) {
+      g.kind = LgCertC::Half, g.c1 = *f1, g.c2 = *f2, m.gain += qB;
+    } else if ((f1 = farkas(P, lc(x, 1, Lin{}, 0, -1)))) {
+      g.kind = LgCertC::Small, g.c1 = *f1;
+    } else if (qB <= qA && (f1 = farkas(P, lc(x, 1, y, -1, 0)))) {
+      g.kind = LgCertC::Same, g.c1 = *f1;
+    } else if (qB <= qA && (f1 = farkas(P, lc(x, 1, y, -2, 0)))) {
+      g.kind = LgCertC::Dbl, g.c1 = *f1, m.cost += qB;
+    } else {
+      return std::nullopt;
+    }
+    m.certs.push_back(g);
+  }
+  return m;
+}
+
+std::optional<QCert> potLeCert(const Assn& P, std::uint64_t w, Pot B, Pot A) {
+  if (!B.ex.empty() || !A.ex.empty()) return std::nullopt;
+  QCert qc;
+  if (!B.lg.empty() || !A.lg.empty()) {
+    const std::optional<LgCmp> m = lgCompare(P, B.lg, A.lg);
+    if (!m) return std::nullopt;
+    qc.lg = m->certs;
+    B.lg.clear();
+    A.lg.clear();
+    B.k += m->cost;
+    A.k += m->gain;
+  }
+  qc.poly = polyCertificate(P, w, toPP({}, B), toPP({}, A));
+  if (!qc.poly) return std::nullopt;
+  return qc;
+}
+
 std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A) {
+  if (!A.lg.empty()) return std::nullopt;  // the checker's number has no logarithmic terms
   if (!feasible(pre)) return std::nullopt;  // nothing runs: no number worth reporting
   QCert qc;
   if (!A.po.empty()) {

@@ -73,7 +73,25 @@ struct RecCtxC {
   /// Which of them is the rank, if one is (the first multiplier of the searches).
   std::optional<std::size_t> rankDef;
   Assn pre;  ///< the precondition, under which the polynomial search compares with `cap`
+  /// Logarithms: the expressions `e` of the function's own terms `log2 max(1, e)` at the entry (its
+  /// summary's logarithmic terms, e.g. `2 n`), and the summary's coefficient of each (the limit of
+  /// the linear search).
+  std::vector<Lin> logTerms;
+  std::vector<std::uint64_t> capLg;
 };
+
+/// The logarithmic terms of `B` against those of `A` at the same position, each by one of the
+/// checker's rules under `P` (Lean `lgLe`): the certificates, what they free on `A`'s side and what
+/// they cost on `B`'s; none if a term has no rule.
+struct LgCmp {
+  std::vector<LgCertC> certs;
+  std::uint64_t gain = 0, cost = 0;
+};
+std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<std::pair<std::uint64_t, Lin>>& B,
+                               const std::vector<std::pair<std::uint64_t, Lin>>& A);
+/// A certificate of `w + B <= A` for potentials without exponential terms (Lean `qLe`): the
+/// logarithmic terms by `lgCompare`, the rest as polynomials.
+std::optional<QCert> potLeCert(const Assn& P, std::uint64_t w, Pot B, Pot A);
 
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
                                               std::string* why = nullptr,

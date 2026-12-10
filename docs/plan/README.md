@@ -382,8 +382,11 @@ The order agreed on 2026-12-06:
    other (`tests/certificates/recursion.cpp`: TACLeBench `fac` with `n >= 0` required,
    `even`/`odd`, `ping`/`pong` whose ranks `2m - 3`, `2k` come from a linear program). Not done:
    - an argument like `n / 2`: done 2026-12-10 (stored first into a scratch variable with the facts
-     of `div`, in the exporter and the generator; `bits`: `3 + 12 n`, linear); next: logarithmic
-     terms in potentials for the tight bound;
+     of `div`, in the exporter and the generator), with logarithmic terms in potentials and
+     summaries (Paper I `prop:pot-log`; `bits`: `3 + 6 log2(2 n)`). Only tried when every call of
+     the group at least halves a rank that is one parameter; logarithms of other values (`hi - lo`
+     halved, divide and conquer with two calls) are not searched yet; no number for a bound with
+     logarithms (the checker's number has none);
    - potentials with halves, which would need a divisor in recursive certificates;
    - done since (2026-12-07): calls that give the caller its locals back (frames, `split`), and
      bounds with squares (`sorter`, `3 + 30 n + 30 n^2`);

@@ -175,7 +175,10 @@ theorem funSpec_scale {Φ : ℕ → Cmd ℕ Env} (d : ℕ) {f : ℕ} {F : FunCer
     FunSpec (fun p => (Φ p).scale d) f (F.scaleB d) := by
   refine ⟨fun ρ s hs => ⟨fun m hm => ?_, fun t m hm => ?_⟩, fun ρ s t m hs hm x hx => ?_⟩
   · obtain ⟨n, rfl, hn⟩ := pre_unscale d hm (Φ f) rfl
-    simp only [FunCert.scaleB, SB.eval_smul]
+    have hc : (F.scaleB d).cost ρ = d * F.cost ρ := by
+      simp only [FunCert.cost, FunCert.scaleB, SB.eval_smul, List.map_map, Function.comp_def,
+        Nat.mul_add, ← List.sum_map_mul_left, Nat.mul_assoc]
+    rw [hc]
     exact Nat.mul_le_mul_left d ((h.1 ρ s hs).1 n hn)
   · obtain ⟨n, rfl, hn⟩ := exec_unscale d hm (Φ f) rfl
     exact (h.1 ρ s hs).2 t n hn

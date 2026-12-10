@@ -703,12 +703,23 @@ def ACmd.toCmd : ACmd → Cmd ℕ Env
   | .frame xs c => Cmd.frame (restore xs) c.toCmd
   | .read w x a e => Cmd.atom w (fun s t => t = Function.update s x (s (arrCode a (e.eval s))))
 
+/-- The bound of a summary at `ρ`: its symbolic bound, plus its logarithmic terms
+    `a · ⌊log₂ max(1, γⱼ)⌋` (certificates with potentials). -/
+def FunCert.cost (F : FunCert) (ρ : Env) : ℕ :=
+  F.bound.eval ρ + (F.lgb.map (fun t => t.1 * Nat.log 2 (ρ t.2).toNat)).sum
+
+theorem FunCert.cost_of_nil {F : FunCert} (h : F.lgb = []) (ρ : Env) : F.cost ρ = F.bound.eval ρ := by
+  simp [FunCert.cost, h]
+
+theorem FunCert.bound_le_cost (F : FunCert) (ρ : Env) : F.bound.eval ρ ≤ F.cost ρ := by
+  simp [FunCert.cost]
+
 /-- What is required of the function `f` with the certificate `F` in the environment `Φ`
     (proved for checked bodies, assumed for contracts): its triple for every valuation of
     its logical variables, and that its executions from the precondition modify only its
     declared variables. -/
 def FunSpec (Φ : ℕ → Cmd ℕ Env) (f : ℕ) (F : FunCert) : Prop :=
-  (∀ ρ, Valid Φ (holds F.pre ρ) (Φ f) (F.bound.eval ρ) (holds F.post ρ)) ∧
+  (∀ ρ, Valid Φ (holds F.pre ρ) (Φ f) (F.cost ρ) (holds F.post ρ)) ∧
   (∀ ρ s t n, holds F.pre ρ s → Exec Φ (Φ f) s t n → ∀ x, x ∉ F.mods → t x = s x)
 
 theorem ghost_eval (pot : PExp) (j : ℕ) (extra : ℤ) (ρ s : Env) :
@@ -2673,8 +2684,10 @@ theorem check_sound_cases (fs : List FunCert) (Φ : ℕ → Cmd ℕ Env)
     | none => simp [hF] at h
     | some F =>
       simp only [hF, Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨⟨⟨⟨⟨⟨⟨hpre, hlen⟩, hlen'⟩, hubq⟩, hqidx⟩, hub⟩, hB⟩, rfl⟩ := h
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨hpre, hlen⟩, hlen'⟩, hubq⟩, hqidx⟩, hub⟩, hB⟩, rfl⟩, hlg⟩ := h
       obtain ⟨hV, hfr⟩ := hfs f F hF
+      -- no logarithmic term: the summary's bound is its symbolic bound
+      simp only [FunCert.cost_of_nil hlg] at hV
       have pre_at : ∀ s, holds P ρ s → holds F.pre (instEnv inst s) s := by
         intro s hs e he
         have := entailsAll_sound hpre hs (e.inst inst) (List.mem_map_of_mem he)
@@ -2758,8 +2771,8 @@ theorem program_sound (fs : List FunCert) (h : checkProgram fs = true) (Φ : ℕ
       have H := check_sound (fs.take i) Φ hfs b F.pre F.post F.bound hchk
       unfold FunSpec
       rw [hbody i F b hF hb]
-      exact ⟨fun ρ => (H ρ).1, fun ρ s t n hs he x hx =>
-        (H ρ).2 s t n hs he x (fun hw => hx (by simpa using hmods x hw))⟩
+      exact ⟨fun ρ => valid_conseq (fun _ h => h) (H ρ).1 (F.bound_le_cost ρ) (fun _ h => h),
+        fun ρ s t n hs he x hx => (H ρ).2 s t n hs he x (fun hw => hx (by simpa using hmods x hw))⟩
 
 /-! ### An example logarithmic loop -/
 
@@ -3855,7 +3868,7 @@ theorem countSym_cost (s : Env) (h0 : s 0 = 0) (n : ℕ)
   rcases he with rfl | rfl | rfl <;> simp [Lin.eval, dot] <;> omega
 
 /-- The function `count` (variables `x₀ = i`, `x₁ = n`): it may modify `i`. -/
-def countF : FunCert := ⟨countPre, ⟨1, [2], []⟩, [], [0], some countSym, []⟩
+def countF : FunCert := ⟨countPre, ⟨1, [2], []⟩, [], [0], some countSym, [], []⟩
 
 /-- `main`: `n := 7; i := 0; count()`. The call instantiates `γ₀` by `n` and bounds it by
     `7`; the call costs `1 + (1 + 2·7) = 16` and `main` `18`, without inlining `count`. -/
@@ -3876,13 +3889,13 @@ def mainBody : ACmd :=
         (.call 1 0 [⟨[0, 1], 0⟩] [(1, [1, 0, 0, 0]), (1, [0, 1, 0, 0]), (1, [])] [⟨7, [], []⟩]
           [(1, [0, 0, 1, 0])])))
 
-def mainF : FunCert := ⟨[], ⟨18, [], []⟩, [], [0, 1], some mainBody, []⟩
+def mainF : FunCert := ⟨[], ⟨18, [], []⟩, [], [0, 1], some mainBody, [], []⟩
 
 theorem exProgram_checks : checkProgram [countF, mainF] = true := by decide
 
 /-- The same program with the bound `17` for `main` is rejected. -/
 theorem exProgram_17_rejected :
-    checkProgram [countF, ⟨[], ⟨17, [], []⟩, [], [0, 1], some mainBody, []⟩] = false := by decide
+    checkProgram [countF, ⟨[], ⟨17, [], []⟩, [], [0, 1], some mainBody, [], []⟩] = false := by decide
 
 /-- The procedures of the example: function `0` is `count`, function `1` is `main`. -/
 def exΦ : ℕ → Cmd ℕ Env := fun i => if i = 0 then countSym.toCmd else mainBody.toCmd
@@ -3891,7 +3904,7 @@ def exΦ : ℕ → Cmd ℕ Env := fun i => if i = 0 then countSym.toCmd else mai
 theorem exMain_cost (s : Env) (n : ℕ) (hp : Pre exΦ (exΦ 1) s n) : n ≤ 18 := by
   have H := program_sound [countF, mainF] exProgram_checks exΦ ?_ ?_ 1 mainF rfl
   · have := ((H.1 (fun _ => 0)) s (fun e he => by simp [mainF] at he)).1 n hp
-    simpa [mainF, SB.eval, dotN] using this
+    simpa [mainF, FunCert.cost, SB.eval, dotN] using this
   · intro i F b hF hb
     match i, hF with
     | 0, hF => simp at hF; subst hF; simp [countF] at hb; subst hb; rfl

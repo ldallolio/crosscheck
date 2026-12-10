@@ -94,6 +94,10 @@ statements:
     note: "exponential terms b^max(0, e) * p of potentials, compared one by one (same exponent or one step down with p' <= b p) or moved to the linear part (p on the larger side, b^E p on the smaller when e <= E); after Kahn and Hoffmann's exponential AARA"
     module: ImperativeOptimization.PotChecker
     lean: [ExpTerm, exOne, exLe, termVal, exOne_sound, exLe_sound, dbl_checks, dbl_triple_rejected, dbl_unguarded_rejected]
+  - paper_labels: [prop:pot-log]
+    note: "logarithmic terms q * floor(log2 max(1, e)) of potentials, compared one by one by four rules (same, half: frees q, small: 0, dbl: costs q); summaries with logarithmic terms of their logical variables, paid at the arguments at a call; the cost a summary promises includes them"
+    module: ImperativeOptimization.PotChecker
+    lean: [lgOf, lgVal, LgCert, lgOne, lgLe, lgOne_sound, lgLe_sound, qLe0, qLe0_sound, qLe_sound, lgVal_subst, QPot.addLg, qVal_addLg, funPot, qVal_funPot, FunCert.lgb, FunCert.cost]
   - paper_labels: [thm:pot-checker]
     note: "certificates with potentials (linear instance of the triples with potentials); the example nest certified with 5a + 2b + 1"
     module: ImperativeOptimization.PotChecker

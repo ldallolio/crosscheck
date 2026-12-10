@@ -446,7 +446,7 @@ def parseFun (j : Json) : Except String (String × FunCert) := do
     | .error _ => false
   let body ← if contract then pure none else some <$> parseCmd (← field j "body")
   pure (nameOf j "name", ⟨← parseArr j "pre" parseLin, ← getSB j "bound",
-    ← parseArr j "post" parseLin, ← natList (← field j "mods") "mods", body, []⟩)
+    ← parseArr j "post" parseLin, ← natList (← field j "mods") "mods", body, [], []⟩)
 
 def parseFile (j : Json) : Except String (List Program) := do
   let fmt := match j.getObjValAs? String "format" with
@@ -831,6 +831,11 @@ def showSB (b : SB) : String :=
       (if k == 1 then "" else s!"{k}*") ++ s!"max(0,γ{i})*max(0,γ{j})")
   " + ".intercalate (if b.c != 0 || terms.isEmpty then toString b.c :: terms else terms)
 
+/-- A summary's bound with its logarithmic terms (`FunCert.lgb`). -/
+def showFB (F : FunCert) : String :=
+  showSB F.bound ++ String.join (F.lgb.map fun (a, j) =>
+    " + " ++ (if a == 1 then "" else s!"{a}*") ++ s!"log2(max(1,γ{j}))")
+
 def varName (vars : List String) (i : Nat) : String := vars.getD i s!"x{i}"
 
 def showAffine (vars : List String) (sv lv : List Int) (c : Int) : String :=
@@ -960,13 +965,40 @@ def parseExCert (j : Json) : Except String ExCert := do
         | _ => pure (some (← getNat b "E", ← parseFarkas (← field b "f")))
       pure (.split (← (← field sp "a").getBool?) relB)
 
+/-- The logarithmic terms of a summary's bound, `"lgb": [[a, j], ...]` (optional):
+    `a · ⌊log₂ max(1, γⱼ)⌋` (Lean `FunCert.lgb`). -/
+def parseLgb (k : Json) : Except String (List (Nat × Nat)) := do
+  match k.getObjVal? "lgb" with
+  | .error _ => pure []
+  | .ok v =>
+    let rows ← match v.getArr? with
+      | .ok a => pure a.toList
+      | .error _ => throw "lgb must be an array"
+    rows.mapM fun r => do
+      match ← natList r "lgb" with
+      | [a, g] => pure (a, g)
+      | _ => throw "a logarithmic term of a bound is [coefficient, variable]"
+
+/-- A comparison of logarithmic terms: `{"same": farkas}`, `{"half": [farkas, farkas]}` or
+    `{"small": farkas}` (Lean `LgCert`). -/
+def parseLgCert (j : Json) : Except String LgCert := do
+  match j.getObjVal? "same", j.getObjVal? "half", j.getObjVal? "small", j.getObjVal? "dbl" with
+  | .ok c, _, _, _ => pure (.same (← parseFarkas c))
+  | _, .ok (.arr #[c₁, c₂]), _, _ => pure (.half (← parseFarkas c₁) (← parseFarkas c₂))
+  | _, _, .ok c, _ => pure (.small (← parseFarkas c))
+  | _, _, _, .ok c => pure (.dbl (← parseFarkas c))
+  | _, _, _, _ => throw "a comparison of logarithmic terms is same, half, small or dbl"
+
 /-- The certificate of a comparison: `{"poly": tree}` (the potentials compared as polynomials,
     by a tree of cases) or `{"base": tree, "ex": [...]}` (with exponential terms: one comparison
     per exponential term, and the linear parts by a tree of cases). -/
 def parsePotCert (j : Json) : Except String QCert := do
+  let lg ← match j.getObjVal? "lg" with
+    | .ok _ => parseArr j "lg" parseLgCert
+    | .error _ => pure []
   match j.getObjVal? "poly" with
-  | .ok t => pure (qc (← parseCaseTree t))
-  | .error _ => pure ⟨← parseCaseTree (← field j "base"), ← parseArr j "ex" parseExCert, none⟩
+  | .ok t => pure { qc (← parseCaseTree t) with lg := lg }
+  | .error _ => pure ⟨← parseCaseTree (← field j "base"), ← parseArr j "ex" parseExCert, none, lg⟩
 
 def parsePot1 (j : Json) : Except String Pot := do
   pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩
@@ -984,7 +1016,11 @@ def parsePot (j : Json) : Except String QPot := do
   let po ← match j.getObjVal? "po" with
     | .ok _ => parseArr j "po" fun t => do pure (← getNat t "q", ← parseArr t "fs" parseLin)
     | .error _ => pure []
-  pure ⟨← parsePot1 j, ex, po⟩
+  -- logarithmic terms `{"q", "e"}`: `q · ⌊log₂ max(1, e)⌋`
+  let lg ← match j.getObjVal? "lg" with
+    | .ok _ => parseArr j "lg" fun t => do pure (← getNat t "q", ← parseLin (← field t "e"))
+    | .error _ => pure []
+  pure ⟨← parsePot1 j, ex, po, lg⟩
 
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with
@@ -1102,7 +1138,7 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
               | .error _ => pure []
             pure (some (nameOf k "name", ⟨pre, ← getSB k "bound", [], mods, none, ← match k.getObjVal? "defs" with
               | .ok _ => parseArr k "defs" parseLin
-              | .error _ => pure []⟩)),
+              | .error _ => pure [], ← parseLgb k⟩)),
       ← match c.getObjVal? "numeric" with
         | .error _ => pure none
         | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert"))),
@@ -1142,8 +1178,8 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
       | none => []
     for (k, i) in c.contracts.zip (List.range c.contracts.length) do
       if let some (name, F) := k then
-        if grpIdx.contains i then IO.println s!"SUMMARY  {name} (recursive group): bound {showSB F.bound}"
-        else IO.println s!"ASSUMED  contract {name}: bound {showSB F.bound}"
+        if grpIdx.contains i then IO.println s!"SUMMARY  {name} (recursive group): bound {showFB F}"
+        else IO.println s!"ASSUMED  contract {name}: bound {showFB F}"
     -- the properties assumed of the arrays: for every index `j`, if the guards hold, the fact does
     for pr in c.arrays.pres do
       let arrName (a : Nat) : String := c.arrayNames.getD a s!"array#{a}"
@@ -1181,7 +1217,9 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     let pos := c.pot.po.map fun t =>
       " * ".intercalate ((if t.1 = 1 then [] else [toString t.1]) ++
         t.2.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})")
-    let A := " + ".intercalate (show1 c.pot.base :: exs ++ pos)
+    let lgs := c.pot.lg.map fun t =>
+      (if t.1 = 1 then "" else s!"{t.1} * ") ++ s!"log2(max(1, {showAffine c.vars t.2.sv t.2.lv t.2.c}))"
+    let A := " + ".intercalate (show1 c.pot.base :: exs ++ pos ++ lgs)
     let A := if d = 1 then A else s!"({A}) / {d}"
     -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
     -- contracts are assumed not to touch the source's flags): a bound for a
@@ -1201,7 +1239,7 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
     -- at most the bound, theorem `MiniC.recValidated_sound`)
     let numPot := match c.recur with
       | some (_, i, _, _, _) => match Γ[i]? with
-        | some (some F) => some (sbPot F.bound)
+        | some (some F) => some (funPot F)
         | _ => none
       | none => some c.pot
     let (okN, num) := match c.numeric, numPot with
@@ -1313,10 +1351,10 @@ def main (args : List String) : IO UInt32 := do
         for ((name, F), i) in p.funs.zip (List.range p.funs.length) do
           match F.body with
           | none =>
-            IO.println s!"ASSUMED  {name} (contract): bound {showSB F.bound}"
+            IO.println s!"ASSUMED  {name} (contract): bound {showFB F}"
           | some b =>
             let ok := checkFun (fs.take i) F
-            IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {name}: bound {showSB F.bound}"
+            IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {name}: bound {showFB F}"
             if printIt then
               IO.println s!"  pre:  {showAssn p.vars F.pre}"
               IO.print (showCmd p.vars "    " b)

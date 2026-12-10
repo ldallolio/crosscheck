@@ -1595,8 +1595,24 @@ std::string unusedTree() { return "{\"leaf\":{\"n\":1,\"cs\":[]}}"; }
 std::string treeOr(const std::shared_ptr<const CaseTreeC>& t) { return t ? caseTree(*t) : unusedTree(); }
 
 std::string pc(const QCert& c) {
-  if (c.poly) return "{\"poly\":" + caseTree(*c.poly) + "}";
-  if (c.ex.empty()) return "{\"poly\":" + treeOr(c.base) + "}";
+  // the comparisons of logarithmic terms, if any, then the rest
+  std::string lg;
+  if (!c.lg.empty()) {
+    lg = ",\"lg\":[";
+    for (std::size_t i = 0; i < c.lg.size(); ++i) {
+      const LgCertC& g = c.lg[i];
+      lg += i ? "," : "";
+      switch (g.kind) {
+        case LgCertC::Same: lg += "{\"same\":" + fk(g.c1) + "}"; break;
+        case LgCertC::Half: lg += "{\"half\":[" + fk(g.c1) + "," + fk(g.c2) + "]}"; break;
+        case LgCertC::Small: lg += "{\"small\":" + fk(g.c1) + "}"; break;
+        case LgCertC::Dbl: lg += "{\"dbl\":" + fk(g.c1) + "}"; break;
+      }
+    }
+    lg += "]";
+  }
+  if (c.poly) return "{\"poly\":" + caseTree(*c.poly) + lg + "}";
+  if (c.ex.empty()) return "{\"poly\":" + treeOr(c.base) + lg + "}";
   std::string x;
   for (std::size_t i = 0; i < c.ex.size(); ++i) {
     const ExCert& t = c.ex[i];
@@ -1609,7 +1625,7 @@ std::string pc(const QCert& c) {
            (t.relB ? "{\"E\":" + std::to_string(t.relB->first) + ",\"f\":" + fk(t.relB->second) + "}" : "null") +
            "}}";
   }
-  return "{\"base\":" + treeOr(c.base) + ",\"ex\":[" + x + "]}";
+  return "{\"base\":" + treeOr(c.base) + ",\"ex\":[" + x + "]" + lg + "}";
 }
 }  // namespace
 
@@ -1635,6 +1651,12 @@ static std::string potj(const Pot& p) {
       for (std::size_t j = 0; j < p.po[i].second.size(); ++j) s += (j ? "," : "") + lin(p.po[i].second[j]);
       s += "]}";
     }
+    s += "]";
+  }
+  if (!p.lg.empty()) {
+    s += ",\"lg\":[";
+    for (std::size_t i = 0; i < p.lg.size(); ++i)
+      s += std::string(i ? "," : "") + "{\"q\":" + std::to_string(p.lg[i].first) + ",\"e\":" + lin(p.lg[i].second) + "}";
     s += "]";
   }
   return s + "}";
@@ -1671,6 +1693,8 @@ std::string potString(const Pot& p, const std::vector<std::string>& names,
     if (q != 1) s += std::to_string(q) + " * ";
     for (std::size_t j = 0; j < fs.size(); ++j) s += (j ? " * " : "") + std::string("max(0, ") + linString(fs[j], names, ghosts) + ")";
   }
+  for (const auto& [q, e] : p.lg)
+    s += " + " + (q != 1 ? std::to_string(q) + " * " : std::string()) + "log2(" + linString(e, names, ghosts) + ")";
   return s;
 }
 
@@ -1792,7 +1816,14 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
     mods += "]";
     ks += std::string(i ? "," : "") + "{\"name\":" + str(contracts[i]->first) + ",\"pre\":" + assn(cs.pre) +
           ",\"bound\":" + sb(cs.bound) + ",\"mods\":" + mods +
-          (cs.defs.empty() ? std::string() : ",\"defs\":" + assn(cs.defs)) + "}";
+          (cs.defs.empty() ? std::string() : ",\"defs\":" + assn(cs.defs)) + [&] {
+            if (cs.lgb.empty()) return std::string();
+            std::string l = ",\"lgb\":[";
+            for (std::size_t m = 0; m < cs.lgb.size(); ++m)
+              l += (m ? "," : "") + std::string("[") + std::to_string(cs.lgb[m].first) + "," +
+                   std::to_string(cs.lgb[m].second) + "]";
+            return l + "]";
+          }() + "}";
   }
   std::string vs = "[";
   for (std::size_t i = 0; i < variables.size(); ++i) vs += (i ? "," : "") + str(variables[i]);

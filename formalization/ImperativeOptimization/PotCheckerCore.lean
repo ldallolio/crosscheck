@@ -69,26 +69,31 @@ structure QPot where
   ex : List ExpTerm
   /-- Polynomial terms `q · Π max(0, e)` (compared only by `polyCheck`). -/
   po : List (Nat × List Lin)
+  /-- Logarithmic terms `q · ⌊log₂ max(1, e)⌋`: the work of a function that halves its argument. -/
+  lg : List (Nat × Lin)
   deriving DecidableEq, Repr
 
 /-- The constant potential. -/
-def kq (n : Nat) : QPot := ⟨⟨n, []⟩, [], []⟩
+def kq (n : Nat) : QPot := ⟨⟨n, []⟩, [], [], []⟩
 
-instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], []⟩⟩
-instance : Coe Pot QPot := ⟨fun p => ⟨p, [], []⟩⟩
+instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], [], []⟩⟩
+instance : Coe Pot QPot := ⟨fun p => ⟨p, [], [], []⟩⟩
 
 def QPot.subst (p : QPot) (x : Nat) (a : PExp) : QPot :=
-  ⟨p.base.subst x a, p.ex.map (fun t => t.subst x a), p.po.map (fun t => (t.1, t.2.map (fun e => e.subst x a)))⟩
+  ⟨p.base.subst x a, p.ex.map (fun t => t.subst x a), p.po.map (fun t => (t.1, t.2.map (fun e => e.subst x a))),
+    p.lg.map (fun t => (t.1, t.2.subst x a))⟩
 
 /-- `A + B`. -/
-def QPot.add (A B : QPot) : QPot := ⟨A.base.add B.base, A.ex ++ B.ex, A.po ++ B.po⟩
+def QPot.add (A B : QPot) : QPot := ⟨A.base.add B.base, A.ex ++ B.ex, A.po ++ B.po, A.lg ++ B.lg⟩
 
 /-- No exponential term, and every linear form mentions no program variable outside `xs`. -/
 def QPot.onlyIn (xs : List Nat) (K : QPot) : Bool :=
-  K.ex.isEmpty && K.base.es.all (Checker.onlyIn xs) && K.po.all (fun t => t.2.all (Checker.onlyIn xs))
+  K.ex.isEmpty && K.base.es.all (Checker.onlyIn xs) && K.po.all (fun t => t.2.all (Checker.onlyIn xs)) &&
+    K.lg.all (fun t => Checker.onlyIn xs t.2)
 
 def QPot.free (p : QPot) (x : Nat) : Bool :=
-  p.base.free x && p.ex.all (fun t => t.free x) && p.po.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0)))
+  p.base.free x && p.ex.all (fun t => t.free x) && p.po.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0))) &&
+    p.lg.all (fun t => decide (coeff t.2.sv x = 0))
 
 /-- A potential without exponential terms as a polynomial potential: its base and polynomial
     terms, each `max(0, ·)` a factor; the terms of coefficient `0` left out (their factors need
@@ -97,7 +102,7 @@ def QPot.toPP (A : QPot) : PPot :=
   ⟨A.base.k, (A.base.es.map (fun e => (1, [e])) ++ A.po).filter (fun t => t.1 != 0)⟩
 
 /-- A potential `k + Σ max(0, e)` as a polynomial potential. -/
-def Pot.toPP (A : Pot) : PPot := QPot.toPP ⟨A, [], []⟩
+def Pot.toPP (A : Pot) : PPot := QPot.toPP ⟨A, [], [], []⟩
 
 /-- Under `P`, `w + B ≤ A` for potentials `k + Σ max(0, e)`, by a tree of cases (`polyCheck`). -/
 def potLeT (P : List Lin) (w : Nat) (B A : Pot) (t : CaseTree) : Bool :=
@@ -115,6 +120,20 @@ inductive ExCert where
   | split (relA : Bool) (relB : Option (Nat × (Nat × List Nat)))
   deriving Repr
 
+/-- How a logarithmic term of the smaller potential compares with the one of the larger at the same
+    position (`x` its argument, `y` the other's):
+    - `same`: `x ≤ y`, and its coefficient at most the other's;
+    - `half`: `2 x ≤ y` and `2 ≤ y`: its logarithm is at least one less, which frees its coefficient
+      (certificates of `2 x ≤ y` and `2 ≤ y`; if `x ≤ 0` its logarithm is `0` and the other's at least 1);
+    - `small`: `x ≤ 1`: it is `0`;
+    - `dbl`: `x ≤ 2 y`: its logarithm is at most one more, which costs its coefficient. -/
+inductive LgCert where
+  | same (c : Nat × List Nat)
+  | half (c₁ c₂ : Nat × List Nat)
+  | small (c : Nat × List Nat)
+  | dbl (c : Nat × List Nat)
+  deriving Repr
+
 /-- A certificate of `w + B ≤ A`: the comparison of the whole potentials as polynomials
     (`poly`, `polyCheck`), or, with exponential terms, one comparison per exponential term (`ex`)
     and the comparison of the linear parts (`base`, a tree of cases). -/
@@ -122,9 +141,11 @@ structure QCert where
   base : CaseTree
   ex : List ExCert
   poly : Option CaseTree
+  /-- One per logarithmic term of the smaller potential. -/
+  lg : List LgCert := []
 
 /-- A certificate of potentials without exponential terms: one tree of cases. -/
-def qc (t : CaseTree) : QCert := ⟨t, [], some t⟩
+def qc (t : CaseTree) : QCert := ⟨t, [], some t, []⟩
 
 /-- One exponential term of `B` against one of `A`. -/
 def exOne (P : List Lin) (tB tA : ExpTerm) : ExCert → Bool
@@ -178,10 +199,40 @@ def qLeExp (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
 /-- Under `P`, `w + B ≤ A`: the whole potentials as polynomials (`c.poly`; without exponential
     terms), or the exponential terms and the linear parts (`B` without polynomial terms; those of
     `A` are left out, as they are at least `0`). -/
-def qLe (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
+def qLe0 (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
   match c.poly with
   | some tree => B.ex.isEmpty && A.ex.isEmpty && polyCheck P w B.toPP A.toPP [] tree
   | none => B.po.isEmpty && qLeExp P w B A c
+
+/-- The logarithmic term `0`. -/
+def lgZero : Nat × Lin := (0, Lin.const 0)
+
+/-- One logarithmic term of `B` against the one of `A` at the same position: whether it is shown,
+    what it frees on `A`'s side (`half`) and what it costs on `B`'s side (`dbl`). -/
+def lgOne (P : List Lin) (tB tA : Nat × Lin) : LgCert → Bool × Nat × Nat
+  | .same c => (decide (tB.1 ≤ tA.1) && entails1 P (tB.2.add (tA.2.smul (-1))) c, 0, 0)
+  | .half c₁ c₂ =>
+      (decide (tB.1 ≤ tA.1) && entails1 P ((tB.2.smul 2).add (tA.2.smul (-1))) c₁ &&
+        entails1 P ((Lin.const 2).add (tA.2.smul (-1))) c₂, tB.1, 0)
+  | .small c => (entails1 P (tB.2.add (Lin.const (-1))) c, 0, 0)
+  | .dbl c => (decide (tB.1 ≤ tA.1) && entails1 P (tB.2.add (tA.2.smul (-2))) c, 0, tB.1)
+
+/-- The logarithmic terms of `B` against those of `A`, one certificate per term of `B` (a missing term
+    of `A` is `0`; the other terms of `A` are left out, being at least `0`): whether they are shown,
+    what they free on `A`'s side and what they cost on `B`'s side. -/
+def lgLe (P : List Lin) : List (Nat × Lin) → List (Nat × Lin) → List LgCert → Bool × Nat × Nat
+  | [], _, _ => (true, 0, 0)
+  | _ :: _, _, [] => (false, 0, 0)
+  | tB :: Bs, As, c :: cs =>
+      let r := lgOne P tB (As.headD lgZero) c
+      let s := lgLe P Bs As.tail cs
+      (r.1 && s.1, r.2.1 + s.2.1, r.2.2 + s.2.2)
+
+/-- Under `P`, `w + B ≤ A`: the logarithmic terms of `B` against those of `A` (`lgLe`), what they
+    free added to `A`'s constant, then the rest (`qLe0`). -/
+def qLe (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
+  let r := lgLe P B.lg A.lg c.lg
+  r.1 && qLe0 P w ⟨⟨B.base.k + r.2.2, B.base.es⟩, B.ex, B.po, []⟩ ⟨⟨A.base.k + r.2.1, A.base.es⟩, A.ex, A.po, []⟩ c
 
 /-! ### Arrays
 
@@ -278,11 +329,12 @@ def frameOfA (ac : ACtx) (M : List Nat) (P : List Lin) : List Lin :=
 /-- A potential with `f` applied to each of its affine forms. -/
 def QPot.mapL (f : Lin → Lin) (p : QPot) : QPot :=
   ⟨⟨p.base.k, p.base.es.map f⟩, p.ex.map (fun t => ⟨t.b, f t.e, ⟨t.p.k, t.p.es.map f⟩⟩),
-    p.po.map (fun t => (t.1, t.2.map f))⟩
+    p.po.map (fun t => (t.1, t.2.map f)), p.lg.map (fun t => (t.1, f t.2))⟩
 
 /-- Every affine form of the potential passes `f`. -/
 def QPot.allL (f : Lin → Bool) (p : QPot) : Bool :=
-  p.base.es.all f && p.ex.all (fun t => f t.e && t.p.es.all f) && p.po.all (fun t => t.2.all f)
+  p.base.es.all f && p.ex.all (fun t => f t.e && t.p.es.all f) && p.po.all (fun t => t.2.all f) &&
+    p.lg.all (fun t => f t.2)
 
 /-- The constraint `f` with the expressions `σ` for its program-variable slots. -/
 def Lin.slots (f : Lin) (σ : List PExp) : Lin :=
@@ -373,7 +425,8 @@ def PCmd.erase : PCmd → ACmd
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
 /-- A summary with its bound multiplied by `d` (the contracts of a certificate with a divisor). -/
-def FunCert.scaleB (d : Nat) (F : FunCert) : FunCert := { F with bound := F.bound.smul d }
+def FunCert.scaleB (d : Nat) (F : FunCert) : FunCert :=
+  { F with bound := F.bound.smul d, lgb := F.lgb.map (fun t => (d * t.1, t.2)) }
 
 /-- Every cost of the program multiplied by `d` (a certificate with a divisor: it proves
     `d · cost ≤ potential`; theorem `PotScale.scaled_cost_le`). -/
@@ -417,7 +470,11 @@ def instX (F : FunCert) (inst : List PExp) : List PExp :=
 
 /-- `B` plus a callee's bound `b` at the arguments `inst`, as polynomial terms. -/
 def QPot.addCall (B : QPot) (b : SB) (inst : List PExp) : QPot :=
-  ⟨⟨B.base.k + b.c, B.base.es⟩, B.ex, B.po ++ coTerms b.co inst 0 ++ qTerms b.q inst⟩
+  ⟨⟨B.base.k + b.c, B.base.es⟩, B.ex, B.po ++ coTerms b.co inst 0 ++ qTerms b.q inst, B.lg⟩
+
+/-- `B` plus a callee's logarithmic terms `(a, j)` at the arguments `inst`. -/
+def QPot.addLg (B : QPot) (lgb : List (Nat × Nat)) (inst : List PExp) : QPot :=
+  ⟨B.base, B.ex, B.po, B.lg ++ lgb.map (fun t => (t.1, argLin inst t.2))⟩
 
 /-- `qLe` under `P` and the negation of each test. -/
 def exitAll (P : List Lin) (w : Nat) (B A : QPot) : List PExp → List QCert → Bool
@@ -518,7 +575,7 @@ def checkPotR (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (P
           entailsAll P (F.pre.map (fun e => e.inst (instX F inst)) ++ rankGoals self f (instX F inst))
             preCerts &&
           decide (Q = frameOfA ac F.mods P) && F.mods.all (fun x => B.allL (Lin.freeA ac x)) &&
-          qLe P w (B.addCall F.bound (instX F inst)) A cert
+          qLe P w ((B.addCall F.bound (instX F inst)).addLg F.lgb (instX F inst)) A cert
       | _ => false
   -- after the frame, the facts of `c`'s postcondition that do not mention `xs`, and the facts
   -- known before over `xs` only; the potential left by `c` must not mention `xs`, and the part
@@ -556,7 +613,12 @@ def coT : List Nat → Nat → List (Nat × List Lin)
 
 /-- A symbolic bound (over the logical variables) as a potential. -/
 def sbPot (b : SB) : QPot :=
-  ⟨⟨b.c, []⟩, [], coT b.co 0 ++ b.q.map (fun t => (t.1, [⟨[], unit t.2.1, 0⟩, ⟨[], unit t.2.2, 0⟩]))⟩
+  ⟨⟨b.c, []⟩, [], coT b.co 0 ++ b.q.map (fun t => (t.1, [⟨[], unit t.2.1, 0⟩, ⟨[], unit t.2.2, 0⟩])), []⟩
+
+/-- A summary's bound as a potential: its symbolic bound and its logarithmic terms. -/
+def funPot (F : FunCert) : QPot :=
+  let p := sbPot F.bound
+  ⟨p.base, p.ex, p.po, F.lgb.map (fun t => (t.1, ⟨[], unit t.2, 0⟩))⟩
 
 /-- The certificate of one function of a recursive group: its index, its rank, its body with its
     precondition, potentials and postcondition; `boundCert` shows the potential at the entry at
@@ -579,7 +641,7 @@ def recCertOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rc : RecCe
   match Γ[rc.idx]? with
   | some (some F) =>
       checkPotR ACtx.empty (some (grp, rc.rank)) Γ F.pre rc.pot rc.body rc.post rc.potAfter &&
-      qLe F.pre 0 rc.pot (sbPot F.bound) rc.boundCert && entailsAll rc.post F.post rc.postCerts &&
+      qLe F.pre 0 rc.pot (funPot F) rc.boundCert && entailsAll rc.post F.post rc.postCerts &&
       (rc.body.writes Γ).all (fun x => decide (x ∈ F.mods)) && decide (rc.rank.sv = []) &&
       decide (grp.lookup rc.idx = some rc.rank)
   | _ => false
