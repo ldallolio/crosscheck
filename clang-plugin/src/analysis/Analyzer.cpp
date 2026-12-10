@@ -2557,6 +2557,13 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     if (it == entry.val.end()) continue;
     if (info.nonNegative) candidates.push_back({ge(LinExpr::symbol(id), it->second), std::nullopt});
     if (info.nonPositive) candidates.push_back({le(LinExpr::symbol(id), it->second), std::nullopt});
+    // No direction known from the syntax (`n = n - j - 1` on one path, `n = j` on another):
+    // both, kept only if proved inductive (a value that never grows, or never shrinks, in
+    // the loop: quicksort's size)
+    if (!info.nonNegative && !info.nonPositive && !it->second.poisoned()) {
+      candidates.push_back({le(LinExpr::symbol(id), it->second), std::nullopt});
+      candidates.push_back({ge(LinExpr::symbol(id), it->second), std::nullopt});
+    }
     // The bounds of the entry value, as absolute bounds (`j >= 1` for `do ... while (--j)`),
     // for the variables that the loop test itself modifies only: elsewhere the relative
     // candidates suffice, and each of these costs an optimisation query in every round.
@@ -8698,7 +8705,11 @@ Report Analyzer::run() {
         rep.ok = rep.loopErrorsOnly = false;
       } else {
         rep.deadline = static_cast<std::uint64_t>(*n);
-        if (rep.bounded && rep.wcet > *rep.deadline) {
+        if (rep.bounded && rep.wcet > *rep.deadline && potentialsAnswer()) {
+          // a certificate with potentials may give a smaller number: decided with it
+          rep.overDeadline = rep.wcet;
+          rep.ok = rep.loopErrorsOnly = false;
+        } else if (rep.bounded && rep.wcet > *rep.deadline) {
           std::string msg = "worst-case cost bound " + std::to_string(rep.wcet) + " of '" +
                             rep.name + "' exceeds its deadline " + std::to_string(*rep.deadline);
           diags.Report(fd->getLocation(), errorId_) << msg;
@@ -9335,6 +9346,9 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
       rc[i].cap = capped && !std::getenv("CROSSCHECK_REC_NOCAP") ? std::optional<cert::SB>(B[i]) : std::nullopt;
       std::optional<cert::PotResult> r = cert::synthesizePotentials(*bodies[i], preA[i], fs[i]->post, &why, cs, &rc[i]);
       if (r && (r->scale != 1 || !r->potential.ex.empty())) {
+        if (std::getenv("CROSSCHECK_REC_DEBUG"))
+          std::fprintf(stderr, "%s: refused potential (%s) / %llu\n", fs[i]->name.c_str(),
+                       cert::potString(r->potential, certNames_, {}).c_str(), static_cast<unsigned long long>(r->scale));
         why = "recursive, and its potential has a divisor or exponential terms";
         r.reset();
       }
@@ -9610,6 +9624,24 @@ void Analyzer::settleLoopErrors(Report& report, const std::vector<const Function
     const bool named = std::count_if(report.functions.begin(), report.functions.end(),
                                      [&](const FunctionReport& g) { return g.name == f.name; }) == 1;
     const bool inTime = !f.deadline || (f.potBound && *f.potBound <= *f.deadline);
+    if (f.overDeadline && f.deadline && f.errors.empty()) {
+      // the analysis' bound is above the deadline: the certificate's number decides
+      if (inTime && f.potBound && named) {
+        diags.Report(defs[i]->getLocation(), warningId_)
+            << "the analysis bounds '" + f.name + "' by " + std::to_string(*f.overDeadline) +
+                   " units; a certificate with potentials was written: " + f.potCertificate +
+                   " units (deadline " + std::to_string(*f.deadline) +
+                   "). It holds only once crosscheck-check accepts '" + opts_.potCertificatesPath + "'";
+      } else {
+        const std::string msg = "worst-case cost bound " + std::to_string(*f.overDeadline) + " of '" + f.name +
+                                "' exceeds its deadline " + std::to_string(*f.deadline);
+        diags.Report(defs[i]->getLocation(), errorId_) << msg;
+        f.errors.push_back(msg);
+        f.errorSites.push_back(siteOf("deadline", defs[i]->getLocation(), msg));
+        all = false;
+      }
+      continue;
+    }
     if (potentialsAnswer() && !f.ok && !f.errors.empty() && f.loopErrorsOnly && f.potFound && named && inTime &&
         !f.deadlineCycles && !f.deadlineUs && !f.interruptHandler) {
       answered.insert(defs[i]->getCanonicalDecl());

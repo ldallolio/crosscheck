@@ -60,6 +60,9 @@ struct FunctionReport {
   bool symbolic = false;
   std::uint64_t wcet = 0;   ///< worst-case cost bound in abstract units (if bounded)
   std::optional<std::uint64_t> deadline;
+  /// The analysis' bound when it is above the deadline and certificates with potentials are
+  /// written: the error waits for the certificate's number (`settleLoopErrors`).
+  std::optional<std::uint64_t> overDeadline;
   /// Time budgets (`CROSSCHECK_DEADLINE_CYCLES` / `_US`): recorded, checked after linking.
   std::optional<std::uint64_t> deadlineCycles, deadlineUs;
   std::vector<LoopReport> loops;
