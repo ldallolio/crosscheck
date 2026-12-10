@@ -237,7 +237,7 @@ expressions over immutable symbols + linear facts) → Z3 via Farkas (`src/core/
   `sizeof(crosscheck::detail::marker(...))`; there are no custom `[[crosscheck::...]]` attributes.
 - **Soundness rules of the analyser — do not weaken them:**
   - every fact in a `State` must be true on that path forever (symbols are immutable);
-  - candidate loop invariants are kept only if Z3 proves base case and inductive step
+  - candidate loop invariants are kept only if Z3 proves base case and inductive step (for a variable with no direction in the syntax, both "never above / never below its value at the loop's entry" are proposed, 2026-12-10)
     (also those of the retry made when no potential is found; the invariants handed to the
     certificate generator are hints that it must prove again);
   - unsigned results are used only when proved not to wrap; signed overflow is assumed absent (UB);
@@ -250,6 +250,7 @@ expressions over immutable symbols + linear facts) → Z3 via Farkas (`src/core/
     at a call and its value on entry is unknown (as for a global); never re-run its initialiser;
   - the search budget (option `budget`, in solver work) may only stop optional searches or
     drop candidate invariants, never keep an unproved one;
+  - a deadline exceeded by the analysis' bound waits, with `pot-certificates`, for the certificate's number (`overDeadline`, `settleLoopErrors`);
   - anything trusted (LOOP_BOUND, BOUNDED, ASSUME, COST, libm, external preconditions) goes into
     the report's `assumptions`;
   - a new loop/recursion feature needs a "must be rejected" test in `tests/analyzer_test.cpp`

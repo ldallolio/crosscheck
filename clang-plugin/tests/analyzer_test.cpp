@@ -749,6 +749,28 @@ TEST(Loops, PointersMeet) {
   EXPECT_TRUE(fn(r, "f").bounded);
 }
 
+// A variable set on two paths (`n = n - j - 1`, `n = j`) with no direction in the syntax: the
+// invariant "never above its value at the loop's entry" is proposed and proved, so a callee's
+// precondition n <= 1000 holds at each call (quicksort's size).
+TEST(Loops, NeverGrowsOnTwoPaths) {
+  Report r = check(R"(
+    static int use(int n) { CROSSCHECK_REQUIRE(n <= 1000); return n; }
+    CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(0, 1000) int n, int k) {
+      int s = 0;
+      while (n > 1) {
+        int j = k;
+        if (j < 0) j = 0;
+        if (j > n - 1) j = n - 1;
+        n = n - j - 1;
+        if (j >= n) { s += use(j); } else { s += use(n); n = j; }
+      }
+      return s;
+    })");
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.errors.empty()) << f.errors.front();
+  EXPECT_TRUE(f.bounded);
+}
+
 // A factor pinned to one number by the facts multiplies like a constant.
 TEST(Loops, ProductWithAPinnedFactor) {
   Report r = check(R"(
