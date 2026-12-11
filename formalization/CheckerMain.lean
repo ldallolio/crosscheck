@@ -8,6 +8,7 @@ import ImperativeOptimization.CheckerCore
 import ImperativeOptimization.PotCheckerCore
 import ImperativeOptimization.MiniCCore
 import ImperativeOptimization.MiniCJumpCore
+import ImperativeOptimization.GraphCore
 import ImperativeOptimization.ResponseCore
 import ImperativeOptimization.CyclesCore
 import ImperativeOptimization.ThumbCore
@@ -1117,6 +1118,23 @@ def parseArrPre (j : Json) : Except String ArrPre := do
       | _ => throw "an element of an array property is [array, offset]"),
     ← parseArr j "guards" parseLin, ← parseLin (← field j "fact")⟩
 
+/-- The functions a certificate may call: name and assumed summary, or none. -/
+def parseContracts (c : Json) : Except String (List (Option (String × FunCert))) :=
+  match c.getObjVal? "contracts" with
+  | .error _ => pure []
+  | .ok _ => parseArr c "contracts" fun k => match k with
+    | .null => pure none
+    | k => do
+      let pre ← match k.getObjVal? "pre" with
+        | .ok _ => parseArr k "pre" parseLin
+        | .error _ => pure []
+      let mods ← match k.getObjVal? "mods" with
+        | .ok v => natList v "mods"
+        | .error _ => pure []
+      pure (some (nameOf k "name", ⟨pre, ← getSB k "bound", [], mods, none, ← match k.getObjVal? "defs" with
+        | .ok _ => parseArr k "defs" parseLin
+        | .error _ => pure [], ← parseLgb k⟩))
+
 def parsePotFile (j : Json) : Except String (List PotCertificate) := do
   let ver ← getNat j "version"
   if ver != 2 then throw s!"unsupported version {ver} (certificates with potentials: version 2)"
@@ -1125,20 +1143,7 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
       ← parsePot (← field c "potential"), ← parseArr c "post" parseLin,
       ← parsePot (← field c "potential_after"), ← parsePCmd (← field c "program"),
       ← parseSource c,
-      ← match c.getObjVal? "contracts" with
-        | .error _ => pure []
-        | .ok _ => parseArr c "contracts" fun k => match k with
-          | .null => pure none
-          | k => do
-            let pre ← match k.getObjVal? "pre" with
-              | .ok _ => parseArr k "pre" parseLin
-              | .error _ => pure []
-            let mods ← match k.getObjVal? "mods" with
-              | .ok v => natList v "mods"
-              | .error _ => pure []
-            pure (some (nameOf k "name", ⟨pre, ← getSB k "bound", [], mods, none, ← match k.getObjVal? "defs" with
-              | .ok _ => parseArr k "defs" parseLin
-              | .error _ => pure [], ← parseLgb k⟩)),
+      ← parseContracts c,
       ← match c.getObjVal? "numeric" with
         | .error _ => pure none
         | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert"))),
@@ -1165,6 +1170,21 @@ def sameContracts (a b : List (Option FunCert)) : Bool :=
         decide (F.post = G.post) && decide (F.mods = G.mods)
     | (none, none) => true
     | _ => false
+
+/-- A potential, for the messages. -/
+def showQPot (vars : List String) (P : QPot) : String :=
+  let show1 (p : Pot) : String :=
+    let terms := p.es.map fun e => s!"max(0, {showAffine vars e.sv e.lv e.c})"
+    " + ".intercalate (if p.k = 0 && !terms.isEmpty then terms else toString p.k :: terms)
+  let exs := P.ex.filterMap fun t =>
+    if t.p.k = 0 && t.p.es.isEmpty then none
+    else some s!"{t.b}^max(0, {showAffine vars t.e.sv t.e.lv t.e.c}) * ({show1 t.p})"
+  let pos := P.po.map fun t =>
+    " * ".intercalate ((if t.1 = 1 then [] else [toString t.1]) ++
+      t.2.map fun e => s!"max(0, {showAffine vars e.sv e.lv e.c})")
+  let lgs := P.lg.map fun t =>
+    (if t.1 = 1 then "" else s!"{t.1} * ") ++ s!"log2(max(1, {showAffine vars t.2.sv t.2.lv t.2.c}))"
+  " + ".intercalate (show1 P.base :: exs ++ pos ++ lgs)
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
     execution from `pre` costs at most `max(0, potential)`. -/
@@ -1208,18 +1228,7 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
         else if d = 1 then checkPot Γ c.pre c.pot c.body c.post c.potAfter
         else decide (0 < d) &&
           checkPot (Γ.map (Option.map (FunCert.scaleB d))) c.pre c.pot (c.body.scaleW d) c.post c.potAfter
-    let show1 (p : Pot) : String :=
-      let terms := p.es.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})"
-      " + ".intercalate (if p.k = 0 && !terms.isEmpty then terms else toString p.k :: terms)
-    let exs := c.pot.ex.filterMap fun t =>
-      if t.p.k = 0 && t.p.es.isEmpty then none
-      else some s!"{t.b}^max(0, {showAffine c.vars t.e.sv t.e.lv t.e.c}) * ({show1 t.p})"
-    let pos := c.pot.po.map fun t =>
-      " * ".intercalate ((if t.1 = 1 then [] else [toString t.1]) ++
-        t.2.map fun e => s!"max(0, {showAffine c.vars e.sv e.lv e.c})")
-    let lgs := c.pot.lg.map fun t =>
-      (if t.1 = 1 then "" else s!"{t.1} * ") ++ s!"log2(max(1, {showAffine c.vars t.2.sv t.2.lv t.2.c}))"
-    let A := " + ".intercalate (show1 c.pot.base :: exs ++ pos ++ lgs)
+    let A := showQPot c.vars c.pot
     let A := if d = 1 then A else s!"({A}) / {d}"
     -- the verified `validateJ` (theorem `MiniC.potValidated_sound`; the
     -- contracts are assumed not to touch the source's flags): a bound for a
@@ -1253,6 +1262,65 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
         s!"NOT VALIDATED {c.name}: no source to compare the certificate's program with"
       else s!"NOT VALIDATED {c.name}: the certificate's program is not the lowering of its source")
     if !(ok && okV) then status := 1
+  return status
+
+/-! ### Certificates on the graph (format `crosscheck-graph-certificates`, theorem
+`MiniC.graphValidated_sound`) -/
+
+/-- `{"leaf": v, "cert": c}`, `{"dead": c}` or `{"split": g, "then": t, "else": f}`. -/
+partial def parseGTree (j : Json) : Except String GTree :=
+  match j.getObjVal? "leaf" with
+  | .ok _ => do pure (.leaf (← getNat j "leaf") (← parsePCmd (← field j "cert")))
+  | .error _ => match j.getObjVal? "dead" with
+    | .ok v => do pure (.dead (← parsePCmd v))
+    | .error _ => do
+      pure (.split (← parsePExp (← field j "split")) (← parseGTree (← field j "then"))
+        (← parseGTree (← field j "else")))
+
+structure GraphCertificate where
+  name : String
+  vars : List String
+  cert : GraphCert
+  source : JStmt
+  contracts : List (Option (String × FunCert))
+  numeric : Option (Nat × QCert)
+
+def parseGraphFile (j : Json) : Except String (List GraphCertificate) := do
+  let ver ← getNat j "version"
+  if ver != 1 then throw s!"unsupported version {ver} (graph certificates: version 1)"
+  parseArr j "certificates" fun c => do
+    let nodes ← parseArr c "nodes" fun n => do
+      pure (⟨← getNat n "src", ← parseArr n "inv" parseLin, ← parsePot (← field n "pot")⟩ : GNode)
+    let copies ← parseArr c "copies" fun k => do
+      pure (⟨← getNat k "node", ← getNat k "edge", ← parseGTree (← field k "tree")⟩ : GCopy)
+    let exits ← parseArr c "exits" fun k => do pure (← getNat k "node", ← parsePCmd (← field k "cert"))
+    let src ← field c "jsource"
+    pure ⟨nameOf c "function", strList c "variables",
+      ⟨← parseArr c "pre" parseLin, ← parsePot (← field c "bound"), ← parseArr c "post" parseLin, nodes,
+        ← parseGTree (← field c "entry"), copies, exits⟩,
+      ← parseJStmt (← field src "body"), ← parseContracts c,
+      ← match c.getObjVal? "numeric" with
+        | .error _ => pure none
+        | .ok k => do pure (some (← getNat k "bound", ← parsePotCert (← field k "cert")))⟩
+
+/-- Each certificate is checked by the verified `checkGraph` against the graph of its mini-C
+    source (theorem `MiniC.graphValidated_sound`): every execution of the source from `pre`,
+    terminated or not, costs at most the bound; a number is checked by `qLe` (theorem
+    `qLe_sound`). -/
+def runGraph (certs : List GraphCertificate) : IO UInt32 := do
+  let mut status : UInt32 := 0
+  for c in certs do
+    let Γ := c.contracts.map (·.map (·.2))
+    for k in c.contracts do
+      if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showFB F}"
+    let ok := checkGraph Γ c.cert c.source
+    let (okN, num) := match c.numeric with
+      | some (N, cN) => (qLe c.cert.pre 0 c.cert.bound (kq N) cN, s!", at most {N}")
+      | none => (true, "")
+    let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
+    let ok := ok && okN
+    IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: graph certificate of {c.cert.nodes.length} node copies, bound {showQPot c.vars c.cert.bound}{num}{rel}"
+    if !ok then status := 1
   return status
 
 end CheckerMain
@@ -1332,6 +1400,14 @@ def main (args : List String) : IO UInt32 := do
         return 2
       | .ok certs =>
         status := max status (← runPot certs)
+      continue
+    if (Json.parse text).toOption.bind (fun j => (j.getObjValAs? String "format").toOption) == some "crosscheck-graph-certificates" then
+      match Json.parse text >>= parseGraphFile with
+      | .error e =>
+        IO.eprintln s!"{path}: malformed graph certificate file: {e}"
+        return 2
+      | .ok certs =>
+        status := max status (← runGraph certs)
       continue
     if (Json.parse text).toOption.bind (fun j => (j.getObjValAs? String "format").toOption) == some "crosscheck-cycles" then
       match Json.parse text >>= parseCyclesFile with

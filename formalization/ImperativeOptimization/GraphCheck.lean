@@ -22,16 +22,35 @@ open Checker
 
 variable {Φ : ℕ → Cmd ℕ Env}
 
-theorem leafOk_sound {c : ACmd} {L : List PExp} {p : PCmd} (h : leafOk c L p = true) :
-    ∃ p₁ mid mp cert, p = .seq p₁ mid mp (.assume 0 L cert) ∧ CEquiv Φ p₁.toCmd c.toCmd := by
-  match p, h with
-  | .seq p₁ mid mp (.assume 0 L' cert), h =>
+theorem leafOk_sound {c : ACmd} {L : List PExp} :
+    ∀ {p : PCmd}, leafOk c L p = true →
+      (∀ s m, Pre Φ c.toCmd s m → Pre Φ p.toCmd s m) ∧
+      (∀ s τ n, Exec Φ c.toCmd s τ n → (∀ g ∈ L, g.eval τ ≤ 0) → Exec Φ p.toCmd s τ n)
+  | .seq p₁ mid mp (.assume 0 L' cert), h => by
     simp only [leafOk, Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨rfl, hv⟩ := h
     have e := vmatch_equiv (Φ := Φ) (bs := []) (by simp) _ _ hv
-    refine ⟨p₁, mid, mp, cert, rfl, ?_⟩
-    rw [← erase_toCmd]
-    exact ((nf_equiv _).symm.trans e).trans (nf_equiv _)
+    have he : CEquiv Φ p₁.toCmd c.toCmd := by
+      rw [← erase_toCmd]
+      exact ((nf_equiv _).symm.trans e).trans (nf_equiv _)
+    refine ⟨fun s m hm => Pre.seqLeft (he.2.2 _ _ hm), fun s τ n hx hL => ?_⟩
+    have ha : Exec Φ (PCmd.assume 0 L' cert).toCmd τ τ 0 := Exec.atom ⟨rfl, by simpa using hL⟩
+    simpa [PCmd.toCmd] using Exec.seq (he.2.1 _ _ _ hx) ha
+  | .weaken _ _ _ _ _ _ _ _ p, h => by
+    simp only [leafOk] at h
+    simpa [PCmd.toCmd] using leafOk_sound (p := p) h
+  | .skip _, h | .assign _ _ _ _, h | .havoc _ _ _, h | .ite _ _ _ _ _ _ _ _, h
+  | .while _ _ _ _ _ _, h | .havocC _ _ _ _, h | .assume _ _ _, h | .whileAnd _ _ _ _ _ _, h
+  | .iteEq _ _ _ _ _ _ _ _ _ _, h | .call _ _ _ _ _, h | .frame _ _ _ _ _ _ _, h
+  | .read _ _ _ _ _, h | .arrFact _ _ _ _ _, h | .dead _ _, h => by simp [leafOk] at h
+  | .seq _ _ _ (.skip _), h | .seq _ _ _ (.assign _ _ _ _), h | .seq _ _ _ (.havoc _ _ _), h
+  | .seq _ _ _ (.seq _ _ _ _), h | .seq _ _ _ (.ite _ _ _ _ _ _ _ _), h
+  | .seq _ _ _ (.while _ _ _ _ _ _), h | .seq _ _ _ (.havocC _ _ _ _), h
+  | .seq _ _ _ (.whileAnd _ _ _ _ _ _), h | .seq _ _ _ (.iteEq _ _ _ _ _ _ _ _ _ _), h
+  | .seq _ _ _ (.call _ _ _ _ _), h | .seq _ _ _ (.frame _ _ _ _ _ _ _), h
+  | .seq _ _ _ (.read _ _ _ _ _), h | .seq _ _ _ (.arrFact _ _ _ _ _), h
+  | .seq _ _ _ (.dead _ _), h | .seq _ _ _ (.weaken _ _ _ _ _ _ _ _ _), h => by simp [leafOk] at h
+  | .seq _ _ _ (.assume (w + 1) _ _), h => by simp [leafOk] at h
 
 /-- **A checked case tree**: from the assertion `I`, the edge's program costs at most `A` when
     stopped, and when completed in a state where the path's atoms `L` hold, the tree's leaves
@@ -51,24 +70,20 @@ theorem checkTree_sound {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {
     · rename_i nd hnd
       simp only [Bool.and_eq_true, beq_iff_eq] at h
       obtain ⟨⟨hsrc, hl⟩, hc⟩ := h
-      obtain ⟨p₁, mid, mp, cert, rfl, he⟩ := leafOk_sound (Φ := Φ) hl
+      have hl' := leafOk_sound (Φ := Φ) hl
       have hv := checkPot_sound Φ hΓ _ _ _ _ _ hc ρ s hs
-      refine ⟨fun m hm => hv.1 m (Pre.seqLeft (he.2.2 _ _ hm)), fun τ n hx hL => ?_⟩
-      have hx' : Exec Φ (PCmd.seq p₁ mid mp (.assume 0 L cert)).toCmd s τ (n + 0) :=
-        Exec.seq (he.2.1 _ _ _ hx) (Exec.atom ⟨rfl, by simpa using hL⟩)
-      obtain ⟨hQ, hle⟩ := hv.2 τ _ hx'
-      exact ⟨v, nd, hnd, hsrc, hQ, by simpa using hle⟩
+      refine ⟨fun m hm => hv.1 m (hl'.1 s m hm), fun τ n hx hL => ?_⟩
+      obtain ⟨hQ, hle⟩ := hv.2 τ _ (hl'.2 s τ n hx hL)
+      exact ⟨v, nd, hnd, hsrc, hQ, hle⟩
     · simp at h
   | dead p =>
     intro L h s hs
     simp only [checkTree, Bool.and_eq_true] at h
     obtain ⟨hl, hc⟩ := h
-    obtain ⟨p₁, mid, mp, cert, rfl, he⟩ := leafOk_sound (Φ := Φ) hl
+    have hl' := leafOk_sound (Φ := Φ) hl
     have hv := checkPot_sound Φ hΓ _ _ _ _ _ hc ρ s hs
-    refine ⟨fun m hm => hv.1 m (Pre.seqLeft (he.2.2 _ _ hm)), fun τ n hx hL => ?_⟩
-    have hx' : Exec Φ (PCmd.seq p₁ mid mp (.assume 0 L cert)).toCmd s τ (n + 0) :=
-      Exec.seq (he.2.1 _ _ _ hx) (Exec.atom ⟨rfl, by simpa using hL⟩)
-    have := (hv.2 τ _ hx').1 (Lin.const 1) (by simp)
+    refine ⟨fun m hm => hv.1 m (hl'.1 s m hm), fun τ n hx hL => ?_⟩
+    have := (hv.2 τ _ (hl'.2 s τ n hx hL)).1 (Lin.const 1) (by simp)
     simp [Lin.const, Lin.eval, dot] at this
   | split g t f iht ihf =>
     intro L h s hs

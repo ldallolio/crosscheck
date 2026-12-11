@@ -179,9 +179,11 @@ structure GraphCert where
   copies : List GCopy
   exits : List (Nat × PCmd)
 
-/-- The certificate of a leaf is the edge's program, then `assume` of the leaf's atoms. -/
+/-- The certificate of a leaf is the edge's program, then `assume` of the leaf's atoms,
+    possibly inside weakenings (to the target's invariant and potential). -/
 def leafOk (c : ACmd) (L : List PExp) : PCmd → Bool
   | .seq p _ _ (.assume 0 L' _) => L' == L && vmatch [] (nf p.erase) (nf c)
+  | .weaken _ _ _ _ _ _ _ _ p => leafOk c L p
   | _ => false
 
 /-- The case tree of an edge with the program `c` to the node `dst`, from the assertion `I`

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Luca Dall'Olio. MIT license.
 """Check certificate files against the JSON schema of the current format
-(docs/certificate-format.schema.json, format crosscheck-certificates version 2).
+(docs/certificate-format.schema.json, format crosscheck-certificates version 2;
+docs/graph-certificate.schema.json, format crosscheck-graph-certificates version 1).
 
     check_schema.py [FILE...]     (default: formalization/test/certificates/*.json)
 
@@ -19,14 +20,28 @@ def main() -> int:
     schema = json.loads((ROOT / "docs/certificate-format.schema.json").read_text())
     jsonschema.Draft202012Validator.check_schema(schema)
     validator = jsonschema.Draft202012Validator(schema)
+    # graph certificates: their own schema, which refers to the main one for mini-C
+    gschema = json.loads((ROOT / "docs/graph-certificate.schema.json").read_text())
+    jsonschema.Draft202012Validator.check_schema(gschema)
+    registry = None
+    try:
+        from referencing import Registry, Resource
+        registry = Registry().with_resources([(schema["$id"], Resource.from_contents(schema))])
+    except ImportError:
+        pass
+    gvalidator = (jsonschema.Draft202012Validator(gschema, registry=registry) if registry
+                  else jsonschema.Draft202012Validator(gschema, resolver=jsonschema.RefResolver.from_schema(
+                      gschema, store={schema["$id"]: schema})))
     files = sys.argv[1:] or sorted(glob.glob(str(ROOT / "formalization/test/certificates/*.json")))
     bad = checked = 0
     for f in files:
         doc = json.loads(pathlib.Path(f).read_text())
-        if not isinstance(doc, dict) or doc.get("format") != "crosscheck-certificates":
+        fmt = doc.get("format") if isinstance(doc, dict) else None
+        if fmt not in ("crosscheck-certificates", "crosscheck-graph-certificates"):
             continue  # another format (responses, cycles, binary cycles, potentials)
         checked += 1
-        errs = sorted(validator.iter_errors(doc), key=lambda e: len(list(e.absolute_path)))
+        v = validator if fmt == "crosscheck-certificates" else gvalidator
+        errs = sorted(v.iter_errors(doc), key=lambda e: len(list(e.absolute_path)))
         if errs:
             bad += 1
             e = errs[0]
