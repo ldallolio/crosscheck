@@ -160,6 +160,16 @@ CROSSCHECK_REALTIME void copyTwice(char *a, const char *b, unsigned long es) {
   copyBytes(a, b, es);
 }
 
+// A do loop whose test calls a function that C skips when i >= n (quicksort's partition): written
+// as `body; while (test) body`, the test split in the body
+CROSSCHECK_COST(5) int verdict(int i);
+CROSSCHECK_REALTIME int scanDo(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
+  int i = 0;
+  do i++; while (i < n && verdict(i) < 0);
+  return i;
+}
+
 // A call of itself on n / 2: the argument is first stored into a scratch variable, with the facts
 // 2 t <= n <= 2 t + 1 (mini-C `div`), so that n falls at each call (a linear bound for now)
 CROSSCHECK_REALTIME int bits(int n) {
