@@ -118,6 +118,18 @@ std::optional<IncTest> incTest(const clang::Expr* e, const clang::ASTContext& ct
 std::optional<IncTest> postfixLoopTest(const clang::Expr* test, const clang::Stmt* body,
                                        const clang::ASTContext& ctx);
 
+/// `for (init; ; ) { b; if (c) break; }`: no test, no increment, no condition variable, the
+/// last statement of the body `if (c) break;` (no `else`), `c` a comparison (`<`, `<=`, `>`,
+/// `>=`) without side effects, and no `break` or `continue` of the loop in `b` (those of
+/// nested loops and `switch` statements are theirs). It runs as `init; do { b } while (!c)`,
+/// each iteration paying the test of the `if` as the test of the `do` loop. The exporter
+/// writes it so (Lean `JStmt.doLoop`), and the certificate generator lowers it so.
+struct BreakAtEnd {
+  const clang::Expr* test = nullptr;  ///< `c`, the test that leaves the loop
+  std::vector<const clang::Stmt*> body;  ///< `b`
+};
+std::optional<BreakAtEnd> breakAtEndLoop(const clang::ForStmt* fs, const clang::ASTContext& ctx);
+
 /// The two parts of a loop test; `nested` empty: nothing to split.
 struct SplitTest {
   std::vector<const clang::Expr*> top, nested;

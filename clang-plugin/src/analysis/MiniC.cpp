@@ -944,6 +944,33 @@ class Exporter {
     }
     if (const auto* fs = dyn_cast<ForStmt>(st)) {
       if (fs->getConditionVariable()) throw Refused{"condition variable"};
+      // `for (init; ; ) { b; if (c) break; }` as `init; do { b } while (!c)` (`breakAtEndLoop`;
+      // Lean `JStmt.doLoop`): the same executions, the test of the `if` paid as the loop's.
+      if (std::optional<BreakAtEnd> be = breakAtEndLoop(fs, ctx_)) {
+        pure(be->test, "a loop test");
+        const std::string c = cond(be->test);
+        if (c.find("\"other\"") != std::string::npos)
+          throw Refused{"a loop test that is not a conjunction of comparisons of tracked values"};
+        std::string d = std::to_string(loopDepth_);
+        std::optional<std::size_t> fb = optFlag("?break" + d), fc = optFlag("?continue" + d);
+        ++loopDepth_;
+        std::vector<std::string> js;
+        try {
+          for (const Stmt* b : be->body)
+            for (const Stmt* x : flatten(b)) js.push_back(jstmt(x));
+        } catch (...) {
+          --loopDepth_;
+          throw;
+        }
+        --loopDepth_;
+        std::string l = "{\"j\":\"do\",\"w\":" + unum(in_.costOf(be->test) + in_.branch) +
+                        ",\"cs\":[{\"c\":\"not\",\"a\":" + c + "}],\"body\":" + jseq(js);
+        if (fb) l += ",\"fb\":" + unum(*fb);
+        if (fc) l += ",\"fc\":" + unum(*fc);
+        l += "}";
+        if (!fs->getInit()) return l;
+        return jseq({jbasic(stmt(fs->getInit())), l});
+      }
       return loop(fs->getInit(), fs->getCond(), fs->getInc(), fs->getBody());
     }
     if (const auto* dw = dyn_cast<DoStmt>(st)) {
@@ -1337,6 +1364,46 @@ std::optional<IncTest> incTest(const clang::Expr* e, const clang::ASTContext& ct
     return IncTest{v, u->isIncrementOp() ? 1 : -1, u->isPrefix(), left, b->getOpcode(), other};
   }
   return std::nullopt;
+}
+
+std::optional<BreakAtEnd> breakAtEndLoop(const clang::ForStmt* fs, const clang::ASTContext& ctx) {
+  using namespace clang;
+  if (!fs || fs->getCond() || fs->getInc() || fs->getConditionVariable()) return std::nullopt;
+  const auto* cs = dyn_cast_or_null<CompoundStmt>(fs->getBody());
+  if (!cs || cs->body_empty()) return std::nullopt;
+  const auto* is = dyn_cast<IfStmt>(cs->body_back());
+  if (!is || is->getElse() || is->getInit() || is->getConditionVariable() || is->isConsteval()) return std::nullopt;
+  const Stmt* th = is->getThen();
+  if (const auto* tc = dyn_cast<CompoundStmt>(th)) {
+    if (tc->size() != 1) return std::nullopt;
+    th = tc->body_front();
+  }
+  if (!isa<BreakStmt>(th)) return std::nullopt;
+  const auto* b = dyn_cast<BinaryOperator>(is->getCond()->IgnoreParenImpCasts());
+  if (!b || !(b->getOpcode() == BO_LT || b->getOpcode() == BO_LE || b->getOpcode() == BO_GT ||
+              b->getOpcode() == BO_GE))
+    return std::nullopt;
+  if (b->HasSideEffects(ctx)) return std::nullopt;
+  struct OwnJump : RecursiveASTVisitor<OwnJump> {
+    bool any = false;
+    bool TraverseWhileStmt(WhileStmt*) { return true; }
+    bool TraverseDoStmt(DoStmt*) { return true; }
+    bool TraverseForStmt(ForStmt*) { return true; }
+    bool TraverseCXXForRangeStmt(CXXForRangeStmt*) { return true; }
+    bool TraverseSwitchStmt(SwitchStmt*) { return true; }
+    bool TraverseLambdaExpr(LambdaExpr*) { return true; }
+    bool VisitBreakStmt(BreakStmt*) { any = true; return true; }
+    bool VisitContinueStmt(ContinueStmt*) { any = true; return true; }
+  } oj;
+  BreakAtEnd r;
+  r.test = is->getCond();
+  for (const Stmt* s : cs->body()) {
+    if (s == is) break;
+    oj.TraverseStmt(const_cast<Stmt*>(s));
+    if (oj.any) return std::nullopt;
+    r.body.push_back(s);
+  }
+  return r;
 }
 
 std::optional<IncTest> postfixLoopTest(const clang::Expr* test, const clang::Stmt* body,

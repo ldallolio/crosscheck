@@ -1516,6 +1516,11 @@ class Analyzer {
   std::optional<CertPiece> certCallsIn(CertCtx& cc, const Expr* e, const cert::Assn& pre);
   std::optional<CertPiece> certLoop(CertCtx& cc, const Stmt* loop, const Expr* cond,
                                     const Stmt* body, const Expr* inc, const cert::Assn& pre);
+  /// `first; while (cond) body`, for a loop whose first iteration `first` runs before its test
+  /// (`CertCtx::Peeled`): the loop lowered as the continuation of the first copy, so that a
+  /// `return` there guards it as the elimination of jumps does (`MiniC.elim`, case `doLoop`).
+  std::optional<CertPiece> certPeeled(CertCtx& cc, const Stmt* loop, const Expr* cond, const Stmt* body,
+                                      std::vector<const Stmt*> first, const cert::Assn& pre);
   std::optional<CertPiece> certLoopCore(CertCtx& cc, const Stmt* loop, const Expr* cond,
                                     const Stmt* body, const Expr* inc, const cert::Assn& pre);
   std::optional<CertPiece> certAssign(CertCtx& cc, std::uint64_t w, std::size_t x,
@@ -4989,9 +4994,21 @@ struct Analyzer::CertCtx {
   /// the loop is lowered as `for (;;) { body; if (!test) break; }` (read once by
   /// `certLoopCore`).
   const Expr* doTest = nullptr;
-  /// A `do` loop whose first iteration was just lowered: the statement now stands for its
-  /// `while` part (Lean `MiniC` `doLoop`: `body; while (cs) body`).
-  const Stmt* peeledDo = nullptr;
+  /// A loop whose first iteration was just lowered (a `do` loop, or a `for (;;)` left by an
+  /// `if (c) break;` at its end, `minic::breakAtEndLoop`): the statement now stands for its
+  /// `while` part (Lean `MiniC` `doLoop`: `body; while (cs) body`), of test `cond` and body
+  /// `body`, at loop depth `nest` (the first copy is lowered one deeper, as the exporter
+  /// numbers the flags of the loop's body).
+  struct Peeled {
+    const Stmt* loop = nullptr;
+    const Expr* cond = nullptr;
+    const Stmt* body = nullptr;
+    std::size_t nest = 0;
+  };
+  std::optional<Peeled> peeled;
+  /// The weight of the test of a loop, when it is not that of its `cond` (a `for (;;)` peeled
+  /// as a `do` loop: the test of its last `if`).
+  std::map<const Stmt*, std::uint64_t> testWeight;
   bool tiered = false;
   /// While a loop test `v-- > c` / `--v >= c` is lowered: that increment or decrement
   /// reads as `v` (its update is placed around the test by `certLoop`).
@@ -6915,6 +6932,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     }
   }
   std::uint64_t w = cond ? costOf(cond) + w_.branch : 0;
+  if (auto tw = cc.testWeight.find(loop); tw != cc.testWeight.end()) w = tw->second;
 
   // The potential, scaled to integer coefficients: pot = D * V, decrease d = D.
   const LoopPotential& lp = lpp ? *lpp : zeroPotential;
@@ -8721,6 +8739,19 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
   return inlined;
 }
 
+std::optional<Analyzer::CertPiece> Analyzer::certPeeled(CertCtx& cc, const Stmt* loop, const Expr* cond,
+                                                        const Stmt* body, std::vector<const Stmt*> first,
+                                                        const cert::Assn& pre) {
+  first.push_back(loop);
+  const std::optional<CertCtx::Peeled> saved = cc.peeled;
+  cc.peeled = CertCtx::Peeled{loop, cond, body, cc.loopNest};
+  ++cc.loopNest;
+  std::optional<CertPiece> r = certList(cc, first, 0, pre);
+  --cc.loopNest;
+  cc.peeled = saved;
+  return r;
+}
+
 std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* st, const cert::Assn& pre) {
   if (cc.prefix.empty()) cc.line = lineOf(st->getBeginLoc());
   if (const auto* cs = dyn_cast<CompoundStmt>(st)) {
@@ -8789,15 +8820,20 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
   if (const auto* is = dyn_cast<IfStmt>(st))
     return certIf(cc, is, flatten(is->getThen()), flatten(is->getElse()), pre);
   if (const auto* sw = dyn_cast<SwitchStmt>(st)) return certSwitch(cc, sw, pre);
+  if (cc.peeled && cc.peeled->loop == st) {
+    // the loop after its first iteration (`certPeeled`), at its own depth
+    const CertCtx::Peeled p = *cc.peeled;  // kept: a guarded continuation may lower it twice
+    const std::size_t inner = cc.loopNest;
+    cc.loopNest = p.nest;
+    std::optional<CertPiece> r = certLoop(cc, st, p.cond, p.body, nullptr, pre);
+    cc.loopNest = inner;
+    return r;
+  }
   if (const auto* ws = dyn_cast<WhileStmt>(st)) {
     if (ws->getConditionVariable()) return cc.failed("condition variable"), std::nullopt;
     return certLoop(cc, ws, ws->getCond(), ws->getBody(), nullptr, pre);
   }
   if (const auto* dw = dyn_cast<DoStmt>(st)) {
-    if (cc.peeledDo == dw) {
-      cc.peeledDo = nullptr;
-      return certLoop(cc, dw, dw->getCond(), dw->getBody(), nullptr, pre);
-    }
     // `do b while (c)` as `b; while (c) b` (Lean `MiniC.JStmt.desugar`), for a body
     // without jumps or `switch` anywhere inside (the two copies of the body would need
     // their flags named alike). A body left only by `return`: the first copy is lowered
@@ -8815,15 +8851,9 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
       } orr;
       orr.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
       Scan tsc = scanOf(dw->getCond(), cc.var);
-      if (orr.ret && !orr.other && !tsc.writes && !tsc.calls && !std::getenv("CROSSCHECK_DO_FLAGS")) {
-        std::vector<const Stmt*> list = flatten(dw->getBody());
-        list.push_back(dw);
-        const Stmt* saved = cc.peeledDo;
-        cc.peeledDo = dw;
-        std::optional<CertPiece> r = certList(cc, list, 0, pre);
-        cc.peeledDo = saved;
-        if (r) return r;
-      }
+      if (orr.ret && !orr.other && !tsc.writes && !tsc.calls && !std::getenv("CROSSCHECK_DO_FLAGS"))
+        if (std::optional<CertPiece> r = certPeeled(cc, dw, dw->getCond(), dw->getBody(), flatten(dw->getBody()), pre))
+          return r;
     }
     struct JumpAny : RecursiveASTVisitor<JumpAny> {
       bool any = false;
@@ -8863,6 +8893,22 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
       std::optional<CertPiece> i = certStmt(cc, fs->getInit(), pre);
       if (!i) return std::nullopt;
       init = *i;
+    }
+    // `for (init; ; ) { b; if (c) break; }` as `init; b; while (!c) b` (the exporter's
+    // `do { b } while (!c)`, `minic::breakAtEndLoop`), the test of the `if` paid as the loop's.
+    if (std::optional<minic::BreakAtEnd> be = minic::breakAtEndLoop(fs, ctx_)) {
+      Expr* neg = UnaryOperator::Create(ctx_, const_cast<Expr*>(be->test), UO_LNot, ctx_.IntTy, VK_PRValue,
+                                        OK_Ordinary, be->test->getExprLoc(), false, FPOptionsOverride());
+      std::vector<Stmt*> bs;
+      for (const Stmt* b : be->body) bs.push_back(const_cast<Stmt*>(b));
+      Stmt* body = CompoundStmt::Create(ctx_, bs, FPOptionsOverride(), fs->getBeginLoc(), fs->getEndLoc());
+      cc.testWeight[fs] = costOf(be->test) + w_.branch;
+      std::vector<const Stmt*> first;
+      for (const Stmt* b : be->body)
+        for (const Stmt* x : flatten(b)) first.push_back(x);
+      std::optional<CertPiece> r = certPeeled(cc, fs, neg, body, first, init.post);
+      if (!r) return std::nullopt;
+      return fs->getInit() ? seqPiece(init, *r) : *r;
     }
     std::optional<CertPiece> l = certLoop(cc, fs, fs->getCond(), fs->getBody(), fs->getInc(), init.post);
     if (!l) return std::nullopt;

@@ -272,14 +272,16 @@ potential also tried with decrease 1, which the product bound needs (`t62`, `svc
 quadratic where the tools are linear). Then a `do` loop left by `return` lowered as its first
 iteration followed by the loop, the loop as the continuation of the first copy, as `MiniC.elim`
 writes it (`cBench_noiseTickSize`: the potential is positive only from the second iteration on).
-TPDB 196 -> 200 certified, 293 -> 296 either way, 325 -> 326 with ranges. The second attempt
+Then `for (;;) { b; if (c) break; }` read as `do { b } while (!c)` in the exporter and the
+generator (`minic::breakAtEndLoop`) and peeled the same way (`cBench_set_color_ht`).
+TPDB 196 -> 201 certified, 293 -> 297 either way, 325 -> 326 with ranges. The second attempt
 (`tierMode`) runs only when the first lowering cost at most 4000 Z3 problems: the same shape with
 other constants (`ticks` with `j++ > 100`, `int i = 0, j = 0`) crosses it and stays uncertified.
 
 Next by cause: `heapsort` needs `i <= size`, true only once the guard `size > 0` has passed
 (peel the first test, `while (g) B` as `if (g) do B while (g)`: a new case of `nf`/`vmatch`, with
-its Lean proof); `cBench_set_color_ht` is `for (;;) { B; if (c) break; }`, a `do` loop that the
-exporter does not read as one; the three nests with a
+its Lean proof); `cBench_set_color_ht`'s certificate is not validated: its inner loop `for (i = nx; --i >= 0; )` has
+an assignment in its test, refused by the exporter outside the potential mode; the three nests with a
 product body bound (`nestedLoop`, `nested_loop`, `AliasDarte...-nestedLoop`) need amortisation
 across three loops; the work limit of the search with potentials.
 `CROSSCHECK_GEN_DEBUG=1` prints, per loop of the certificate generator, the invariant kept with
