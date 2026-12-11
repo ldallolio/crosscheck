@@ -254,6 +254,15 @@ Considered and dropped (2026-12-01): one checker node for the affine loop forms 
 over a dispatch of cases; it changes the certificate format and the programs that
 validation compares, so the old nodes would have to stay as abbreviations.
 
+## Graph-based engine (started 2026-12-11)
+
+Design and milestones in `docs/plan/graph-engine.md`: certificates as annotated refinements of
+the source's control-flow graph (control-flow refinement checked, not trusted), one
+obligation per edge by `checkPot`, potentials of all nodes from one linear program. Done:
+the generic theorem `Graph.graph_sound` (Lean, with the direction loop of
+`speed_pldi09_fig4_5` as example). Next: `GraphCore` (format, `checkGraph`, `toGraph` of mini-C
+with jumps and its simulation theorem).
+
 ## The TPDB gap on 2026-12-11 (36 programs)
 
 Rebuilt from a full run: 38 programs bounded by KoAT2 or CoFloCo and not certified, by the
