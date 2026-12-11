@@ -35,6 +35,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/GlobalDecl.h"
 #include "clang/AST/Mangle.h"
+#include "clang/AST/ParentMap.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/Stmt.h"
 #include "clang/AST/StmtCXX.h"
@@ -208,6 +209,344 @@ bool isPtrType(QualType t) {
 
 /// An integer, or a pointer followed as its address.
 bool isNumType(QualType t) { return isIntType(t) || isPtrType(t); }
+
+// ---------------------------------------------------------------------------
+// Pointers that move in steps of a size known only at run time (`StrideFamily`).
+//
+// In `char *p = a; ... p += es; ... j = (p - a) / es;` (a sort routine for elements of `es`
+// bytes) every address is `a0 + k * es` for an integer `k`, `a0` the value of the parameter `a`
+// at the entry. When `es >= 1` holds at the entry and `es` is never written, the analysis
+// follows these pointers as their counts `k` instead of their addresses: the moves `p += X * es`
+// add `X` (when `X * es` provably does not wrap around), comparisons of two of them compare the
+// counts, and `(p - q) / es` is the difference of the counts. The members are found from the
+// syntax alone: pointers whose every write moves another member by a multiple of `es`, used
+// only in comparisons with members, in `(p - q) / es`, as call arguments (not followed) and as
+// the base of a dereference; and each group of members linked by these uses has at most one
+// parameter, the origin of its counts.
+// ---------------------------------------------------------------------------
+
+struct StrideFamily {
+  const VarDecl* stride = nullptr;
+  std::set<const VarDecl*> members;
+};
+
+/// Parentheses and the implicit conversions that keep the value (an integer conversion only
+/// when the target type holds every value of the source type).
+const Expr* stripKeep(const Expr* e, ASTContext& ctx) {
+  for (;;) {
+    e = e->IgnoreParens();
+    const auto* ic = dyn_cast<ImplicitCastExpr>(e);
+    if (!ic) return e;
+    const CastKind k = ic->getCastKind();
+    if (k == CK_LValueToRValue || k == CK_NoOp) { e = ic->getSubExpr(); continue; }
+    if (k == CK_IntegralCast && isIntType(ic->getType()) && isIntType(ic->getSubExpr()->getType())) {
+      const QualType from = ic->getSubExpr()->getType(), to = ic->getType();
+      const unsigned wf = ctx.getIntWidth(from), wt = ctx.getIntWidth(to);
+      const bool fs = from->isSignedIntegerOrEnumerationType(), ts = to->isSignedIntegerOrEnumerationType();
+      if ((fs == ts && wt >= wf) || (!fs && ts && wt > wf)) { e = ic->getSubExpr(); continue; }
+    }
+    return e;
+  }
+}
+
+/// `es` or `X * es` / `es * X` (X without side effects): the variable `es` and `X` (null for
+/// `es` alone).
+std::optional<std::pair<const VarDecl*, const Expr*>> strideOf(const Expr* m, ASTContext& ctx) {
+  const Expr* e = stripKeep(m, ctx);
+  auto var = [&](const Expr* x) -> const VarDecl* {
+    const auto* d = dyn_cast<DeclRefExpr>(stripKeep(x, ctx));
+    const auto* v = d ? dyn_cast<VarDecl>(d->getDecl()) : nullptr;
+    return v && isIntType(v->getType()) && isa<ParmVarDecl>(v) ? v : nullptr;
+  };
+  if (const VarDecl* v = var(e)) return std::make_pair(v, static_cast<const Expr*>(nullptr));
+  const auto* bo = dyn_cast<BinaryOperator>(e);
+  if (!bo || bo->getOpcode() != BO_Mul) return std::nullopt;
+  if (const VarDecl* v = var(bo->getRHS()); v && !bo->getLHS()->HasSideEffects(ctx))
+    return std::make_pair(v, bo->getLHS());
+  if (const VarDecl* v = var(bo->getLHS()); v && !bo->getRHS()->HasSideEffects(ctx))
+    return std::make_pair(v, bo->getRHS());
+  return std::nullopt;
+}
+
+/// `(p - q) / es` with pointers `p`, `q`: the subtraction.
+const BinaryOperator* strideDiv(const BinaryOperator* bo, ASTContext& ctx) {
+  if (bo->getOpcode() != BO_Div || !isIntType(bo->getType())) return nullptr;
+  // (the difference may be converted to the division's type: the analysis checks its sign)
+  const auto* sub = dyn_cast<BinaryOperator>(bo->getLHS()->IgnoreParenImpCasts());
+  if (!sub || sub->getOpcode() != BO_Sub || !isPtrType(sub->getLHS()->getType()) ||
+      !isPtrType(sub->getRHS()->getType()))
+    return nullptr;
+  auto s = strideOf(bo->getRHS(), ctx);
+  return s && !s->second ? sub : nullptr;
+}
+
+std::optional<StrideFamily> strideFamily(const FunctionDecl* def, ASTContext& ctx) {
+  if (!def->getBody()) return std::nullopt;
+  struct Scan {
+    ASTContext& ctx;
+    const FunctionDecl* def;
+    std::set<const VarDecl*> bad, ptrs;
+    std::map<const VarDecl*, const VarDecl*> parent;  // union-find over pointer variables
+    std::set<const VarDecl*> strides, written, moved;
+    /// Writes of another value (`pi = pivot(a, n, es)`), checked afterwards: allowed when the
+    /// value is only passed on until the next write in the same block (`killedBeforeUse`).
+    std::vector<std::pair<const VarDecl*, const BinaryOperator*>> foreign;
+    const VarDecl* find(const VarDecl* v) {
+      while (parent.count(v) && parent[v] != v) v = parent[v];
+      return v;
+    }
+    void link(const VarDecl* a, const VarDecl* b) {
+      parent.emplace(a, a);
+      parent.emplace(b, b);
+      parent[find(a)] = find(b);
+    }
+    const VarDecl* ptrVar(const Expr* e) {
+      const auto* d = dyn_cast<DeclRefExpr>(stripKeep(e, ctx));
+      const auto* v = d ? dyn_cast<VarDecl>(d->getDecl()) : nullptr;
+      if (!v || !isPtrType(v->getType()) || v->getType().isVolatileQualified()) return nullptr;
+      if (!(isa<ParmVarDecl>(v) || (v->hasLocalStorage() && !v->isStaticLocal()))) return nullptr;
+      return v;
+    }
+    /// A member expression: pointer variables moved by multiples of a stride. `refs` gets
+    /// the variables; false if something else is involved.
+    bool fam(const Expr* e, std::vector<const VarDecl*>& refs) {
+      e = stripKeep(e, ctx);
+      if (const VarDecl* v = ptrVar(e)) {
+        ptrs.insert(v);
+        refs.push_back(v);
+        return true;
+      }
+      if (const auto* bo = dyn_cast<BinaryOperator>(e);
+          bo && (bo->getOpcode() == BO_Add || bo->getOpcode() == BO_Sub) && isPtrType(bo->getType())) {
+        const bool lp = isPtrType(bo->getLHS()->getType());
+        const Expr* p = lp ? bo->getLHS() : bo->getRHS();
+        const Expr* m = lp ? bo->getRHS() : bo->getLHS();
+        if (bo->getOpcode() == BO_Sub && !lp) { scan(e); return false; }
+        if (auto st = strideOf(m, ctx)) {
+          strides.insert(st->first);
+          if (st->second) scan(st->second);
+          return fam(p, refs);
+        }
+      }
+      scan(e);
+      return false;
+    }
+    void taint(const std::vector<const VarDecl*>& refs) {
+      for (const VarDecl* v : refs) bad.insert(v);
+    }
+    void linkAll(const std::vector<const VarDecl*>& refs) {
+      for (std::size_t i = 1; i < refs.size(); ++i) link(refs[0], refs[i]);
+      if (refs.size() == 1) parent.emplace(refs[0], refs[0]);
+    }
+    void write(const VarDecl* p, const Expr* rhs, const BinaryOperator* assign = nullptr) {
+      std::vector<const VarDecl*> refs;
+      const bool ok = fam(rhs, refs);
+      if (!ok && assign && std::find(refs.begin(), refs.end(), p) == refs.end()) {
+        taint(refs);
+        foreign.emplace_back(p, assign);
+        return;
+      }
+      refs.push_back(p);
+      if (ok) linkAll(refs); else taint(refs);
+    }
+    /// An expression whose value, if a pointer, is not followed (call argument, dereference).
+    void opaque(const Expr* e) {
+      std::vector<const VarDecl*> refs;
+      if (isPtrType(e->getType())) fam(e, refs); else scan(e);
+    }
+    void intWrite(const Expr* lhs) {
+      if (const auto* d = dyn_cast<DeclRefExpr>(lhs->IgnoreParenImpCasts()))
+        if (const auto* v = dyn_cast<VarDecl>(d->getDecl())) written.insert(v);
+    }
+    void scan(const Stmt* st) {
+      if (!st) return;
+      if (const auto* ds = dyn_cast<DeclStmt>(st)) {
+        for (const Decl* d : ds->decls())
+          if (const auto* vd = dyn_cast<VarDecl>(d); vd && vd->getInit()) {
+            if (isPtrType(vd->getType()) && vd->hasLocalStorage()) {
+              ptrs.insert(vd);
+              write(vd, vd->getInit());
+            } else {
+              scan(vd->getInit());
+            }
+          }
+        return;
+      }
+      if (const auto* e = dyn_cast<Expr>(st)) {
+        const Expr* x = e->IgnoreParens();
+        if (const VarDecl* v = ptrVar(x)) {  // any other use of a pointer variable
+          ptrs.insert(v);
+          bad.insert(v);
+          return;
+        }
+        if (const auto* bo = dyn_cast<BinaryOperator>(x)) {
+          const BinaryOperatorKind op = bo->getOpcode();
+          if (op == BO_Assign) {
+            if (const VarDecl* p = ptrVar(bo->getLHS());
+                p && isa<DeclRefExpr>(bo->getLHS()->IgnoreParens())) {
+              ptrs.insert(p);
+              write(p, bo->getRHS(), bo);
+              return;
+            }
+            intWrite(bo->getLHS());
+          }
+          if (op == BO_AddAssign || op == BO_SubAssign) {
+            if (const VarDecl* p = ptrVar(bo->getLHS()); p && isa<DeclRefExpr>(bo->getLHS()->IgnoreParens())) {
+              ptrs.insert(p);
+              if (auto s = strideOf(bo->getRHS(), ctx)) {
+                strides.insert(s->first);
+                moved.insert(p);
+                parent.emplace(p, p);
+                if (s->second) scan(s->second);
+              } else {
+                bad.insert(p);
+                scan(bo->getRHS());
+              }
+              return;
+            }
+          }
+          if (bo->isCompoundAssignmentOp() || op == BO_Assign) intWrite(bo->getLHS());
+          if (bo->isComparisonOp() && isPtrType(bo->getLHS()->getType()) && isPtrType(bo->getRHS()->getType())) {
+            std::vector<const VarDecl*> refs;
+            const bool a = fam(bo->getLHS(), refs);
+            const bool b = fam(bo->getRHS(), refs);
+            if (a && b) linkAll(refs); else taint(refs);
+            return;
+          }
+          if (const BinaryOperator* sub = strideDiv(bo, ctx)) {
+            std::vector<const VarDecl*> refs;
+            const bool a = fam(sub->getLHS(), refs);
+            const bool b = fam(sub->getRHS(), refs);
+            if (a && b) linkAll(refs); else taint(refs);
+            strides.insert(strideOf(bo->getRHS(), ctx)->first);
+            return;
+          }
+        }
+        if (const auto* uo = dyn_cast<UnaryOperator>(x)) {
+          if (uo->isIncrementDecrementOp() || uo->getOpcode() == UO_AddrOf) {
+            if (const VarDecl* p = ptrVar(uo->getSubExpr())) { ptrs.insert(p); bad.insert(p); return; }
+            intWrite(uo->getSubExpr());
+          }
+          if (uo->getOpcode() == UO_Deref) { opaque(uo->getSubExpr()); return; }
+        }
+        if (const auto* as = dyn_cast<ArraySubscriptExpr>(x)) {
+          opaque(as->getBase());
+          scan(as->getIdx());
+          return;
+        }
+        if (const auto* me = dyn_cast<MemberExpr>(x); me && me->isArrow()) {
+          opaque(me->getBase());
+          return;
+        }
+        if (const auto* ce = dyn_cast<CallExpr>(x)) {
+          scan(ce->getCallee());
+          for (const Expr* a : ce->arguments()) opaque(a);
+          return;
+        }
+      }
+      for (const Stmt* c : st->children()) scan(c);
+    }
+  } sc{ctx, def, {}, {}, {}, {}, {}, {}};
+  sc.scan(def->getBody());
+  if (sc.strides.size() != 1) return std::nullopt;
+  // A write of another value: in a statement of a block (possibly in the branches of `if`s,
+  // not in a loop), the variable passed on only (call arguments, dereferences) in that
+  // statement and the next ones, up to a statement `v = ...` of the same block.
+  if (!sc.foreign.empty()) {
+    ParentMap pm(def->getBody());
+    std::function<bool(const Stmt*, const VarDecl*)> refs = [&](const Stmt* st, const VarDecl* v) {
+      if (!st) return false;
+      if (const auto* d = dyn_cast<DeclRefExpr>(st); d && d->getDecl() == v) return true;
+      for (const Stmt* c : st->children())
+        if (refs(c, v)) return true;
+      return false;
+    };
+    std::function<bool(const Expr*, const VarDecl*)> passed = [&](const Expr* e, const VarDecl* v) {
+      e = stripKeep(e, ctx);
+      if (const auto* d = dyn_cast<DeclRefExpr>(e)) return d->getDecl() == v;
+      if (const auto* bo = dyn_cast<BinaryOperator>(e);
+          bo && (bo->getOpcode() == BO_Add || bo->getOpcode() == BO_Sub) && isPtrType(bo->getType())) {
+        const bool lp = isPtrType(bo->getLHS()->getType());
+        return passed(lp ? bo->getLHS() : bo->getRHS(), v) && !refs(lp ? bo->getRHS() : bo->getLHS(), v);
+      }
+      return false;
+    };
+    // every use of `v` in `st` passes it on (or writes it, when `writes`)
+    std::function<bool(const Stmt*, const VarDecl*, bool)> onlyPassed = [&](const Stmt* st, const VarDecl* v, bool writes) -> bool {
+      if (!st) return true;
+      if (const auto* d = dyn_cast<DeclRefExpr>(st)) return d->getDecl() != v;
+      if (const auto* bo = dyn_cast<BinaryOperator>(st); bo && bo->getOpcode() == BO_Assign) {
+        if (const auto* d = dyn_cast<DeclRefExpr>(bo->getLHS()->IgnoreParens()); d && d->getDecl() == v)
+          return writes && !refs(bo->getRHS(), v) && onlyPassed(bo->getRHS(), v, writes);
+      }
+      if (const auto* ce = dyn_cast<CallExpr>(st)) {
+        if (!onlyPassed(ce->getCallee(), v, writes)) return false;
+        for (const Expr* a : ce->arguments())
+          if (!passed(a, v) && !onlyPassed(a, v, writes)) return false;
+        return true;
+      }
+      if (const auto* uo = dyn_cast<UnaryOperator>(st); uo && uo->getOpcode() == UO_Deref && passed(uo->getSubExpr(), v))
+        return true;
+      if (const auto* as = dyn_cast<ArraySubscriptExpr>(st); as && passed(as->getBase(), v))
+        return onlyPassed(as->getIdx(), v, writes);
+      for (const Stmt* c : st->children())
+        if (!onlyPassed(c, v, writes)) return false;
+      return true;
+    };
+    auto killedBeforeUse = [&](const VarDecl* v, const BinaryOperator* assign) {
+      const Stmt* cur = assign;
+      const Stmt* parent = pm.getParent(cur);
+      while (parent && !isa<CompoundStmt>(parent)) {
+        if (const auto* is = dyn_cast<IfStmt>(parent)) {
+          if (cur != is->getThen() && cur != is->getElse()) return false;
+        } else if (!isa<ParenExpr, ExprWithCleanups, ImplicitCastExpr>(parent)) {
+          return false;
+        }
+        cur = parent;
+        parent = pm.getParent(cur);
+      }
+      const auto* cs = dyn_cast_or_null<CompoundStmt>(parent);
+      if (!cs) return false;
+      bool after = false;
+      for (const Stmt* st : cs->body()) {
+        if (st == cur) {
+          if (!onlyPassed(st, v, true)) return false;
+          after = true;
+          continue;
+        }
+        if (!after) continue;
+        const Expr* x = dyn_cast<Expr>(st);
+        if (x) x = x->IgnoreImplicit()->IgnoreParens();
+        if (const auto* bo = dyn_cast_or_null<BinaryOperator>(x); bo && bo->getOpcode() == BO_Assign)
+          if (const auto* d = dyn_cast<DeclRefExpr>(bo->getLHS()->IgnoreParens()); d && d->getDecl() == v)
+            return !refs(bo->getRHS(), v);
+        if (!onlyPassed(st, v, false)) return false;
+      }
+      return false;
+    };
+    for (const auto& [v, assign] : sc.foreign)
+      if (!killedBeforeUse(v, assign)) sc.bad.insert(v);
+  }
+  const VarDecl* stride = *sc.strides.begin();
+  if (sc.written.count(stride)) return std::nullopt;
+  // a group with a member not of the family, or two parameters, or no move: not followed
+  std::map<const VarDecl*, std::vector<const VarDecl*>> groups;
+  for (const VarDecl* v : sc.ptrs) groups[sc.find(v)].push_back(v);
+  StrideFamily f;
+  f.stride = stride;
+  for (const auto& [root, vs] : groups) {
+    std::size_t params = 0;
+    bool ok = true, moves = false;
+    for (const VarDecl* v : vs) {
+      if (sc.bad.count(v)) ok = false;
+      if (isa<ParmVarDecl>(v)) ++params;
+      if (sc.moved.count(v)) moves = true;
+    }
+    if (ok && params <= 1 && moves && vs.size() > 1) f.members.insert(vs.begin(), vs.end());
+  }
+  if (f.members.empty()) return std::nullopt;
+  return f;
+}
 
 /// Inclusive range of an integer type, as far as it fits in int64.
 std::pair<std::optional<std::int64_t>, std::optional<std::int64_t>> typeRange(QualType t,
@@ -514,6 +853,19 @@ struct FnCtx {
   /// Innermost enclosing switch: the havoc state valid at every case label.
   /// An empty entry marks a loop boundary (case labels across it are rejected).
   std::vector<std::optional<State>> switchStack;
+  /// Pointers followed as counts of steps of a size known at run time (`StrideFamily`):
+  /// found from the syntax, used when the size is at least 1 at the entry and bounded.
+  std::optional<StrideFamily> family;
+  bool familyOn = false;
+  std::int64_t strideMax = 0;   ///< the size's largest value at the entry
+  bool familyBroken = false;    ///< a move whose product may wrap around (an error)
+  /// A function that calls itself only in the body of one loop at the top of its body
+  /// (quicksort: one part sorted by a call, the loop going on with the other): the loop, and
+  /// once it is analysed, a size potential problem over the visits of its head (`recLoopPaths`).
+  const Stmt* recLoop = nullptr;
+  std::optional<std::vector<SizeProblem::Path>> recLoopPaths;
+  bool recLoopBad = false;  ///< a run of the loop without exact paths: no size potential from it
+  unsigned selfCallMerges = 0;  ///< merges of paths with different self-calls
 };
 
 class Analyzer {
@@ -970,6 +1322,49 @@ class Analyzer {
              "' compares or subtracts point into the same array (or one past its end), as C requires");
   }
 
+  /// A pointer of the family of the function being analysed (followed as a count).
+  bool member(const VarDecl* v) {
+    return !stack_.empty() && cur().familyOn && v && cur().family->members.count(v);
+  }
+  /// Does `e` read a pointer of the family?
+  bool refsMember(const Stmt* e) {
+    if (!e) return false;
+    if (const auto* d = dyn_cast<DeclRefExpr>(e))
+      if (member(dyn_cast<VarDecl>(d->getDecl()))) return true;
+    for (const Stmt* c : e->children())
+      if (refsMember(c)) return true;
+    return false;
+  }
+  /// `X` for a move by `X * es` (1 for `es`), `es` the family's size: proved not to wrap around
+  /// when the product is unsigned (else an error, and nothing).
+  std::optional<LinExpr> familyStep(const Expr* m, State& s, SourceLocation loc) {
+    auto st = strideOf(m, ctx_);
+    if (!st || st->first != cur().family->stride) return std::nullopt;
+    if (!st->second) return LinExpr::constant(1);
+    LinExpr x = eval(st->second, s);
+    const QualType mt = stripKeep(m, ctx_)->getType();
+    bool ok = !x.poisoned();
+    if (ok && mt->isUnsignedIntegerOrEnumerationType()) {
+      const std::optional<std::int64_t> hi = typeRange(mt, ctx_).second;
+      const std::int64_t limit = (hi ? *hi : INT64_MAX) / cur().strideMax;
+      ok = entails(syms_, s.facts, ge(x, LinExpr::constant(0))) &&
+           entails(syms_, s.facts, le(x, LinExpr::constant(limit)));
+    }
+    if (!ok && std::getenv("CROSSCHECK_STRIDE_DEBUG")) {
+      std::optional<Interval> b = x.poisoned() ? std::nullopt : boundsOf(syms_, s.facts, x);
+      std::fprintf(stderr, "stride step %s: [%s, %s]\n", x.poisoned() ? "poison" : x.str(syms_).c_str(),
+                   b && b->lo ? std::to_string(*b->lo).c_str() : "-", b && b->hi ? std::to_string(*b->hi).c_str() : "-");
+    }
+    if (!ok) {
+      cur().familyBroken = true;
+      error(loc, "cannot prove that this multiple of '" + cur().family->stride->getNameAsString() +
+                     "' does not wrap around (the pointers moved by it are followed in steps of '" +
+                     cur().family->stride->getNameAsString() + "')");
+      return std::nullopt;
+    }
+    return x;
+  }
+
   /// Does every value of `from` fit in `to`?
   bool widens(QualType from, QualType to) {
     if (!isIntType(from) || !isIntType(to)) return false;
@@ -1389,6 +1784,13 @@ LinExpr Analyzer::evalBinary(const BinaryOperator* bo, State& s) {
       eval(bo->getLHS(), s);
       return unknown(t);
     }
+    // a pointer of the family: by steps of its size
+    if (member(var)) {
+      std::optional<LinExpr> x = familyStep(bo->getRHS(), s, bo->getExprLoc());
+      LinExpr v = x ? (op == BO_SubAssign ? lookup(var, s) - *x : lookup(var, s) + *x) : unknown(var->getType());
+      assignVar(var, v, s);
+      return v;
+    }
     // a pointer moved by `+=` / `-=`: by elements
     if (isPtrType(var->getType())) {
       LinExpr v = (op == BO_AddAssign || op == BO_SubAssign) && isIntType(bo->getRHS()->getType())
@@ -1418,11 +1820,32 @@ LinExpr Analyzer::evalBinary(const BinaryOperator* bo, State& s) {
     evalCond(bo, s);
     return unknown(t, "flag");
   }
+  // the family's `(p - q) / es`: the difference of the counts
+  if (op == BO_Div && cur().familyOn)
+    if (const BinaryOperator* sub = strideDiv(bo, ctx_);
+        sub && strideOf(bo->getRHS(), ctx_)->first == cur().family->stride && refsMember(sub)) {
+      LinExpr d = eval(sub->getLHS(), s) - eval(sub->getRHS(), s);
+      eval(bo->getRHS(), s);
+      assumeSameArray();
+      if (d.poisoned()) return unknown(t);
+      // an unsigned division converts the difference first: exact when it is not negative
+      if (t->isUnsignedIntegerOrEnumerationType() && !entails(syms_, s.facts, ge(d, LinExpr::constant(0))))
+        return unknown(t);
+      return fit(d, t, s);
+    }
   LinExpr a = eval(bo->getLHS(), s);
   LinExpr b = eval(bo->getRHS(), s);
   // pointers: `p + k`, `k + p`, `p - k` move by elements, `p - q` counts the elements between
   {
     const QualType lt = bo->getLHS()->getType(), rt = bo->getRHS()->getType();
+    // a pointer of the family moved by a multiple of its size: by that many steps
+    if ((op == BO_Add || op == BO_Sub) && isPtrType(t) && refsMember(isPtrType(lt) ? bo->getLHS() : bo->getRHS())) {
+      const bool lp = isPtrType(lt);
+      std::optional<LinExpr> x = familyStep(lp ? bo->getRHS() : bo->getLHS(), s, bo->getExprLoc());
+      const LinExpr& p = lp ? a : b;
+      if (!x || p.poisoned()) return unknown(t);
+      return op == BO_Sub ? p - *x : p + *x;
+    }
     if (op == BO_Add && isPtrType(lt) && isIntType(rt)) return ptrMove(a, b, lt, false);
     if (op == BO_Add && isIntType(lt) && isPtrType(rt)) return ptrMove(b, a, rt, false);
     if (op == BO_Sub && isPtrType(lt) && isIntType(rt)) return ptrMove(a, b, lt, true);
@@ -1494,8 +1917,16 @@ void Analyzer::checkContract(const FunctionDecl* callee, const std::vector<LinEx
       site.args.push_back(a);
     }
     c.recSites.push_back(site);
-    s.selfCalls.push_back(site.args);
     if (c.loopDepth > 0) c.recImprecise = true;
+  }
+  if (self) {  // on the path, also in trial runs (a loop's paths, `recLoopPaths`)
+    std::vector<LinExpr> args1;
+    for (unsigned p : cur().slotParams) {
+      LinExpr a = p < args.size() ? args[p] : LinExpr::poison();
+      if (a.poisoned()) a = freshInt(callee->getParamDecl(p)->getType(), "arg");
+      args1.push_back(a);
+    }
+    s.selfCalls.push_back(std::move(args1));
   }
 }
 
@@ -1505,6 +1936,8 @@ LinExpr Analyzer::evalCall(const CallExpr* call, State& s) {
   std::vector<const Expr*> argExprs;
   for (const Expr* a : call->arguments()) {
     args.push_back(eval(a, s));
+    // a pointer of the family is a count, not an address: not passed on
+    if (isPtrType(a->getType()) && refsMember(a)) args.back() = LinExpr::poison();
     argExprs.push_back(a);
   }
   const FunctionDecl* fd = call->getDirectCallee();
@@ -2132,7 +2565,7 @@ State Analyzer::mergeStates(const std::vector<State>& in) {
   out.selfCalls = in.front().selfCalls;
   for (const State& s : in)
     if (s.selfCalls != in.front().selfCalls) {
-      if (!stack_.empty()) cur().recImprecise = true;
+      if (!stack_.empty()) { cur().recImprecise = true; ++cur().selfCallMerges; }
       if (s.selfCalls.size() > out.selfCalls.size()) out.selfCalls = s.selfCalls;
     }
   // Values: keep what agrees; otherwise a fresh symbol, with the interval hull
@@ -2595,6 +3028,71 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       else if (entails(syms_, entry.facts, down))
         candidates.push_back({ge(a, b), gt(a, b)});
     }
+    // A comparison of the guard over variables of the loop, `p > a`, weakened by one: it holds
+    // after a step of one past it (`do p -= es; while (p > a && ...)` leaves `p >= a`).
+    std::set<SymId> heads;
+    for (const auto& [var, id] : headSym) heads.insert(id);
+    std::size_t added = 0;
+    for (const Constraint& c : r.ifTrue) {
+      if (c.e.poisoned() || c.e.terms().empty() || added >= 2) continue;
+      bool own = true, moves = false;
+      for (const auto& [id, co] : c.e.terms()) {
+        if (id >= headMark) own = false;
+        if (heads.count(id)) moves = true;
+      }
+      if (!own || !moves) continue;
+      candidates.push_back({Constraint{c.e - LinExpr::constant(1)}, std::nullopt});
+      ++added;
+    }
+  }
+  // The comparisons in the tests of the loops nested in the body, between variables of this
+  // loop: as they are and weakened by one (`p > a` of an inner `do p -= es; while (p > a)`
+  // holds at the head of an enclosing `while (1)` whose iterations go on only above it).
+  {
+    std::vector<const Expr*> atoms;
+    std::function<void(const Expr*)> split = [&](const Expr* e) {
+      e = e->IgnoreParenImpCasts();
+      if (const auto* b = dyn_cast<BinaryOperator>(e)) {
+        if (b->getOpcode() == BO_LAnd || b->getOpcode() == BO_LOr) {
+          split(b->getLHS());
+          split(b->getRHS());
+          return;
+        }
+        if (b->isRelationalOp() && !b->HasSideEffects(ctx_)) atoms.push_back(b);
+      }
+    };
+    std::function<void(const Stmt*)> walk = [&](const Stmt* st) {
+      if (!st) return;
+      if (const auto* w = dyn_cast<WhileStmt>(st)) split(w->getCond());
+      if (const auto* d = dyn_cast<DoStmt>(st)) split(d->getCond());
+      if (const auto* f = dyn_cast<ForStmt>(st); f && f->getCond()) split(f->getCond());
+      if (isa<LambdaExpr>(st)) return;
+      for (const Stmt* c : st->children()) walk(c);
+    };
+    for (const Stmt* c : body->children()) walk(c);
+    if (isa<WhileStmt, DoStmt, ForStmt>(body)) walk(body);
+    std::set<SymId> heads;
+    for (const auto& [var, id] : headSym) heads.insert(id);
+    std::size_t added = 0;
+    for (const Expr* a : atoms) {
+      if (added >= 4) break;
+      ++fc.speculative;
+      State probe = head;
+      CondResult r = evalCond(a, probe);
+      --fc.speculative;
+      for (const Constraint& c : r.ifTrue) {
+        if (c.e.poisoned() || c.e.terms().empty()) continue;
+        bool own = true, moves = false;
+        for (const auto& [id, co] : c.e.terms()) {
+          if (id >= headMark) own = false;
+          if (heads.count(id)) moves = true;
+        }
+        if (!own || !moves) continue;
+        candidates.push_back({c, std::nullopt});
+        candidates.push_back({Constraint{c.e - LinExpr::constant(1)}, std::nullopt});
+        ++added;
+      }
+    }
   }
 
   struct Iteration {
@@ -2702,6 +3200,11 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
   // refinement of every inner loop, so unlimited rounds cost (rounds)^(depth).
   if (searchBudgetLeft()) refine(~0u);
   else if (!refine(2)) candidates.clear();
+  if (std::getenv("CROSSCHECK_INV_DEBUG") && !fc.speculative) {
+    const SourceManager& sm = ctx_.getSourceManager();
+    std::fprintf(stderr, "invariants of the loop at line %u:\n", sm.getSpellingLineNumber(loc));
+    for (const Candidate& c : candidates) std::fprintf(stderr, "  %s\n", c.inv.str(syms_).c_str());
+  }
 
   auto problemOf = [&](const Iteration& run) {
     RankingProblem problem;
@@ -2786,7 +3289,10 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
   }
 
   const std::size_t errorsBefore = fc.errorCount;
+  const unsigned mergesBefore = fc.selfCallMerges;
   Iteration it = runIteration(candidates);
+  // the paths of `it` list their self-calls exactly (no merge of different ones)
+  bool itExact = fc.selfCallMerges == mergesBefore;
   // An error inside the body (an inner loop without a bound, for instance) means that an
   // iteration may start and never return to the head.
   const bool bodyMayDiverge = fc.errorCount != errorsBefore;
@@ -3025,8 +3531,12 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       for (Candidate& c : rich) candidates.push_back(std::move(c));
       if (refine(~0u) && candidates.size() > base.size()) {
         ++fc.speculative;
+        const unsigned againBefore = fc.selfCallMerges;
         Iteration again = runIteration(candidates);
         --fc.speculative;
+        const bool againExact = fc.selfCallMerges == againBefore;
+        const bool firstExact = itExact;
+        itExact = againExact;
         Iteration first = std::move(it);
         std::optional<RankingResult> symFirst = symRank;
         it = std::move(again);
@@ -3040,6 +3550,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
           it.inc = first.inc;
         } else {
           it = std::move(first);
+          itExact = firstExact;
           candidates = std::move(base);
         }
       } else {
@@ -3049,6 +3560,66 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
   }
   fc.switchStack.pop_back();
   --fc.loopDepth;
+
+  // The loop in which the function calls itself (`recLoop`): one path per way through the
+  // body from its head, for a size potential over the visits of the head. A visit at `h`
+  // pays for the visits of the activations it calls and for the next visit: `U(h) >= 1 +
+  // sum U(args) + U(h')` on the paths back to the head (the next visit as one more call),
+  // `U(h) >= 1 + sum U(args)` on those that leave the body, and `U(h) >= 1` where the test
+  // fails. With a bounded depth of recursion and a bounded loop, the visits form a finite tree,
+  // and by induction on it a visit at `h` and those below it number at most `U(h)`.
+  if (loop == fc.recLoop && !fc.speculative && reachable && !itExact) fc.recLoopBad = true;
+  // (the loop may be analysed more than once, once per case of its entry: every run's paths)
+  if (loop == fc.recLoop && !fc.speculative && reachable && itExact) {
+    bool ok = true;
+    std::vector<LinExpr> pre;
+    for (std::size_t j = 0; j < fc.slotParams.size(); ++j) {
+      const ParmVarDecl* p = cur().fn->getParamDecl(fc.slotParams[j]);
+      const LinExpr at0 = LinExpr::symbol(fc.slotSyms[j]);
+      auto ev = entry.val.find(p);
+      // the parameters keep their values up to the loop
+      if (ev != entry.val.end() && !ev->second.poisoned() && !(ev->second == at0)) ok = false;
+      auto hv = head.val.find(p);
+      pre.push_back(hv != head.val.end() && !hv->second.poisoned() ? hv->second
+                    : scan.mods.count(p) ? freshInt(p->getType(), "head") : at0);
+    }
+    auto valuesAt = [&](const State& x) {
+      std::vector<LinExpr> v;
+      for (std::size_t j = 0; j < fc.slotParams.size(); ++j) {
+        const ParmVarDecl* p = cur().fn->getParamDecl(fc.slotParams[j]);
+        auto pv = x.val.find(p);
+        v.push_back(pv != x.val.end() && !pv->second.poisoned() ? pv->second : freshInt(p->getType(), "post"));
+      }
+      return v;
+    };
+    const std::size_t before = head.selfCalls.size();
+    auto ownCalls = [&](const State& x) {
+      std::vector<std::vector<LinExpr>> c;
+      if (x.selfCalls.size() < before) { ok = false; return c; }
+      c.assign(x.selfCalls.begin() + static_cast<std::ptrdiff_t>(before), x.selfCalls.end());
+      return c;
+    };
+    std::vector<SizeProblem::Path> paths;
+    if (cond) {
+      State at = head;
+      for (const Candidate& c : candidates) at.facts.push_back(c.inv);
+      ++fc.speculative;
+      CondResult r = evalCond(cond, at);
+      --fc.speculative;
+      assumeCond(at, r, false);
+      paths.push_back(SizeProblem::Path{pre, {}, at.facts});
+    }
+    for (const State& x : it.complete) {
+      auto c = ownCalls(x);
+      c.push_back(valuesAt(x));
+      paths.push_back(SizeProblem::Path{pre, std::move(c), x.facts});
+    }
+    for (const auto* group : {&it.broken, &it.returned})
+      for (const State& x : *group) paths.push_back(SizeProblem::Path{pre, ownCalls(x), x.facts});
+    if (!ok) fc.recLoopBad = true;
+    if (!fc.recLoopPaths) fc.recLoopPaths.emplace();
+    for (SizeProblem::Path& x : paths) fc.recLoopPaths->push_back(std::move(x));
+  }
 
   // Forms over the slots (`sum_i w_i * slot_i + c`) of expressions over the head symbols,
   // for the certificate generator.
@@ -4065,6 +4636,74 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
   }
   init.facts.insert(init.facts.end(), contextFacts.begin(), contextFacts.end());
 
+  // A function that calls itself only in the body of one `while`/`for` loop among the
+  // statements of its body, not in a loop nested in it, with no `return` before it: the
+  // activations are counted through the visits of the loop's head (`recLoopPaths`).
+  if (const auto* cb = dyn_cast_or_null<CompoundStmt>(def->getBody())) {
+    const FunctionDecl* key = def->getCanonicalDecl();
+    std::function<unsigned(const Stmt*, bool, bool&)> calls = [&](const Stmt* st, bool inLoop, bool& nested) -> unsigned {
+      if (!st || isa<LambdaExpr>(st)) return 0;
+      unsigned n = 0;
+      if (const auto* ce = dyn_cast<CallExpr>(st))
+        if (const FunctionDecl* f = ce->getDirectCallee(); f && f->getCanonicalDecl() == key) {
+          ++n;
+          if (inLoop) nested = true;
+        }
+      const bool loopHere = isa<WhileStmt, DoStmt, ForStmt, CXXForRangeStmt>(st);
+      for (const Stmt* c : st->children()) n += calls(c, inLoop || loopHere, nested);
+      return n;
+    };
+    std::function<bool(const Stmt*)> hasReturn = [&](const Stmt* st) {
+      if (!st || isa<LambdaExpr>(st)) return false;
+      if (isa<ReturnStmt, GotoStmt, IndirectGotoStmt>(st)) return true;
+      for (const Stmt* c : st->children())
+        if (hasReturn(c)) return true;
+      return false;
+    };
+    const Stmt* found = nullptr;
+    bool ok = true, returnBefore = false;
+    for (const Stmt* st : cb->body()) {
+      bool nested = false;
+      unsigned n = 0;
+      if (const auto* w = dyn_cast<WhileStmt>(st)) {
+        n = calls(w->getCond(), true, nested) + calls(w->getBody(), false, nested);
+      } else if (const auto* f = dyn_cast<ForStmt>(st)) {
+        n = calls(f->getInit(), true, nested) + calls(f->getCond(), true, nested) +
+            calls(f->getInc(), true, nested) + calls(f->getBody(), false, nested);
+      } else {
+        n = calls(st, false, nested);
+        if (n) ok = false;
+      }
+      if (n) {
+        if (found || nested || returnBefore) ok = false;
+        found = st;
+      }
+      if (!found && hasReturn(st)) returnBefore = true;
+    }
+    if (ok && found) fc.recLoop = found;
+  }
+
+  // Pointers moved in steps of a parameter `es`: followed as counts when `es` is at least 1
+  // and bounded at the entry (it is never written).
+  if ((fc.family = strideFamily(def, ctx_))) {
+    const VarDecl* es = fc.family->stride;
+    auto it = init.val.find(es);
+    if (it != init.val.end() && !it->second.poisoned() &&
+        entails(syms_, init.facts, ge(it->second, LinExpr::constant(1))))
+      if (std::optional<Interval> b = boundsOf(syms_, init.facts, it->second); b && b->hi && *b->hi >= 1) {
+        fc.familyOn = true;
+        fc.strideMax = *b->hi;
+      }
+    if (std::getenv("CROSSCHECK_STRIDE_DEBUG")) {
+      std::string m;
+      for (const VarDecl* v : fc.family->members) m += " " + v->getNameAsString();
+      std::fprintf(stderr, "stride %s: %s by %s,%s used\n", def->getNameAsString().c_str(), m.c_str(),
+                   es->getNameAsString().c_str(), fc.familyOn ? "" : " not");
+    }
+  } else if (std::getenv("CROSSCHECK_STRIDE_DEBUG")) {
+    std::fprintf(stderr, "stride %s: none\n", def->getNameAsString().c_str());
+  }
+
   // Walk the body.
   Cost cost{};
   std::vector<State> states{init};
@@ -4084,7 +4723,7 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
   // the calls of itself? (the value passed, under the facts at the call, against the value at
   // the entry)
   if (monoTarget_ && def->getCanonicalDecl() == monoTarget_ && quiet_ > 0) {
-    monotone_.assign(def->getNumParams(), {true, true});
+    monotone_.assign(def->getNumParams(), {!fc.familyBroken, !fc.familyBroken});
     for (std::size_t j = 0; j < fc.slotParams.size() && j < fc.slotSyms.size(); ++j) {
       const LinExpr p = LinExpr::symbol(fc.slotSyms[j]);
       auto& [down, up] = monotone_[fc.slotParams[j]];
@@ -4130,7 +4769,22 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
       for (const State& s : states)
         size.paths.push_back(SizeProblem::Path{entry, s.selfCalls, s.facts});
       u = synthesizeSizePotential(syms_, size);
+    } else if (fc.recLoopPaths && !fc.recLoopBad && d) {
+      // the visits of the loop's head: at least one per activation (a finite number: the
+      // depth of recursion is bounded, `d`, and the loop too, or the function has an error)
+      SizeProblem size;
+      size.slots = entry.size();
+      size.entry = entry;
+      size.entryFacts = fc.summary.requires_;
+      size.entryFacts.insert(size.entryFacts.end(), contextFacts.begin(), contextFacts.end());
+      size.paths = *fc.recLoopPaths;
+      u = synthesizeSizePotential(syms_, size);
     }
+    if (std::getenv("CROSSCHECK_CTX_DEBUG"))
+      std::fprintf(stderr, "recursion %s: loop %s, paths %zu%s, depth %s, size %s\n", rep.name.c_str(),
+                   fc.recLoop ? "yes" : "no", fc.recLoopPaths ? fc.recLoopPaths->size() : 0,
+                   fc.recLoopBad ? " (inexact)" : "", d ? std::to_string(d->bound).c_str() : "-",
+                   u ? std::to_string(u->bound).c_str() : "-");
     Sat byDepth = d ? treeNodes(cost.rec, Sat::of(d->bound)) : Sat::infinite();
     Sat bySize = u ? Sat::of(u->bound) : Sat::infinite();
     Sat nodes = byDepth;

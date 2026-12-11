@@ -153,6 +153,7 @@ instead of about 90 s with 4.8.12.
 | `c ? a : b` | a fresh value with the facts true in both arms (`m <= a` if the other arm proves its value `<= a`, …) and the hull of the arms' intervals |
 | `while (p != q)` | the body starts on two paths, `p < q` and `p > q` (first unresolved disequality of the guard) |
 | `static int n = 0;` in a function | nothing at a call (initialised once, before the first call); the value on entry is unknown, as for a global |
+| `pj -= es` with `es` a parameter (C's `qsort`: `char *` moved by the element size) | the pointers moved only by multiples of `es` (a *stride family*, `strideFamily`, found from the syntax) are counted in steps of `es` when `1 ≤ es ≤ S` at the entry (`familyOn`); each product `X * es` must be proved not to wrap (`familyStep`, else an error), and `(p - q) / es` is a difference of counts |
 
 ```mermaid
 flowchart TD
@@ -205,6 +206,14 @@ flowchart LR
   C["call f(args)"] --> I["interval of each argument (Z3), joined over all states"]
   I --> X["analyse f with these intervals as facts<br/>(≤ 8 contexts; none if f is recursive)"]
 ```
+
+**Recursion inside a loop** (2026-12-11, quicksort's shape: `while (n > 1) { …; sort(a, part); a = rest; }`).
+When a function calls itself only inside one loop of its body, the size potential counts
+the visits of the loop's head instead of the calls: a visit leads to the calls of its
+iteration plus the next visit (one more "call" on the values at the end of the iteration),
+and a visit where the test fails costs 1 (`recLoop`, `recLoopPaths`). Used only when a
+depth bound exists too and the paths of the loop are exact; the theorem is the same,
+`callTree_size_le_potential`. Must-be-rejected test: `Unsound.RecursionInALoopDoesNotShrink`.
 
 Examples (`benchmarks/divide_and_conquer.cpp`): `range_max` gets 511 activations from a
 size potential (a depth potential would give about 2⁵¹⁰); `merge_sort` gets 3,148,271 units

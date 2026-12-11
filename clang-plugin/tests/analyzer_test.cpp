@@ -821,6 +821,167 @@ TEST(Unsound, PointerStepSkipsEnd) {
   EXPECT_FALSE(fn(r, "f").bounded);
 }
 
+// Pointers moved in steps of a size known at run time (`es`, as in a sort routine for elements
+// of any size): followed as counts of steps.
+TEST(Loops, PointerStepsOfARuntimeSize) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(char *a, unsigned long n, unsigned long es) {
+      CROSSCHECK_REQUIRE(n <= 100 && es >= 1 && es <= 64);
+      char *p = a, *end = a + n * es;
+      int k = 0;
+      while (p < end) { p += es; k++; }
+      return k;
+    })");
+  const FunctionReport& f = fn(r, "f");
+  ASSERT_TRUE(f.bounded);
+  ASSERT_EQ(f.loops.size(), 1u);
+  EXPECT_EQ(f.loops[0].bound, 100u);
+}
+
+// `(p - a) / es` is the number of steps between them (here at most n - 1).
+TEST(Loops, StepsBetweenPointersOfARuntimeSize) {
+  Report r = check(R"(
+    CROSSCHECK_COST(5) int g(const char *p);
+    CROSSCHECK_REALTIME int f(char *a, unsigned long n, unsigned long es) {
+      CROSSCHECK_REQUIRE(n >= 2 && n <= 100 && es >= 1 && es <= 64);
+      char *p = a + n * es;
+      do p -= es; while (p > a && g(p) > 0);
+      unsigned long j = (p - a) / es;
+      int k = 0;
+      for (unsigned long i = 0; i < j; i++) k++;
+      return k;
+    })");
+  const FunctionReport& f = fn(r, "f");
+  ASSERT_TRUE(f.bounded);
+  ASSERT_EQ(f.loops.size(), 2u);
+  EXPECT_EQ(f.loops.back().bound, 99u);  // the `for` loop (the loops are sorted by line)
+}
+
+// TACLeBench's quicksort: the pivot from a call (only passed on, then overwritten), pointers
+// in steps of `es`, the function calling itself in its loop on one part and going on with the
+// other: the activations counted through the visits of the loop's head.
+TEST(Recursion, QuicksortWithPointersInStepsOfARuntimeSize) {
+  Report r = check(R"(
+    CROSSCHECK_COST(5) int cmp(const char *p, const char *q);
+    CROSSCHECK_COST(20) char *pivot(char *a, unsigned long n, unsigned long es);
+    void swapi(char *a, char *b, unsigned long es) {
+      for (unsigned long i = 0; i < es; i++) { char t = a[i]; a[i] = b[i]; b[i] = t; }
+    }
+    void sortv(char *a, unsigned long n, unsigned long es) {
+      unsigned long j;
+      char *pi, *pj, *pn;
+      while (n > 1) {
+        if (n > 10) pi = pivot(a, n, es);
+        else pi = a + (n >> 1) * es;
+        swapi(a, pi, es);
+        pi = a;
+        pn = a + n * es;
+        pj = pn;
+        while (1) {
+          do pi += es; while ((pi < pn) && (cmp(pi, a) < 0));
+          do pj -= es; while ((pj > a) && (cmp(pj, a) > 0));
+          if (pj < pi) break;
+          swapi(pi, pj, es);
+        }
+        swapi(a, pj, es);
+        j = (pj - a) / es;
+        n = n - j - 1;
+        if (j >= n) {
+          sortv(a, j, es);
+          a += (j + 1) * es;
+        } else {
+          sortv(a + (j + 1) * es, n, es);
+          n = j;
+        }
+      }
+    }
+    char v[100 * 12];
+    CROSSCHECK_REALTIME void f(void) { sortv(v, 100, 12); })");
+  EXPECT_TRUE(fn(r, "f").bounded);
+}
+
+// The activations of a function calling itself in a loop, counted through the visits of the
+// loop's head: each visit pays for the activations it calls and for the next visit.
+TEST(Recursion, CallsInALoopOnParts) {
+  Report r = check(R"(
+    static int g(unsigned n) {
+      int s = 0;
+      while (n > 1) { unsigned j = n / 2; s += g(j); n = n - j - 1; }
+      return s + 1;
+    }
+    CROSSCHECK_REALTIME int f(void) { return g(50); })");
+  const FunctionReport& f = fn(r, "f");
+  EXPECT_TRUE(f.bounded);
+}
+
+// A function calling itself in a loop with the same argument: never returns.
+TEST(Unsound, RecursionInALoopDoesNotShrink) {
+  Report r = check(R"(
+    static int g(unsigned n) {
+      int s = 0;
+      while (n > 1) { s += g(n); n = n - 1; }
+      return s + 1;
+    }
+    CROSSCHECK_REALTIME int f(void) { return g(50); })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// es may be 0: the pointer never moves.
+TEST(Unsound, PointerStepsOfASizeThatMayBeZero) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(char *a, unsigned long n, unsigned long es) {
+      CROSSCHECK_REQUIRE(n >= 1 && n <= 100 && es <= 64);
+      char *p = a, *end = a + n * es;
+      int k = 0;
+      while (p < end) { p += es; k++; }
+      return k;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// A pointer from a call, compared afterwards: not a count of steps from `a`.
+TEST(Unsound, PointerFromACallInStepsOfARuntimeSize) {
+  Report r = check(R"(
+    CROSSCHECK_COST(5) char *g(char *a);
+    CROSSCHECK_REALTIME int f(char *a, unsigned long n, unsigned long es) {
+      CROSSCHECK_REQUIRE(n <= 100 && es >= 1 && es <= 64);
+      char *p = a, *end = a + n * es;
+      int k = 0;
+      p = g(a);
+      while (p < end) { p += es; k++; }
+      return k;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
+// n * es may wrap around: `a + n * es` is then not n steps from `a`.
+TEST(Unsound, PointerStepsWhoseProductMayWrap) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(char *a, unsigned long n, unsigned long es) {
+      CROSSCHECK_REQUIRE(es >= 1 && es <= 64);
+      char *p = a, *end = a + n * es;
+      int k = 0;
+      while (p < end && k < 1000) { p += es; k++; }
+      return k;
+    })");
+  EXPECT_FALSE(fn(r, "f").ok);
+}
+
+// p below a: the unsigned division of a negative difference is a huge number.
+TEST(Unsound, StepsBetweenPointersNegative) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int f(char *a, unsigned long n, unsigned long es) {
+      CROSSCHECK_REQUIRE(n <= 100 && es >= 1 && es <= 64);
+      char *p = a;
+      p -= es;
+      unsigned long j = (p - a) / es;
+      int k = 0;
+      for (unsigned long i = 0; i < j; i++) k++;
+      return k;
+    })");
+  EXPECT_FALSE(fn(r, "f").bounded);
+}
+
 TEST(Unsound, StaticLocalCounterGrowsAcrossCalls) {
   Options o;
   ASSERT_TRUE(o.parse("certificates=unused.json"));

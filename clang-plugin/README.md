@@ -241,6 +241,7 @@ except for the following, each with the assumption it needs listed in the report
 | `y >> k`, `y / c`, `y % c`, `y & m` with constants | facts `c·q ≤ y ≤ c·q + c − 1` etc., when `y ≥ 0` is proved | none |
 | `while (--j)`, `if (x)` | tests `!= 0` (also in C, where they have no conversion to `bool`) | none |
 | local or parameter pointer to an object of known size (not `void *`, not a function pointer) | tracked as its address: `p + k` moves by `k` elements, `p - q` counts the elements between, `p < q` compares addresses (no range, never wraps) | the pointers a function compares or subtracts point into the same array or one past its end, as C requires |
+| pointers moved only by multiples of a parameter `es` that the function never writes (a sort routine for elements of `es` bytes: `p += es`, `a + (j + 1) * es`, `(p - a) / es`), at most one of them a parameter, when `1 ≤ es ≤ S` at the entry | tracked as counts of steps of `es` from that parameter: moves add the multiple (each product `X * es` proved not to wrap around, else an error), comparisons compare counts, `(p - q) / es` is the difference of the counts (when proved not negative, for an unsigned division). A write of another value (`pi = pivot(a, n, es)`) is allowed when the pointer is only passed on (call arguments, dereferences) until the next write in the same block | as above |
 
 The option `input-range=LO,HI` assumes every integer input without a declared range
 (parameters and such fields) in `[LO, HI]` (unsigned) or `[-HI, HI]` (signed): a harness
@@ -321,6 +322,15 @@ that no analysed function calls), and `contexts` counts those analyses.
   linear bounds for divide-and-conquer (`2·(hi − lo) − 1` activations for a
   recursive split of a range).
 
+A function that calls itself only in the body of one loop of its body (not in a loop
+nested in it, no `return` before the loop), as quicksort sorts one part by a call and goes
+on with the other, counts the visits of the loop's head instead: a size potential with
+`U(h) ≥ 1 + Σ U(args) + U(h')` on the paths back to the head (the next visit counted as one
+more call), `U(h) ≥ 1 + Σ U(args)` on those that leave the body and `U(h) ≥ 1` where the
+test fails; every activation visits the head at least once. It is used with a depth
+potential (so the tree of visits is finite), and only when the paths of the body list their
+calls exactly.
+
 **Arithmetic.** Signed overflow is undefined behaviour and is assumed not to
 happen. Unsigned arithmetic wraps: an unsigned result is used only if Z3 proves
 it does not wrap, otherwise it becomes an unknown value. The limits of 32- and
@@ -347,7 +357,7 @@ The mathematical steps are machine-checked in Lean 4 (`../formalization`):
 | loop cost `K·(test + body) + test` | `while_cost_bound` (`Certificate`) |
 | branch = max | `branch_supremum_bound`, `condTrace_cost_le` (`Dominance`) |
 | depth `D`, branching `b` ⇒ at most `1 + b + … + b^D` activations | `callTree_size_le_geom`, `geom_closed` (`Arity`) |
-| size potential ⇒ at most `⌊U⌋` activations | `callTree_size_le_potential` (`Arity`) |
+| size potential ⇒ at most `⌊U⌋` activations (also for the visits of the head of the loop in which a function calls itself: the tree of visits) | `callTree_size_le_potential` (`Arity`) |
 | an accepted certificate (nodes `assign`, `havoc`, `assume`, `seq`, `ite`, `iteEq`, `while`, `whileAnd`, `whileSz`, `whileP`, `weaken`, `dead`, `call`; symbolic bounds) ⇒ its bound holds for its program, given its callees' specifications | `check_sound` (`Checker`) |
 | an accepted program certificate ⇒ every function meets its summary, relative to the assumed contracts | `program_sound` (`Checker`) |
 | logarithmic loops (`x >>= k`, `x /= c`: `b·v' ≤ v`, `v ≥ 1`): at most `⌊log_b K⌋ + 1` iterations, certified by `whileGeo` (shrinking) | `log_ranking_bound` (`Certificate`), `geoDown_sound` (`Checker`) |
@@ -735,7 +745,8 @@ machine) the analysis without certificates went from 202 to 86 s with Z3 5.1.0 a
 - **Integers and pointers only.** Loop counters that are iterators or floating-point
   values are not tracked; iterate by index or state the bound. Pointers to objects are
   tracked as addresses, also in certificates and in mini-C (`p + k` adds `k` times the
-  element's size). A difference of pointers to elements larger than one byte is refused in
+  element's size); in the analysis only, pointers moved in steps of a parameter `es` are
+  counts of steps (certificates still follow addresses, so `(p - a) / es` is refused there). A difference of pointers to elements larger than one byte is refused in
   certificates (it is a division), and in the analysis it is a new unknown each time it is
   computed (a precondition on `b - a` does not reach a loop over `b - a`). Range-`for` is
   supported over C arrays and `std::array`.

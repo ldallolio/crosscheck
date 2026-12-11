@@ -4229,10 +4229,10 @@
       "type_range": 0
     },
     "crosscheck_ctx": {
-      "bounded": 5,
-      "equal": 4,
-      "looser": 0,
-      "tighter": 1,
+      "bounded": 14,
+      "equal": 5,
+      "looser": 7,
+      "tighter": 2,
       "type_range": 0
     },
     "scev": {
@@ -4265,7 +4265,7 @@
       "same": 0
     },
     "overlap_ctx_orange": {
-      "cc_only": 5,
+      "cc_only": 14,
       "other_only": 0,
       "cc_tighter": 0,
       "other_tighter": 0,
@@ -4306,14 +4306,23 @@
       },
       "crosscheck_ctx": {
         "reached": 15,
-        "bounded": 5,
+        "bounded": 14,
         "below": 0,
-        "equal": 4,
-        "above": 1,
+        "equal": 5,
+        "above": 9,
         "ratios": [
           1.0,
           1.0,
           1.4615384615384615,
+          1.0,
+          1.25,
+          2.0058823529411764,
+          26.192307692307693,
+          29.608695652173914,
+          1.6666666666666667,
+          2.004,
+          19.607843137254903,
+          37.03703703703704,
           1.0,
           1.0
         ],

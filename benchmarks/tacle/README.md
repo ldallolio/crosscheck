@@ -37,7 +37,7 @@ every call; of these, bound equal to / larger than / smaller than the pragma's m
 loops with no such bound; cost bound of the kernel's entry function `<kernel>_main`
 (abstract units, unit weights), or "—" if any loop or call it reaches is unbounded;
 loops bounded in context, and how many of those bounds equal the pragma's maximum
-(in context, 7 bounds are larger and 2 smaller). Since 2026-11-15 the analysis tracks
+(in context, 16 bounds are larger and 3 smaller). Since 2026-11-15 the analysis tracks
 globals and `static` variables, fields read through pointer parameters, constant tables
 and C integer tests (`while (--j)`): `isqrt` gains a loop (a global counter), its entry
 function a bound, and one more loop is bounded in context.
@@ -68,12 +68,12 @@ function a bound, and one more loop is bounded in context.
 | minver | 21 | 17 | 8 | 9 | 0 | 4 | 0 | — | 20 | 20 | 0 | 0 |
 | pm | 30 | 5 | 5 | 0 | 0 | 25 | 0 | — | 5 | 5 | 0 | 0 |
 | prime | 1 | 0 | 0 | 0 | 0 | 1 | 0 | — | 0 | 0 | 0 | 0 |
-| quicksort | 16 | 5 | 4 | 0 | 1 | 11 | 0 | — | 6 | 5 | 0 | 1 |
+| quicksort | 16 | 5 | 4 | 0 | 1 | 11 | 0 | — | 14 | 5 | 7 | 2 |
 | rad2deg | 1 | 0 | 0 | 0 | 0 | 1 | 0 | — | 0 | 0 | 0 | 0 |
 | recursion | 0 | 0 | 0 | 0 | 0 | 0 | 0 | — | 0 | 0 | 0 | 0 |
 | sha | 17 | 10 | 6 | 4 | 0 | 7 | 0 | — | 11 | 6 | 4 | 1 |
 | st | 5 | 5 | 5 | 0 | 0 | 0 | 0 | 65 074 | 5 | 5 | 0 | 0 |
-| **Total** | **220** | **133** | **105** | **27** | **1** | **87** | **0** | **12 kernels** | **143** | **132** | **9** | **2** |
+| **Total** | **220** | **133** | **105** | **27** | **1** | **87** | **0** | **12 kernels** | **151** | **132** | **16** | **3** |
 
 ## Certificates
 
@@ -290,15 +290,22 @@ flow fact, 114 of them bounded by both.)
   fixed built-in input, and some are not tight. The one bound *below* a pragma is
   `quicksort_init`, `for (j = 0; j < 20 - 1; j++)`: at most 19 iterations, while the
   pragma says 20. The tool's bound is the correct one.
-- **Larger than the pragma (25 loops for every call, 7 in context).** A bound for
+- **Larger than the pragma (27 loops for every call, 16 in context).** A bound for
   every call covers every admissible argument (`ludcmp`: 99 instead of 5; `minver`: 500
   instead of 3, from its test `side > 500`); in context both become exact, and the bound
-  of `ludcmp_main` drops from 22 961 019 to 4 903. What remains in context: `fft` loops
-  whose true bound is logarithmic while potentials are linear (1023 instead of 10), four
-  `sha` loops and one `bitcount` loop whose flow facts hold for the built-in input only.
-- **Smaller than the pragma in context (2 loops).** `quicksort_init` (above) and a
+  of `ludcmp_main` drops from 22 961 019 to 4 903. What remains in context: three `fft`
+  loops (a halving and a doubling loop with the logarithmic bound 11 where the flow fact
+  says 10, a loop of step 2 bounded by 1023 where it says 512), the loop of
+  `binarysearch`, four `sha` loops and one `bitcount` loop whose flow facts hold for the
+  built-in input only, and seven loops of `quicksort` (since 2026-12-11, pointers moved
+  in steps of the element size `es`, and recursion inside a loop): the outer loop of
+  `quicksort_str` (10 where the flow fact says 8) and the partition loops, bounded by
+  the size of the range that the call sorts (341 and 681 in `quicksort_str`, 501 and
+  1,000 in `quicksort_vec`) where one pass runs 23 to 250 times on the built-in input.
+- **Smaller than the pragma in context (3 loops).** `quicksort_init` (above), the outer
+  loop of `quicksort_vec` (10 where the flow fact says 15; the run observes 6) and a
   `sha` loop bounded by 8 where the flow fact says 16; the run observes 8.
-- **No bound (87 loops for every call, 77 in context).** `classify_unbounded.py` reads
+- **No bound (87 loops for every call, 69 in context).** `classify_unbounded.py` reads
   the reports of the last run and classifies these loops by the cause that the analyser
   states in its diagnostic (a hint computed where the loop starts, not a proof that no
   bound exists); `--list` prints every loop:
@@ -350,10 +357,10 @@ are never called, which Clang does not emit, so ScalarEvolution never sees them)
 
 | | CrossCheck, every call | CrossCheck, in context | ScalarEvolution | oRange |
 |---|---:|---:|---:|---:|
-| bounded | 133 | 143 | 113 (+46 type range only) | 131 |
+| bounded | 133 | 151 | 113 (+46 type range only) | 131 |
 | equal to the flow fact | 105 | 132 | 108 | 127 |
-| larger | 27 | 9 | 5 | 3 |
-| smaller | 1 (loose flow fact) | 2 (loose flow facts) | 0 | 1 (wrong bound, see below) |
+| larger | 27 | 16 | 5 | 3 |
+| smaller | 1 (loose flow fact) | 3 (loose flow facts) | 0 | 1 (wrong bound, see below) |
 
 CrossCheck's bounds for every call and ScalarEvolution's are both obtained from one
 function at a time. 104 loops are bounded by both; there the bounds agree on 99,
@@ -379,11 +386,11 @@ loops, recursion, a body that never runs, `while (n-- > 0)`); it is run in CI.
 
 | loops reached (208) | CrossCheck, every call | CrossCheck, in context | ScalarEvolution | oRange | flow fact |
 |---|---:|---:|---:|---:|---:|
-| bounded | 131 | 143 | 113 | 131 | 208 |
+| bounded | 131 | 151 | 113 | 131 | 208 |
 | below the observed count | **0** | **0** | **0** | 1 | 2 |
 | equal to it | 103 | 133 | 107 | 127 | 198 |
-| above it | 28 | 10 | 6 | 3 | 8 |
-| bound / observed: median, geometric mean, max | 1.00, 1.85, 166.7 | 1.00, 1.04, 7.2 | 1.00, 1.02, 3.5 | 1.00, 1.00, 1.2 | 1.00, 1.01, 2.5 |
+| above it | 28 | 18 | 6 | 3 | 8 |
+| bound / observed: median, geometric mean, max | 1.00, 1.85, 166.7 | 1.00, 1.15, 37.0 | 1.00, 1.02, 3.5 | 1.00, 1.00, 1.2 | 1.00, 1.01, 2.5 |
 
 (Ratios are over the loops with a nonzero count.)
 
@@ -418,8 +425,8 @@ identical, oRange tighter on 18, in `ludcmp` and `minver`). 16 loops are bounded
 by oRange: 12 with floating-point counters (`cosf`, `deg2rad`, `rad2deg`, `pm`, 8 in
 `fir2dim`), loops on a global or `volatile` counter (`insertsort`, and the
 wrong `filterbank` bound), and `fft`, `insertsort` (data-dependent or
-halving). 27 are bounded only by CrossCheck: 10 in kernels where oRange gives no
-result, 6 with a guard `i < sizeof( a )` (`fir2dim`, `iir`), 4 in `fft`, 5 in `sha`,
+halving). 36 are bounded only by CrossCheck: 19 in kernels where oRange gives no
+result (14 in `quicksort`), 6 with a guard `i < sizeof( a )` (`fir2dim`, `iir`), 4 in `fft`, 5 in `sha`,
 1 in `isqrt` and 1 in `md5` (oRange reports `NOCOMP`). oRange gave no result on 5 kernels: `bitonic`, `quicksort` and
 `recursion` are rejected ("complex recursivity"), `bitcount` raises an internal
 error (`Failure("frontc/iftofor.ml : list_string_of_paire")`), and `cubic` did not

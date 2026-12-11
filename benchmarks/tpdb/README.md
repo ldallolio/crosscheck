@@ -204,11 +204,11 @@ python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
     --checker=.lake/build/bin/crosscheck-check
 ```
 
-In the second mode (inputs in [-K, K]), **269 of the 285 bounded entry functions are
-certified, all accepted by the checker** (2026-12-06, with the ends of a body checked per path: `min_rf`, `TelAviv-Amir-Minimum`, `Lobnya-Boolean-Reordered`; 266 on 2026-12-04, since labels that no `goto` names are
-read as their statement; 265 on 2026-12-01; 262 of 279 earlier that day, 260 of 276 on 2026-11-30): 154 with a *summary* in their
-parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 115 with a
-constant bound, 16 not certified. For 101 of the 154, KoAT2 also reports a linear bound.
+In the second mode (inputs in [-K, K]), **277 of the 294 bounded entry functions are
+certified, all accepted by the checker** (2026-12-11, VM run; 269 of 285 on 2026-12-06, with the ends of a body checked per path: `min_rf`, `TelAviv-Amir-Minimum`, `Lobnya-Boolean-Reordered`; 266 on 2026-12-04, since labels that no `goto` names are
+read as their statement; 265 on 2026-12-01; 262 of 279 earlier that day, 260 of 276 on 2026-11-30): 158 with a *summary* in their
+parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 119 with a
+constant bound, 17 not certified. For 100 of the 158, KoAT2 also reports a linear bound.
 2026-11-29: 238 of 249 (130 + 108), before loops analysed once per case of their entry
 and loops with a potential per case (`whileCase`; since 2026-12-06 the four special loop
 nodes `whileNe`, `whileNeD`, `whileOr`, `whileCase` are one, `whileP`, and the figures did not change).
@@ -313,10 +313,10 @@ after a loop stay unknown.
 
 | Entry functions (553 programs) | |
 |---|---:|
-| certificate accepted, bound in the parameters | **175** |
+| certificate accepted, bound in the parameters | **180** |
 | certificate accepted, constant bound | 16 |
-| potentials for every loop, no certificate | 132 |
-| a loop without a potential, or another error | 230 |
+| potentials for every loop, no certificate | 134 |
+| a loop without a potential, or another error | 223 |
 | timeout | 0 |
 
 By the class of the bound (`run_tpdb.py --symbolic` prints this table; Paper II `tab:tpdb`), the
@@ -326,12 +326,12 @@ programs bounded for all inputs, for CrossCheck with a certificate accepted by t
 |---|---:|---:|---:|
 | O(1) | 16 | 23 | 22 |
 | O(n) | 127 | 178 | 183 |
-| O(n^2) | 52 | 70 | 57 |
+| O(n^2) | 53 | 70 | 57 |
 | higher (KoAT2: 9 exponential) | 0 | 17 | 2 |
-| total | 195 | 288 | 264 |
+| total | 196 | 288 | 264 |
 
-(2026-12-06, GitHub Actions run, after the ends of a body checked per path (`TelAviv-Amir-Minimum`, `min_rf`) and loops split by the case of their entry when the cases have no common entry bound (`Lobnya-Boolean-Reordered`); 192 on 2026-12-04, 191 on 2026-12-01 before `speedpldi2`'s labels were read,
-187 earlier that day, 185 on 2026-11-30.) On the 192 of the 195 that KoAT2 or CoFloCo also bound,
+(2026-12-11, VM run, with the comparisons of the tests of nested loops as candidate invariants: `serpent`; 195 on 2026-12-06, GitHub Actions run, after the ends of a body checked per path (`TelAviv-Amir-Minimum`, `min_rf`) and loops split by the case of their entry when the cases have no common entry bound (`Lobnya-Boolean-Reordered`); 192 on 2026-12-04, 191 on 2026-12-01 before `speedpldi2`'s labels were read,
+187 earlier that day, 185 on 2026-11-30.) On the 192 of the 196 that KoAT2 or CoFloCo also bound,
 the degree of the certified bound equals the lower of KoAT2's and CoFloCo's
 degrees for 170 and is higher for 22, never lower: quadratic against linear for 17 (nests
 whose inner loop continues a counter: `PastaB14`, `svcomp_b.16`, `speed_popl10_nested_*`,
@@ -339,12 +339,12 @@ whose inner loop continues a counter: `PastaB14`, `svcomp_b.16`, `speed_popl10_n
 `svcomp_b.04`, `ChenFlurMukhopadhyay-SAS2012-Ex1.03`, and since 2026-12-01 `Bangalore_v4`). The degree of a certified bound is the
 largest number of `max(0, ·)` factors in a term of its summary.
 
-- All 195 certificates are accepted by the checker: these bounds hold **for all inputs**,
+- All 196 certificates are accepted by the checker: these bounds hold **for all inputs**,
   with no annotation and no assumption on ranges (signed overflow is assumed absent, as
-  everywhere). 192 of the 195 programs are also bounded by KoAT2 or CoFloCo; the other three,
-  `Piecewise`, `TelAviv-Amir-Minimum` and `min_rf`, by neither. On the 179 with a bound in the parameters KoAT2 answers
+  everywhere). 192 of the 196 programs are also bounded by KoAT2 or CoFloCo; the other four,
+  `Piecewise`, `TelAviv-Amir-Minimum`, `min_rf` and `serpent` (`12 + 38 max(0, n+1) + 16 max(0, n+1)^2`), by neither. On the 180 with a bound in the parameters KoAT2 answers
   `O(n)` for 125, `O(n^2)` for 41, `O(1)` for 5 (there our bound is looser than necessary)
-  and none for 8 (`TelAviv-Amir-Minimum`, `min_rf` and these six): CoFloCo bounds five of them (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`,
+  and none for 9 (`TelAviv-Amir-Minimum`, `min_rf`, `serpent` and these six): CoFloCo bounds five of them (`gcd`, `BradleyMannaSipma-CAV2005-Fig1`,
   the subtractive gcd; `CookSeeZuleger-TACAS2013-Fig8b`, a potential per case;
   `exclusive_phases`; `CPU2006_asctoeg`), and `Piecewise`. Before the loops analysed once
   per case of their entry and with a potential per case (2026-11-29/30) the count was 168
@@ -371,7 +371,7 @@ largest number of `max(0, ·)` factors in a term of its summary.
 - KoAT2 or CoFloCo bound 305 programs: 121 of them have no certificate here.
 - 2026-12-04: the counts of the first table are those of a run with `--potentials`, where a
   function whose only errors are loops without a ranking potential, but which gets a
-  certificate with potentials, is reported like a symbolic one (91 and 271 without it).
+  certificate with potentials, is reported like a symbolic one (91 and 266 without it, 2026-12-11).
 
 ## Certificates with potentials (`--potentials`, 2026-12-04)
 
@@ -391,17 +391,17 @@ certificate and validates it against the function's mini-C source.
 |---|---:|---:|---:|---:|
 | O(1) | 16 | 16 | 23 | 22 |
 | O(n) | 127 | 208 | 178 | 183 |
-| O(n^2) | 52 | 61 | 70 | 57 |
+| O(n^2) | 53 | 62 | 70 | 57 |
 | higher | 0 | 7 | 17 | 2 |
-| total | 195 | 292 | 288 | 264 |
+| total | 196 | 293 | 288 | 264 |
 
-(GitHub Actions run of 2026-12-07, with the search for products of inputs (HiGHS, a required part of
+(VM run of 2026-12-11; 292 in the GitHub Actions run of 2026-12-07, with the search for products of inputs (HiGHS, a required part of
 the build since 2026-12-06); a program counts in the class of the lower of its two degrees.
 "Higher": 4 exponential bounds and 3 polynomials of degree 3 or 4 for CrossCheck.)
 
-- Without ranges, 275 entry functions get a certificate with potentials that the checker
-  accepts and validates; 97 of them have no ordinary certificate, so **292 programs are
-  certified for all inputs**, four more than KoAT2's 288 (2026-12-07, with the search for
+- Without ranges, 276 entry functions get a certificate with potentials that the checker
+  accepts and validates; 97 of them have no ordinary certificate, so **293 programs are
+  certified for all inputs**, five more than KoAT2's 288 (2026-12-11, `serpent`; 292 on 2026-12-07, with the search for
   products of two loop terms, which certifies `sipma91`; 291 on 2026-12-06, with the loops with
   cases of that day; 288 before; 195 with ordinary certificates only; 285 before the search for products
   of inputs with HiGHS, 2026-12-05, which certifies `textbook_ex3` (`10 + 8 max(0, m+1)^4`, where
@@ -412,8 +412,8 @@ the build since 2026-12-06); a program counts in the class of the lower of its t
   `while (v > e) { v--; ... } v--` (amir2, amir3, cBench_inflated_stored) and exponential terms
   `b^max(0, e) * p` were searched (amir1, amir6, amir7, non_linear18; Paper I `prop:pot-exp`),
   276 before labels that no `goto` names were read, 275 before a call behind `&&` in a test was
-  exported: `Loopus2014_ex1` now gets `4 + max(0, 8n) + max(0, n)*max(0, 10n)`). 265 of them are also bounded by KoAT2 or CoFloCo.
-- 23 are bounded by neither tool (both answer infinity or fail): 14 examples of Chen, Flur and
+  exported: `Loopus2014_ex1` now gets `4 + max(0, 8n) + max(0, n)*max(0, 10n)`). 267 of them are also bounded by KoAT2 or CoFloCo.
+- 26 are bounded by neither tool (both answer infinity or fail): `TelAviv-Amir-Minimum`, `min_rf`, `serpent` (ordinary certificates, above), 14 examples of Chen, Flur and
   Mukhopadhyay (SAS 2012), `CPU2006_xdr3dfcoord`, `BradleyMannaSipma-ICALP2005-Fig1`,
   `HeizmannHoenickeLeikePodelski-ATVA2013-Fig9`, `LeikeHeizmann-TACAS2014-Ex7`, `PlusSwap`,
   `Thun`, `Copenhagen_disj`, `Singapore`, `C4B_examples/t30`, and `Piecewise` (ordinary
@@ -421,9 +421,10 @@ the build since 2026-12-06); a program counts in the class of the lower of its t
   `while (x > 0 && x < y) { x = 2*x; y = y + 1; }`, gets
   `5 + max(0, 8y - 8x) + max(0, 16 - 8x)`, and `PlusSwap`, which swaps `x` and `y - 1`, gets
   `6 + max(0, 8y) + max(0, 8x)`.
-- With the ranges, **39 entry functions that the analysis leaves without a number get one
-  from their potential**, all accepted and validated: 324 programs are bounded either way
-  (285 by the analysis), 280 of them also by KoAT2 or CoFloCo. Among them `Loopus2015_big`,
+- With the ranges, **31 entry functions that the analysis leaves without a number get one
+  from their potential**, all accepted and validated: 325 programs are bounded either way
+  (294 by the analysis), 281 of them also by KoAT2 or CoFloCo (2026-12-11, VM run; 39, 324, 285
+  and 280 on 2026-12-07). Among them `Loopus2015_big`,
   `Loopus2011_ex1`, `Loopus2015_ex1`, `ex_paper3`, `Nested`, `CPU2006_XNU`, `CPU2006_load_mems`,
   `GCD3`, `perfect`, `Loopus2014_ex1`, `DivMinus2` (`while (ytmp != 0)` inside a loop: the search
   is given `ytmp <= U*(1 - f)`, `f` the loop's exit flag, so that `ytmp = 0` after it; 35 before
