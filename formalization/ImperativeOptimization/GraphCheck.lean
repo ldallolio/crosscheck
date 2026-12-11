@@ -1,0 +1,179 @@
+/-
+Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
+Released under the MIT license as described in the file LICENSE.
+Authors: Luca Dall'Olio
+-/
+import ImperativeOptimization.GraphSim
+import ImperativeOptimization.PotValidate
+
+/-!
+# Soundness of graph certificates
+
+`checkTree_sound`: a checked case tree gives the part of `Annotated` of one edge (the edge's
+cost bounded by the potential, and a copy of its target reached with the potential paid).
+`checkGraph_annotated`: a checked certificate is an annotated refinement of the source's graph.
+**`graphValidated_sound`**: with `toGraph_sim`, every execution of the mini-C source from the
+precondition, terminated or stopped, costs at most the bound, and a terminated one ends in the
+postcondition.
+-/
+
+namespace ImperativeOptimization.MiniC
+open Checker
+
+variable {Φ : ℕ → Cmd ℕ Env}
+
+theorem leafOk_sound {c : ACmd} {L : List PExp} {p : PCmd} (h : leafOk c L p = true) :
+    ∃ p₁ mid mp cert, p = .seq p₁ mid mp (.assume 0 L cert) ∧ CEquiv Φ p₁.toCmd c.toCmd := by
+  match p, h with
+  | .seq p₁ mid mp (.assume 0 L' cert), h =>
+    simp only [leafOk, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨rfl, hv⟩ := h
+    have e := vmatch_equiv (Φ := Φ) (bs := []) (by simp) _ _ hv
+    refine ⟨p₁, mid, mp, cert, rfl, ?_⟩
+    rw [← erase_toCmd]
+    exact ((nf_equiv _).symm.trans e).trans (nf_equiv _)
+
+/-- **A checked case tree**: from the assertion `I`, the edge's program costs at most `A` when
+    stopped, and when completed in a state where the path's atoms `L` hold, the tree's leaves
+    give a copy of the target whose invariant holds, with the potential paid. -/
+theorem checkTree_sound {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {ns : List GNode}
+    {c : ACmd} {dst : ℕ} {I : List Lin} {A : QPot} (ρ : Env) :
+    ∀ (t : GTree) (L : List PExp), checkTree Γ ns c dst I A L t = true → ∀ s, holds I ρ s →
+      (∀ m, Pre Φ c.toCmd s m → m ≤ qVal A ρ s) ∧
+      (∀ τ n, Exec Φ c.toCmd s τ n → (∀ g ∈ L, g.eval τ ≤ 0) →
+        ∃ v : ℕ, ∃ nd : GNode, ns[v]? = some nd ∧ nd.src = dst ∧ holds nd.inv ρ τ ∧ n + qVal nd.pot ρ τ ≤ qVal A ρ s) := by
+  intro t
+  induction t with
+  | leaf v p =>
+    intro L h s hs
+    simp only [checkTree] at h
+    split at h
+    · rename_i nd hnd
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨hsrc, hl⟩, hc⟩ := h
+      obtain ⟨p₁, mid, mp, cert, rfl, he⟩ := leafOk_sound (Φ := Φ) hl
+      have hv := checkPot_sound Φ hΓ _ _ _ _ _ hc ρ s hs
+      refine ⟨fun m hm => hv.1 m (Pre.seqLeft (he.2.2 _ _ hm)), fun τ n hx hL => ?_⟩
+      have hx' : Exec Φ (PCmd.seq p₁ mid mp (.assume 0 L cert)).toCmd s τ (n + 0) :=
+        Exec.seq (he.2.1 _ _ _ hx) (Exec.atom ⟨rfl, by simpa using hL⟩)
+      obtain ⟨hQ, hle⟩ := hv.2 τ _ hx'
+      exact ⟨v, nd, hnd, hsrc, hQ, by simpa using hle⟩
+    · simp at h
+  | dead p =>
+    intro L h s hs
+    simp only [checkTree, Bool.and_eq_true] at h
+    obtain ⟨hl, hc⟩ := h
+    obtain ⟨p₁, mid, mp, cert, rfl, he⟩ := leafOk_sound (Φ := Φ) hl
+    have hv := checkPot_sound Φ hΓ _ _ _ _ _ hc ρ s hs
+    refine ⟨fun m hm => hv.1 m (Pre.seqLeft (he.2.2 _ _ hm)), fun τ n hx hL => ?_⟩
+    have hx' : Exec Φ (PCmd.seq p₁ mid mp (.assume 0 L cert)).toCmd s τ (n + 0) :=
+      Exec.seq (he.2.1 _ _ _ hx) (Exec.atom ⟨rfl, by simpa using hL⟩)
+    have := (hv.2 τ _ hx').1 (Lin.const 1) (by simp)
+    simp [Lin.const, Lin.eval, dot] at this
+  | split g t f iht ihf =>
+    intro L h s hs
+    simp only [checkTree, Bool.and_eq_true] at h
+    have rt := iht _ h.1 s hs
+    have rf := ihf _ h.2 s hs
+    refine ⟨rt.1, fun τ n hx hL => ?_⟩
+    by_cases hg : g.eval τ ≤ 0
+    · exact rt.2 τ n hx (by simp only [List.mem_append, List.mem_singleton]; rintro e (he | rfl) <;> [exact hL e he; exact hg])
+    · refine rf.2 τ n hx ?_
+      simp only [List.mem_append, List.mem_singleton]
+      rintro e (he | rfl)
+      · exact hL e he
+      · rw [negG_eval]; omega
+
+theorem allIdx_get {α : Type} {f : ℕ → α → Bool} :
+    ∀ (as : List α) (k₀ : ℕ), allIdx f as k₀ = true → ∀ i a, as[i]? = some a → f (k₀ + i) a = true
+  | [], _, _, i, a, h => by simp at h
+  | b :: bs, k₀, h, i, a, ha => by
+    simp only [allIdx, Bool.and_eq_true] at h
+    cases i with
+    | zero => simp at ha; subst ha; simpa using h.1
+    | succ i =>
+      have := allIdx_get bs (k₀ + 1) h.2 i a (by simpa using ha)
+      simpa [Nat.add_assoc, Nat.add_comm 1 i] using this
+
+/-- The copies of a certificate: their source node, invariant and potential. -/
+def cSrc (ns : List GNode) (u : ℕ) : ℕ := ((ns[u]?).map GNode.src).getD 0
+def cInv (ns : List GNode) (ρ : Env) (u : ℕ) (s : Env) : Prop := ∃ nd, ns[u]? = some nd ∧ holds nd.inv ρ s
+def cPot (ns : List GNode) (ρ : Env) (u : ℕ) (s : Env) : ℕ :=
+  match ns[u]? with
+  | some nd => qVal nd.pot ρ s
+  | none => 0
+
+/-- **A checked certificate is an annotated refinement** of the graph of its source. -/
+theorem checkGraph_annotated {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {ns : List GNode}
+    {es : List GEdge} {cs : List GCopy} (h : allIdx (nodeOk Γ ns es cs) ns 0 = true) (ρ : Env) :
+    Annotated Φ (GE es) (cSrc ns) (cInv ns ρ) (cPot ns ρ) := by
+  intro u s hI c v he
+  obtain ⟨nd, hnd, hinv⟩ := hI
+  obtain ⟨e, hemem, hsrc, hdst, rfl⟩ := he
+  have hsrc' : e.src = nd.src := by simpa [cSrc, hnd] using hsrc
+  obtain ⟨k, hk⟩ := List.mem_iff_getElem?.1 hemem
+  have hn := allIdx_get ns 0 h u nd hnd
+  simp only [Nat.zero_add, nodeOk] at hn
+  have he' := allIdx_get es 0 hn k e hk
+  simp only [Nat.zero_add, Bool.or_eq_true, bne_iff_ne, ne_eq, hsrc', not_true_eq_false,
+    false_or] at he'
+  split at he'
+  · rename_i t _
+    have r := checkTree_sound hΓ ρ t [] he' s hinv
+    refine ⟨fun m hm => by simpa [cPot, hnd] using r.1 m hm, fun τ n hx => ?_⟩
+    obtain ⟨v', nd', hv', hs', hI', hle⟩ := r.2 τ n hx (by simp)
+    exact ⟨v', by simp [cSrc, hv', hs', hdst], ⟨nd', hv', hI'⟩, by simpa [cPot, hnd, hv'] using hle⟩
+  · simp at he'
+
+/-- **Soundness of graph certificates.** If the checker accepts the certificate `C` for the
+    mini-C source `j`, then from every state satisfying the precondition every execution,
+    terminated or stopped, costs at most the bound, and an execution that ends normally or by
+    `return` ends in the postcondition. -/
+theorem graphValidated_sound {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {C : GraphCert}
+    {j : JStmt} (h : checkGraph Γ C j = true) (ρ σ : Env) (hpre : holds C.pre ρ σ) :
+    (∀ τ o n, JExecD Φ j σ τ o n → n ≤ qVal C.bound ρ σ) ∧
+    (∀ τ o n, JExecD Φ j σ τ o n → (o = .normal ∨ o = .ret) → holds C.post ρ τ) := by
+  simp only [checkGraph] at h
+  split at h
+  · simp at h
+  rename_i es hg
+  simp only [Bool.and_eq_true] at h
+  obtain ⟨⟨hn, hx⟩, he⟩ := h
+  have hA := checkGraph_annotated hΓ hn ρ
+  -- the entry: a copy of node 0 with its invariant, its potential at most the bound
+  have r := checkTree_sound hΓ ρ _ [] he σ hpre
+  obtain ⟨v, nd, hv, hsrc, hinv, hle⟩ := r.2 σ 0 (Exec.skip σ) (by simp)
+  have hIv : cInv C.nodes ρ v σ := ⟨nd, hv, hinv⟩
+  have hhv : cSrc C.nodes v = 0 := by simp [cSrc, hv, hsrc]
+  have hpot : cPot C.nodes ρ v σ ≤ qVal C.bound ρ σ := by simp [cPot, hv]; omega
+  have sound := graph_sound hA hIv
+  rw [hhv] at sound
+  -- an exit: the copy reached proves the postcondition
+  have exitPost : ∀ x τ n, (x = 1 ∨ x = 2) → GRun Φ (GE es) 0 σ x τ n → holds C.post ρ τ := by
+    intro x τ n hxe hr
+    have := grun_annotated hA hr v hhv hIv
+    obtain ⟨x', hx', ⟨nd', hnd', hinv'⟩, hle'⟩ := this
+    have hsx : nd'.src = x := by simpa [cSrc, hnd'] using hx'
+    have hxo := allIdx_get C.nodes 0 hx x' nd' hnd'
+    simp only [Nat.zero_add, exitOk, Bool.or_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq] at hxo
+    rcases hxo with ⟨h1, h2⟩ | hxo
+    · rcases hxe with rfl | rfl <;> simp_all
+    split at hxo
+    · rename_i p _
+      simp only [Bool.and_eq_true] at hxo
+      obtain ⟨hvm, hc⟩ := hxo
+      have e := vmatch_equiv (Φ := Φ) (bs := []) (by simp) _ _ hvm
+      have e' : CEquiv Φ p.toCmd ACmd.skip.toCmd := by
+        rw [← erase_toCmd]; exact (nf_equiv _).symm.trans e
+      have hexec : Exec Φ p.toCmd τ τ 0 := e'.2.1 _ _ _ (Exec.skip τ)
+      exact ((checkPot_sound Φ hΓ _ _ _ _ _ hc ρ τ hinv').2 τ 0 hexec).1
+    · simp at hxo
+  refine ⟨fun τ o n hj => ?_, fun τ o n hj ho => ?_⟩
+  · have := sound.1 n (toGraph_sim hg hj).1
+    omega
+  · have hs := toGraph_sim hg hj
+    rcases ho with rfl | rfl
+    · exact exitPost 1 τ n (by simp) (hs.2.1 rfl)
+    · exact exitPost 2 τ n (by simp) (hs.2.2 rfl)
+
+end ImperativeOptimization.MiniC

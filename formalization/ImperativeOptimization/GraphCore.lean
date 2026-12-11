@@ -138,4 +138,96 @@ end
 def toGraph (j : JStmt) : Option (List GEdge) :=
   (buildG j 0 1 3 3 2 (4, [])).map Prod.snd
 
+/-! ### Certificates on the graph (annotated refinements)
+
+A certificate lists copies of the source's nodes (`GNode`: the source node, an invariant, a
+potential). For each copy and each source edge leaving its node, a case tree on the state after
+the edge (`GTree`, atoms `g ≤ 0` and their negations) leads to a copy of the edge's target, or
+to `1 ≤ 0`; each leaf carries a certificate with potentials (`PCmd`) of the edge's program
+followed by `assume` of the leaf's atoms, checked by `checkPot` from the copy's invariant and
+potential to the target's. The entry is a case tree on `skip` from the precondition and the
+bound; each copy of an exit node has a certificate of `skip` from its invariant to the
+postcondition. -/
+
+/-- A copy of a source node. -/
+structure GNode where
+  src : Nat
+  inv : List Lin
+  pot : QPot
+
+/-- The copies an edge leads to, chosen by the state after it. -/
+inductive GTree where
+  | leaf (v : Nat) (cert : PCmd)
+  | dead (cert : PCmd)
+  | split (g : PExp) (t f : GTree)
+
+/-- The case tree of the copy `node` for the source edge numbered `edge`. -/
+structure GCopy where
+  node : Nat
+  edge : Nat
+  tree : GTree
+
+/-- A certificate on the graph of a function's body: precondition, bound (a potential at the
+    entry state), postcondition, copies, the entry's case tree, the edges' case trees, and the
+    certificates of the exits (copy, certificate of `skip`). -/
+structure GraphCert where
+  pre : List Lin
+  bound : QPot
+  post : List Lin
+  nodes : List GNode
+  entry : GTree
+  copies : List GCopy
+  exits : List (Nat × PCmd)
+
+/-- The certificate of a leaf is the edge's program, then `assume` of the leaf's atoms. -/
+def leafOk (c : ACmd) (L : List PExp) : PCmd → Bool
+  | .seq p _ _ (.assume 0 L' _) => L' == L && vmatch [] (nf p.erase) (nf c)
+  | _ => false
+
+/-- The case tree of an edge with the program `c` to the node `dst`, from the assertion `I`
+    and the potential `A`; `L`: the atoms of the path so far. -/
+def checkTree (Γ : List (Option FunCert)) (ns : List GNode) (c : ACmd) (dst : Nat) (I : List Lin)
+    (A : QPot) : List PExp → GTree → Bool
+  | L, .leaf v p =>
+      match ns[v]? with
+      | some nd => nd.src == dst && leafOk c L p && checkPot Γ I A p nd.inv nd.pot
+      | none => false
+  | L, .dead p => leafOk c L p && checkPot Γ I A p [Lin.const 1] (kq 0)
+  | L, .split g t f =>
+      checkTree Γ ns c dst I A (L ++ [g]) t && checkTree Γ ns c dst I A (L ++ [negG g]) f
+
+/-- `f k a` for every element `a` of the list, `k` its position from `k₀`. -/
+def allIdx {α : Type} (f : Nat → α → Bool) : List α → Nat → Bool
+  | [], _ => true
+  | a :: as, k => f k a && allIdx f as (k + 1)
+
+/-- The case tree of the copy `u` for the edge `k`. -/
+def copyOf (cs : List GCopy) (u k : Nat) : Option GTree :=
+  (cs.find? fun c => c.node == u && c.edge == k).map GCopy.tree
+
+/-- Every edge leaving the node of the copy `u` has its case tree. -/
+def nodeOk (Γ : List (Option FunCert)) (ns : List GNode) (es : List GEdge) (cs : List GCopy)
+    (u : Nat) (nd : GNode) : Bool :=
+  allIdx (fun k (e : GEdge) => e.src != nd.src ||
+    match copyOf cs u k with
+    | some t => checkTree Γ ns e.cmd e.dst nd.inv nd.pot [] t
+    | none => false) es 0
+
+/-- A copy of an exit node (`1` or `2`) proves the postcondition. -/
+def exitOk (Γ : List (Option FunCert)) (post : List Lin) (xs : List (Nat × PCmd)) (u : Nat)
+    (nd : GNode) : Bool :=
+  (nd.src != 1 && nd.src != 2) ||
+    match xs.lookup u with
+    | some p => vmatch [] (nf p.erase) ACmd.skip && checkPot Γ nd.inv nd.pot p post (kq 0)
+    | none => false
+
+/-- **The checker of graph certificates** for the function whose mini-C source is `j`. -/
+def checkGraph (Γ : List (Option FunCert)) (C : GraphCert) (j : JStmt) : Bool :=
+  match toGraph j with
+  | none => false
+  | some es =>
+      allIdx (nodeOk Γ C.nodes es C.copies) C.nodes 0 &&
+      allIdx (exitOk Γ C.post C.exits) C.nodes 0 &&
+      checkTree Γ C.nodes .skip 0 C.pre C.bound [] C.entry
+
 end ImperativeOptimization.MiniC

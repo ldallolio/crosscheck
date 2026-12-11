@@ -539,17 +539,20 @@ theorem buildG_sim {F : List GEdge} {j : JStmt} {σ τ : Env} {o : Outcome} {n :
     · exact SimR.ofRun (by simp [Outcome.catchBrk]) (by simpa [tgt, Outcome.catchBrk] using r₁.2 (by simp))
     · exact ⟨fun _ => r₁.1 rfl, fun h => absurd rfl h⟩
 
-/-- **The graph of a function's body simulates it**: a stopped execution is a run prefix from
+/-- **The graph of a function's body simulates it**: every execution is a run prefix from
     node `0`; one that ends normally is a run to node `1`, one that ends by `return` a run to
     node `2`. -/
 theorem toGraph_sim {j : JStmt} {F : List GEdge} (hg : toGraph j = some F) {σ τ : Env} {o : Outcome}
     {n : ℕ} (h : JExecD Φ j σ τ o n) :
-    (o = .stop → GPre Φ (GE F) 0 σ n) ∧ (o = .normal → GRun Φ (GE F) 0 σ 1 τ n) ∧
+    GPre Φ (GE F) 0 σ n ∧ (o = .normal → GRun Φ (GE F) 0 σ 1 τ n) ∧
       (o = .ret → GRun Φ (GE F) 0 σ 2 τ n) := by
   simp only [toGraph, Option.map_eq_some_iff] at hg
   obtain ⟨b', hb, rfl⟩ := hg
   have r := (buildG_sim h).1 _ _ _ _ _ _ _ hb (fun e he => he)
-  refine ⟨r.1, fun ho => ?_, fun ho => ?_⟩
+  refine ⟨?_, fun ho => ?_, fun ho => ?_⟩
+  · by_cases hs : o = .stop
+    · exact r.1 hs
+    · exact GPre.run (r.2 hs)
   · subst ho; simpa [tgt] using r.2 (by simp)
   · subst ho; simpa [tgt] using r.2 (by simp)
 
