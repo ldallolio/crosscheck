@@ -269,10 +269,17 @@ open since 2026-12-04, now linear); in the second attempt, the entry's facts ove
 variables (logical variables eliminated) weakened by the exit flag, before the facts with logical
 variables, which in `symbolic` mode had crowded them out of the 12-fact limit (`t62`); each
 potential also tried with decrease 1, which the product bound needs (`t62`, `svcomp_b.18`,
-quadratic where the tools are linear). TPDB 196 -> 199 certified, 293 -> 295 either way.
+quadratic where the tools are linear). Then a `do` loop left by `return` lowered as its first
+iteration followed by the loop, the loop as the continuation of the first copy, as `MiniC.elim`
+writes it (`cBench_noiseTickSize`: the potential is positive only from the second iteration on).
+TPDB 196 -> 200 certified, 293 -> 296 either way, 325 -> 326 with ranges. The second attempt
+(`tierMode`) runs only when the first lowering cost at most 4000 Z3 problems: the same shape with
+other constants (`ticks` with `j++ > 100`, `int i = 0, j = 0`) crosses it and stays uncertified.
 
 Next by cause: `heapsort` needs `i <= size`, true only once the guard `size > 0` has passed
-(peel the first test, `while (g) B` as `if (g) do B while (g)`); the three nests with a
+(peel the first test, `while (g) B` as `if (g) do B while (g)`: a new case of `nf`/`vmatch`, with
+its Lean proof); `cBench_set_color_ht` is `for (;;) { B; if (c) break; }`, a `do` loop that the
+exporter does not read as one; the three nests with a
 product body bound (`nestedLoop`, `nested_loop`, `AliasDarte...-nestedLoop`) need amortisation
 across three loops; the work limit of the search with potentials.
 `CROSSCHECK_GEN_DEBUG=1` prints, per loop of the certificate generator, the invariant kept with

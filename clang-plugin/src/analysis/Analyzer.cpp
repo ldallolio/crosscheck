@@ -4989,6 +4989,9 @@ struct Analyzer::CertCtx {
   /// the loop is lowered as `for (;;) { body; if (!test) break; }` (read once by
   /// `certLoopCore`).
   const Expr* doTest = nullptr;
+  /// A `do` loop whose first iteration was just lowered: the statement now stands for its
+  /// `while` part (Lean `MiniC` `doLoop`: `body; while (cs) body`).
+  const Stmt* peeledDo = nullptr;
   bool tiered = false;
   /// While a loop test `v-- > c` / `--v >= c` is lowered: that increment or decrement
   /// reads as `v` (its update is placed around the test by `certLoop`).
@@ -7408,6 +7411,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
                                return cert::coeff(e.lv, j) != 0 || !cert::farkas(entry, e);
                              }),
               cands.end());
+  if (std::getenv("CROSSCHECK_GEN_DEBUG") && myTier != 0) {
+    llvm::errs() << "[gen] candidates (tier " << myTier << "):";
+    for (const Lin& e : cands) llvm::errs() << "  " << cert::linString(e, cc.names) << " <= 0;";
+    llvm::errs() << "\n";
+  }
   bool failed = false;
   for (std::size_t round = 0; round <= cands.size() + 1; ++round) {
     if (myTier != 0 && round >= 6) { failed = true; break; }
@@ -8261,7 +8269,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   }
   if (best) return best;
   if (std::getenv("CROSSCHECK_GEN_DEBUG"))
-    llvm::errs() << "[gen] loop failed: why=" << lastWhy << " preferSize=" << cc.preferSize << " tiered=" << cc.tiered
+    llvm::errs() << "[gen] loop failed (line " << ctx_.getSourceManager().getSpellingLineNumber(loop->getBeginLoc())
+                 << "): why=" << lastWhy << " preferSize=" << cc.preferSize << " tiered=" << cc.tiered
                  << " tier=" << myTier << " nest=" << cc.loopNest << " budget=" << searchBudgetLeft()
                  << " z3=" << (cert::z3Calls() - z3AtStart) << "\n";
   // Second attempt: an outermost loop again with more candidate invariants (`tierMode`),
@@ -8785,9 +8794,37 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
     return certLoop(cc, ws, ws->getCond(), ws->getBody(), nullptr, pre);
   }
   if (const auto* dw = dyn_cast<DoStmt>(st)) {
+    if (cc.peeledDo == dw) {
+      cc.peeledDo = nullptr;
+      return certLoop(cc, dw, dw->getCond(), dw->getBody(), nullptr, pre);
+    }
     // `do b while (c)` as `b; while (c) b` (Lean `MiniC.JStmt.desugar`), for a body
     // without jumps or `switch` anywhere inside (the two copies of the body would need
-    // their flags named alike).
+    // their flags named alike). A body left only by `return`: the first copy is lowered
+    // with the loop after it in the same list, so that a `return` there guards the loop
+    // as the elimination of jumps does (`MiniC.elim`, case `doLoop`: the loop is the
+    // continuation of the first copy).
+    {
+      struct OnlyRet : RecursiveASTVisitor<OnlyRet> {
+        bool ret = false, other = false;
+        bool VisitBreakStmt(BreakStmt*) { other = true; return true; }
+        bool VisitContinueStmt(ContinueStmt*) { other = true; return true; }
+        bool VisitReturnStmt(ReturnStmt*) { ret = true; return true; }
+        bool VisitSwitchStmt(SwitchStmt*) { other = true; return true; }
+        bool VisitGotoStmt(GotoStmt*) { other = true; return true; }
+      } orr;
+      orr.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
+      Scan tsc = scanOf(dw->getCond(), cc.var);
+      if (orr.ret && !orr.other && !tsc.writes && !tsc.calls && !std::getenv("CROSSCHECK_DO_FLAGS")) {
+        std::vector<const Stmt*> list = flatten(dw->getBody());
+        list.push_back(dw);
+        const Stmt* saved = cc.peeledDo;
+        cc.peeledDo = dw;
+        std::optional<CertPiece> r = certList(cc, list, 0, pre);
+        cc.peeledDo = saved;
+        if (r) return r;
+      }
+    }
     struct JumpAny : RecursiveASTVisitor<JumpAny> {
       bool any = false;
       bool VisitBreakStmt(BreakStmt*) { any = true; return true; }
