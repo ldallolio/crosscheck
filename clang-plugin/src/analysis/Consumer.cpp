@@ -41,6 +41,15 @@ class Consumer : public clang::ASTConsumer {
         diags.Report(id) << options_.potCertificatesPath;
       }
     }
+    if (!options_.graphCertificatesPath.empty() && !out_) {
+      std::ofstream file(options_.graphCertificatesPath);
+      file << cert::graphFileJson(report.graphCertificates);
+      if (!file) {
+        unsigned id = diags.getCustomDiagID(clang::DiagnosticsEngine::Error,
+                                            "crosscheck: cannot write graph certificates '%0'");
+        diags.Report(id) << options_.graphCertificatesPath;
+      }
+    }
     if (!options_.certificatesPath.empty() && !out_) {
       // Plugin: one file per translation unit (the tool combines its inputs itself).
       std::ofstream file(options_.certificatesPath);

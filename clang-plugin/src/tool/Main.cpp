@@ -44,6 +44,8 @@ class Action : public clang::ASTFrontendAction {
     for (auto& f : last_.functions) combined.functions.push_back(std::move(f));
     for (auto& c : last_.certificates) combined.certificates.push_back(std::move(c));
     for (auto& c : last_.potCertificates) combined.potCertificates.push_back(std::move(c));
+    for (auto& c : last_.graphCertificates) combined.graphCertificates.push_back(std::move(c));
+    last_.graphCertificates.clear();
     last_.functions.clear();
     last_.certificates.clear();
     last_.potCertificates.clear();
@@ -94,6 +96,15 @@ int main(int argc, const char** argv) {
       return 2;
     }
     out << crosscheck::cert::potFileJson(combined.potCertificates);
+  }
+  if (!options.graphCertificatesPath.empty()) {
+    std::error_code ec;
+    llvm::raw_fd_ostream out(options.graphCertificatesPath, ec);
+    if (ec) {
+      llvm::errs() << "crosscheck-tool: cannot write '" << options.graphCertificatesPath << "'\n";
+      return 2;
+    }
+    out << crosscheck::cert::graphFileJson(combined.graphCertificates);
   }
   if (!options.certificatesPath.empty()) {
     std::error_code ec;

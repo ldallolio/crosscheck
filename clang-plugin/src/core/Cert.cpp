@@ -1862,6 +1862,32 @@ std::string potNodeJson(const PNode& n) {
   return "{}";
 }
 
+static std::string contractsJsonOf(
+    const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts) {
+  std::string ks;
+  for (std::size_t i = 0; i < contracts.size(); ++i) {
+    if (!contracts[i]) {
+      ks += std::string(i ? "," : "") + "null";
+      continue;
+    }
+    const CallSummary& cs = contracts[i]->second;
+    std::string mods = "[";
+    for (std::size_t m = 0; m < cs.mods.size(); ++m) mods += (m ? "," : "") + std::to_string(cs.mods[m]);
+    mods += "]";
+    ks += std::string(i ? "," : "") + "{\"name\":" + str(contracts[i]->first) + ",\"pre\":" + assn(cs.pre) +
+          ",\"bound\":" + sb(cs.bound) + ",\"mods\":" + mods +
+          (cs.defs.empty() ? std::string() : ",\"defs\":" + assn(cs.defs)) + [&] {
+            if (cs.lgb.empty()) return std::string();
+            std::string l = ",\"lgb\":[";
+            for (std::size_t m = 0; m < cs.lgb.size(); ++m)
+              l += (m ? "," : "") + std::string("[") + std::to_string(cs.lgb[m].first) + "," +
+                   std::to_string(cs.lgb[m].second) + "]";
+            return l + "]";
+          }() + "}";
+  }
+  return ks;
+}
+
 std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                const Assn& pre, const Pot& potential, const Assn& post,
                                const Pot& potentialAfter, const PNode& program,
@@ -1901,27 +1927,7 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
     rs += "],\"index\":" + std::to_string(recursive->index) + ",\"rank\":" + lin(recursive->rank) +
           ",\"bound_cert\":" + pc(recursive->boundCert) + ",\"post_certs\":[]}";
   }
-  std::string ks;
-  for (std::size_t i = 0; i < contracts.size(); ++i) {
-    if (!contracts[i]) {
-      ks += std::string(i ? "," : "") + "null";
-      continue;
-    }
-    const CallSummary& cs = contracts[i]->second;
-    std::string mods = "[";
-    for (std::size_t m = 0; m < cs.mods.size(); ++m) mods += (m ? "," : "") + std::to_string(cs.mods[m]);
-    mods += "]";
-    ks += std::string(i ? "," : "") + "{\"name\":" + str(contracts[i]->first) + ",\"pre\":" + assn(cs.pre) +
-          ",\"bound\":" + sb(cs.bound) + ",\"mods\":" + mods +
-          (cs.defs.empty() ? std::string() : ",\"defs\":" + assn(cs.defs)) + [&] {
-            if (cs.lgb.empty()) return std::string();
-            std::string l = ",\"lgb\":[";
-            for (std::size_t m = 0; m < cs.lgb.size(); ++m)
-              l += (m ? "," : "") + std::string("[") + std::to_string(cs.lgb[m].first) + "," +
-                   std::to_string(cs.lgb[m].second) + "]";
-            return l + "]";
-          }() + "}";
-  }
+  const std::string ks = contractsJsonOf(contracts);
   std::string vs = "[";
   for (std::size_t i = 0; i < variables.size(); ++i) vs += (i ? "," : "") + str(variables[i]);
   vs += "]";
@@ -1934,6 +1940,53 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
          (numeric ? ",\"numeric\":{\"bound\":" + std::to_string(numeric->first) + ",\"cert\":" + pc(numeric->second) + "}"
                   : std::string()) +
          rs + as + "}";
+}
+
+static std::string gtreeJson(const GTreeC& t) {
+  switch (t.kind) {
+    case GTreeC::Leaf: return "{\"leaf\":" + std::to_string(t.v) + ",\"cert\":" + potNodeJson(*t.cert) + "}";
+    case GTreeC::Dead: return "{\"dead\":" + potNodeJson(*t.cert) + "}";
+    case GTreeC::Split: break;
+  }
+  return "{\"split\":" + pexp(t.g) + ",\"then\":" + gtreeJson(*t.t) + ",\"else\":" + gtreeJson(*t.f) + "}";
+}
+
+std::string graphCertificateJson(const std::string& function, const std::vector<std::string>& variables,
+                                 const GraphCertC& c, const std::string& source,
+                                 const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
+                                 const std::optional<std::pair<std::uint64_t, QCert>>& numeric) {
+  std::string vs = "[";
+  for (std::size_t i = 0; i < variables.size(); ++i) vs += (i ? "," : "") + str(variables[i]);
+  vs += "]";
+  std::string ns = "[";
+  for (std::size_t i = 0; i < c.nodes.size(); ++i)
+    ns += std::string(i ? "," : "") + "{\"src\":" + std::to_string(c.nodes[i].src) + ",\"inv\":" +
+          assn(c.nodes[i].inv) + ",\"pot\":" + potj(c.nodes[i].pot) + "}";
+  ns += "]";
+  std::string cs = "[";
+  for (std::size_t i = 0; i < c.copies.size(); ++i)
+    cs += std::string(i ? ",\n" : "") + "{\"node\":" + std::to_string(c.copies[i].node) + ",\"edge\":" +
+          std::to_string(c.copies[i].edge) + ",\"tree\":" + gtreeJson(*c.copies[i].tree) + "}";
+  cs += "]";
+  std::string xs = "[";
+  for (std::size_t i = 0; i < c.exits.size(); ++i)
+    xs += std::string(i ? "," : "") + "{\"node\":" + std::to_string(c.exits[i].first) + ",\"cert\":" +
+          potNodeJson(*c.exits[i].second) + "}";
+  xs += "]";
+  const std::string ks = contractsJsonOf(contracts);
+  return "{\"function\":" + str(function) + ",\"variables\":" + vs + ",\"pre\":" + assn(c.pre) +
+         ",\"bound\":" + potj(c.bound) + ",\"post\":" + assn(c.post) + ",\"nodes\":" + ns +
+         ",\"entry\":" + gtreeJson(*c.entry) + ",\"copies\":" + cs + ",\"exits\":" + xs +
+         ",\"jsource\":" + source + (contracts.empty() ? std::string() : ",\"contracts\":[" + ks + "]") +
+         (numeric ? ",\"numeric\":{\"bound\":" + std::to_string(numeric->first) + ",\"cert\":" + pc(numeric->second) + "}"
+                  : std::string()) +
+         "}";
+}
+
+std::string graphFileJson(const std::vector<std::string>& certificates) {
+  std::string s = "{\"format\":\"crosscheck-graph-certificates\",\"version\":1,\"certificates\":[\n";
+  for (std::size_t i = 0; i < certificates.size(); ++i) s += (i ? ",\n" : "") + certificates[i];
+  return s + "\n]}\n";
 }
 
 std::string potFileJson(const std::vector<std::string>& certificates) {

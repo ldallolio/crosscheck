@@ -49,6 +49,7 @@
 #include "../core/BigLp.hpp"
 #include "../core/PolyCert.hpp"
 #include "../core/PotSynth.hpp"
+#include "../core/GraphCert.hpp"
 #include "../core/Cost.hpp"
 #include "../core/LinExpr.hpp"
 #include "../core/Solver.hpp"
@@ -9824,6 +9825,53 @@ Report Analyzer::run() {
   for (FunctionReport& rep : report.functions)
     if (auto it = potFail_.find(rep.name); it != potFail_.end())
       rep.potCertificate = "no certificate with potentials: " + it->second;
+  // Certificates on the graph (core/GraphCert; Lean `MiniC.graphValidated_sound`): every function
+  // with a mini-C source, except those that call themselves (a summary would be assumed of itself)
+  if (!opts_.graphCertificatesPath.empty() && !opts_.potCertificatesPath.empty())
+    for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
+      for (const cert::FunJson& f : *fs) {
+        if (!f.body) continue;
+        if (fs == &certFuns_ &&
+            std::any_of(potFuns_.begin(), potFuns_.end(), [&](const cert::FunJson& q) { return q.name == f.name; }))
+          continue;
+        std::string text;
+        if (!f.source) text = "no graph certificate: no source";
+        else if (fs == &potFuns_ && std::any_of(potRec_.begin(), potRec_.end(), [&](const PotRec& q) {
+                   return q.at == static_cast<std::size_t>(&f - potFuns_.data());
+                 }))
+          text = "no graph certificate: a recursive function";
+        else {
+          // candidate invariants: the loop invariants of its certificate
+          cert::Assn hints;
+          std::function<void(const cert::Node&)> walk = [&](const cert::Node& n) {
+            for (const cert::Lin& e : n.inv) hints.push_back(e);
+            if (n.c1) walk(*n.c1);
+            if (n.c2) walk(*n.c2);
+            for (const cert::CaseBody& cb : n.cases)
+              if (cb.body) walk(*cb.body);
+          };
+          walk(*f.body);
+          std::string why;
+          std::optional<cert::GraphCertResult> g = cert::graphCertificate(*f.source, f.pre, hints, potContracts, &why);
+          if (!g) {
+            text = "no graph certificate: " + why;
+          } else {
+            std::vector<std::optional<std::pair<std::string, cert::CallSummary>>> used;
+            for (std::size_t k : g->calls) {
+              if (used.size() <= k) used.resize(k + 1);
+              const std::string cn = certFuns_[k].name.rfind("contract ", 0) == 0 ? certFuns_[k].name.substr(9) : certFuns_[k].name;
+              used[k] = std::make_pair(cn, *potContracts[k]);
+            }
+            report.graphCertificates.push_back(
+                cert::graphCertificateJson(f.name, certNames_, g->cert, *f.source, used, g->numeric));
+            text = "bound " + cert::potString(g->cert.bound, certNames_, potGhosts_[f.name]) + " (" +
+                   std::to_string(g->copies) + " node copies, " + std::to_string(g->edges) + " edges)";
+            if (g->numeric) text += ", at most " + std::to_string(g->numeric->first);
+          }
+        }
+        for (FunctionReport& rep : report.functions)
+          if (rep.name == f.name) rep.graphCertificate = text;
+      }
   settleLoopErrors(report, defs);
   return report;
 }

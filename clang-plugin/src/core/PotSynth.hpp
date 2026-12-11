@@ -99,6 +99,30 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
                                               const RecCtxC* rec = nullptr,
                                               const ArraysC* arrays = nullptr);
 
+/// A segment of a graph certificate: a loop-free program `body` with its assertions, from `P`
+/// with the potential of slot `A` to `Q` with the potential of slot `B`. Slot 0 is the
+/// potential at the entry (under `pre`), slot 1 the potential 0.
+struct SegC {
+  NodeP body;
+  Assn P;
+  int A = 0;
+  Assn Q;
+  int B = 1;
+};
+struct SegResult {
+  std::vector<PNodeP> progs;  ///< one per segment
+  std::vector<Pot> pots;      ///< one per slot
+  Pot potential;              ///< slot 0
+  std::optional<std::pair<std::uint64_t, QCert>> numeric;
+  std::set<std::size_t> calls;
+  bool clockStopped = false;
+};
+/// The potentials of every slot at once, by the searches of `synthesizePotentials` over the
+/// obligations of all segments (one linear program; Lean `checkPot` on each segment).
+std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
+                                            std::string* why,
+                                            const std::vector<std::optional<CallSummary>>& contracts);
+
 }  // namespace crosscheck::cert
 
 #endif
