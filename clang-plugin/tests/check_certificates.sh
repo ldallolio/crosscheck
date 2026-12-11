@@ -432,14 +432,50 @@ void ticks(int d) {
     if (j++ > 10000) return;
   } while (i < d);
 }
+// A potential shown positive, or bounded, only once the test has passed (TPDB heapsort,
+// Loopus2011_ex3): the loop once per side of a comparison of its test, `if (g) L else L`,
+// the copy where the loop is not entered a dead body.
+int heap(int size) {
+  int i = 1, l, max;
+  while (size > 0 && i >= 1) {
+    l = 2 * i;
+    if (l <= size) {
+      if (nondet() > 0) max = l; else max = i;
+    } else max = i;
+    if (i != max) {
+      if (max < 1 || max > size) return 0;
+      i = max;
+    } else return 0;
+  }
+  return 0;
+}
+void band(int x, int b) {
+  while (0 < x && x < 255) {
+    if (b) x = x + 1;
+    else x = x - 1;
+  }
+}
+// A direction fixed on entry (TPDB speed_pldi09_fig4_5): a potential per case of `dir`, its
+// bound `n - m` found by the projection that substitutes the equalities first.
+void walk(int n, int m, int dir) {
+  if (0 >= m) return;
+  if (m >= n) return;
+  int i = m;
+  while (0 < i && i < n) {
+    if (dir == 1) i++;
+    else i--;
+  }
+}
 CPP
 "$tool" --all --opt=symbolic --opt=minic --opt=certificates="$out/brk.json" "$out/brk.cpp" \
   -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || [ $? -eq 1 ]
 "$checker" "$out/brk.json" >"$out/brk.chk" || true
-for f in single meet ticks; do
+for f in single meet ticks heap band walk; do
   grep -q "^ACCEPTED $f: bound .*max(0," "$out/brk.chk" || { cat "$out/brk.chk"; echo "$f not certified"; exit 1; }
 done
-grep -q "^VALIDATED ticks" "$out/brk.chk" || { cat "$out/brk.chk"; echo "ticks not validated"; exit 1; }
+for f in ticks heap band walk; do
+  grep -q "^VALIDATED $f" "$out/brk.chk" || { cat "$out/brk.chk"; echo "$f not validated"; exit 1; }
+done
 # An exponential term (Lean `ExpTerm`, Paper I `prop:pot-exp`): a value doubled n times, then
 # counted down, costs 2^n x; TPDB amir6 (a Fibonacci-like recurrence).
 cat > "$out/exp.cpp" <<'CPP'

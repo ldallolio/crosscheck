@@ -5017,6 +5017,7 @@ struct Analyzer::CertCtx {
   /// precondition does not give: `certLoop` then lowers `if (a >= 0) loop else loop`.
   std::optional<cert::PExp> neUnsigned;
   int neSplits = 0;  ///< loops being lowered once per sign (bounded nesting)
+  int testSplits = 0;  ///< loops being lowered once per side of a part of their test
   /// The next loop lowered (`certLoopCore`) takes a disequality without a sign as a
   /// `whileNeD` loop (the body once per sign of the difference).
   bool neDMode = false;
@@ -6070,6 +6071,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, con
           if (auto p = certStoreDivision(cc, w, *t, tv->getType(), d->getLHS(), d->getOpcode(),
                                          d->getRHS(), d->getType(), pre))
             return p;
+      // x = d + k (`j = (j + 1) / 2 - 1`): x = d, then x = x + k, as the mini-C exporter writes it
+      if (bo->getOpcode() == BO_Assign && !rhs && !isUnsigned && tv->getType()->isSignedIntegerType() &&
+          tv->getType().getCanonicalType() == bo->getRHS()->getType().getCanonicalType())
+        if (std::optional<minic::DivPlus> dp = minic::divisionPlus(bo->getRHS(), ctx_)) {
+          const BinaryOperator* d = dp->div;
+          if (auto p = certStoreDivision(cc, w, *t, tv->getType(), d->getLHS(), d->getOpcode(), d->getRHS(),
+                                         d->getType(), pre)) {
+            std::optional<CertPiece> q = certAssign(cc, 0, *t, PExp{cert::unitVec(*t), dp->k}, p->post);
+            if (q) return seqPiece(*p, *q);
+          }
+        }
       if (const auto* cao = dyn_cast<CompoundAssignOperator>(bo))
         if (auto p = certStoreDivision(cc, w, *t, tv->getType(), bo->getLHS(),
                                        BinaryOperator::getOpForCompoundAssignment(bo->getOpcode()),
@@ -6782,6 +6794,39 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoop(CertCtx& cc, const Stmt* l
     cc.neDMode = false;
     if (!l) cc.fail = failFirst;
   }
+  if (std::getenv("CROSSCHECK_GEN_DEBUG") && !l)
+    llvm::errs() << "[gen] after the loop's forms: fail=" << cc.fail << " testSplits=" << cc.testSplits
+                 << " potMode=" << cc.potMode << "\n";
+  if (!l && cond && cc.testSplits == 0 && !cc.inDead && !cc.potMode &&
+      (cc.fail.find("not shown positive") != std::string::npos ||
+       cc.fail.find("unbounded on entry") != std::string::npos) &&
+      !cond->HasSideEffects(ctx_)) {
+    // A potential shown positive, or bounded, only once the loop has been entered (`i = 1;
+    // while (n > 0 && i >= 1) { ... i = 2i ... }`, `i <= n` true from the first test that
+    // passes; `while (0 < x && x < 255)`, `255 - x` bounded where `0 < x`): the loop
+    // once per side of a comparison of its test that the entry does not decide (the same
+    // program, `if (g <= 0) L else L`, a test of weight 0 that mini-C's normal form drops),
+    // each copy with the invariants of its side; where the comparison fails the loop is not
+    // entered.
+    std::vector<PExp> gs;
+    bool nd = false;
+    const std::string failNow = cc.fail;
+    if (certTestList(cc, cond, gs, nd) && !nd) {
+      for (const PExp& g : gs) {
+        if (g.sv.empty() || cert::farkas(pre, cert::toLin(g)) ||
+            cert::farkas(pre, cert::toLin(PExp{cert::vsmul(-1, g.sv), 1 - g.c})))
+          continue;
+        cc.fail = failBefore;
+        ++cc.testSplits;
+        std::optional<CertPiece> split = certIfThen(
+            cc, g, 0, [&](const Assn& q) { return certLoop(cc, loop, cond, body, inc, q); },
+            [&](const Assn& q) { return certLoop(cc, loop, cond, body, inc, q); }, pre);
+        --cc.testSplits;
+        if (split) return split;
+      }
+    }
+    cc.fail = failNow;
+  }
   if (!l) {
     // As before `whileNeD`: after a split, the enclosing loop does not split on this
     // difference.
@@ -7136,6 +7181,13 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       orAlts.push_back(a2);
     }
   auto runBody = [&](const Assn& p, const Assn& hint) -> std::optional<CertPiece> {
+    // A body that the invariant and the test do not let run (a loop not entered in its case of
+    // the entry): a dead node around its lowering, as for a branch (`certIfThen`); the checker
+    // accepts it with any postcondition (Lean `check` of `dead`: the premise is contradictory),
+    // so it states the one asked for (`hint`: the candidates, or the decrease of the potential).
+    if (!cert::feasible(p))
+      if (auto d = deadNode(p, deadCode(cc, [&] { return runBody1(p, hint); })))
+        return CertPiece{*d, hint, 0};
     if (!twoBodies && !orAlts.empty()) {
       // For the search of invariants only (a loop with cases lowers its bodies itself): the
       // body once per alternative of the test, the postconditions joined.
@@ -7440,6 +7492,9 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     Assn p = testLins();
     p.insert(p.end(), cands.begin(), cands.end());
     p.insert(p.end(), sizeHead.begin(), sizeHead.end());
+    // A body that the candidates and the test do not let run (a loop not entered in its case
+    // of the entry, `size <= 0` against `size > 0`): every candidate is kept.
+    if (cert::farkas(p, Lin{{}, {}, 1})) break;
     std::optional<CertPiece> b = runBody(p, cands);
     if (!b) { failed = true; break; }
     Assn kept;
@@ -7877,6 +7932,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (!(gp.sv == pot.sv && gp.c == pot.c)) potentials.push_back({gp, 1});
   }
   potentials.push_back({pot, dA});
+  std::vector<PExp> testPots;  // their failures do not replace the others' (`lastWhy`)
+  // Then those of the other comparisons of the test (`255 - x` for `0 < x && x < 255`): the
+  // analysis' potential may be valid but unbounded on entry (`-x - 255 b` where `b <= -1`).
+  if ((cc.gammas || (cc.ghostSym && j > cc.depthBase)) && nC > 1)
+    for (std::size_t i = 1; i < nC && i < gs.size(); ++i) {
+      PExp gp{cert::vsmul(-1, gs[i].sv), 1 - gs[i].c};
+      trimP(gp);
+      bool seen = false;
+      for (const auto& [q, dq] : potentials) seen = seen || (q.sv == gp.sv && q.c == gp.c);
+      if (!seen && !gp.sv.empty()) potentials.push_back({gp, 1}), testPots.push_back(gp);
+    }
   // With `--x` or `++x` in the test, the analysis' potential is of the value before the
   // update, the certificate's loop head after it: also the potential shifted by the update
   // (`i + 1` for `for (i = n; --i >= 0; )`).
@@ -7912,7 +7978,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
         unit.push_back({p0, 1});
     potentials.insert(potentials.end(), unit.begin(), unit.end());
   }
-  std::string lastWhy;
+  std::string lastWhy, mainWhy;
+  bool prevIsTest = false;
+  auto isTestPot = [&](const PExp& p) {
+    return std::any_of(testPots.begin(), testPots.end(), [&](const PExp& q) { return q.sv == p.sv && q.c == p.c; });
+  };
   // The candidates are compared by their bound at the largest admissible parameters;
   // the first one wins a tie.
   std::optional<CertPiece> best;
@@ -7999,6 +8069,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   };
   bool sizeFallbackTried = false;
   for (const auto& [pot0, d] : potentials) {
+  if (!prevIsTest && !lastWhy.empty()) mainWhy = lastWhy;  // the previous potential's reason
+  prevIsTest = isTestPot(pot0);
   // The iteration that leaves by a jump need not decrease the potential: it is paid by
   // a term c * (1 - flags), which is c while the loop runs and 0 once a flag is set.
   std::vector<std::int64_t> extras{0};
@@ -8064,7 +8136,16 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     }
     std::optional<std::int64_t> k = cert::upperBound(entry, potc);
     if (!k && !sym && cc.inDead) k = 0;  // not reached: no bound is checked
-    if (!k && !sym) { lastWhy = "the potential is unbounded on entry"; continue; }
+    if (!k && !sym) {
+      if (std::getenv("CROSSCHECK_GEN_DEBUG")) {
+        llvm::errs() << "[gen] unbounded on entry: pot " << cert::linString(Lin{potc.sv, {}, potc.c}, cc.names)
+                     << " gammas=" << (cc.gammas ? 1 : 0) << "; entry:";
+        for (const Lin& e : entry) llvm::errs() << "  " << cert::linString(e, cc.names) << " <= 0;";
+        llvm::errs() << "\n";
+      }
+      lastWhy = "the potential is unbounded on entry";
+      continue;
+    }
     Assn bodyPre = guardInv;
     bodyPre.insert(bodyPre.begin(), cert::ghost(potc, j, 0));
     Assn bodyPost = inv;
@@ -8180,6 +8261,14 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
         sizeFallbackTried = true;
         if (std::optional<CertPiece> sp = trySize(potc, d, *k, *posCert)) return sp;
       }
+      if (std::getenv("CROSSCHECK_GEN_DEBUG")) {
+        llvm::errs() << "[gen] decrease failed: pot " << cert::linString(Lin{potc.sv, {}, potc.c}, cc.names)
+                     << " by " << d << ", bodyPre feasible=" << cert::feasible(bodyPre) << "; post:";
+        for (const Lin& e : b->post) llvm::errs() << "  " << cert::linString(e, cc.names) << " <= 0;";
+        llvm::errs() << "\n  wanted:";
+        for (const Lin& e : bodyPost) llvm::errs() << "  " << cert::linString(e, cc.names) << " <= 0;";
+        llvm::errs() << "\n";
+      }
       lastWhy = "the decrease of the potential could not be certified"; continue; }
     // A symbolic entry bound needs a constant body bound (the bound stays affine), and is
     // used only if it is no looser than the constant one at the largest parameter values
@@ -8286,6 +8375,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   }
   }
   if (best) return best;
+  // the reason of the last potential that is not one of the test's comparisons
+  if (prevIsTest && !mainWhy.empty()) lastWhy = mainWhy;
   if (std::getenv("CROSSCHECK_GEN_DEBUG"))
     llvm::errs() << "[gen] loop failed (line " << ctx_.getSourceManager().getSpellingLineNumber(loop->getBeginLoc())
                  << "): why=" << lastWhy << " preferSize=" << cc.preferSize << " tiered=" << cc.tiered

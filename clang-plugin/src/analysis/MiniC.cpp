@@ -1151,6 +1151,16 @@ class Exporter {
           if (auto s = divStore(w, *t, xt, d->getLHS(), d->getOpcode(), d->getRHS(), d->getType())) return *s;
           throw Refused{"a division, shift, remainder or mask outside the forms of the fragment"};
         }
+        if (std::optional<DivPlus> dp = divisionPlus(b->getRHS(), ctx_);
+            dp && signedNonBool(xt) && xt.getCanonicalType() == b->getRHS()->getType().getCanonicalType()) {
+          // x = d + k: x = d, then x = x + k (no signed overflow)
+          const BinaryOperator* d = dp->div;
+          auto s = divStore(w, *t, xt, d->getLHS(), d->getOpcode(), d->getRHS(), d->getType());
+          if (!s) throw Refused{"a division, shift, remainder or mask outside the forms of the fragment"};
+          if (s->find("\"other\"") != std::string::npos) return assign(w, *t, other());
+          return seq({*s, assign(0, *t, "{\"e\":\"add\",\"a\":{\"e\":\"var\",\"x\":" + unum(*t) +
+                                             "},\"b\":{\"e\":\"lit\",\"k\":" + num(dp->k) + "}}")});
+        }
         if (describedByFacts(b->getRHS())) throw Refused{"a table read (not in the fragment yet)"};
         if (std::optional<std::string> r = readStore(w, *t, xt, b->getRHS())) return *r;
         if (std::optional<unsigned> uw = uwidth(xt)) return assignU(w, *t, *uw, expMod(b->getRHS(), *uw));
@@ -1363,6 +1373,41 @@ std::optional<IncTest> incTest(const clang::Expr* e, const clang::ASTContext& ct
     if (m.any || other->HasSideEffects(ctx)) continue;
     return IncTest{v, u->isIncrementOp() ? 1 : -1, u->isPrefix(), left, b->getOpcode(), other};
   }
+  return std::nullopt;
+}
+
+std::optional<DivPlus> divisionPlus(const clang::Expr* e, const clang::ASTContext& ctx) {
+  using namespace clang;
+  const auto* b = e ? dyn_cast<BinaryOperator>(e->IgnoreParens()) : nullptr;
+  if (!b || (b->getOpcode() != BO_Add && b->getOpcode() != BO_Sub)) return std::nullopt;
+  auto signedT = [](QualType t) { return t->isSignedIntegerType() && !t->isBooleanType(); };
+  auto cst = [&](const Expr* x) -> std::optional<std::int64_t> {
+    if (x->isValueDependent() || !x->getType()->isIntegralOrEnumerationType() || x->HasSideEffects(ctx))
+      return std::nullopt;
+    Expr::EvalResult r;
+    if (!x->EvaluateAsInt(r, ctx)) return std::nullopt;
+    const llvm::APSInt& v = r.Val.getInt();
+    if (v.getSignificantBits() > 40) return std::nullopt;  // small constants only
+    return v.getSExtValue();
+  };
+  auto divOf = [&](const Expr* x) -> const BinaryOperator* {
+    if (cst(x)) return nullptr;
+    // the division itself, of the type of the sum (no conversion between them)
+    const auto* d = dyn_cast<BinaryOperator>(x->IgnoreParens());
+    if (!d || d->getType().getCanonicalType() != b->getType().getCanonicalType()) return nullptr;
+    switch (d->getOpcode()) {
+      case BO_Div: case BO_Shr: case BO_Rem: case BO_And: return d;
+      default: return nullptr;
+    }
+  };
+  if (!signedT(b->getType())) return std::nullopt;
+  const Expr* l = b->getLHS();
+  const Expr* r = b->getRHS();
+  if (const BinaryOperator* d = divOf(l))
+    if (std::optional<std::int64_t> k = cst(r)) return DivPlus{d, b->getOpcode() == BO_Add ? *k : -*k};
+  if (b->getOpcode() == BO_Add)
+    if (const BinaryOperator* d = divOf(r))
+      if (std::optional<std::int64_t> k = cst(l)) return DivPlus{d, *k};
   return std::nullopt;
 }
 

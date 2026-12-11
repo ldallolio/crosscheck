@@ -278,12 +278,25 @@ TPDB 196 -> 201 certified, 293 -> 297 either way, 325 -> 326 with ranges. The se
 (`tierMode`) runs only when the first lowering cost at most 4000 Z3 problems: the same shape with
 other constants (`ticks` with `j++ > 100`, `int i = 0, j = 0`) crosses it and stays uncertified.
 
-Next by cause: `heapsort` needs `i <= size`, true only once the guard `size > 0` has passed
-(peel the first test, `while (g) B` as `if (g) do B while (g)`: a new case of `nf`/`vmatch`, with
-its Lean proof); `cBench_set_color_ht`'s certificate is not validated: its inner loop `for (i = nx; --i >= 0; )` has
-an assignment in its test, refused by the exporter outside the potential mode; the three nests with a
-product body bound (`nestedLoop`, `nested_loop`, `AliasDarte...-nestedLoop`) need amortisation
-across three loops; the work limit of the search with potentials.
+Then (same day): a loop whose potential is shown positive, or bounded at the entry, only once
+its test has passed is certified once per side of a comparison of its test that the entry does
+not decide (`if (g) L else L`, a test of weight 0 that `nf` drops; the copy where the loop is
+not entered has a dead body), no new checker case (`heapsort`); the potentials of every
+comparison of a conjunctive test are tried (`Loopus2011_ex3`); `symbolicUpper` falls back on a
+projection that substitutes the equalities first when Fourier-Motzkin elimination reaches its
+cap (`speed_pldi09_fig4_5`, and 12 programs certified only with potentials get an ordinary
+certificate); `x = y / c + k` stored as `x = y / c; x = x + k` in the exporter and the
+generator (`minic::divisionPlus`; `realheapsort`, `realheapsort_step1`, quadratic where the
+cost is `n log n`). TPDB 201 -> 218 certified, 297 -> 302 either way, 326 with ranges.
+
+Next by cause: the three nests with a product body bound (`nestedLoop`, `nested_loop`,
+`AliasDarte...-nestedLoop`) need amortisation across three loops (the search for products of
+inputs finds no potential: its terms are the loops' tests, not the counter that the innermost
+loop carries back into the outer one); `cBench_set_color_ht`'s certificate is not validated
+(an assignment in the test of `for (i = nx; --i >= 0; )`); `realheapsort*` are not validated (a
+call in a loop test); `complex`, `complex_tr` (decrease not certified: inner loop whose step
+depends on a branch on `b`); the exponential ones (`size*`, `amir4`, `amir8`); programs that the
+analysis does not bound (`x*x` tests, `goto`).
 `CROSSCHECK_GEN_DEBUG=1` prints, per loop of the certificate generator, the invariant kept with
 the entry, the failed positivity checks and the cause of a failure.
 

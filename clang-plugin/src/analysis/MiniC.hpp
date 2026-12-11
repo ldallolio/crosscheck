@@ -130,6 +130,17 @@ struct BreakAtEnd {
 };
 std::optional<BreakAtEnd> breakAtEndLoop(const clang::ForStmt* fs, const clang::ASTContext& ctx);
 
+/// `e` is `d + k` or `d - k` (also `k + d`), with `d` a division, shift, remainder or mask
+/// (`y / c`, `y >> c`, `y % c`, `y & c`, not a constant) and `k` an integer constant, all of
+/// the same signed type (not `bool`). Stored into a variable `x` of that type, it runs as
+/// `x = d; x = x + k`, exact under the hypothesis of no signed overflow. The exporter writes
+/// it so, and the certificate generator lowers it so (TPDB `realheapsort`: `j = (j+1)/2 - 1`).
+struct DivPlus {
+  const clang::BinaryOperator* div = nullptr;  ///< `d`
+  std::int64_t k = 0;                          ///< the constant added (negative for `- k`)
+};
+std::optional<DivPlus> divisionPlus(const clang::Expr* e, const clang::ASTContext& ctx);
+
 /// The two parts of a loop test; `nested` empty: nothing to split.
 struct SplitTest {
   std::vector<const clang::Expr*> top, nested;

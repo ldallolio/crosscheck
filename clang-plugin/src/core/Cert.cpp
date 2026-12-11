@@ -452,49 +452,146 @@ SB whileBoundSym(std::int64_t k, const std::vector<std::uint64_t>& kl, std::uint
   return r;
 }
 
+namespace {
+
+/// `p` with every program variable but `t` eliminated (logical variables kept). A variable
+/// that an equality of `p` defines (`x + r <= 0` and `-x - r <= 0`, coefficient 1) is
+/// replaced by its value, which adds no constraint; the others by Fourier-Motzkin, the one
+/// with the fewest combinations first, so that the cap of `eliminate` (`kMaxConstraints`)
+/// is reached as late as possible.
+Assn projectOnto(Assn q, std::size_t t) {
+  q = normalize(q);
+  for (;;) {
+    std::size_t nv = 0;
+    for (const Lin& l : q) nv = std::max(nv, l.sv.size());
+    std::optional<std::size_t> pick;
+    std::size_t pickCost = 0;
+    std::optional<std::pair<std::size_t, std::size_t>> eqPick;  // (variable, row)
+    for (std::size_t x = 0; x < nv && !eqPick; ++x) {
+      if (x == t || !mentions(q, x)) continue;
+      std::size_t np = 0, nn = 0;
+      for (std::size_t i = 0; i < q.size(); ++i) {
+        const std::int64_t c = at(q[i].sv, x);
+        np += c > 0, nn += c < 0;
+        if (c != 1) continue;
+        const Lin neg{vsmul(-1, q[i].sv), vsmul(-1, q[i].lv), -q[i].c};
+        for (const Lin& o : q)
+          if (o.sv.size() >= 1 && normalize({o}) == normalize({neg})) { eqPick = {x, i}; break; }
+        if (eqPick) break;
+      }
+      if (!eqPick && (!pick || np * nn < pickCost)) pick = x, pickCost = np * nn;
+    }
+    if (eqPick) {
+      const auto [x, i] = *eqPick;
+      const Lin def = q[i];  // x + r <= 0 and its negation: x = -r
+      Assn out;
+      for (const Lin& l : q) {
+        const std::int64_t c = at(l.sv, x);
+        if (c == 0) { out.push_back(l); continue; }
+        // l - c * def has no x; the rows of the definition become trivial and are dropped.
+        // A row whose coefficients could overflow is dropped (only weakens the projection).
+        auto small = [](const Lin& z) {
+          constexpr std::int64_t kLim = std::int64_t{1} << 30;
+          for (std::int64_t v : z.sv) if (v > kLim || v < -kLim) return false;
+          for (std::int64_t v : z.lv) if (v > kLim || v < -kLim) return false;
+          return z.c <= kLim && z.c >= -kLim;
+        };
+        if (!small(l) || !small(def) || c > (std::int64_t{1} << 30) || c < -(std::int64_t{1} << 30)) continue;
+        Lin r{vadd(l.sv, vsmul(-c, def.sv)), vadd(l.lv, vsmul(-c, def.lv)), l.c - c * def.c};
+        if (x < r.sv.size()) r.sv[x] = 0;
+        out.push_back(r);
+      }
+      q = normalize(out);
+      continue;
+    }
+    if (!pick) return q;
+    q = eliminate(q, *pick);
+  }
+}
+
+}  // namespace
+
 std::optional<std::pair<std::int64_t, std::vector<std::uint64_t>>>
 symbolicUpper(const Assn& p, const PExp& e, std::size_t t, std::size_t gammas, std::size_t lo) {
-  Assn q = p;
   Lin up{vadd(e.sv, vsmul(-1, unitVec(t))), {}, e.c};    // e - t <= 0
   Lin down{vadd(vsmul(-1, e.sv), unitVec(t)), {}, -e.c};  // t - e <= 0
+  // The best bound among the rows of `q` that mention `t` and no other program variable.
+  auto bestOf = [&](const Assn& q) {
+    std::optional<std::pair<std::int64_t, std::vector<std::uint64_t>>> best;
+    for (const Lin& l : q) {
+      std::int64_t a = coeff(l.sv, t);
+      if (a <= 0) continue;
+      bool other = false;
+      for (std::size_t x = 0; x < l.sv.size(); ++x)
+        if (x != t && l.sv[x] != 0) other = true;
+      if (other) continue;
+      // a*t + sum b_j g_j + c <= 0, i.e. t <= (-c - sum b_j g_j) / a, with every b_j <= 0.
+      if (-l.c % a != 0) continue;
+      std::vector<std::uint64_t> kl;
+      bool ok = true;
+      for (std::size_t g = 0; g < l.lv.size(); ++g) {
+        std::int64_t b = l.lv[g];
+        if (b != 0 && (g >= gammas || g < lo)) { ok = false; break; }
+        if (b > 0 || (-b) % a != 0) { ok = false; break; }
+        kl.push_back(static_cast<std::uint64_t>(-b / a));
+      }
+      if (!ok) continue;
+      while (!kl.empty() && kl.back() == 0) kl.pop_back();
+      if (kl.empty()) continue;  // a constant bound: upperBound finds the best one
+      std::int64_t k = -l.c / a;
+      // Prefer bounds with fewer symbolic terms, then smaller constants.
+      auto key = [](const std::pair<std::int64_t, std::vector<std::uint64_t>>& b) {
+        std::uint64_t s = 0;
+        for (std::uint64_t x : b.second) s += x;
+        return std::make_pair(s, b.first);
+      };
+      std::pair<std::int64_t, std::vector<std::uint64_t>> cand{k, kl};
+      if (!best || key(cand) < key(*best)) best = cand;
+    }
+    return best;
+  };
+  Assn q = p;
   q.push_back(up);
   q.push_back(down);
-  std::size_t nv = 0;
-  for (const Lin& l : q) nv = std::max(nv, l.sv.size());
-  for (std::size_t x = 0; x < nv; ++x)
-    if (x != t && mentions(q, x)) q = eliminate(q, x);
-  std::optional<std::pair<std::int64_t, std::vector<std::uint64_t>>> best;
-  for (const Lin& l : q) {
-    std::int64_t a = coeff(l.sv, t);
-    if (a <= 0) continue;
-    bool other = false;
-    for (std::size_t x = 0; x < l.sv.size(); ++x)
-      if (x != t && l.sv[x] != 0) other = true;
-    if (other) continue;
-    // a*t + sum b_j g_j + c <= 0, i.e. t <= (-c - sum b_j g_j) / a, with every b_j <= 0.
-    if (-l.c % a != 0) continue;
-    std::vector<std::uint64_t> kl;
-    bool ok = true;
-    for (std::size_t g = 0; g < l.lv.size(); ++g) {
-      std::int64_t b = l.lv[g];
-      if (b != 0 && (g >= gammas || g < lo)) { ok = false; break; }
-      if (b > 0 || (-b) % a != 0) { ok = false; break; }
-      kl.push_back(static_cast<std::uint64_t>(-b / a));
-    }
-    if (!ok) continue;
-    while (!kl.empty() && kl.back() == 0) kl.pop_back();
-    if (kl.empty()) continue;  // a constant bound: upperBound finds the best one
-    std::int64_t k = -l.c / a;
-    // Prefer bounds with fewer symbolic terms, then smaller constants.
-    auto key = [](const std::pair<std::int64_t, std::vector<std::uint64_t>>& b) {
-      std::uint64_t s = 0;
-      for (std::uint64_t x : b.second) s += x;
-      return std::make_pair(s, b.first);
-    };
-    std::pair<std::int64_t, std::vector<std::uint64_t>> cand{k, kl};
-    if (!best || key(cand) < key(*best)) best = cand;
+  {
+    std::size_t nv = 0;
+    for (const Lin& l : q) nv = std::max(nv, l.sv.size());
+    for (std::size_t x = 0; x < nv; ++x)
+      if (x != t && mentions(q, x)) q = eliminate(q, x);
   }
-  return best;
+  if (auto b = bestOf(q)) return b;
+  // Fourier-Motzkin in the order of the variables may reach the cap of `eliminate` with many
+  // facts (the parameters' logical variables and their differences): then the projection
+  // that substitutes the variables defined by equalities first (`projectOnto`), each row
+  // rewritten with the equalities between logical variables (`g5 = g1 - g0`) to remove its
+  // positive coefficients on them (`t + g0 - g1 + 1 <= 0` becomes `t - g5 + 1 <= 0`).
+  Assn r = p;
+  r.push_back(up);
+  r.push_back(down);
+  r = projectOnto(r, t);
+  Assn lvEq;  // logical rows whose negation is also a row: equalities
+  for (const Lin& l : r) {
+    bool prog = false;
+    for (std::int64_t v : l.sv) prog = prog || v != 0;
+    if (prog || l.lv.empty()) continue;
+    const Assn n1 = normalize({Lin{{}, vsmul(-1, l.lv), -l.c}});
+    for (const Lin& o : r)
+      if (!n1.empty() && normalize({o}) == n1) { lvEq.push_back(l); break; }
+  }
+  Assn more;
+  for (const Lin& l : r) {
+    if (coeff(l.sv, t) <= 0) continue;
+    for (const Lin& eq : lvEq)
+      for (std::int64_t sg : {1, -1}) {
+        Lin w{l.sv, vadd(l.lv, vsmul(sg, eq.lv)), l.c + sg * eq.c};
+        more.push_back(w);
+        for (const Lin& eq2 : lvEq)
+          for (std::int64_t sg2 : {1, -1})
+            more.push_back(Lin{w.sv, vadd(w.lv, vsmul(sg2, eq2.lv)), w.c + sg2 * eq2.c});
+      }
+  }
+  r.insert(r.end(), more.begin(), more.end());
+  return bestOf(r);
 }
 
 std::int64_t symbolicScale(const Assn& p, const PExp& e, std::size_t t, std::size_t gammas) {

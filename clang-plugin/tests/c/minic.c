@@ -423,6 +423,28 @@ int ok_break_at_end_effect(int n) {
   return c;
 }
 
+/* A division plus a constant (minic::divisionPlus): `j = (j + 1) / 2 - 1` stored as
+   `j = (j + 1) / 2` (old value in a scratch variable), then `j = j + -1`. */
+int ok_div_plus(int n) {
+  CROSSCHECK_REQUIRE(n >= 1 && n <= 100);
+  int c = 0;
+  for (int j = n; j > 0;) {
+    j = (j + 1) / 2 - 1;
+    c++;
+  }
+  return c;
+}
+
+/* The sum converted to a narrower type (`signed char`, 300 does not fit): not the form,
+   the stored value is unknown. */
+int no_div_plus_narrow(int y) {
+  CROSSCHECK_REQUIRE(y >= 0 && y <= 400);
+  signed char c = (y >> 1) + 100;
+  int n = 0;
+  while (n < c) n++;
+  return n;
+}
+
 /* A trusted assumption: the certificate has an `assume` node, which mini-C does not model;
    the exporter refuses the function. */
 int no_assume(int n) {
