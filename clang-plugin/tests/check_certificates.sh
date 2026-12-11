@@ -542,3 +542,54 @@ PY
 for m in no_term no_bound moved; do
   if "$checker" "$out/arr_$m.json" | grep -q '^ACCEPTED'; then echo "array mutation $m accepted"; exit 1; fi
 done
+# Certificates on the graph (option graph-certificates; Lean `MiniC.graphValidated_sound`): every
+# function of graph.cpp, jumps.cpp and loop_tests.cpp accepted; the direction loop (Gulwani, Jain
+# and Koskinen, PLDI 2009) by copies split on its direction. Must be rejected: the bound of `sum`
+# lowered by one (as `GraphExamples.sum_low_rejected`), a split removed from a case tree, a copy's
+# source node changed, a case tree dropped, a fact added to a copy's invariant, the source changed.
+for f in graph jumps loop_tests; do
+  "$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/g_$f.pot.json" \
+    --opt=graph-certificates="$out/g_$f.json" "$(dirname "$0")/certificates/$f.cpp" -- -std=c++20 -I"$inc" "$@" \
+    >/dev/null 2>&1 || true
+  "$checker" "$out/g_$f.json" >"$out/g_$f.chk" || { cat "$out/g_$f.chk"; echo "a graph certificate of $f rejected"; exit 1; }
+done
+for f in dirloop flagged sum; do
+  grep -q "^ACCEPTED $f: graph certificate" "$out/g_graph.chk" || { cat "$out/g_graph.chk"; echo "$f: no graph certificate"; exit 1; }
+done
+for f in brk cont find both sw nested fallthrough cont_while clip; do
+  grep -q "^ACCEPTED $f: graph certificate" "$out/g_jumps.chk" || { cat "$out/g_jumps.chk"; echo "$f: no graph certificate"; exit 1; }
+done
+grep -q "^ACCEPTED either_one: graph certificate" "$out/g_loop_tests.chk" || { echo "either_one: no graph certificate"; exit 1; }
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/g_graph.json"))
+cert = {c["function"]: c for c in d["certificates"]}
+def low(c):
+    c["bound"]["k"] -= 1
+def unsplit(c):
+    for k in c["copies"]:
+        if "split" in k["tree"]:
+            k["tree"] = k["tree"]["then"]
+            return
+    raise SystemExit("no split in the direction loop's certificate")
+def src(c):
+    c["nodes"][1]["src"] += 1
+def drop(c):
+    c["copies"].pop()
+def fact(c):
+    c["nodes"][1]["inv"].append({"sv": [], "lv": [], "c": 0} | {"c": 1})
+def source(c):
+    s = json.dumps(c["jsource"]).replace('"k": 1}', '"k": 2}', 1)
+    if s == json.dumps(c["jsource"]):
+        raise SystemExit("no literal 1 in the source")
+    c["jsource"] = json.loads(s)
+for fn, name, change in (("sum", "low", low), ("dirloop", "unsplit", unsplit), ("dirloop", "src", src),
+                         ("sum", "drop", drop), ("sum", "fact", fact), ("sum", "source", source)):
+    c = json.loads(json.dumps(cert[fn]))
+    change(c)
+    json.dump({**d, "certificates": [c]}, open(f"{out}/gm_{name}.json", "w"))
+PY
+for m in low unsplit src drop fact source; do
+  if "$checker" "$out/gm_$m.json" | grep -q '^ACCEPTED'; then echo "graph mutation $m accepted"; exit 1; fi
+done

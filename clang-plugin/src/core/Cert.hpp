@@ -538,6 +538,45 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
                                const ArraysC* arrays = nullptr);
 std::string potFileJson(const std::vector<std::string>& certificates);
 
+// --- Certificates on the graph (Lean `GraphCert`, `checkGraph`; `MiniC.graphValidated_sound`) ---
+
+/// Lean `GTree`: the copy an edge leads to, chosen by the state after it.
+struct GTreeC {
+  enum Kind { Leaf, Dead, Split } kind = Leaf;
+  std::size_t v = 0;  ///< Leaf: the copy
+  PNodeP cert;        ///< Leaf, Dead
+  PExp g;             ///< Split: `g <= 0`
+  std::shared_ptr<const GTreeC> t, f;
+};
+/// Lean `GNode`: a copy of a source node.
+struct GNodeC {
+  std::size_t src = 0;
+  Assn inv;
+  Pot pot;
+};
+/// Lean `GCopy`: the case tree of a copy for one source edge (by its number in the graph).
+struct GCopyC {
+  std::size_t node = 0, edge = 0;
+  std::shared_ptr<const GTreeC> tree;
+};
+/// Lean `GraphCert`.
+struct GraphCertC {
+  Assn pre;
+  Pot bound;
+  Assn post;
+  std::vector<GNodeC> nodes;
+  std::shared_ptr<const GTreeC> entry;
+  std::vector<GCopyC> copies;
+  std::vector<std::pair<std::size_t, PNodeP>> exits;
+};
+/// One graph certificate (format `crosscheck-graph-certificates`, version 1); `source` the JSON of
+/// the function's mini-C with jumps (`{"ret": r, "body": ...}`).
+std::string graphCertificateJson(const std::string& function, const std::vector<std::string>& variables,
+                                 const GraphCertC& c, const std::string& source,
+                                 const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
+                                 const std::optional<std::pair<std::uint64_t, QCert>>& numeric);
+std::string graphFileJson(const std::vector<std::string>& certificates);
+
 }  // namespace crosscheck::cert
 
 #endif

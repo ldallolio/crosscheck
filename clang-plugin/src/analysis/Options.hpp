@@ -53,6 +53,10 @@ struct Options {
   /// `crosscheck-potential-certificates`): for each certified function, potentials found for
   /// its certificate (core/PotSynth), which may give an amortised bound.
   std::string potCertificatesPath;
+  /// Certificates on the control-flow graph (`graph-certificates=FILE`, format
+  /// `crosscheck-graph-certificates`; with `pot-certificates`): for each function with a mini-C
+  /// source, copies of the graph's nodes with invariants and potentials (core/GraphCert).
+  std::string graphCertificatesPath;
   /// Loop bounds as flow facts for WCET tools (src/analysis/Export.hpp), written to
   /// `flowFactsPath` in `flowFactsFormat` ("ffx": OTAWA; "ais": aiT, AIS;
   /// "ais2": aiT, AIS2), with the bounds valid for every call or, with
@@ -142,6 +146,10 @@ struct Options {
       return inputRange;
     }
     if (key == "sarif-base") { sarifBase = value; return !value.empty(); }
+    if (key == "graph-certificates") {
+      graphCertificatesPath = value;
+      return !value.empty();
+    }
     if (key == "pot-certificates") {
       certificates = true;  // the ordinary generator lowers the programs
       minic = true;         // and each must be compared with its source

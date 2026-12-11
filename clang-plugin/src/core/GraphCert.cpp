@@ -1,0 +1,1093 @@
+// Copyright (c) 2026 Luca Dall'Olio. Released under the MIT license.
+#include "GraphCert.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <functional>
+#include <map>
+#include <memory>
+
+#include "PotSynth.hpp"
+
+namespace crosscheck::cert {
+namespace {
+
+// --- A small JSON reader (the exporter's mini-C) ------------------------------------------
+
+struct J {
+  enum T { Null, Bool, Num, Str, Arr, Obj } t = Null;
+  bool b = false;
+  std::int64_t n = 0;
+  std::string s;
+  std::vector<J> a;
+  std::vector<std::pair<std::string, J>> o;
+  const J* get(const std::string& k) const {
+    for (const auto& [key, v] : o)
+      if (key == k) return &v;
+    return nullptr;
+  }
+};
+
+struct JReader {
+  const std::string& s;
+  std::size_t i = 0;
+  bool ok = true;
+  void ws() {
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\t' || s[i] == '\r')) ++i;
+  }
+  J value(int depth = 0) {
+    J v;
+    ws();
+    if (i >= s.size() || depth > 4000) {
+      ok = false;
+      return v;
+    }
+    const char c = s[i];
+    if (c == '{') {
+      v.t = J::Obj;
+      ++i;
+      ws();
+      if (i < s.size() && s[i] == '}') return ++i, v;
+      for (;;) {
+        ws();
+        J k = value(depth + 1);
+        if (!ok || k.t != J::Str) return ok = false, v;
+        ws();
+        if (i >= s.size() || s[i] != ':') return ok = false, v;
+        ++i;
+        J x = value(depth + 1);
+        if (!ok) return v;
+        v.o.emplace_back(k.s, std::move(x));
+        ws();
+        if (i < s.size() && s[i] == ',') { ++i; continue; }
+        if (i < s.size() && s[i] == '}') return ++i, v;
+        return ok = false, v;
+      }
+    }
+    if (c == '[') {
+      v.t = J::Arr;
+      ++i;
+      ws();
+      if (i < s.size() && s[i] == ']') return ++i, v;
+      for (;;) {
+        J x = value(depth + 1);
+        if (!ok) return v;
+        v.a.push_back(std::move(x));
+        ws();
+        if (i < s.size() && s[i] == ',') { ++i; continue; }
+        if (i < s.size() && s[i] == ']') return ++i, v;
+        return ok = false, v;
+      }
+    }
+    if (c == '"') {
+      v.t = J::Str;
+      ++i;
+      while (i < s.size() && s[i] != '"') {
+        if (s[i] == '\\') ++i;
+        if (i < s.size()) v.s += s[i++];
+      }
+      if (i >= s.size()) return ok = false, v;
+      ++i;
+      return v;
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) {
+      v.t = J::Num;
+      bool neg = c == '-';
+      if (neg) ++i;
+      __int128 x = 0;
+      if (i >= s.size() || s[i] < '0' || s[i] > '9') return ok = false, v;
+      while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+        x = x * 10 + (s[i++] - '0');
+        if (x > (static_cast<__int128>(1) << 62)) return ok = false, v;
+      }
+      v.n = static_cast<std::int64_t>(neg ? -x : x);
+      return v;
+    }
+    if (s.compare(i, 4, "true") == 0) return i += 4, v.t = J::Bool, v.b = true, v;
+    if (s.compare(i, 5, "false") == 0) return i += 5, v.t = J::Bool, v;
+    if (s.compare(i, 4, "null") == 0) return i += 4, v;
+    ok = false;
+    return v;
+  }
+};
+
+// --- Mini-C (Lean `MExp`, `MCond`, `MStmt`, `JStmt`) --------------------------------------
+
+struct MExp;
+using MExpP = std::shared_ptr<const MExp>;
+struct MExp {
+  enum K { Var, Lit, Add, Sub, Mul, Neg, Other } k = Other;
+  std::size_t x = 0;
+  std::int64_t lit = 0;
+  MExpP a, b;
+};
+bool sameE(const MExp* p, const MExp* q) {
+  if (!p || !q) return p == q;
+  return p->k == q->k && p->x == q->x && p->lit == q->lit && sameE(p->a.get(), q->a.get()) &&
+         sameE(p->b.get(), q->b.get());
+}
+
+struct MCond;
+using MCondP = std::shared_ptr<const MCond>;
+struct MCond {
+  enum K { Cmp, Not, And, Or, Other } k = Other;
+  int op = 0;  // 0 <, 1 <=, 2 >, 3 >=
+  MExpP a, b;
+  MCondP c1, c2;
+};
+
+struct MStmt;
+using MStmtP = std::shared_ptr<const MStmt>;
+struct MArg {
+  std::size_t x = 0;
+  std::optional<std::int64_t> hi;
+  MExpP e;
+};
+struct MStmt {
+  enum K { Skip, Assign, DivStore, AssignU, Call, Cost, Seq, Ite, While, For, Frame, Read } k = Skip;
+  std::uint64_t w = 0;
+  std::size_t x = 0, f = 0, arr = 0;
+  MExpP e;
+  int op = 0;  // DivStore: 0 div, 1 rem, 2 and
+  std::int64_t c = 0, hi = 0;
+  std::optional<std::size_t> old;
+  std::vector<MArg> args;
+  MCondP cond;
+  std::vector<MCondP> cs;
+  MStmtP a, b, inc;
+};
+
+struct JStmt;
+using JStmtP = std::shared_ptr<const JStmt>;
+struct JStmt {
+  enum K { Basic, Seq, Ite, Loop, Brk, Cont, Ret, Switch, Fall, Do } k = Basic;
+  std::uint64_t w = 0;
+  MStmtP s, inc;
+  MCondP c;
+  std::vector<MCondP> cs;
+  JStmtP a, b;
+  std::vector<JStmtP> gs;
+};
+
+struct Parse {
+  bool ok = true;
+  std::uint64_t nat(const J& j, const char* k) {
+    const J* v = j.get(k);
+    if (!v || v->t != J::Num || v->n < 0) return ok = false, 0;
+    return static_cast<std::uint64_t>(v->n);
+  }
+  std::int64_t integer(const J& j, const char* k) {
+    const J* v = j.get(k);
+    if (!v || v->t != J::Num) return ok = false, 0;
+    return v->n;
+  }
+  std::string str(const J& j, const char* k) {
+    const J* v = j.get(k);
+    if (!v || v->t != J::Str) return ok = false, std::string();
+    return v->s;
+  }
+  const J& sub(const J& j, const char* k) {
+    static const J none;
+    const J* v = j.get(k);
+    if (!v) return ok = false, none;
+    return *v;
+  }
+  MExpP exp(const J& j) {
+    auto m = std::make_shared<MExp>();
+    const std::string e = str(j, "e");
+    if (e == "var") m->k = MExp::Var, m->x = nat(j, "x");
+    else if (e == "lit") m->k = MExp::Lit, m->lit = integer(j, "k");
+    else if (e == "add" || e == "sub" || e == "mul") {
+      m->k = e == "add" ? MExp::Add : e == "sub" ? MExp::Sub : MExp::Mul;
+      m->a = exp(sub(j, "a"));
+      m->b = exp(sub(j, "b"));
+    } else if (e == "neg") m->k = MExp::Neg, m->a = exp(sub(j, "a"));
+    else if (e == "other") m->k = MExp::Other;
+    else ok = false;
+    return m;
+  }
+  MCondP cond(const J& j) {
+    auto m = std::make_shared<MCond>();
+    const std::string c = str(j, "c");
+    if (c == "cmp") {
+      m->k = MCond::Cmp;
+      const std::string op = str(j, "op");
+      m->op = op == "<" ? 0 : op == "<=" ? 1 : op == ">" ? 2 : op == ">=" ? 3 : (ok = false, 0);
+      m->a = exp(sub(j, "a"));
+      m->b = exp(sub(j, "b"));
+    } else if (c == "not") m->k = MCond::Not, m->c1 = cond(sub(j, "a"));
+    else if (c == "and" || c == "or") {
+      m->k = c == "and" ? MCond::And : MCond::Or;
+      m->c1 = cond(sub(j, "a"));
+      m->c2 = cond(sub(j, "b"));
+    } else if (c == "other") m->k = MCond::Other;
+    else ok = false;
+    return m;
+  }
+  std::vector<MCondP> conds(const J& j, const char* k) {
+    std::vector<MCondP> out;
+    const J& v = sub(j, k);
+    if (v.t != J::Arr) return ok = false, out;
+    for (const J& x : v.a) out.push_back(cond(x));
+    return out;
+  }
+  MStmtP stmt(const J& j) {
+    auto m = std::make_shared<MStmt>();
+    const std::string s = str(j, "s");
+    if (s == "skip") m->k = MStmt::Skip;
+    else if (s == "assign") m->k = MStmt::Assign, m->w = nat(j, "w"), m->x = nat(j, "x"), m->e = exp(sub(j, "e"));
+    else if (s == "cost") m->k = MStmt::Cost, m->w = nat(j, "w");
+    else if (s == "call") {
+      m->k = MStmt::Call;
+      m->f = nat(j, "f");
+      const J& as = sub(j, "args");
+      if (as.t != J::Arr) ok = false;
+      for (const J& x : as.a) {
+        MArg g;
+        g.x = nat(x, "x");
+        if (const J* h = x.get("hi")) {
+          if (h->t != J::Num) ok = false;
+          g.hi = h->n;
+        }
+        g.e = exp(sub(x, "e"));
+        m->args.push_back(g);
+      }
+    } else if (s == "frame") m->k = MStmt::Frame, m->a = stmt(sub(j, "body"));
+    else if (s == "read") m->k = MStmt::Read, m->w = nat(j, "w"), m->x = nat(j, "x"), m->arr = nat(j, "a"), m->e = exp(sub(j, "e"));
+    else if (s == "assignU")
+      m->k = MStmt::AssignU, m->w = nat(j, "w"), m->x = nat(j, "x"), m->hi = integer(j, "hi"), m->e = exp(sub(j, "e"));
+    else if (s == "div") {
+      m->k = MStmt::DivStore;
+      const std::string op = str(j, "op");
+      m->op = op == "div" ? 0 : op == "rem" ? 1 : op == "and" ? 2 : (ok = false, 0);
+      if (const J* o = j.get("old")) {
+        if (o->t != J::Num || o->n < 0) ok = false;
+        m->old = static_cast<std::size_t>(o->n);
+      }
+      m->w = nat(j, "w"), m->x = nat(j, "x"), m->e = exp(sub(j, "y")), m->c = integer(j, "c");
+    } else if (s == "seq") {
+      // Lean: `ss.foldr (fun a b => match b with | .skip => a | _ => .seq a b) .skip`
+      const J& ss = sub(j, "ss");
+      if (ss.t != J::Arr) return ok = false, m;
+      MStmtP acc = std::make_shared<MStmt>();
+      for (std::size_t i = ss.a.size(); i-- > 0;) {
+        MStmtP x = stmt(ss.a[i]);
+        if (acc->k == MStmt::Skip) acc = x;
+        else {
+          auto q = std::make_shared<MStmt>();
+          q->k = MStmt::Seq, q->a = x, q->b = acc;
+          acc = q;
+        }
+      }
+      return acc;
+    } else if (s == "if")
+      m->k = MStmt::Ite, m->w = nat(j, "w"), m->cond = cond(sub(j, "c")), m->a = stmt(sub(j, "a")), m->b = stmt(sub(j, "b"));
+    else if (s == "while") m->k = MStmt::While, m->w = nat(j, "w"), m->cs = conds(j, "cs"), m->a = stmt(sub(j, "body"));
+    else if (s == "for")
+      m->k = MStmt::For, m->a = stmt(sub(j, "init")), m->w = nat(j, "w"), m->cs = conds(j, "cs"),
+      m->inc = stmt(sub(j, "inc")), m->b = stmt(sub(j, "body"));
+    else ok = false;
+    return m;
+  }
+  JStmtP jstmt(const J& j) {
+    auto m = std::make_shared<JStmt>();
+    const std::string s = str(j, "j");
+    if (s == "basic") m->k = JStmt::Basic, m->s = stmt(sub(j, "s"));
+    else if (s == "seq") {
+      // Lean: right-nested, `[]` is `basic skip`
+      const J& js = sub(j, "js");
+      if (js.t != J::Arr) return ok = false, m;
+      if (js.a.empty()) {
+        m->k = JStmt::Basic;
+        m->s = std::make_shared<MStmt>();
+        return m;
+      }
+      JStmtP acc = jstmt(js.a.back());
+      for (std::size_t i = js.a.size() - 1; i-- > 0;) {
+        auto q = std::make_shared<JStmt>();
+        q->k = JStmt::Seq, q->a = jstmt(js.a[i]), q->b = acc;
+        acc = q;
+      }
+      return acc;
+    } else if (s == "if")
+      m->k = JStmt::Ite, m->w = nat(j, "w"), m->c = cond(sub(j, "c")), m->a = jstmt(sub(j, "a")), m->b = jstmt(sub(j, "b"));
+    else if (s == "loop") {
+      m->k = JStmt::Loop, m->w = nat(j, "w"), m->cs = conds(j, "cs"), m->a = jstmt(sub(j, "body"));
+      if (const J* i = j.get("inc")) m->inc = stmt(*i);
+    } else if (s == "break") m->k = JStmt::Brk, m->w = nat(j, "w");
+    else if (s == "continue") m->k = JStmt::Cont, m->w = nat(j, "w");
+    else if (s == "return") m->k = JStmt::Ret, m->s = stmt(sub(j, "s"));
+    else if (s == "switch") {
+      m->k = JStmt::Switch, m->w = nat(j, "w");
+      const J& gs = sub(j, "groups");
+      if (gs.t != J::Arr) return ok = false, m;
+      for (const J& g : gs.a) m->gs.push_back(jstmt(g));
+    } else if (s == "do") m->k = JStmt::Do, m->w = nat(j, "w"), m->cs = conds(j, "cs"), m->a = jstmt(sub(j, "body"));
+    else ok = false;
+    return m;
+  }
+};
+
+// --- The lowering of mini-C (Lean `lower`, `lowerCond`) and the graph (Lean `buildG`) ------
+
+constexpr std::size_t kChoiceVar = 0, kCostVar = 1;
+
+NodeP mk(Node n) { return std::make_shared<const Node>(std::move(n)); }
+NodeP nSkip() { return mk(Node{}); }
+NodeP nAssign(std::uint64_t w, std::size_t x, const PExp& a) {
+  Node n; n.kind = Node::Assign; n.w = w; n.x = x; n.a = a; return mk(n);
+}
+NodeP nHavoc(std::uint64_t w, std::size_t x) { Node n; n.kind = Node::Havoc; n.w = w; n.x = x; return mk(n); }
+NodeP nHavocC(std::uint64_t w, std::size_t x, std::vector<PExp> cs) {
+  Node n; n.kind = Node::HavocC; n.w = w; n.x = x; n.gs = std::move(cs); return mk(n);
+}
+NodeP nAssume(std::uint64_t w, std::vector<PExp> cs) { Node n; n.kind = Node::Assume; n.w = w; n.gs = std::move(cs); return mk(n); }
+NodeP nSeq(NodeP a, NodeP b) { Node n; n.kind = Node::Seq; n.c1 = std::move(a); n.c2 = std::move(b); return mk(n); }
+NodeP nIte(std::uint64_t w, const PExp& g, NodeP a, NodeP b) {
+  Node n; n.kind = Node::Ite; n.w = w; n.a = g; n.c1 = std::move(a); n.c2 = std::move(b); return mk(n);
+}
+NodeP nIteEq(std::uint64_t w, const PExp& g, NodeP a, NodeP b) {
+  Node n; n.kind = Node::IteEq; n.w = w; n.a = g; n.c1 = std::move(a); n.c2 = std::move(b); return mk(n);
+}
+
+PExp padd(const PExp& p, const PExp& q) { return PExp{vadd(p.sv, q.sv), p.c + q.c}; }
+PExp pscale(std::int64_t k, const PExp& p) { return PExp{vsmul(k, p.sv), k * p.c}; }
+bool isZero(const Vec& v) { return std::all_of(v.begin(), v.end(), [](std::int64_t x) { return x == 0; }); }
+PExp unitE(std::size_t x) { return PExp{unitVec(x), 0}; }
+
+std::optional<PExp> affine(const MExp* e) {
+  if (!e) return std::nullopt;
+  switch (e->k) {
+    case MExp::Var: return unitE(e->x);
+    case MExp::Lit: return PExp{{}, e->lit};
+    case MExp::Add: case MExp::Sub: case MExp::Mul: {
+      auto p = affine(e->a.get()), q = affine(e->b.get());
+      if (!p || !q) return std::nullopt;
+      if (e->k == MExp::Add) return padd(*p, *q);
+      if (e->k == MExp::Sub) return padd(*p, pscale(-1, *q));
+      if (isZero(p->sv)) return pscale(p->c, *q);
+      if (isZero(q->sv)) return pscale(q->c, *p);
+      return std::nullopt;
+    }
+    case MExp::Neg: {
+      auto p = affine(e->a.get());
+      if (!p) return std::nullopt;
+      return pscale(-1, *p);
+    }
+    case MExp::Other: return std::nullopt;
+  }
+  return std::nullopt;
+}
+
+std::optional<PExp> testOf(const MCond* c) {
+  if (!c) return std::nullopt;
+  if (c->k == MCond::Cmp) {
+    auto p = affine(c->a.get()), q = affine(c->b.get());
+    if (!p || !q) return std::nullopt;
+    switch (c->op) {
+      case 0: return padd(padd(*p, pscale(-1, *q)), PExp{{}, 1});
+      case 1: return padd(*p, pscale(-1, *q));
+      case 2: return padd(padd(*q, pscale(-1, *p)), PExp{{}, 1});
+      default: return padd(*q, pscale(-1, *p));
+    }
+  }
+  if (c->k == MCond::Not) {
+    auto g = testOf(c->c1.get());
+    if (!g) return std::nullopt;
+    return padd(pscale(-1, *g), PExp{{}, 1});
+  }
+  return std::nullopt;
+}
+
+NodeP condLeaf(std::uint64_t w, const MCond* c, NodeP la, NodeP lb) {
+  if (auto g = testOf(c)) return nIte(w, *g, la, lb);
+  return nSeq(nHavoc(0, kChoiceVar), nIte(w, unitE(kChoiceVar), la, lb));
+}
+
+std::optional<PExp> eqTest(const MCond* a, const MCond* b) {
+  if (a->k == MCond::Cmp && b->k == MCond::Cmp && a->op == 1 && b->op == 3 && sameE(a->a.get(), b->a.get()) &&
+      sameE(a->b.get(), b->b.get()))
+    return testOf(a);
+  return std::nullopt;
+}
+
+NodeP lowerCond(std::uint64_t w, const MCond* c, NodeP la, NodeP lb) {
+  switch (c->k) {
+    case MCond::And:
+      if (auto g = eqTest(c->c1.get(), c->c2.get())) return nIteEq(w, *g, la, lb);
+      return lowerCond(w, c->c1.get(), lowerCond(0, c->c2.get(), la, lb), lb);
+    case MCond::Or: return lowerCond(w, c->c1.get(), la, lowerCond(0, c->c2.get(), la, lb));
+    case MCond::Not: {
+      MCond nc;
+      nc.k = MCond::Not;
+      nc.c1 = c->c1;
+      if (auto g = testOf(&nc)) return nIte(w, *g, la, lb);
+      return lowerCond(w, c->c1.get(), lb, la);
+    }
+    default: return condLeaf(w, c, la, lb);
+  }
+}
+
+PExp linComb(const PExp& a, std::int64_t k, const PExp& b, std::int64_t cst) {
+  return PExp{vadd(vsmul(k, a.sv), vsmul(-1, b.sv)), k * a.c - b.c + cst};
+}
+
+NodeP storeOf(std::uint64_t w, std::size_t x, std::vector<PExp> cs) {
+  return cs.empty() ? nHavoc(w, x) : nHavocC(w, x, std::move(cs));
+}
+
+NodeP divOf(std::uint64_t w, std::size_t x, int op, const PExp& y, std::int64_t c) {
+  const PExp xv = unitE(x);
+  std::vector<PExp> f1, f2;
+  if (op == 0) f1 = {linComb(xv, c, y, 0), linComb(y, 1, PExp{vsmul(c, xv.sv), 0}, -(c - 1))};
+  else if (op == 1) f1 = {PExp{vsmul(-1, xv.sv), 0}, PExp{xv.sv, -(c - 1)}, linComb(xv, 1, y, 0)};
+  else {
+    f1 = {PExp{vsmul(-1, xv.sv), 0}, PExp{xv.sv, -c}, linComb(xv, 1, y, 0)};
+    f2 = {PExp{vsmul(-1, xv.sv), 0}, PExp{xv.sv, -c}};
+  }
+  return nIte(0, PExp{vsmul(-1, y.sv), -y.c}, storeOf(w, x, f1), storeOf(w, x, f2));
+}
+
+NodeP storeU(std::uint64_t w, std::size_t x, std::optional<std::int64_t> hi, const MExp* e) {
+  auto a = affine(e);
+  if (!a) return nHavoc(w, x);
+  if (!hi) return nAssign(w, x, *a);
+  return nIte(0, PExp{a->sv, a->c - *hi}, nIte(0, pscale(-1, *a), nAssign(w, x, *a), nHavoc(w, x)), nHavoc(w, x));
+}
+
+/// Lean `lower`; null outside the fragment or for what graph certificates do not take (loops,
+/// frames inside a basic statement).
+NodeP lower(const MStmt* s, std::string& why) {
+  if (!s) return nullptr;
+  switch (s->k) {
+    case MStmt::Skip: return nSkip();
+    case MStmt::Assign: {
+      auto a = affine(s->e.get());
+      return a ? nAssign(s->w, s->x, *a) : nHavoc(s->w, s->x);
+    }
+    case MStmt::Read: {
+      auto a = affine(s->e.get());
+      if (!a) return nHavoc(s->w, s->x);
+      Node n; n.kind = Node::Read; n.w = s->w; n.x = s->x; n.arr = s->arr; n.a = *a;
+      return mk(n);
+    }
+    case MStmt::AssignU: return storeU(s->w, s->x, s->hi, s->e.get());
+    case MStmt::Call: {
+      Node c; c.kind = Node::Call; c.w = 0; c.f = s->f;
+      for (const MArg& g : s->args) c.inst.push_back(unitE(g.x));
+      NodeP acc = mk(c);
+      for (std::size_t i = s->args.size(); i-- > 0;)
+        acc = nSeq(storeU(0, s->args[i].x, s->args[i].hi, s->args[i].e.get()), acc);
+      return acc;
+    }
+    case MStmt::DivStore: {
+      if ((s->op == 2 && s->c < 0) || (s->op != 2 && s->c < 1)) return why = "a division outside the fragment", nullptr;
+      auto a = affine(s->e.get());
+      if (!a) return nHavoc(s->w, s->x);
+      if (!s->old) {
+        if (coeff(a->sv, s->x) != 0) return why = "a division outside the fragment", nullptr;
+        return divOf(s->w, s->x, s->op, *a, s->c);
+      }
+      const std::size_t t = *s->old;
+      if (t == s->x || t == kChoiceVar || t == kCostVar) return why = "a division outside the fragment", nullptr;
+      return nSeq(nAssign(0, t, *a), divOf(s->w, s->x, s->op, unitE(t), s->c));
+    }
+    case MStmt::Cost: return nHavoc(s->w, kCostVar);
+    case MStmt::Seq: {
+      NodeP a = lower(s->a.get(), why), b = lower(s->b.get(), why);
+      return a && b ? nSeq(a, b) : nullptr;
+    }
+    case MStmt::Ite: {
+      NodeP a = lower(s->a.get(), why), b = lower(s->b.get(), why);
+      return a && b ? lowerCond(s->w, s->cond.get(), a, b) : nullptr;
+    }
+    case MStmt::While: case MStmt::For: return why = "a loop inside a basic statement", nullptr;
+    case MStmt::Frame: return why = "a frame (a call that may run the caller again)", nullptr;
+  }
+  return nullptr;
+}
+
+/// An edge of the graph: a loop-free program from `src` to `dst`.
+struct GEdgeC {
+  std::size_t src, dst;
+  NodeP cmd;
+};
+struct GBuild {
+  std::size_t next = 4;
+  std::vector<GEdgeC> es;  // in the order they are made; the checker numbers them from the last
+  std::string why;
+  void edge(std::size_t u, NodeP c, std::size_t v) { es.push_back({u, v, std::move(c)}); }
+};
+
+PExp negG(const PExp& g) { return PExp{vsmul(-1, g.sv), 1 - g.c}; }
+NodeP assumeT(std::uint64_t w, const PExp& g) { return nAssume(w, {g}); }
+NodeP assumeF(std::uint64_t w, const PExp& g) { return nAssume(w, {negG(g)}); }
+NodeP chooseT(std::uint64_t w) { return nSeq(nHavoc(0, kChoiceVar), nAssume(w, {unitE(kChoiceVar)})); }
+NodeP chooseF(std::uint64_t w) { return nSeq(nHavoc(0, kChoiceVar), nAssume(w, {negG(unitE(kChoiceVar))})); }
+NodeP costA(std::uint64_t w) { return nHavoc(w, kCostVar); }
+
+void condG(GBuild& b, std::uint64_t w, const MCond* c, std::size_t s, std::size_t t, std::size_t f) {
+  switch (c->k) {
+    case MCond::And: {
+      const std::size_t m = b.next++;
+      condG(b, w, c->c1.get(), s, m, f);
+      condG(b, 0, c->c2.get(), m, t, f);
+      return;
+    }
+    case MCond::Or: {
+      const std::size_t m = b.next++;
+      condG(b, w, c->c1.get(), s, t, m);
+      condG(b, 0, c->c2.get(), m, t, f);
+      return;
+    }
+    case MCond::Not: {
+      MCond nc;
+      nc.k = MCond::Not;
+      nc.c1 = c->c1;
+      if (auto g = testOf(&nc)) {
+        b.edge(s, assumeT(w, *g), t);
+        b.edge(s, assumeF(w, *g), f);
+      } else {
+        condG(b, w, c->c1.get(), s, f, t);
+      }
+      return;
+    }
+    default:
+      if (auto g = testOf(c)) {
+        b.edge(s, assumeT(w, *g), t);
+        b.edge(s, assumeF(w, *g), f);
+      } else {
+        b.edge(s, chooseT(w), t);
+        b.edge(s, chooseF(w), f);
+      }
+  }
+}
+
+void testG(GBuild& b, std::uint64_t w, const std::vector<PExp>& gs, std::size_t i, std::size_t s, std::size_t t,
+           std::size_t f) {
+  if (i == gs.size()) {
+    b.edge(s, nAssume(w, {}), t);
+    return;
+  }
+  const std::size_t m = b.next++;
+  b.edge(s, assumeT(w, gs[i]), m);
+  b.edge(s, assumeF(w, gs[i]), f);
+  testG(b, 0, gs, i + 1, m, t, f);
+}
+
+bool buildG(GBuild& b, const JStmt* j, std::size_t en, std::size_t ex, std::size_t bk, std::size_t ct, std::size_t rt);
+
+bool buildCases(GBuild& b, const std::vector<JStmtP>& gs, std::size_t i, std::size_t m, std::size_t en, std::size_t ex,
+                std::size_t bk, std::size_t ct, std::size_t rt) {
+  if (i == gs.size()) {
+    b.edge(en, nSkip(), ex);
+    b.edge(m, nSkip(), en);
+    return true;
+  }
+  const std::size_t k = b.next++;
+  b.edge(m, nSkip(), en);
+  if (!buildG(b, gs[i].get(), en, k, bk, ct, rt)) return false;
+  return buildCases(b, gs, i + 1, m, k, ex, bk, ct, rt);
+}
+
+bool buildG(GBuild& b, const JStmt* j, std::size_t en, std::size_t ex, std::size_t bk, std::size_t ct, std::size_t rt) {
+  switch (j->k) {
+    case JStmt::Basic: case JStmt::Ret: {
+      NodeP c = lower(j->s.get(), b.why);
+      if (!c) return false;
+      b.edge(en, c, j->k == JStmt::Basic ? ex : rt);
+      return true;
+    }
+    case JStmt::Seq: {
+      const std::size_t m = b.next++;
+      return buildG(b, j->a.get(), en, m, bk, ct, rt) && buildG(b, j->b.get(), m, ex, bk, ct, rt);
+    }
+    case JStmt::Ite: {
+      const std::size_t na = b.next, nb = b.next + 1;
+      b.next += 2;
+      condG(b, j->w, j->c.get(), en, na, nb);
+      return buildG(b, j->a.get(), na, ex, bk, ct, rt) && buildG(b, j->b.get(), nb, ex, bk, ct, rt);
+    }
+    case JStmt::Loop: case JStmt::Do: {
+      std::vector<PExp> gs;
+      for (const MCondP& c : j->cs) {
+        auto g = testOf(c.get());
+        if (!g) return b.why = "a loop test that is not a conjunction of comparisons", false;
+        gs.push_back(*g);
+      }
+      if (j->k == JStmt::Do) {
+        const std::size_t nt = b.next++;
+        testG(b, j->w, gs, 0, nt, en, ex);
+        return buildG(b, j->a.get(), en, nt, ex, nt, rt);
+      }
+      const std::size_t nb = b.next, ni = b.next + 1;
+      MStmt skip;
+      NodeP ci = lower(j->inc ? j->inc.get() : &skip, b.why);
+      if (!ci) return false;
+      b.next += 2;
+      b.edge(ni, ci, en);
+      testG(b, j->w, gs, 0, en, nb, ex);
+      return buildG(b, j->a.get(), nb, ni, ex, ni, rt);
+    }
+    case JStmt::Brk: b.edge(en, costA(j->w), bk); return true;
+    case JStmt::Cont: b.edge(en, costA(j->w), ct); return true;
+    case JStmt::Switch: {
+      const std::size_t m = b.next, k = b.next + 1;
+      b.next += 2;
+      b.edge(en, costA(j->w), m);
+      return buildCases(b, j->gs, 0, m, k, ex, ex, ct, rt);
+    }
+    case JStmt::Fall: return b.why = "internal: fall", false;
+  }
+  return false;
+}
+
+// --- Assertions along an edge ---------------------------------------------------------------
+
+std::size_t topVar(const Assn& p) {
+  std::size_t n = 0;
+  for (const Lin& e : p) n = std::max(n, e.sv.size());
+  return n;
+}
+
+bool trivialLin(const Lin& e) { return isZero(e.sv) && isZero(e.lv) && e.c <= 0; }
+
+Assn dedupe(const Assn& p) {
+  Assn out;
+  for (const Lin& e : p) {
+    if (trivialLin(e)) continue;
+    Lin t = e;
+    while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+    while (!t.lv.empty() && t.lv.back() == 0) t.lv.pop_back();
+    bool seen = false;
+    for (const Lin& q : out) seen = seen || (q.sv == t.sv && q.lv == t.lv && q.c == t.c);
+    if (!seen) out.push_back(t);
+  }
+  return out;
+}
+
+/// The program variables mentioned by a node (for fresh variables).
+void varsOf(const Node& n, std::size_t& top) {
+  top = std::max({top, n.a.sv.size(), n.x + 1});
+  for (const PExp& g : n.gs) top = std::max(top, g.sv.size());
+  for (const PExp& g : n.inst) top = std::max(top, g.sv.size());
+  if (n.c1) varsOf(*n.c1, top);
+  if (n.c2) varsOf(*n.c2, top);
+}
+
+struct Annot {
+  NodeP node;
+  Assn post;
+};
+
+/// The node with assertions that the checker's rules ask for, from `P`; `post` what holds
+/// after it. Null for a node that graph certificates do not take.
+struct Annotator {
+  const std::vector<std::optional<CallSummary>>& contracts;
+  std::size_t fresh;
+  std::string why;
+
+  NodeP weaken(const Assn& pre, const Assn& post, NodeP c) {
+    Node n;
+    n.kind = Node::Weaken;
+    n.pre = pre;
+    n.post = post;
+    n.c1 = std::move(c);
+    return mk(n);
+  }
+
+  std::optional<Annot> run(const NodeP& c, const Assn& P) {
+    const Node& n = *c;
+    switch (n.kind) {
+      case Node::Skip: return Annot{c, P};
+      case Node::Assume: {
+        Assn Q = P;
+        for (const PExp& g : n.gs) Q.push_back(toLin(g));
+        return Annot{c, Q};
+      }
+      case Node::Assign: {
+        // what holds after `x := a`: the facts of `P` about the old `x` (renamed `z`), `x = a(z)`,
+        // `z` eliminated; the checker's rule asks for `Q[a/x]` before, which `P` entails
+        const std::size_t z = fresh;
+        const PExp zv = unitE(z);
+        Assn R;
+        for (const Lin& e : P) R.push_back(subst(e, n.x, zv));
+        Lin ax = toLin(n.a);
+        ax = subst(ax, n.x, zv);
+        const Lin xv{unitVec(n.x), {}, 0};
+        R.push_back(Lin{vadd(xv.sv, vsmul(-1, ax.sv)), {}, -ax.c});
+        R.push_back(Lin{vadd(ax.sv, vsmul(-1, xv.sv)), {}, ax.c});
+        const Assn Q = dedupe(eliminatePlain(R, z));
+        Assn Pq;
+        for (const Lin& e : Q) Pq.push_back(subst(e, n.x, n.a));
+        return Annot{weaken(Pq, Q, c), Q};
+      }
+      case Node::Havoc: case Node::Read: {
+        const Assn Q = dedupe(eliminatePlain(P, n.x));
+        return Annot{weaken(Q, Q, c), Q};
+      }
+      case Node::HavocC: {
+        const Assn P0 = dedupe(eliminatePlain(P, n.x));
+        Assn Q = P0;
+        for (const PExp& g : n.gs) Q.push_back(toLin(g));
+        return Annot{weaken(P0, Q, c), Q};
+      }
+      case Node::Seq: {
+        auto a = run(n.c1, P);
+        if (!a) return std::nullopt;
+        auto b = run(n.c2, a->post);
+        if (!b) return std::nullopt;
+        Node s;
+        s.kind = Node::Seq;
+        s.mid = a->post;
+        s.c1 = a->node;
+        s.c2 = b->node;
+        return Annot{mk(s), b->post};
+      }
+      case Node::Ite: {
+        Assn p1 = P, p2 = P;
+        p1.insert(p1.begin(), toLin(n.a));
+        p2.insert(p2.begin(), negLin(n.a));
+        const bool f1 = feasible(p1), f2 = feasible(p2);
+        auto branch = [&](const NodeP& b, const Assn& p, bool live) -> std::optional<Annot> {
+          if (!live) {
+            Node d;
+            d.kind = Node::Dead;
+            d.c1 = b;
+            return Annot{mk(d), Assn{Lin{{}, {}, 1}}};
+          }
+          return run(b, p);
+        };
+        auto a = branch(n.c1, p1, f1), b = branch(n.c2, p2, f2);
+        if (!a || !b) return std::nullopt;
+        Assn Q;
+        if (!f1) Q = b->post;
+        else if (!f2) Q = a->post;
+        else
+          for (const Assn* side : {&a->post, &b->post})
+            for (const Lin& e : *side)
+              if (farkas(a->post, e) && farkas(b->post, e)) Q.push_back(e);
+        Q = dedupe(Q);
+        Node s = n;
+        s.c1 = f1 ? weaken(p1, a->post, a->node) : a->node;
+        s.c2 = f2 ? weaken(p2, b->post, b->node) : b->node;
+        return Annot{mk(s), Q};
+      }
+      case Node::Call: {
+        if (n.f >= contracts.size() || !contracts[n.f]) return why = "a call of a function without a summary", std::nullopt;
+        Assn Q;
+        for (const Lin& e : P) {
+          bool keep = true;
+          for (std::size_t x : contracts[n.f]->mods) keep = keep && coeff(e.sv, x) == 0;
+          if (keep) Q.push_back(e);
+        }
+        return Annot{c, Q};
+      }
+      default:
+        why = "a statement that graph certificates do not take yet";
+        return std::nullopt;
+    }
+  }
+};
+
+// --- The certificate --------------------------------------------------------------------------
+
+constexpr std::size_t kCandidates = 64;
+constexpr std::size_t kSplits = 6;  ///< predicates tried for the copies of a loop, one at a time
+
+}  // namespace
+
+std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                const std::vector<std::optional<CallSummary>>& contracts,
+                                                std::string* why) {
+  auto fail = [&](const std::string& w) -> std::optional<GraphCertResult> {
+    if (why) *why = w;
+    return std::nullopt;
+  };
+  JReader rd{jsource};
+  const J src = rd.value();
+  if (!rd.ok || src.t != J::Obj || !src.get("body")) return fail("internal: the source is not readable");
+  Parse ps;
+  JStmtP body = ps.jstmt(*src.get("body"));
+  if (!ps.ok) return fail("internal: the source is not mini-C");
+  GBuild gb;
+  if (!buildG(gb, body.get(), 0, 1, 3, 3, 2)) return fail(gb.why.empty() ? "the source is outside the fragment" : gb.why);
+  const std::size_t E = gb.es.size(), N = gb.next;
+  // the checker's number of the edge made `i`-th
+  auto edgeNo = [&](std::size_t i) { return E - 1 - i; };
+
+  std::vector<std::vector<std::size_t>> out(N);
+  for (std::size_t i = 0; i < E; ++i) out[gb.es[i].src].push_back(i);
+  // the nodes reached from the entry
+  std::vector<bool> reached(N, false);
+  {
+    std::vector<std::size_t> stack{0};
+    reached[0] = true;
+    while (!stack.empty()) {
+      const std::size_t u = stack.back();
+      stack.pop_back();
+      for (std::size_t i : out[u])
+        if (!reached[gb.es[i].dst]) reached[gb.es[i].dst] = true, stack.push_back(gb.es[i].dst);
+    }
+  }
+  // the strongly connected components of the graph (Tarjan), for the loops
+  std::vector<std::size_t> scc(N, 0), sccSize;
+  {
+    std::vector<long> idx(N, -1), low(N, 0);
+    std::vector<bool> on(N, false);
+    std::vector<std::size_t> st;
+    long counter = 0;
+    std::function<void(std::size_t)> visit = [&](std::size_t u) {
+      idx[u] = low[u] = counter++;
+      st.push_back(u);
+      on[u] = true;
+      for (std::size_t i : out[u]) {
+        const std::size_t v = gb.es[i].dst;
+        if (idx[v] < 0) visit(v), low[u] = std::min(low[u], low[v]);
+        else if (on[v]) low[u] = std::min(low[u], idx[v]);
+      }
+      if (low[u] == idx[u]) {
+        std::size_t n = 0;
+        for (;;) {
+          const std::size_t v = st.back();
+          st.pop_back();
+          on[v] = false;
+          scc[v] = sccSize.size();
+          ++n;
+          if (v == u) break;
+        }
+        sccSize.push_back(n);
+      }
+    };
+    for (std::size_t u = 0; u < N; ++u)
+      if (idx[u] < 0) visit(u);
+  }
+
+  // fresh variables above every variable of the program
+  std::size_t top = std::max<std::size_t>(topVar(pre), topVar(hints));
+  for (const GEdgeC& e : gb.es) varsOf(*e.cmd, top);
+  Annotator an{contracts, top + 1, {}};
+
+  // candidate invariants: the precondition, the hints, the tests and the tests weakened by one
+  Assn cands = pre;
+  for (const Lin& h : hints) cands.push_back(h);
+  for (const GEdgeC& e : gb.es)
+    if (e.cmd->kind == Node::Assume)
+      for (const PExp& g : e.cmd->gs) {
+        cands.push_back(toLin(g));
+        cands.push_back(Lin{g.sv, {}, g.c - 1});
+      }
+  cands = dedupe(cands);
+  // never the variables of tests the fragment does not model, nor of costs
+  cands.erase(std::remove_if(cands.begin(), cands.end(),
+                             [](const Lin& e) { return coeff(e.sv, kChoiceVar) != 0 || coeff(e.sv, kCostVar) != 0; }),
+              cands.end());
+  if (cands.size() > kCandidates) cands.resize(kCandidates);
+  const Lin falseLin{{}, {}, 1};
+  // candidate terms of the potentials: what is left of each test inside a loop (`1 - g`, at least 1
+  // where `g <= 0` holds), and of the other tests
+  std::vector<Lin> loopTerms, testTerms;
+  for (const GEdgeC& e : gb.es)
+    if (e.cmd->kind == Node::Assume && reached[e.src])
+      for (const PExp& g : e.cmd->gs) {
+        const Lin gap{vsmul(-1, g.sv), {}, 1 - g.c};
+        (sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst] ? loopTerms : testTerms).push_back(gap);
+      }
+
+  // One attempt with the predicates `preds[v]` of each node: a copy per sign of each (Lean: the
+  // case trees split on them after every edge into the node).
+  auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy) -> std::optional<GraphCertResult> {
+    // copies: (node, signs), numbered in order
+    std::vector<std::size_t> srcOf;
+    std::vector<std::vector<PExp>> atomsOf;  // the atoms of the copy's signs, in the order of `preds`
+    std::vector<std::size_t> firstCopy(N, 0);
+    for (std::size_t v = 0; v < N; ++v) {
+      firstCopy[v] = srcOf.size();
+      if (!reached[v]) continue;
+      const std::size_t P = preds[v].size();
+      for (std::size_t sg = 0; sg < (std::size_t(1) << P); ++sg) {
+        std::vector<PExp> at;
+        for (std::size_t i = 0; i < P; ++i) at.push_back((sg >> (P - 1 - i)) & 1 ? negG(preds[v][i]) : preds[v][i]);
+        srcOf.push_back(v);
+        atomsOf.push_back(at);
+      }
+    }
+    const std::size_t C = srcOf.size();
+    // the copy of `v` with the signs `sg` (bit `P - 1 - i` set: predicate `i` fails)
+    auto copyAt = [&](std::size_t v, std::size_t sg) { return firstCopy[v] + sg; };
+    auto withAtoms = [](Assn p, const std::vector<PExp>& at) {
+      for (const PExp& g : at) p.push_back(toLin(g));
+      return p;
+    };
+    std::vector<Assn> inv(C);
+    for (std::size_t k = 0; k < C; ++k) inv[k] = dedupe(withAtoms(cands, atomsOf[k]));
+    // the entry: what the precondition with the atoms of each copy of node 0 keeps
+    std::vector<bool> dirty(C, false);
+    for (std::size_t sg = 0; sg < (std::size_t(1) << preds[0].size()); ++sg) {
+      const std::size_t k = copyAt(0, sg);
+      const Assn p = withAtoms(pre, atomsOf[k]);
+      Assn kept;
+      if (feasible(p))
+        for (const Lin& e : inv[k])
+          if (farkas(p, e)) kept.push_back(e);
+      inv[k] = feasible(p) ? kept : Assn{falseLin};
+      dirty[k] = true;
+    }
+    // Houdini: a candidate that some edge does not keep is dropped, until every edge keeps the
+    // invariant of its target; copies never reached keep `1 <= 0`
+    std::vector<bool> live(C, false);
+    for (std::size_t k = 0; k < C; ++k)
+      if (srcOf[k] == 0 && feasible(inv[k])) live[k] = true;
+    for (std::size_t k = 0; k < C; ++k)
+      if (srcOf[k] != 0) inv[k] = Assn{falseLin};
+    std::vector<Assn> full(C);
+    for (std::size_t k = 0; k < C; ++k) full[k] = dedupe(withAtoms(cands, atomsOf[k]));
+    std::size_t limit = C * (cands.size() + 4) + 16;
+    for (std::size_t round = 0; round < limit; ++round) {
+      std::size_t u = C;
+      for (std::size_t k = 0; k < C; ++k)
+        if (dirty[k]) { u = k; break; }
+      if (u == C) break;
+      dirty[u] = false;
+      if (!live[u] || !feasible(inv[u])) continue;
+      for (std::size_t i : out[srcOf[u]]) {
+        auto a = an.run(gb.es[i].cmd, inv[u]);
+        if (!a) return awhy = an.why, std::nullopt;
+        if (!feasible(a->post)) continue;
+        const std::size_t v = gb.es[i].dst;
+        for (std::size_t sg = 0; sg < (std::size_t(1) << preds[v].size()); ++sg) {
+          const std::size_t k = copyAt(v, sg);
+          const Assn post = withAtoms(a->post, atomsOf[k]);
+          if (!feasible(post)) continue;
+          // the first time: the full candidates; then those the post keeps
+          const Assn& from = live[k] ? inv[k] : full[k];
+          Assn kept;
+          for (const Lin& e : from)
+            if (farkas(post, e)) kept.push_back(e);
+          if (!live[k] || kept.size() != inv[k].size()) {
+            live[k] = true;
+            inv[k] = kept;
+            dirty[k] = true;
+          }
+        }
+      }
+    }
+    for (bool d : dirty)
+      if (d) return awhy = "the invariants did not settle", std::nullopt;
+
+    // only the copies some run reaches, numbered again
+    std::vector<std::size_t> idx(C, 0);
+    std::size_t L = 0;
+    for (std::size_t k = 0; k < C; ++k)
+      if (live[k]) idx[k] = L++;
+    // the segments: the entry, one per leaf of each copy's trees, the exits
+    std::vector<SegC> segs;
+    auto slotOf = [&](std::size_t k) { return static_cast<int>(idx[k] + 2); };
+    struct LeafInfo {
+      bool dead;
+      std::size_t target;
+      std::size_t seg;
+    };
+    // the leaves of the tree of an edge from (P, slot) with the program `node` (annotated, its
+    // postcondition `post`) into the node `v`
+    auto leavesOf = [&](const NodeP& node, const Assn& post, const Assn& P, int slot, std::size_t v) {
+      std::vector<LeafInfo> ls;
+      for (std::size_t sg = 0; sg < (std::size_t(1) << preds[v].size()); ++sg) {
+        const std::size_t k = copyAt(v, sg);
+        const Assn q = withAtoms(post, atomsOf[k]);
+        const bool dead = !feasible(q) || !live[k];
+        Node sq;
+        sq.kind = Node::Seq;
+        sq.mid = post;
+        sq.c1 = node;
+        sq.c2 = nAssume(0, atomsOf[k]);
+        ls.push_back(LeafInfo{dead, idx[k], segs.size()});
+        segs.push_back(SegC{an.weaken(P, q, mk(sq)), P, slot, dead ? Assn{falseLin} : inv[k], dead ? 1 : slotOf(k)});
+      }
+      return ls;
+    };
+    std::vector<LeafInfo> entryLeaves = leavesOf(nSkip(), pre, pre, 0, 0);
+    struct CopyEdge {
+      std::size_t copy, edge;
+      std::vector<LeafInfo> ls;
+    };
+    std::vector<CopyEdge> ces;
+    for (std::size_t u = 0; u < C; ++u)
+      for (std::size_t i : out[srcOf[u]]) {
+        if (!live[u]) continue;
+        auto a = an.run(gb.es[i].cmd, inv[u]);
+        if (!a) return awhy = an.why, std::nullopt;
+        ces.push_back(CopyEdge{u, i, leavesOf(a->node, a->post, inv[u], slotOf(u), gb.es[i].dst)});
+      }
+    std::vector<std::pair<std::size_t, std::size_t>> exits;  // copy, segment
+    for (std::size_t u = 0; u < C; ++u)
+      if (live[u] && (srcOf[u] == 1 || srcOf[u] == 2)) {
+        exits.push_back({u, segs.size()});
+        segs.push_back(SegC{an.weaken(inv[u], inv[u], nSkip()), inv[u], slotOf(u), Assn{}, 1});
+      }
+
+    std::optional<SegResult> r =
+        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms);
+    if (!r) return std::nullopt;
+
+    GraphCertResult res;
+    GraphCertC& g = res.cert;
+    g.pre = pre;
+    g.bound = r->potential;
+    for (std::size_t u = 0; u < C; ++u)
+      if (live[u]) g.nodes.push_back(GNodeC{srcOf[u], inv[u], r->pots[slotOf(u)]});
+    // the tree over the predicates of `v`, from the leaves in the order of the signs
+    std::function<std::shared_ptr<const GTreeC>(const std::vector<LeafInfo>&, std::size_t, std::size_t, std::size_t)>
+        tree = [&](const std::vector<LeafInfo>& ls, std::size_t v, std::size_t i, std::size_t sg) -> std::shared_ptr<const GTreeC> {
+      auto t = std::make_shared<GTreeC>();
+      if (i == preds[v].size()) {
+        const LeafInfo& l = ls[sg];
+        t->kind = l.dead ? GTreeC::Dead : GTreeC::Leaf;
+        t->v = l.target;
+        t->cert = r->progs[l.seg];
+        return t;
+      }
+      t->kind = GTreeC::Split;
+      t->g = preds[v][i];
+      t->t = tree(ls, v, i + 1, sg << 1);
+      t->f = tree(ls, v, i + 1, (sg << 1) | 1);
+      return t;
+    };
+    g.entry = tree(entryLeaves, 0, 0, 0);
+    for (const CopyEdge& ce : ces)
+      g.copies.push_back(GCopyC{idx[ce.copy], edgeNo(ce.edge), tree(ce.ls, gb.es[ce.edge].dst, 0, 0)});
+    for (const auto& [u, sgi] : exits) g.exits.push_back({idx[u], r->progs[sgi]});
+    res.numeric = r->numeric;
+    res.calls = r->calls;
+    res.copies = L;
+    res.edges = E;
+    return res;
+  };
+
+  // First the graph as it is; then, for a loop, copies of its nodes by the sign of one of its
+  // tests (control-flow refinement: the copy a run is in is chosen by the test after each edge)
+  std::vector<std::vector<PExp>> none(N);
+  std::string w0;
+  if (auto r = attempt(none, w0)) return r;
+  std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
+  for (const GEdgeC& e : gb.es) {
+    if (e.cmd->kind != Node::Assume || e.cmd->gs.size() != 1 || !reached[e.src]) continue;
+    if (sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
+    const PExp& g = e.cmd->gs[0];
+    const PExp ng = negG(g);
+    bool seen = false;
+    for (const auto& [c, q] : splits)
+      seen = seen || (c == scc[e.src] && ((q.sv == g.sv && q.c == g.c) || (q.sv == ng.sv && q.c == ng.c)));
+    if (!seen && splits.size() < kSplits) splits.push_back({scc[e.src], g});
+  }
+  for (const auto& [c, g] : splits) {
+    std::vector<std::vector<PExp>> preds(N);
+    for (std::size_t v = 0; v < N; ++v)
+      if (scc[v] == c) preds[v] = {g};
+    std::string w;
+    if (auto r = attempt(preds, w)) return r;
+  }
+  return fail(w0);
+}
+
+}  // namespace crosscheck::cert

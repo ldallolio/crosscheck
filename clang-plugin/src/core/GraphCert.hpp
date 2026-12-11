@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Luca Dall'Olio. Released under the MIT license.
+//
+// Certificates on the control-flow graph of a function (Lean `GraphCore.GraphCert`,
+// `checkGraph`; theorem `MiniC.graphValidated_sound`): from the function's mini-C source with
+// jumps, the same graph as the checker's `toGraph`; copies of its nodes with invariants (the
+// candidates that every edge keeps, as in Houdini) and potentials (one search over the
+// obligations of every edge, `synthesizeSegments`). Untrusted: the checker decides.
+#ifndef CROSSCHECK_CORE_GRAPHCERT_HPP
+#define CROSSCHECK_CORE_GRAPHCERT_HPP
+
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "Cert.hpp"
+
+namespace crosscheck::cert {
+
+struct GraphCertResult {
+  GraphCertC cert;
+  std::optional<std::pair<std::uint64_t, QCert>> numeric;
+  std::set<std::size_t> calls;  ///< the functions called (numbers of `contracts`)
+  std::size_t copies = 0, edges = 0;
+};
+
+/// A graph certificate for the function whose mini-C source with jumps is `jsource` (the JSON
+/// `{"ret": r, "body": ...}` of the exporter), under `pre`; `hints`: candidate invariants (the
+/// loop invariants of its ordinary certificate, say); `contracts`: the summaries of the
+/// functions it may call. None, with the reason in `why`, if no certificate was found.
+std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                const std::vector<std::optional<CallSummary>>& contracts,
+                                                std::string* why);
+
+}  // namespace crosscheck::cert
+
+#endif

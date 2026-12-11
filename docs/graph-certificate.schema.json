@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ldallolio/crosscheck/docs/graph-certificate.schema.json",
+  "title": "CrossCheck graph certificates (format crosscheck-graph-certificates, version 1)",
+  "description": "Certificates on the control-flow graph of a function's mini-C source (Lean GraphCore.GraphCert, checkGraph; theorem MiniC.graphValidated_sound). The shape of a file only: the verified checker decides whether a certificate holds. Certificates with potentials (PCmd), potentials and their comparison certificates are those of the format crosscheck-potential-certificates (docs/certificate-format.md) and are not described here; mini-C statements are described by the schema of crosscheck-certificates.",
+  "type": "object",
+  "properties": {
+    "format": {"const": "crosscheck-graph-certificates"},
+    "version": {"const": 1},
+    "certificates": {"type": "array", "items": {"$ref": "#/$defs/Certificate"}}
+  },
+  "required": ["format", "version", "certificates"],
+  "additionalProperties": false,
+  "$defs": {
+    "Lin": {"type": "object", "properties": {"sv": {"type": "array", "items": {"type": "integer"}}, "lv": {"type": "array", "items": {"type": "integer"}}, "c": {"type": "integer"}}, "required": ["c"]},
+    "PExp": {"type": "object", "properties": {"sv": {"type": "array", "items": {"type": "integer"}}, "c": {"type": "integer"}}, "required": ["c"]},
+    "Pot": {"type": "object", "description": "A potential (QPot) as in crosscheck-potential-certificates."},
+    "PCmd": {"type": "object", "description": "A certificate with potentials (PCmd) as in crosscheck-potential-certificates."},
+    "Tree": {
+      "description": "A case tree on the state after an edge (Lean GTree): a copy of the target, dead, or a split on g <= 0.",
+      "oneOf": [
+        {"type": "object", "properties": {"leaf": {"type": "integer", "minimum": 0}, "cert": {"$ref": "#/$defs/PCmd"}}, "required": ["leaf", "cert"], "additionalProperties": false},
+        {"type": "object", "properties": {"dead": {"$ref": "#/$defs/PCmd"}}, "required": ["dead"], "additionalProperties": false},
+        {"type": "object", "properties": {"split": {"$ref": "#/$defs/PExp"}, "then": {"$ref": "#/$defs/Tree"}, "else": {"$ref": "#/$defs/Tree"}}, "required": ["split", "then", "else"], "additionalProperties": false}
+      ]
+    },
+    "Node": {"type": "object", "properties": {"src": {"type": "integer", "minimum": 0}, "inv": {"type": "array", "items": {"$ref": "#/$defs/Lin"}}, "pot": {"$ref": "#/$defs/Pot"}}, "required": ["src", "inv", "pot"], "additionalProperties": false},
+    "Certificate": {
+      "type": "object",
+      "properties": {
+        "function": {"type": "string"},
+        "variables": {"type": "array", "items": {"type": "string"}},
+        "pre": {"type": "array", "items": {"$ref": "#/$defs/Lin"}},
+        "bound": {"$ref": "#/$defs/Pot"},
+        "post": {"type": "array", "items": {"$ref": "#/$defs/Lin"}},
+        "nodes": {"type": "array", "items": {"$ref": "#/$defs/Node"}},
+        "entry": {"$ref": "#/$defs/Tree"},
+        "copies": {"type": "array", "items": {"type": "object", "properties": {"node": {"type": "integer", "minimum": 0}, "edge": {"type": "integer", "minimum": 0}, "tree": {"$ref": "#/$defs/Tree"}}, "required": ["node", "edge", "tree"], "additionalProperties": false}},
+        "exits": {"type": "array", "items": {"type": "object", "properties": {"node": {"type": "integer", "minimum": 0}, "cert": {"$ref": "#/$defs/PCmd"}}, "required": ["node", "cert"], "additionalProperties": false}},
+        "jsource": {"type": "object", "properties": {"ret": {"type": "integer"}, "body": {"$ref": "certificate-format.schema.json#/$defs/JStmt"}}, "required": ["body"]},
+        "contracts": {"type": "array"},
+        "numeric": {"type": "object", "properties": {"bound": {"type": "integer", "minimum": 0}, "cert": {"type": "object"}}, "required": ["bound", "cert"]}
+      },
+      "required": ["function", "pre", "bound", "post", "nodes", "entry", "copies", "exits", "jsource"],
+      "additionalProperties": false
+    }
+  }
+}

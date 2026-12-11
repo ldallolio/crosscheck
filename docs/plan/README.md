@@ -254,6 +254,17 @@ Considered and dropped (2026-12-01): one checker node for the affine loop forms 
 over a dispatch of cases; it changes the certificate format and the programs that
 validation compares, so the old nodes would have to stay as abbreviations.
 
+## Graph-based engine (started 2026-12-11)
+
+Design and milestones in `docs/plan/graph-engine.md`: certificates as annotated refinements of
+the source's control-flow graph (control-flow refinement checked, not trusted), one
+obligation per edge by `checkPot`, potentials of all nodes from one linear program. Done
+(2026-12-11): Lean (`graphValidated_sound`, an example by `decide`), the checker program, the
+generator (option `graph-certificates`), Paper I. Measured: TPDB 240 functions against 280
+for certificates with potentials (15 only by the graph), TACLeBench 157 against 160, about 7
+times slower; no special case retired yet. Next steps in `graph-engine.md` (the `t07` gap,
+straight-line chains as one segment).
+
 ## The TPDB gap on 2026-12-11 (36 programs)
 
 Rebuilt from a full run: 38 programs bounded by KoAT2 or CoFloCo and not certified, by the

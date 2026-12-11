@@ -79,6 +79,7 @@ struct FunctionReport {
   std::optional<std::uint64_t> certificateBound;  ///< the certified bound at the largest admissible arguments
   std::string certificateSummary;  ///< the certified bound as a function of the parameters
   std::string potCertificate;  ///< `pot-certificates`: the potential found, or why none
+  std::string graphCertificate;  ///< `graph-certificates`: the bound found, or why none
   bool potFound = false;       ///< a certificate with potentials was written
   /// `pot-certificates`: a number that the precondition gives the potential (in the certificate;
   /// it holds only once crosscheck-check accepts it, Lean `checkPot_num_le`).
@@ -112,6 +113,7 @@ struct Report {
   /// Certificates in the JSON format of `cert::toJson` (one per emitted function).
   std::vector<std::string> certificates;
   std::vector<std::string> potCertificates;  ///< certificates with potentials (`pot-certificates`)
+  std::vector<std::string> graphCertificates;  ///< certificates on the graph (`graph-certificates`)
 
   const FunctionReport* find(const std::string& name) const {
     for (const FunctionReport& f : functions)

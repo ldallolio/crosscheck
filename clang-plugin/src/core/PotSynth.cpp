@@ -2439,10 +2439,16 @@ std::optional<LSolution> solveEBounded(const Builder& b, int A0, int Bz, const s
 
 }  // namespace
 
-std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
-                                              std::string* why,
-                                              const std::vector<std::optional<CallSummary>>& contracts,
-                                              const RecCtxC* rec, const ArraysC* arrays) {
+/// The search over a list of segments between slots (`SegC`): slot 0 is the potential at the
+/// entry (`pre`), slot 1 the potential 0 at the end; `synthesizePotentials` is one segment from
+/// slot 0 to slot 1, `synthesizeSegments` one per edge of a graph certificate.
+static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nslots, const Assn& pre,
+                                          std::string* why,
+                                          const std::vector<std::optional<CallSummary>>& contracts,
+                                          const RecCtxC* rec, const ArraysC* arrays,
+                                          std::vector<PNodeP>* progsOut, std::vector<Pot>* potsOut,
+                                          const std::vector<Lin>& loopTermsIn = {},
+                                          const std::vector<Lin>& testTermsIn = {}) {
   const std::uint64_t stopsBefore = clockStops();
   // Logarithms `log2 max(1, e)` as cells of a pretend array (`kLogArr`): the function's own terms,
   // the callees' at the arguments of each call, and what they become before each assignment.
@@ -2471,8 +2477,11 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       for (const CaseBody& cb : m.cases)
         if (cb.body) walk(*cb.body);
     };
-    walk(body);
-    seeA(pre); seeA(post);
+    for (const SegC& sg : segs) {
+      walk(*sg.body);
+      seeA(sg.P); seeA(sg.Q);
+    }
+    seeA(pre);
     for (const CellC& c : logAc.cells) top = std::max(top, c.code + 1);
     auto cellFor = [&](PExp e) {
       while (!e.sv.empty() && e.sv.back() == 0) e.sv.pop_back();
@@ -2503,14 +2512,20 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   b.contracts = contracts;
   b.rec = rec;
   b.ownLogs = ownLogs;
-  b.collectGhosts(body);
-  const int A0 = b.slot(), Bz = b.slot();
-  const Assn P0 = b.filt(pre), Q0 = b.filt(post);
-  std::unique_ptr<Skel> sk = b.conv(body, P0, A0, Q0, Bz);
-  if (!sk) {
-    if (why) *why = b.why;
-    return std::nullopt;
+  for (const SegC& sg : segs) b.collectGhosts(*sg.body);
+  for (int i = 0; i < nslots; ++i) b.slot();
+  const int A0 = 0, Bz = 1;
+  const Assn P0 = b.filt(pre);
+  std::vector<std::unique_ptr<Skel>> sks;
+  for (const SegC& sg : segs) {
+    sks.push_back(b.conv(*sg.body, b.filt(sg.P), sg.A, b.filt(sg.Q), sg.B));
+    if (!sks.back()) {
+      if (why) *why = b.why;
+      return std::nullopt;
+    }
   }
+  for (const Lin& t : loopTermsIn) b.loopTerms.push_back(t), b.loopTermDepth.push_back(0);
+  for (const Lin& t : testTermsIn) b.testTerms.push_back(t);
   // The facts of the logarithms, from the premises (Lean `LgCert`): each at least 0; one at least 1
   // below another whose argument is at least 2 and at least twice its own (`half`); at most another
   // whose argument is at least its own (`same`); 0 when its argument is at most 1 (`small`); at most
@@ -3369,7 +3384,14 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
       return std::none_of(t.second.begin(), t.second.end(), [&](const Lin& e) { return touches(e, f.xs); });
     });
   }
-  std::shared_ptr<const PNode> prog = inst(*sk);
+  std::shared_ptr<const PNode> prog;
+  for (const auto& sk : sks) {
+    PNodeP pr = inst(*sk);
+    if (!prog) prog = pr;
+    if (progsOut) progsOut->push_back(pr);
+  }
+  if (potsOut)
+    for (int i = 0; i < nslots; ++i) potsOut->push_back(flatL(val[i]));
   Pot entryPot = flatL(val[A0]);
   if (!err.empty()) {
     if (why) *why = err;
@@ -3383,6 +3405,33 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
     else res.numeric.reset();
   }
   return res;
+}
+
+std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,
+                                              std::string* why,
+                                              const std::vector<std::optional<CallSummary>>& contracts,
+                                              const RecCtxC* rec, const ArraysC* arrays) {
+  const std::vector<SegC> segs{SegC{std::make_shared<const Node>(body), pre, 0, post, 1}};
+  return synthImpl(segs, 2, pre, why, contracts, rec, arrays, nullptr, nullptr);
+}
+
+std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
+                                            std::string* why,
+                                            const std::vector<std::optional<CallSummary>>& contracts,
+                                            const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms) {
+  SegResult out;
+  std::optional<PotResult> r =
+      synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms);
+  if (!r) return std::nullopt;
+  if (r->scale != 1) {
+    if (why) *why = "the potentials need a divisor, which graph certificates do not have";
+    return std::nullopt;
+  }
+  out.potential = r->potential;
+  out.numeric = r->numeric;
+  out.calls = r->calls;
+  out.clockStopped = r->clockStopped;
+  return out;
 }
 
 namespace {
