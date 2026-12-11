@@ -7201,6 +7201,16 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     cands.push_back(Lin{cert::vsmul(-1, cert::unitVec(f)), {}, 0});  // f >= 0
     cands.push_back(Lin{cert::unitVec(f), {}, -1});                  // f <= 1
   }
+  // The analysis' potential is not negative: it proves `pot >= 1` only where the body
+  // takes a step (`y < n` or `y < m` before `y++`), the certificate needs a fact at the
+  // head; an iteration that leaves by a jump keeps it (`n + m - y >= 0`, then
+  // `pot + c (1 - f) >= 1` while no flag is set).
+  if (std::optional<Lin> nonneg = [&]() -> std::optional<Lin> {
+        Assn one = cert::normalize({Lin{cert::vsmul(-1, pot.sv), {}, -pot.c}});
+        if (one.empty() || !cert::farkas(entry, one[0])) return std::nullopt;
+        return one[0];
+      }())
+    cands.push_back(*nonneg);
   // In the second attempt (`preferSize`), the entry's own facts too: a relation that the
   // entry sets and the body keeps (`b = size`, then `b = t` with `t < b`: `b <= size`).
   if (cc.preferSize && entry.size() <= 64) cands.insert(cands.end(), entry.begin(), entry.end());
@@ -7215,6 +7225,26 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   const int myTier = cc.tierMode;
   cc.tierMode = 0;
   if (myTier != 0) {
+    // The entry's facts with its logical variables eliminated (Fourier-Motzkin: the logical
+    // variables moved to program slots after the last one), none if it grows past 64 facts.
+    auto entryOnProgram = [&]() {
+      std::size_t nv = 0, nl = 0;
+      for (const Lin& e : entry) nv = std::max(nv, e.sv.size()), nl = std::max(nl, e.lv.size());
+      if (nl == 0 || entry.size() > 64) return Assn{};
+      Assn m;
+      for (Lin e : entry) {
+        e.sv.resize(nv + nl, 0);
+        for (std::size_t i = 0; i < e.lv.size(); ++i) e.sv[nv + i] = e.lv[i];
+        e.lv.clear();
+        m.push_back(std::move(e));
+      }
+      m = cert::normalize(m);
+      for (std::size_t i = 0; i < nl; ++i) {
+        if (cert::mentions(m, nv + i)) m = cert::normalize(cert::eliminatePlain(m, nv + i));
+        if (m.size() > 64) return Assn{};
+      }
+      return m;
+    };
     auto tier = [&](bool potOnly, std::size_t maxBase, std::int64_t maxM) {
       Assn out, ivs;
       for (const auto& [vd, x] : cc.var) {
@@ -7230,10 +7260,22 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
             if (pot.sv[x] != 0 && cert::coeff(e.sv, x) != 0) return true;
           return false;
         };
+        // First the facts on the program variables alone: the ranges, the entry's facts
+        // without logical variables and what the entry says of the program variables once
+        // its logical variables are eliminated (in `symbolic` mode `l < h` may be only
+        // `l - h <= g`, `g <= -1`: `l - h + 1 <= 0` weakened by the flag holds after the
+        // iteration that breaks, `l - h - g <= 0` does not). Then the entry's facts with
+        // logical variables, as long as the base stays within `maxBase` (in `symbolic`
+        // mode the entry relates every variable to its logical ones, which crowded these out).
         Assn base;
         for (const Lin& e : ivs) if (onPot(e)) base.push_back(e);
-        for (const Lin& e : entry) if (onPot(e)) base.push_back(e);
+        for (const Lin& e : entry) if (onPot(e) && e.lv.empty()) base.push_back(e);
+        for (const Lin& e : entryOnProgram()) if (onPot(e)) base.push_back(e);
         base = cert::normalize(base);
+        Assn withLv = base;
+        for (const Lin& e : entry) if (onPot(e) && !e.lv.empty()) withLv.push_back(e);
+        withLv = cert::normalize(withLv);
+        if (withLv.size() <= maxBase) base = std::move(withLv);
         if (base.size() <= maxBase)
           for (const Lin& e : base)
             for (std::size_t f : exitFlags)
@@ -7438,6 +7480,14 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     cands = std::move(pruned);
   }
   const Assn& inv = cands;
+  if (std::getenv("CROSSCHECK_GEN_DEBUG")) {
+    llvm::errs() << "[gen] invariant (tier " << myTier << ", nest " << cc.loopNest << ", line "
+                 << ctx_.getSourceManager().getSpellingLineNumber(loop->getBeginLoc()) << "):";
+    for (const Lin& e : inv) llvm::errs() << "  " << cert::linString(e, cc.names) << " <= 0;";
+    llvm::errs() << "\n  entry:";
+    for (const Lin& e : entry) llvm::errs() << "  " << cert::linString(e, cc.names) << " <= 0;";
+    llvm::errs() << "\n";
+  }
 
   // The potential mode: the loop with its invariant, no potential (core/PotSynth).
   if (cc.potMode) {
@@ -7824,6 +7874,18 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     }
     potentials.insert(potentials.begin(), scaled.begin(), scaled.end());
   }
+  // Last, each potential with decrease 1 where its decrease is larger (it also decreases
+  // by 1): a loop whose body bound is symbolic needs decrease 1 for the product bound
+  // (Lean `loopBoundOk`, third form); `h - l` falls by 2 when `l++` and `h--` both run.
+  {
+    std::vector<std::pair<PExp, std::uint64_t>> unit;
+    for (const auto& [p0, d0] : potentials)
+      if (d0 > 1 && std::none_of(potentials.begin(), potentials.end(), [&](const auto& q) {
+            return q.second == 1 && q.first.sv == p0.sv && q.first.c == p0.c;
+          }))
+        unit.push_back({p0, 1});
+    potentials.insert(potentials.end(), unit.begin(), unit.end());
+  }
   std::string lastWhy;
   // The candidates are compared by their bound at the largest admissible parameters;
   // the first one wins a tie.
@@ -7952,6 +8014,11 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
             posCert = pc2;
           }
         }
+    }
+    if (!posCert && std::getenv("CROSSCHECK_GEN_DEBUG")) {
+      llvm::errs() << "[gen] not positive (tier " << myTier << "): pot " << cert::linString(Lin{potc.sv, {}, potc.c}, cc.names)
+                   << " >= " << d << " under\n";
+      for (const Lin& e : guardInv) llvm::errs() << "    " << cert::linString(e, cc.names) << " <= 0\n";
     }
     if (!posCert) { lastWhy = "the potential is not shown positive by the invariant"; continue; }
     // Entry bound: symbolic in the parameters if possible, else a constant.
@@ -8193,6 +8260,10 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   }
   }
   if (best) return best;
+  if (std::getenv("CROSSCHECK_GEN_DEBUG"))
+    llvm::errs() << "[gen] loop failed: why=" << lastWhy << " preferSize=" << cc.preferSize << " tiered=" << cc.tiered
+                 << " tier=" << myTier << " nest=" << cc.loopNest << " budget=" << searchBudgetLeft()
+                 << " z3=" << (cert::z3Calls() - z3AtStart) << "\n";
   // Second attempt: an outermost loop again with more candidate invariants (`tierMode`),
   // its inner loops lowered with the usual ones (not for inner loops: an enclosing loop
   // lowers them many times), at most six rounds of the invariant search, and only if the
