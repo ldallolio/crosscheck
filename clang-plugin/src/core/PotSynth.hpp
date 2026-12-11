@@ -119,9 +119,13 @@ struct SegResult {
 };
 /// The potentials of every slot at once, by the searches of `synthesizePotentials` over the
 /// obligations of all segments (one linear program; Lean `checkPot` on each segment).
+/// `loopTerms`, `testTerms`: candidate terms of the potentials (the tests of the graph's loops,
+/// of its other tests), as those of loops and conditionals in a structured program.
 std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
                                             std::string* why,
-                                            const std::vector<std::optional<CallSummary>>& contracts);
+                                            const std::vector<std::optional<CallSummary>>& contracts,
+                                            const std::vector<Lin>& loopTerms = {},
+                                            const std::vector<Lin>& testTerms = {});
 
 }  // namespace crosscheck::cert
 

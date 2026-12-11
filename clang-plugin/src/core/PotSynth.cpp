@@ -2446,7 +2446,9 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
                                           std::string* why,
                                           const std::vector<std::optional<CallSummary>>& contracts,
                                           const RecCtxC* rec, const ArraysC* arrays,
-                                          std::vector<PNodeP>* progsOut, std::vector<Pot>* potsOut) {
+                                          std::vector<PNodeP>* progsOut, std::vector<Pot>* potsOut,
+                                          const std::vector<Lin>& loopTermsIn = {},
+                                          const std::vector<Lin>& testTermsIn = {}) {
   const std::uint64_t stopsBefore = clockStops();
   // Logarithms `log2 max(1, e)` as cells of a pretend array (`kLogArr`): the function's own terms,
   // the callees' at the arguments of each call, and what they become before each assignment.
@@ -2522,6 +2524,8 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       return std::nullopt;
     }
   }
+  for (const Lin& t : loopTermsIn) b.loopTerms.push_back(t), b.loopTermDepth.push_back(0);
+  for (const Lin& t : testTermsIn) b.testTerms.push_back(t);
   // The facts of the logarithms, from the premises (Lean `LgCert`): each at least 0; one at least 1
   // below another whose argument is at least 2 and at least twice its own (`half`); at most another
   // whose argument is at least its own (`same`); 0 when its argument is at most 1 (`small`); at most
@@ -3413,9 +3417,11 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
 std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
                                             std::string* why,
-                                            const std::vector<std::optional<CallSummary>>& contracts) {
+                                            const std::vector<std::optional<CallSummary>>& contracts,
+                                            const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms) {
   SegResult out;
-  std::optional<PotResult> r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots);
+  std::optional<PotResult> r =
+      synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms);
   if (!r) return std::nullopt;
   if (r->scale != 1) {
     if (why) *why = "the potentials need a divisor, which graph certificates do not have";

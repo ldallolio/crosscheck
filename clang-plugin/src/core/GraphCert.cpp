@@ -793,6 +793,7 @@ struct Annotator {
 // --- The certificate --------------------------------------------------------------------------
 
 constexpr std::size_t kCandidates = 64;
+constexpr std::size_t kSplits = 6;  ///< predicates tried for the copies of a loop, one at a time
 
 }  // namespace
 
@@ -815,28 +816,52 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // the checker's number of the edge made `i`-th
   auto edgeNo = [&](std::size_t i) { return E - 1 - i; };
 
-  // the nodes reached from the entry; one copy of each (copy number = position)
   std::vector<std::vector<std::size_t>> out(N);
   for (std::size_t i = 0; i < E; ++i) out[gb.es[i].src].push_back(i);
-  std::vector<std::size_t> copyOf(N, static_cast<std::size_t>(-1)), srcOf;
+  // the nodes reached from the entry
+  std::vector<bool> reached(N, false);
   {
     std::vector<std::size_t> stack{0};
-    copyOf[0] = 0;
-    srcOf.push_back(0);
+    reached[0] = true;
     while (!stack.empty()) {
       const std::size_t u = stack.back();
       stack.pop_back();
-      for (std::size_t i : out[u]) {
-        const std::size_t v = gb.es[i].dst;
-        if (copyOf[v] == static_cast<std::size_t>(-1)) {
-          copyOf[v] = srcOf.size();
-          srcOf.push_back(v);
-          stack.push_back(v);
-        }
-      }
+      for (std::size_t i : out[u])
+        if (!reached[gb.es[i].dst]) reached[gb.es[i].dst] = true, stack.push_back(gb.es[i].dst);
     }
   }
-  const std::size_t C = srcOf.size();
+  // the strongly connected components of the graph (Tarjan), for the loops
+  std::vector<std::size_t> scc(N, 0), sccSize;
+  {
+    std::vector<long> idx(N, -1), low(N, 0);
+    std::vector<bool> on(N, false);
+    std::vector<std::size_t> st;
+    long counter = 0;
+    std::function<void(std::size_t)> visit = [&](std::size_t u) {
+      idx[u] = low[u] = counter++;
+      st.push_back(u);
+      on[u] = true;
+      for (std::size_t i : out[u]) {
+        const std::size_t v = gb.es[i].dst;
+        if (idx[v] < 0) visit(v), low[u] = std::min(low[u], low[v]);
+        else if (on[v]) low[u] = std::min(low[u], idx[v]);
+      }
+      if (low[u] == idx[u]) {
+        std::size_t n = 0;
+        for (;;) {
+          const std::size_t v = st.back();
+          st.pop_back();
+          on[v] = false;
+          scc[v] = sccSize.size();
+          ++n;
+          if (v == u) break;
+        }
+        sccSize.push_back(n);
+      }
+    };
+    for (std::size_t u = 0; u < N; ++u)
+      if (idx[u] < 0) visit(u);
+  }
 
   // fresh variables above every variable of the program
   std::size_t top = std::max<std::size_t>(topVar(pre), topVar(hints));
@@ -858,113 +883,211 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                              [](const Lin& e) { return coeff(e.sv, kChoiceVar) != 0 || coeff(e.sv, kCostVar) != 0; }),
               cands.end());
   if (cands.size() > kCandidates) cands.resize(kCandidates);
+  const Lin falseLin{{}, {}, 1};
+  // candidate terms of the potentials: what is left of each test inside a loop (`1 - g`, at least 1
+  // where `g <= 0` holds), and of the other tests
+  std::vector<Lin> loopTerms, testTerms;
+  for (const GEdgeC& e : gb.es)
+    if (e.cmd->kind == Node::Assume && reached[e.src])
+      for (const PExp& g : e.cmd->gs) {
+        const Lin gap{vsmul(-1, g.sv), {}, 1 - g.c};
+        (sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst] ? loopTerms : testTerms).push_back(gap);
+      }
 
-  // Houdini: every copy starts with every candidate; a candidate that some edge does not keep
-  // is dropped, until every edge keeps the invariant of its target
-  std::vector<Assn> inv(C, cands);
-  {
-    Assn kept;
-    for (const Lin& e : inv[0])
-      if (farkas(pre, e)) kept.push_back(e);
-    inv[0] = kept;
-  }
-  std::vector<bool> dirty(C, true);
-  for (std::size_t round = 0, limit = C * (cands.size() + 2) + 8; round < limit; ++round) {
-    std::size_t u = C;
-    for (std::size_t k = 0; k < C; ++k)
-      if (dirty[k]) { u = k; break; }
-    if (u == C) break;
-    dirty[u] = false;
-    if (!feasible(inv[u])) continue;
-    for (std::size_t i : out[srcOf[u]]) {
-      auto a = an.run(gb.es[i].cmd, inv[u]);
-      if (!a) return fail(an.why);
-      if (!feasible(a->post)) continue;
-      const std::size_t v = copyOf[gb.es[i].dst];
-      Assn kept;
-      for (const Lin& e : inv[v])
-        if (farkas(a->post, e)) kept.push_back(e);
-      if (kept.size() != inv[v].size()) {
-        inv[v] = kept;
-        dirty[v] = true;
+  // One attempt with the predicates `preds[v]` of each node: a copy per sign of each (Lean: the
+  // case trees split on them after every edge into the node).
+  auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy) -> std::optional<GraphCertResult> {
+    // copies: (node, signs), numbered in order
+    std::vector<std::size_t> srcOf;
+    std::vector<std::vector<PExp>> atomsOf;  // the atoms of the copy's signs, in the order of `preds`
+    std::vector<std::size_t> firstCopy(N, 0);
+    for (std::size_t v = 0; v < N; ++v) {
+      firstCopy[v] = srcOf.size();
+      if (!reached[v]) continue;
+      const std::size_t P = preds[v].size();
+      for (std::size_t sg = 0; sg < (std::size_t(1) << P); ++sg) {
+        std::vector<PExp> at;
+        for (std::size_t i = 0; i < P; ++i) at.push_back((sg >> (P - 1 - i)) & 1 ? negG(preds[v][i]) : preds[v][i]);
+        srcOf.push_back(v);
+        atomsOf.push_back(at);
       }
     }
-  }
-  for (bool d : dirty)
-    if (d) return fail("the invariants did not settle");
-
-  // the segments: the entry, one per copy and edge, the exits
-  std::vector<SegC> segs;
-  auto slotOf = [](std::size_t k) { return static_cast<int>(k + 2); };
-  const Lin falseLin{{}, {}, 1};
-  struct Leaf {
-    std::size_t copy, edge;
-    bool dead;
-    std::size_t target;
-  };
-  std::vector<Leaf> leaves;
-  // the entry: `skip` from the precondition to the copy of node 0
-  {
-    Node sq;
-    sq.kind = Node::Seq;
-    sq.mid = pre;
-    sq.c1 = nSkip();
-    sq.c2 = nAssume(0, {});
-    segs.push_back(SegC{an.weaken(pre, pre, mk(sq)), pre, 0, inv[0], slotOf(0)});
-  }
-  for (std::size_t u = 0; u < C; ++u)
-    for (std::size_t i : out[srcOf[u]]) {
-      auto a = an.run(gb.es[i].cmd, inv[u]);
-      if (!a) return fail(an.why);
-      const bool dead = !feasible(a->post);
-      const std::size_t v = copyOf[gb.es[i].dst];
-      Node sq;
-      sq.kind = Node::Seq;
-      sq.mid = a->post;
-      sq.c1 = a->node;
-      sq.c2 = nAssume(0, {});
-      segs.push_back(SegC{an.weaken(inv[u], a->post, mk(sq)), inv[u], slotOf(u), dead ? Assn{falseLin} : inv[v],
-                          dead ? 1 : slotOf(v)});
-      leaves.push_back(Leaf{u, i, dead, v});
+    const std::size_t C = srcOf.size();
+    // the copy of `v` with the signs `sg` (bit `P - 1 - i` set: predicate `i` fails)
+    auto copyAt = [&](std::size_t v, std::size_t sg) { return firstCopy[v] + sg; };
+    auto withAtoms = [](Assn p, const std::vector<PExp>& at) {
+      for (const PExp& g : at) p.push_back(toLin(g));
+      return p;
+    };
+    std::vector<Assn> inv(C);
+    for (std::size_t k = 0; k < C; ++k) inv[k] = dedupe(withAtoms(cands, atomsOf[k]));
+    // the entry: what the precondition with the atoms of each copy of node 0 keeps
+    std::vector<bool> dirty(C, false);
+    for (std::size_t sg = 0; sg < (std::size_t(1) << preds[0].size()); ++sg) {
+      const std::size_t k = copyAt(0, sg);
+      const Assn p = withAtoms(pre, atomsOf[k]);
+      Assn kept;
+      if (feasible(p))
+        for (const Lin& e : inv[k])
+          if (farkas(p, e)) kept.push_back(e);
+      inv[k] = feasible(p) ? kept : Assn{falseLin};
+      dirty[k] = true;
     }
-  std::vector<std::size_t> exitCopies;
-  for (std::size_t u = 0; u < C; ++u)
-    if (srcOf[u] == 1 || srcOf[u] == 2) {
-      segs.push_back(SegC{an.weaken(inv[u], inv[u], nSkip()), inv[u], slotOf(u), Assn{}, 1});
-      exitCopies.push_back(u);
+    // Houdini: a candidate that some edge does not keep is dropped, until every edge keeps the
+    // invariant of its target; copies never reached keep `1 <= 0`
+    std::vector<bool> live(C, false);
+    for (std::size_t k = 0; k < C; ++k)
+      if (srcOf[k] == 0 && feasible(inv[k])) live[k] = true;
+    for (std::size_t k = 0; k < C; ++k)
+      if (srcOf[k] != 0) inv[k] = Assn{falseLin};
+    std::vector<Assn> full(C);
+    for (std::size_t k = 0; k < C; ++k) full[k] = dedupe(withAtoms(cands, atomsOf[k]));
+    std::size_t limit = C * (cands.size() + 4) + 16;
+    for (std::size_t round = 0; round < limit; ++round) {
+      std::size_t u = C;
+      for (std::size_t k = 0; k < C; ++k)
+        if (dirty[k]) { u = k; break; }
+      if (u == C) break;
+      dirty[u] = false;
+      if (!live[u] || !feasible(inv[u])) continue;
+      for (std::size_t i : out[srcOf[u]]) {
+        auto a = an.run(gb.es[i].cmd, inv[u]);
+        if (!a) return awhy = an.why, std::nullopt;
+        if (!feasible(a->post)) continue;
+        const std::size_t v = gb.es[i].dst;
+        for (std::size_t sg = 0; sg < (std::size_t(1) << preds[v].size()); ++sg) {
+          const std::size_t k = copyAt(v, sg);
+          const Assn post = withAtoms(a->post, atomsOf[k]);
+          if (!feasible(post)) continue;
+          // the first time: the full candidates; then those the post keeps
+          const Assn& from = live[k] ? inv[k] : full[k];
+          Assn kept;
+          for (const Lin& e : from)
+            if (farkas(post, e)) kept.push_back(e);
+          if (!live[k] || kept.size() != inv[k].size()) {
+            live[k] = true;
+            inv[k] = kept;
+            dirty[k] = true;
+          }
+        }
+      }
     }
+    for (bool d : dirty)
+      if (d) return awhy = "the invariants did not settle", std::nullopt;
 
-  std::string swhy;
-  std::optional<SegResult> r = synthesizeSegments(segs, static_cast<int>(C + 2), pre, &swhy, contracts);
-  if (!r) return fail(swhy);
+    // only the copies some run reaches, numbered again
+    std::vector<std::size_t> idx(C, 0);
+    std::size_t L = 0;
+    for (std::size_t k = 0; k < C; ++k)
+      if (live[k]) idx[k] = L++;
+    // the segments: the entry, one per leaf of each copy's trees, the exits
+    std::vector<SegC> segs;
+    auto slotOf = [&](std::size_t k) { return static_cast<int>(idx[k] + 2); };
+    struct LeafInfo {
+      bool dead;
+      std::size_t target;
+      std::size_t seg;
+    };
+    // the leaves of the tree of an edge from (P, slot) with the program `node` (annotated, its
+    // postcondition `post`) into the node `v`
+    auto leavesOf = [&](const NodeP& node, const Assn& post, const Assn& P, int slot, std::size_t v) {
+      std::vector<LeafInfo> ls;
+      for (std::size_t sg = 0; sg < (std::size_t(1) << preds[v].size()); ++sg) {
+        const std::size_t k = copyAt(v, sg);
+        const Assn q = withAtoms(post, atomsOf[k]);
+        const bool dead = !feasible(q) || !live[k];
+        Node sq;
+        sq.kind = Node::Seq;
+        sq.mid = post;
+        sq.c1 = node;
+        sq.c2 = nAssume(0, atomsOf[k]);
+        ls.push_back(LeafInfo{dead, idx[k], segs.size()});
+        segs.push_back(SegC{an.weaken(P, q, mk(sq)), P, slot, dead ? Assn{falseLin} : inv[k], dead ? 1 : slotOf(k)});
+      }
+      return ls;
+    };
+    std::vector<LeafInfo> entryLeaves = leavesOf(nSkip(), pre, pre, 0, 0);
+    struct CopyEdge {
+      std::size_t copy, edge;
+      std::vector<LeafInfo> ls;
+    };
+    std::vector<CopyEdge> ces;
+    for (std::size_t u = 0; u < C; ++u)
+      for (std::size_t i : out[srcOf[u]]) {
+        if (!live[u]) continue;
+        auto a = an.run(gb.es[i].cmd, inv[u]);
+        if (!a) return awhy = an.why, std::nullopt;
+        ces.push_back(CopyEdge{u, i, leavesOf(a->node, a->post, inv[u], slotOf(u), gb.es[i].dst)});
+      }
+    std::vector<std::pair<std::size_t, std::size_t>> exits;  // copy, segment
+    for (std::size_t u = 0; u < C; ++u)
+      if (live[u] && (srcOf[u] == 1 || srcOf[u] == 2)) {
+        exits.push_back({u, segs.size()});
+        segs.push_back(SegC{an.weaken(inv[u], inv[u], nSkip()), inv[u], slotOf(u), Assn{}, 1});
+      }
 
-  GraphCertResult res;
-  GraphCertC& g = res.cert;
-  g.pre = pre;
-  g.bound = r->potential;
-  for (std::size_t u = 0; u < C; ++u) g.nodes.push_back(GNodeC{srcOf[u], inv[u], r->pots[slotOf(u)]});
-  auto leafT = [&](std::size_t v, const PNodeP& p) {
-    auto t = std::make_shared<GTreeC>();
-    t->kind = GTreeC::Leaf;
-    t->v = v;
-    t->cert = p;
-    return t;
+    std::optional<SegResult> r =
+        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms);
+    if (!r) return std::nullopt;
+
+    GraphCertResult res;
+    GraphCertC& g = res.cert;
+    g.pre = pre;
+    g.bound = r->potential;
+    for (std::size_t u = 0; u < C; ++u)
+      if (live[u]) g.nodes.push_back(GNodeC{srcOf[u], inv[u], r->pots[slotOf(u)]});
+    // the tree over the predicates of `v`, from the leaves in the order of the signs
+    std::function<std::shared_ptr<const GTreeC>(const std::vector<LeafInfo>&, std::size_t, std::size_t, std::size_t)>
+        tree = [&](const std::vector<LeafInfo>& ls, std::size_t v, std::size_t i, std::size_t sg) -> std::shared_ptr<const GTreeC> {
+      auto t = std::make_shared<GTreeC>();
+      if (i == preds[v].size()) {
+        const LeafInfo& l = ls[sg];
+        t->kind = l.dead ? GTreeC::Dead : GTreeC::Leaf;
+        t->v = l.target;
+        t->cert = r->progs[l.seg];
+        return t;
+      }
+      t->kind = GTreeC::Split;
+      t->g = preds[v][i];
+      t->t = tree(ls, v, i + 1, sg << 1);
+      t->f = tree(ls, v, i + 1, (sg << 1) | 1);
+      return t;
+    };
+    g.entry = tree(entryLeaves, 0, 0, 0);
+    for (const CopyEdge& ce : ces)
+      g.copies.push_back(GCopyC{idx[ce.copy], edgeNo(ce.edge), tree(ce.ls, gb.es[ce.edge].dst, 0, 0)});
+    for (const auto& [u, sgi] : exits) g.exits.push_back({idx[u], r->progs[sgi]});
+    res.numeric = r->numeric;
+    res.calls = r->calls;
+    res.copies = L;
+    res.edges = E;
+    return res;
   };
-  g.entry = leafT(0, r->progs[0]);
-  for (std::size_t k = 0; k < leaves.size(); ++k) {
-    auto t = std::make_shared<GTreeC>();
-    t->kind = leaves[k].dead ? GTreeC::Dead : GTreeC::Leaf;
-    t->v = leaves[k].target;
-    t->cert = r->progs[1 + k];
-    g.copies.push_back(GCopyC{leaves[k].copy, edgeNo(leaves[k].edge), t});
+
+  // First the graph as it is; then, for a loop, copies of its nodes by the sign of one of its
+  // tests (control-flow refinement: the copy a run is in is chosen by the test after each edge)
+  std::vector<std::vector<PExp>> none(N);
+  std::string w0;
+  if (auto r = attempt(none, w0)) return r;
+  std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
+  for (const GEdgeC& e : gb.es) {
+    if (e.cmd->kind != Node::Assume || e.cmd->gs.size() != 1 || !reached[e.src]) continue;
+    if (sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
+    const PExp& g = e.cmd->gs[0];
+    const PExp ng = negG(g);
+    bool seen = false;
+    for (const auto& [c, q] : splits)
+      seen = seen || (c == scc[e.src] && ((q.sv == g.sv && q.c == g.c) || (q.sv == ng.sv && q.c == ng.c)));
+    if (!seen && splits.size() < kSplits) splits.push_back({scc[e.src], g});
   }
-  for (std::size_t k = 0; k < exitCopies.size(); ++k)
-    g.exits.push_back({exitCopies[k], r->progs[1 + leaves.size() + k]});
-  res.numeric = r->numeric;
-  res.calls = r->calls;
-  res.copies = C;
-  res.edges = E;
-  return res;
+  for (const auto& [c, g] : splits) {
+    std::vector<std::vector<PExp>> preds(N);
+    for (std::size_t v = 0; v < N; ++v)
+      if (scc[v] == c) preds[v] = {g};
+    std::string w;
+    if (auto r = attempt(preds, w)) return r;
+  }
+  return fail(w0);
 }
 
 }  // namespace crosscheck::cert
