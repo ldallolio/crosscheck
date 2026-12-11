@@ -153,6 +153,13 @@ CROSSCHECK_REALTIME void copyBytes(char *a, const char *b, unsigned long es) {
   for (unsigned long i = 0; i < es; i++) a[i] = b[i];
 }
 
+// Two calls of copyBytes: its summary has extra logical variables (-x, x - y) that its bound does
+// not use, so it is called with its parameters only (a shorter summary)
+CROSSCHECK_REALTIME void copyTwice(char *a, const char *b, unsigned long es) {
+  copyBytes(a, b, es);
+  copyBytes(a, b, es);
+}
+
 // A call of itself on n / 2: the argument is first stored into a scratch variable, with the facts
 // 2 t <= n <= 2 t + 1 (mini-C `div`), so that n falls at each call (a linear bound for now)
 CROSSCHECK_REALTIME int bits(int n) {
