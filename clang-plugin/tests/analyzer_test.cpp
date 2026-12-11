@@ -1683,6 +1683,45 @@ TEST(Symbolic, BoundInTheParametersWithoutRanges) {
   EXPECT_NE(fn(r, "nested").certificateSummary.find(")*max(0,"), std::string::npos);
 }
 
+// Loops left by `break` whose potential the certificate must show positive at the head:
+// `n + m - y` is not negative (a candidate invariant: the analysis proves `pot >= 1` only
+// where the body takes a step), and `l < h` holds while no flag is set (the entry's fact
+// weakened by the flag, `l - h + 1 - 2 f <= 0`, in the second attempt); `h - l` falls by 2
+// per iteration and is used with decrease 1 for the product bound (TPDB
+// `speedSingleSingle2`, `t62`).
+TEST(Symbolic, LoopsLeftByBreakWithPotentialsShownPositive) {
+  Options o;
+  ASSERT_TRUE(o.parse("certificates=unused.json"));
+  ASSERT_TRUE(o.parse("symbolic"));
+  o.certificatesPath.clear();
+  Report r = check(R"(
+    CROSSCHECK_COST(1) int nondet();
+    CROSSCHECK_REALTIME int single(int n, int m) {
+      int x, y;
+      if (n < 0 || m < 0) return 0;
+      x = 0; y = 0;
+      while (nondet() > 0) {
+        if (x < n) { x++; y++; }
+        else if (y < m) { x++; y++; }
+        else break;
+      }
+      return 0;
+    }
+    CROSSCHECK_REALTIME void meet(int l, int h) {
+      if (l >= h) return;
+      for (;;) {
+        do { l++; } while (l < h && nondet() > 0);
+        do { h--; } while (l < h && nondet() > 0);
+        if (l >= h) break;
+      }
+    })", o);
+  EXPECT_EQ(fn(r, "single").certificate, "emitted");
+  EXPECT_NE(fn(r, "single").certificateSummary.find("max(0,n)"), std::string::npos);
+  EXPECT_NE(fn(r, "single").certificateSummary.find("max(0,m)"), std::string::npos);
+  EXPECT_EQ(fn(r, "meet").certificate, "emitted");
+  EXPECT_NE(fn(r, "meet").certificateSummary.find("max(0,h-l)"), std::string::npos);
+}
+
 // Bounds that decrease in a parameter or depend on a difference of two: the certificate
 // has logical variables for -a and n - m as well.
 TEST(Symbolic, BoundsInNegatedParametersAndDifferences) {

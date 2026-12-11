@@ -254,6 +254,30 @@ Considered and dropped (2026-12-01): one checker node for the affine loop forms 
 over a dispatch of cases; it changes the certificate format and the programs that
 validation compares, so the old nodes would have to stay as abbreviations.
 
+## The TPDB gap on 2026-12-11 (36 programs)
+
+Rebuilt from a full run: 38 programs bounded by KoAT2 or CoFloCo and not certified, by the
+generator's stated cause: 6 "potential not shown positive by the invariant", 3 "symbolic entry
+bound with a symbolic body bound" (nests whose inner bound is a product), 10 "potential unbounded
+on entry" (mostly exponential: `size*`, `amir*`), about 13 where the search for certificates with
+potentials reaches its work limit, about 6 code shapes (`goto`, labels, assignments in tests,
+`do` loops with `break`), the rest not bounded by the analysis.
+
+Done the same day (generator only, the checker decides): the analysis' potential not negative as
+a candidate invariant (it proves `pot >= 1` only where the body takes a step; `speedSingleSingle2`,
+open since 2026-12-04, now linear); in the second attempt, the entry's facts over the program
+variables (logical variables eliminated) weakened by the exit flag, before the facts with logical
+variables, which in `symbolic` mode had crowded them out of the 12-fact limit (`t62`); each
+potential also tried with decrease 1, which the product bound needs (`t62`, `svcomp_b.18`,
+quadratic where the tools are linear). TPDB 196 -> 199 certified, 293 -> 295 either way.
+
+Next by cause: `heapsort` needs `i <= size`, true only once the guard `size > 0` has passed
+(peel the first test, `while (g) B` as `if (g) do B while (g)`); the three nests with a
+product body bound (`nestedLoop`, `nested_loop`, `AliasDarte...-nestedLoop`) need amortisation
+across three loops; the work limit of the search with potentials.
+`CROSSCHECK_GEN_DEBUG=1` prints, per loop of the certificate generator, the invariant kept with
+the entry, the failed positivity checks and the cause of a failure.
+
 ## Resets and increments of counters (next, 2026-12-04)
 
 Sinn, Zuleger and Veith (J. Autom. Reasoning 2017, open access, read 2026-12-04 except the

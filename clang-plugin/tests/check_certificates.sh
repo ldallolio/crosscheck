@@ -397,6 +397,38 @@ for f in loopus divminus grows; do
   grep -q "^ACCEPTED $f: potential .*, at most" "$out/gap.chk" && grep -q "^VALIDATED $f" "$out/gap.chk" \
     || { cat "$out/gap.chk"; echo "$f not certified"; exit 1; }
 done
+# Ordinary certificates in symbolic mode of loops left by `break` (TPDB speedSingleSingle2,
+# t62): the potential not negative as a candidate invariant, the entry's facts weakened by
+# the exit flag, decrease 1 for the product bound. Bounds in the parameters, checked.
+cat > "$out/brk.cpp" <<'CPP'
+#include <crosscheck/attributes.hpp>
+CROSSCHECK_COST(1) int nondet();
+int single(int n, int m) {
+  int x, y;
+  if (n < 0 || m < 0) return 0;
+  x = 0; y = 0;
+  while (nondet() > 0) {
+    if (x < n) { x++; y++; }
+    else if (y < m) { x++; y++; }
+    else break;
+  }
+  return 0;
+}
+void meet(int l, int h) {
+  if (l >= h) return;
+  for (;;) {
+    do { l++; } while (l < h && nondet() > 0);
+    do { h--; } while (l < h && nondet() > 0);
+    if (l >= h) break;
+  }
+}
+CPP
+"$tool" --all --opt=symbolic --opt=minic --opt=certificates="$out/brk.json" "$out/brk.cpp" \
+  -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || [ $? -eq 1 ]
+"$checker" "$out/brk.json" >"$out/brk.chk" || true
+for f in single meet; do
+  grep -q "^ACCEPTED $f: bound .*max(0," "$out/brk.chk" || { cat "$out/brk.chk"; echo "$f not certified"; exit 1; }
+done
 # An exponential term (Lean `ExpTerm`, Paper I `prop:pot-exp`): a value doubled n times, then
 # counted down, costs 2^n x; TPDB amir6 (a Fibonacci-like recurrence).
 cat > "$out/exp.cpp" <<'CPP'
