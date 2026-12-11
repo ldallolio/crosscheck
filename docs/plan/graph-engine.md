@@ -61,6 +61,15 @@ exported) are all refinements of this one form.
 5. Exact rounding, certificates per edge (`polyCertificate`, Farkas), emitted only if the
    in-process check passes; the checker decides.
 
+## Status (2026-12-11, branch `graph-engine`)
+
+Done in Lean, no `sorry`: `Graph` (`graph_sound`, the direction loop as example),
+`GraphCore` (`toGraph`, `GraphCert`, `checkGraph`), `GraphSim` (`toGraph_sim`: every `JExecD`
+execution, `do` loops with `break`/`continue` included, is a run of the graph), `GraphCheck`
+(`checkGraph_annotated`, **`graphValidated_sound`**). Not yet: an accepted certificate as a
+Lean example (by `decide`; to be produced by the generator), the checker program's reader,
+the JSON schema, the generator, Paper I and Table 1, `CLAUDE.md`'s module table.
+
 ## Milestones
 
 1. Lean `Graph`: generic theorem, examples (the direction loop of `speed_pldi09_fig4_5`

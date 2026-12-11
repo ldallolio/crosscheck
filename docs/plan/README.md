@@ -259,9 +259,9 @@ validation compares, so the old nodes would have to stay as abbreviations.
 Design and milestones in `docs/plan/graph-engine.md`: certificates as annotated refinements of
 the source's control-flow graph (control-flow refinement checked, not trusted), one
 obligation per edge by `checkPot`, potentials of all nodes from one linear program. Done:
-the generic theorem `Graph.graph_sound` (Lean, with the direction loop of
-`speed_pldi09_fig4_5` as example). Next: `GraphCore` (format, `checkGraph`, `toGraph` of mini-C
-with jumps and its simulation theorem).
+the Lean chain to the source (`graph_sound`, `toGraph_sim`, `checkGraph_annotated`,
+`graphValidated_sound`). Next: the checker program's reader, the generator, then a certificate
+checked by `decide`.
 
 ## The TPDB gap on 2026-12-11 (36 programs)
 
