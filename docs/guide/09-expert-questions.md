@@ -100,7 +100,7 @@ limitation, it says so.
   hardware.
 - **"Why the timing schema and not IPET?"** Structured code and compositionality. It
   ignores infeasible paths — although certificates do exclude some (`__kernel_cosf`).
-- **"Evaluation?"** TACLeBench kernels without annotations: in context, 143 of 220 loops
+- **"Evaluation?"** TACLeBench kernels without annotations: in context, 151 of 220 loops
   bounded, 132 equal to the flow facts; no bound below an observed loop count; identical
   to oRange on 114 of the 115 loops both bound; ScalarEvolution, KoAT2, CoFloCo and Infer compared
   too. Caveats: small kernels, untuned tools, flow facts that hold for one input.

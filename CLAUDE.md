@@ -237,7 +237,7 @@ expressions over immutable symbols + linear facts) → Z3 via Farkas (`src/core/
   `sizeof(crosscheck::detail::marker(...))`; there are no custom `[[crosscheck::...]]` attributes.
 - **Soundness rules of the analyser — do not weaken them:**
   - every fact in a `State` must be true on that path forever (symbols are immutable);
-  - candidate loop invariants are kept only if Z3 proves base case and inductive step (for a variable with no direction in the syntax, both "never above / never below its value at the loop's entry" are proposed, 2026-12-10)
+  - candidate loop invariants are kept only if Z3 proves base case and inductive step (for a variable with no direction in the syntax, both "never above / never below its value at the loop's entry" are proposed, 2026-12-10; the comparisons of the test and of the tests of nested loops, as they are and weakened by one, 2026-12-11)
     (also those of the retry made when no potential is found; the invariants handed to the
     certificate generator are hints that it must prove again);
   - unsigned results are used only when proved not to wrap; signed overflow is assumed absent (UB);
@@ -245,7 +245,7 @@ expressions over immutable symbols + linear facts) → Z3 via Farkas (`src/core/
   - pointers to objects of known size (`isPtrType`) are tracked as addresses (2026-12-10): moves
     by elements (`ptrMove`), differences divided exactly by the element size, comparisons; no range;
     every function that compares or subtracts pointers lists the same-array assumption
-    (`assumeSameArray`); certificates and mini-C follow them too (2026-12-10: `certNum`, `certStep`, pointer cases of `certAffine` and of `MiniC.exp`, `ptrObj`, `esize`; a difference of pointers to elements wider than one byte is refused there); tests `ok_pointer_*`, `no_pointer_wide_difference` in `tests/c/minic.c`;
+    (`assumeSameArray`); in the analysis, pointers moved only by multiples of a parameter `es` never written (`StrideFamily`, found from the syntax by `strideFamily`: at most one parameter per group of linked pointers, uses only in comparisons, `(p - q) / es`, call arguments and dereferences; a write of another value only if passed on until the next write in its block) are counts of steps when `1 <= es <= S` at the entry (`familyOn`): each product `X * es` proved not to wrap (`familyStep`, else an error), `(p - q) / es` exact when not negative, call arguments not passed on (2026-12-11; tests `*RuntimeSize*`, `Unsound.PointerSteps*`; `CROSSCHECK_STRIDE_DEBUG=1` prints the families and each product checked, `CROSSCHECK_INV_DEBUG=1` the invariants kept at each loop); certificates and mini-C follow them too (2026-12-10: `certNum`, `certStep`, pointer cases of `certAffine` and of `MiniC.exp`, `ptrObj`, `esize`; a difference of pointers to elements wider than one byte is refused there); tests `ok_pointer_*`, `no_pointer_wide_difference` in `tests/c/minic.c`;
   - a static local is initialised once, before the first call: its declaration does nothing
     at a call and its value on entry is unknown (as for a global); never re-run its initialiser;
   - the search budget (option `budget`, in solver work) may only stop optional searches or
@@ -273,6 +273,7 @@ expressions over immutable symbols + linear facts) → Z3 via Farkas (`src/core/
   - option `symbolic`: a loop bounded by a potential only never gets a numeric bound from the
     analyser (its cost is infinite as a number and the function's `ok` stays false); the bound
     in the parameters exists only as a certificate accepted by the checker;
+  - a function that calls itself only in one loop of its body (`recLoop`) counts the visits of the loop's head with a size potential (`recLoopPaths`: the next visit as one more call; `U >= 1` where the test fails), used only with a depth potential and when no merge mixed different self-calls (`selfCallMerges`); every run of the loop adds its paths (`recLoopBad` if one is inexact); test `Unsound.RecursionInALoopDoesNotShrink`;
   - calling contexts: expressions are evaluated on all states before they are costed; an
     argument counts only if it already has the parameter's type; functions that call
     themselves get no context; every interval end is re-checked by `entails`.

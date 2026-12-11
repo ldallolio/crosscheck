@@ -399,8 +399,14 @@ The order agreed on 2026-12-06:
      defined difference (their unknown signs made the linear search give up after its 250 cases).
      Each number of the bound is lowered again while one falls (a smaller constant lets a
      coefficient fall); `split` then gets `3 + 23 n`;
-   - TACLeBench `quicksort`: pointers, partition loops that depend on the data, `break` in a
-     function with a recursive call, and a callee defined in another file.
+   - TACLeBench `quicksort` (2026-12-11, analysis only): its two sorts get loop bounds in context
+     (14 of its 16 loops, 6 before): pointers moved in steps of the element size `es`, a parameter
+     (stride families), more invariant candidates (the loop test weakened by one, the tests of
+     nested loops), and the recursion inside the outer loop counted by visits of the loop's head
+     (`recLoop`). The partition bounds are the size of the range (up to 37 times the count of the
+     built-in input). Left: `main` stays unbounded by `quicksort_init` (floating point) and
+     `quicksort_strcmp` (a string's length); certificates do not follow stride families (the
+     generator still models addresses), and the callee defined in another file.
 
 Domains: loops bounded by the contents of arrays (sparse matrices, strings, fields of
 structures; the main blocker of CMSIS-DSP), and the cost of CMSIS-NN inference.
