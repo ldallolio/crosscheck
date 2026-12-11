@@ -28,6 +28,8 @@ import ImperativeOptimization.PotRec
 import ImperativeOptimization.PotArray
 import ImperativeOptimization.LoopRec
 import ImperativeOptimization.Graph
+import ImperativeOptimization.GraphCore
+import ImperativeOptimization.GraphSim
 import ImperativeOptimization.MiniCCore
 import ImperativeOptimization.MiniC
 import ImperativeOptimization.MiniCJumpCore

@@ -43,6 +43,30 @@ inductive GPre (Φ : ι → Cmd ι S) (E : N → Cmd ι S → N → Prop) : N �
   | edge {u v w : N} {c : Cmd ι S} {s t : S} {n m : ℕ} (h : GRun Φ E u s v t n) (he : E v c w)
       (hc : Pre Φ c t m) : GPre Φ E u s (n + m)
 
+section Runs
+variable {Φ : ι → Cmd ι S} {E : N → Cmd ι S → N → Prop}
+
+/-- One edge is a run. -/
+theorem GRun.single {u v : N} {c : Cmd ι S} {s t : S} {n : ℕ} (he : E u c v) (h : Exec Φ c s t n) :
+    GRun Φ E u s v t n := by
+  simpa using GRun.cons he h (GRun.nil (Φ := Φ) (E := E) v t)
+
+/-- Runs compose. -/
+theorem GRun.append {u v x : N} {s t r : S} {n m : ℕ} (h₁ : GRun Φ E u s v t n)
+    (h₂ : GRun Φ E v t x r m) : GRun Φ E u s x r (n + m) := by
+  induction h₁ with
+  | nil => simpa using h₂
+  | cons he hc _ ih => simpa [Nat.add_assoc] using GRun.cons he hc (ih h₂)
+
+/-- A run prefix after a run is a run prefix. -/
+theorem GPre.after {u v : N} {s t : S} {n m : ℕ} (h₁ : GRun Φ E u s v t n) (h₂ : GPre Φ E v t m) :
+    GPre Φ E u s (n + m) := by
+  cases h₂ with
+  | run h => exact GPre.run (h₁.append h)
+  | edge h he hc => simpa [Nat.add_assoc] using GPre.edge (h₁.append h) he hc
+
+end Runs
+
 /-- **An annotated refinement** of the graph `E`: copies `u'` of the nodes (`h u'`), each with
     an invariant `I u'` and a potential `A u'`. From a state of `I u'`, each edge leaving
     `h u'` costs at most `A u'` when stopped, and when completed reaches a copy of its target
