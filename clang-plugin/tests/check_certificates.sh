@@ -397,8 +397,8 @@ for f in loopus divminus grows; do
   grep -q "^ACCEPTED $f: potential .*, at most" "$out/gap.chk" && grep -q "^VALIDATED $f" "$out/gap.chk" \
     || { cat "$out/gap.chk"; echo "$f not certified"; exit 1; }
 done
-# Ordinary certificates in symbolic mode of loops left by `break` (TPDB speedSingleSingle2,
-# t62): the potential not negative as a candidate invariant, the entry's facts weakened by
+# Ordinary certificates in symbolic mode of loops left by `break` or `return` (TPDB
+# speedSingleSingle2, t62, cBench_noiseTickSize): the potential not negative as a candidate invariant, the entry's facts weakened by
 # the exit flag, decrease 1 for the product bound. Bounds in the parameters, checked.
 cat > "$out/brk.cpp" <<'CPP'
 #include <crosscheck/attributes.hpp>
@@ -422,13 +422,24 @@ void meet(int l, int h) {
     if (l >= h) break;
   }
 }
+// A `do` loop left by `return` (TPDB cBench_noiseTickSize): its first iteration lowered
+// before the loop, which then starts from `i < d`, as the elimination of jumps writes it.
+void ticks(int d) {
+  int i, j;
+  i = j = 0;
+  do {
+    if (nondet()) { i++; j = 0; }
+    if (j++ > 10000) return;
+  } while (i < d);
+}
 CPP
 "$tool" --all --opt=symbolic --opt=minic --opt=certificates="$out/brk.json" "$out/brk.cpp" \
   -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 || [ $? -eq 1 ]
 "$checker" "$out/brk.json" >"$out/brk.chk" || true
-for f in single meet; do
+for f in single meet ticks; do
   grep -q "^ACCEPTED $f: bound .*max(0," "$out/brk.chk" || { cat "$out/brk.chk"; echo "$f not certified"; exit 1; }
 done
+grep -q "^VALIDATED ticks" "$out/brk.chk" || { cat "$out/brk.chk"; echo "ticks not validated"; exit 1; }
 # An exponential term (Lean `ExpTerm`, Paper I `prop:pot-exp`): a value doubled n times, then
 # counted down, costs 2^n x; TPDB amir6 (a Fibonacci-like recurrence).
 cat > "$out/exp.cpp" <<'CPP'
