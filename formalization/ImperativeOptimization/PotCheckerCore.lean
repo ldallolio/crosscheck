@@ -143,6 +143,7 @@ structure QCert where
   poly : Option CaseTree
   /-- One per logarithmic term of the smaller potential. -/
   lg : List LgCert := []
+  deriving Repr
 
 /-- A certificate of potentials without exponential terms: one tree of cases. -/
 def qc (t : CaseTree) : QCert := ⟨t, [], some t, []⟩
@@ -401,6 +402,7 @@ inductive PCmd where
   | weaken (P' : List Lin) (A' : QPot) (Q' : List Lin) (B' : QPot)
       (certsP : List (Nat × List Nat)) (certA : QCert) (certsQ : List (Nat × List Nat))
       (certB : QCert) (c : PCmd) : PCmd
+  deriving Repr
 
 /-- The program of a certificate with potentials, as a certificate program without
     annotations: what the validation against the source compares. -/

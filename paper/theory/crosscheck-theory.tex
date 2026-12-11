@@ -1083,6 +1083,38 @@ Under the hypotheses of Theorem~\ref{thm:program-soundness}, let the body of the
 By induction on the derivation of the execution of $j$, generalised over the enclosing loops and \texttt{switch} statements and over the continuation $k$: from every state that agrees with the initial one outside the ghost variables and in which the flags of the context are $0$, the lowering of $\mathcal{E}(j)$ followed by $k$ has an execution that costs at least as much and ends in a state that again agrees outside them, with the flag of the jump taken, if any, set and $k$ skipped; an interrupted execution is matched by an execution prefix. Statements of the source and earlier functions do not touch the ghost variables, so they run alike from such states; a lowered loop evaluates its test once more after a \texttt{break}, which only adds cost; the groups of a \texttt{switch} before the one entered are skipped by the unknown choice, at no cost. Theorem~\ref{thm:validated} applied to $\mathcal{E}(j)$ concludes (\lean{sim}, \lean{validatedJ\_\allowbreak sound}).
 \end{proof}
 
+\subsection{Certificates on the control-flow graph}
+\label{subsec:graph-certs}
+
+The certificates above follow the structure of the program: a loop has one invariant and one potential, and a loop whose behaviour changes between iterations (a direction chosen once, a phase that ends) needs a node of the checker for each such shape. A certificate can instead be given on the control-flow graph of the function, where a loop is only a cycle, and the shapes become copies of the graph's nodes. Copying nodes so that each copy is entered under a known case is the \emph{control-flow refinement} of Gulwani, Jain and Koskinen \cite{gulwani2009control}, applied by partial evaluation by Dom\'enech, Gallagher and Genaim \cite{domenech2019control} and in KoAT2 \cite{giesl2022improving}; there the refined program is computed by the analysis and its equivalence with the source is a theorem about the refinement procedure. Here the refined graph is part of the certificate, and the checker verifies that it covers every run of the source graph.
+
+\begin{defn}[Annotated refinement]
+\label{def:annotated-refinement}
+Let $E$ be a graph whose edges $u \xrightarrow{c} v$ carry commands of the logic of Definition~\ref{def:valid-triple}. A \emph{run} follows edges, each by a terminating execution of its command, and a \emph{run prefix} is a run possibly followed by an execution prefix of one more edge; costs add up. An \emph{annotated refinement} of $E$ is a set of \emph{copies} $u'$, each with a node $h(u')$ of $E$, an invariant $I_{u'}$ and a potential $A_{u'} \ge 0$, such that, for every copy $u'$, every state $s$ satisfying $I_{u'}$ and every edge $h(u') \xrightarrow{c} v$: every execution prefix of $c$ from $s$ costs at most $A_{u'}(s)$, and every terminating execution of $c$ from $s$ to $t$ at cost $n$ reaches some copy $v'$ with $h(v') = v$, $I_{v'}(t)$ and $n + A_{v'}(t) \le A_{u'}(s)$.
+\end{defn}
+
+\begin{thm}[Soundness of annotated refinements]
+\label{thm:graph-sound}
+Given an annotated refinement of $E$ and a copy $u'$ whose invariant holds in $s$, every run prefix of $E$ from $h(u')$ in $s$ costs at most $A_{u'}(s)$, and every run from $h(u')$ in $s$ to a node $x$ in a state $r$ ends at a copy $x'$ of $x$ with $I_{x'}(r)$.
+\end{thm}
+
+\begin{proof}
+By induction on the run, the potentials telescope: a run of cost $n$ from $u'$ to $x$ reaches a copy $x'$ of $x$ with its invariant and $n + A_{x'}(r) \le A_{u'}(s)$ (\lean{grun\_\allowbreak annotated}). A prefix that stops inside an edge adds the cost of an execution prefix of that edge, at most the potential of the copy where it starts (\lean{graph\_\allowbreak sound}).
+\end{proof}
+
+The certificate checked by the program is a finite instance. The graph is computed by the checker from the mini-C source with jumps (Definition~\ref{def:minic-jumps}), one node per program point, an edge per assignment or test (tests evaluated from left to right with short circuit, as in C; a \texttt{switch} by an edge to the start of each case group); the source is not lowered to loops at all. For each copy and each edge leaving its node, a \emph{case tree} of tests $g \le 0$ chooses the copy reached from the state after the edge; each leaf carries a certificate with potentials (Theorem~\ref{thm:pot-checker}) of the edge's command followed by the assumption of the tests on its path, from the copy's invariant and potential to the leaf's copy's, and a leaf may instead prove that its path cannot be taken. The checker accepts if every leaf's program is the edge's command (by the normal form of Definition~\ref{def:minic}), every leaf's certificate is accepted, the entry's case tree leads from the precondition and the bound to copies of the entry node, and the copies of the two exit nodes (normal end and \texttt{return}) imply the postcondition.
+
+\begin{thm}[Validated graph certificates]
+\label{thm:graph-validated}
+If the checker accepts a graph certificate with precondition $\mathit{pre}$, bound $B$ and postcondition $\mathit{post}$ against the statement with jumps $j$, given callees satisfying their contracts, then for every valuation $\rho$ of the logical variables and every state $\sigma$ satisfying $\mathit{pre}$, every execution of $j$ from $\sigma$ in the semantics of Definition~\ref{def:minic-jumps}, interrupted or not, costs at most $B(\rho, \sigma)$, and every execution that ends normally or by \texttt{return} ends in a state satisfying $\mathit{post}$.
+\end{thm}
+
+\begin{proof}
+Every execution of $j$, with its outcome, is matched by a run or a run prefix of the graph at the same cost, ending at the exit node of its outcome (\lean{toGraph\_\allowbreak sim}, by induction on the execution as in Theorem~\ref{thm:validated-jumps}). The case trees, by Theorem~\ref{thm:pot-checker} applied at each leaf and by a case analysis on the tests of the tree, make the copies an annotated refinement (\lean{checkTree\_\allowbreak sound}, \lean{checkGraph\_\allowbreak annotated}). Theorem~\ref{thm:graph-sound} from the copy chosen at the entry concludes (\lean{graphValidated\_\allowbreak sound}).
+\end{proof}
+
+The copies are not trusted: a copy that no run reaches costs nothing, and a missing one makes a case tree fail. The producer of the companion tool \cite{crosscheckTool} looks for the potentials of all the copies at once, by one linear program over every edge, and copies the nodes of a loop by the sign of one of its tests when no potential exists without copies; the loop of Gulwani et al.\ that moves in a direction fixed on entry, \texttt{while (0 < i < n) if (up) i++ else i--}, gets the bound $8 + 8 \max(0, n - i)\max(0, \mathit{up}) + 8\max(0, 1 - \mathit{up})\max(0, i + 1)$ from ten copies of its graph's nodes, with no rule of the checker for it.
+
 \section{Mechanization in Lean 4}
 \label{sec:mechanization}
 
@@ -1393,6 +1425,22 @@ Prop.~\ref{prop:pot-log} & \lean{lgOne\_\allowbreak sound}, \lean{lgLe\_\allowbr
 Thm.~\ref{thm:pot-checker} & \lean{PCmd}, \lean{checkPot}, \lean{exitAll\_\allowbreak sound}, \lean{potValidated\_\allowbreak sound}, \lean{checkPot\_\allowbreak sound}, \lean{checkPot\_\allowbreak cost\_\allowbreak le}, \lean{checkPot\_\allowbreak num\_\allowbreak le}; with a divisor \lean{exec\_\allowbreak scale}, \lean{pre\_\allowbreak scale}, \lean{exec\_\allowbreak unscale}, \lean{pre\_\allowbreak unscale}, \lean{funSpec\_\allowbreak scale}, \lean{scaled\_\allowbreak sound}, \lean{scaled\_\allowbreak num\_\allowbreak le}, \lean{scaledValidated\_\allowbreak sound} (\lean{PotScale}); recursion \lean{recGroupOk\_\allowbreak sound} (\lean{PotRec}); arrays \lean{checkPotA\_\allowbreak sound} (\lean{PotArray}); \lean{qVal\_\allowbreak addCall}, \lean{qVal\_\allowbreak frame}; examples \lean{nestCert\_\allowbreak checks}, \lean{nestCert\_\allowbreak 4\_\allowbreak rejected}, \lean{nestCert\_\allowbreak cost}, \lean{callArg\_\allowbreak checks} & \lean{PotChecker} \\
 Def.~\ref{def:minic}, Lem.~\ref{lem:nf-equiv}, Thm.~\ref{thm:validated} & \lean{lower}, \lean{nf}, \lean{validate}, \lean{vmatch}, \lean{nf\_\allowbreak equiv}, \lean{vmatch\_\allowbreak equiv}, \lean{lowerCond\_\allowbreak and\_\allowbreak toCmd}, \lean{validated\_\allowbreak sound}, \lean{ite\_\allowbreak same}; examples \lean{countCert\_\allowbreak validated}, \lean{caseCmd\_\allowbreak validated}, \lean{inlinedCmd\_\allowbreak validated} & \lean{MiniC} \\
 Def.~\ref{def:minic-jumps}, Thm.~\ref{thm:validated-jumps} & \lean{JExecD}, \lean{elim}, \lean{validateJ}, \lean{sim}, \lean{desugar\_\allowbreak exec}, \lean{validatedJ\_\allowbreak sound} & \lean{MiniCJump} \\
+Def.~\ref{def:annotated-refinement}, Thm.~\ref{thm:graph-sound} & \lean{GRun}, \lean{GPre}, \lean{Annotated}, \lean{grun\_\allowbreak annotated}, \lean{graph\_\allowbreak sound}, \lean{graph\_\allowbreak exit}; example \lean{dir\_\allowbreak cost\_\allowbreak le} & \lean{Graph} \\
+Thm.~\ref{thm:graph-validated} & \lean{toGraph}, \lean{checkGraph} (\lean{GraphCore}); \lean{toGraph\_\allowbreak sim} (\lean{GraphSim}); \lean{leafOk\_\allowbreak sound}, \lean{checkTree\_\allowbreak sound}, \lean{checkGraph\_\allowbreak annotated}, \lean{graphValidated\_\allowbreak sound}; example \lean{sum\_\allowbreak checks}, \lean{sum\_\allowbreak low\_\allowbreak rejected}, \lean{sum\_\allowbreak cost} (\lean{GraphExamples}) & \lean{GraphCheck} \\
+\bottomrule
+\end{tabular}
+\addtocounter{table}{-1}\renewcommand{\theHtable}{\arabic{table}.cont}% second part: its own hyperref anchor
+\caption{Correspondence between the paper and the Lean~4 development (continued below).}
+\end{table}
+
+\begin{table}[ht]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.205\textwidth}>{\raggedright\arraybackslash}p{0.61\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}@{}}
+\toprule
+Paper statement & Lean theorem(s) & Module \\
+\midrule
 Prop.~\ref{prop:lex-log} & \lean{lex\_\allowbreak potential}, \lean{lex\_\allowbreak ranking\_\allowbreak bound}, \lean{log\_\allowbreak ranking\_\allowbreak bound} & \lean{Certificate} \\
 Prop.~\ref{prop:summary-call} & \lean{validSym\_\allowbreak iff}, \lean{validSym\_\allowbreak call}, \lean{validSym\_\allowbreak seq} & \lean{Language} \\
 Prop.~\ref{prop:context-bound} & \lean{ranking\_\allowbreak bound\_\allowbreak floor}, \lean{ranking\_\allowbreak bound\_\allowbreak of\_\allowbreak le}, \lean{partial\_\allowbreak ranking\_\allowbreak floor}, \lean{run\_\allowbreak invariant}, \lean{ranking\_\allowbreak bound\_\allowbreak floor\_\allowbreak of\_\allowbreak invariant}, \lean{ranking\_\allowbreak bound\_\allowbreak of\_\allowbreak context}, \lean{call\_\allowbreak bound\_\allowbreak of\_\allowbreak context} & \lean{Certificate} \\
@@ -1403,7 +1451,7 @@ Prop.~\ref{prop:size-potential} & \lean{RTree.\allowbreak cost\_\allowbreak le\_
 Section~\ref{sec:examples} & \lean{parametric\_\allowbreak loop\_\allowbreak minimal}, \lean{parametric\_\allowbreak loop\_\allowbreak ranking}, \lean{infinite\_\allowbreak loop\_\allowbreak diverges}, \lean{linear\_\allowbreak recursion\_\allowbreak bigstep}, \lean{binary\_\allowbreak recursion\_\allowbreak bigstep}, \lean{binary\_\allowbreak recursion\_\allowbreak envelope} & \lean{Examples} \\
 \bottomrule
 \end{tabular}
-\addtocounter{table}{-1}\renewcommand{\theHtable}{\arabic{table}.cont}% second part: its own hyperref anchor
+\addtocounter{table}{-1}\renewcommand{\theHtable}{\arabic{table}.cont2}% third part: its own hyperref anchor
 \caption{Correspondence between the paper and the Lean~4 development (continued).}
 \end{table}
 

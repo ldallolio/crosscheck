@@ -31,6 +31,7 @@ import ImperativeOptimization.Graph
 import ImperativeOptimization.GraphCore
 import ImperativeOptimization.GraphSim
 import ImperativeOptimization.GraphCheck
+import ImperativeOptimization.GraphExamples
 import ImperativeOptimization.MiniCCore
 import ImperativeOptimization.MiniC
 import ImperativeOptimization.MiniCJumpCore

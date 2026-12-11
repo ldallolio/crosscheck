@@ -154,18 +154,21 @@ structure GNode where
   src : Nat
   inv : List Lin
   pot : QPot
+  deriving Repr
 
 /-- The copies an edge leads to, chosen by the state after it. -/
 inductive GTree where
   | leaf (v : Nat) (cert : PCmd)
   | dead (cert : PCmd)
   | split (g : PExp) (t f : GTree)
+  deriving Repr
 
 /-- The case tree of the copy `node` for the source edge numbered `edge`. -/
 structure GCopy where
   node : Nat
   edge : Nat
   tree : GTree
+  deriving Repr
 
 /-- A certificate on the graph of a function's body: precondition, bound (a potential at the
     entry state), postcondition, copies, the entry's case tree, the edges' case trees, and the
@@ -178,6 +181,7 @@ structure GraphCert where
   entry : GTree
   copies : List GCopy
   exits : List (Nat × PCmd)
+  deriving Repr
 
 /-- The certificate of a leaf is the edge's program, then `assume` of the leaf's atoms,
     possibly inside weakenings (to the target's invariant and potential). -/

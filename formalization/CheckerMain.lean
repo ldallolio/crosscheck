@@ -1307,7 +1307,7 @@ def parseGraphFile (j : Json) : Except String (List GraphCertificate) := do
     source (theorem `MiniC.graphValidated_sound`): every execution of the source from `pre`,
     terminated or not, costs at most the bound; a number is checked by `qLe` (theorem
     `qLe_sound`). -/
-def runGraph (certs : List GraphCertificate) : IO UInt32 := do
+def runGraph (certs : List GraphCertificate) (leanIt : Bool := false) : IO UInt32 := do
   let mut status : UInt32 := 0
   for c in certs do
     let Γ := c.contracts.map (·.map (·.2))
@@ -1319,6 +1319,11 @@ def runGraph (certs : List GraphCertificate) : IO UInt32 := do
       | none => (true, "")
     let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
     let ok := ok && okN
+    -- `--lean`: the certificate and its source as Lean terms (for examples checked by `decide`)
+    if leanIt then
+      IO.println s!"-- {c.name}"
+      IO.println s!"def gCert : GraphCert := {(repr c.cert).pretty 100000000}"
+      IO.println s!"def gSrc : JStmt := {(repr c.source).pretty 100000000}"
     IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: graph certificate of {c.cert.nodes.length} node copies, bound {showQPot c.vars c.cert.bound}{num}{rel}"
     if !ok then status := 1
   return status
@@ -1336,7 +1341,7 @@ def main (args : List String) : IO UInt32 := do
     | a :: rest => let (e, r) := elfOf rest; (e, a :: r)
     | [] => (none, [])
   let (elfPath, args) := elfOf args
-  let files := args.filter (fun a => a != "--print" && a != "--decode" && a != "--effect")
+  let files := args.filter (fun a => a != "--print" && a != "--decode" && a != "--effect" && a != "--lean")
   if files.isEmpty || args.contains "--elf" then
     IO.eprintln "usage: crosscheck-check [--print | --decode | --effect] [--elf BINARY] FILE.json..."
     return 2
@@ -1407,7 +1412,7 @@ def main (args : List String) : IO UInt32 := do
         IO.eprintln s!"{path}: malformed graph certificate file: {e}"
         return 2
       | .ok certs =>
-        status := max status (← runGraph certs)
+        status := max status (← runGraph certs (args.contains "--lean"))
       continue
     if (Json.parse text).toOption.bind (fun j => (j.getObjValAs? String "format").toOption) == some "crosscheck-cycles" then
       match Json.parse text >>= parseCyclesFile with

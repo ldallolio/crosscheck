@@ -481,6 +481,34 @@ comparisons, the rest becomes `if (...) body else break` in its body, after its 
 (`minic::Inputs::splitTests`). Not supported: calls of other functions, the other loop forms. The ctest
 `certificates_accepted_by_lean_checker` writes and checks those of every example.
 
+## Graph certificates (`"format": "crosscheck-graph-certificates"`)
+
+A certificate on the control-flow graph of a function (Lean `GraphCore.checkGraph`,
+`MiniC.graphValidated_sound`, Paper I `thm:graph-validated`; JSON schema
+`docs/graph-certificate.schema.json`, version 1). The checker builds the graph itself from the
+mini-C source with jumps (`jsource`, as in certificates with potentials): node `0` is the
+entry, `1` the normal end, `2` the `return`, `3` a `break`/`continue` outside any loop; the
+other nodes are numbered from `4` in the order `toGraph` creates them, and the edges from the
+last created (`0`) to the first. Each certificate holds:
+
+- `function`, `variables`, `pre`, `bound` (a potential, as `potential` in certificates with
+  potentials), `post`, `contracts`, `numeric` (optional), `jsource` `{ret, body}`;
+- `nodes`: the copies, each `{src, inv, pot}`: the source node, its invariant (a list of `Lin`)
+  and its potential;
+- `entry`: the case tree from the precondition and the bound to the copies of node `0`;
+- `copies`: `{node, edge, tree}` for every copy and every edge leaving its source node;
+- `exits`: `{node, cert}` for every copy of nodes `1` and `2`: a certificate with potentials of
+  `skip` from the copy's invariant and potential to `post` and `0`.
+
+A case tree is `{"leaf": copy, "cert": PCmd}`, `{"dead": PCmd}` or
+`{"split": PExp, "then": tree, "else": tree}` (`then`: where the test `<= 0` holds). The `PCmd` of a leaf
+is the edge's command followed by `assume` (weight 0) of the tests on the path to the leaf,
+possibly inside `weaken` nodes, from the copy's invariant and potential to the leaf copy's
+(checked by `checkPot`); the command must have the normal form of the edge's. A `dead` leaf
+proves its path impossible (`post` = `[1 <= 0]`). `crosscheck-check --lean FILE` prints each
+accepted certificate and its source as Lean terms (`GraphExamples`). The plugin writes them
+with `--opt=graph-certificates=FILE` (with `pot-certificates`), `core/GraphCert.cpp`.
+
 ## Cycle certificates (`"format": "crosscheck-cycles"`)
 
 Cycle bounds of machine code, in a file of their own (produced by
