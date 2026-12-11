@@ -960,6 +960,11 @@ class Exporter {
       } oj;
       oj.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
       if (oj.any) throw Refused{"a do loop with a break or continue of its own"};
+      // A call in the test (certificates with potentials split such tests): `do b while (c)`
+      // written as `b; while (c) b`, which is its meaning (Lean `JStmt.doLoop`, desugared the
+      // same way) and the form of the generator (`certStmt`, a body without jumps).
+      if (in_.splitTests && effects(dw->getCond()).calls && !effects(dw->getCond()).opaque)
+        return jseq({jlist(dw->getBody()), loop(nullptr, dw->getCond(), nullptr, dw->getBody())});
       pure(dw->getCond(), "a loop test");
       std::string d = std::to_string(loopDepth_);
       std::optional<std::size_t> fb = optFlag("?break" + d), fc = optFlag("?continue" + d);

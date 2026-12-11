@@ -250,6 +250,7 @@ expressions over immutable symbols + linear facts) → Z3 via Farkas (`src/core/
     at a call and its value on entry is unknown (as for a global); never re-run its initialiser;
   - the search budget (option `budget`, in solver work) may only stop optional searches or
     drop candidate invariants, never keep an unproved one;
+  - mini-C, with split tests (certificates with potentials): a `do` loop whose test calls a function is written `body; while (test) body` (its meaning, and the generator's form; `scanDo`);
   - a callee whose bound uses none of its extra logical variables (`-x`, `x - y` of option `symbolic`) is called, in certificates with potentials, with its parameters only and a precondition kept to the facts over them (`slimSummary`; the extras are defined from the parameters; `copyTwice`);
   - a 64-bit unsigned parameter gets `p <= 2^62` in its certificate's precondition, proved at every call (2026-12-11: a counter up to it is stored without wrap-around; `copyBytes`);
   - a deadline exceeded by the analysis' bound waits, with `pot-certificates`, for the certificate's number (`overDeadline`, `settleLoopErrors`);

@@ -229,6 +229,8 @@ grep -q '^ACCEPTED copyBytes: potential' "$out/rec.chk" && grep -q '^VALIDATED c
   { cat "$out/rec.chk"; echo "copyBytes not certified"; exit 1; }
 grep -q '^ACCEPTED copyTwice: potential' "$out/rec.chk" && grep -q '^VALIDATED copyTwice' "$out/rec.chk" ||
   { cat "$out/rec.chk"; echo "copyTwice not certified"; exit 1; }
+grep -q '^ACCEPTED scanDo: potential' "$out/rec.chk" && grep -q '^VALIDATED scanDo' "$out/rec.chk" ||
+  { cat "$out/rec.chk"; echo "scanDo not certified"; exit 1; }
 # splitLoop: quicksort's loop, a call of itself inside a loop on one part of the range. Must be
 # rejected: the coefficient of the summary's bound lowered.
 grep -q '^ACCEPTED splitLoop: potential .*(recursive group of 1 function(s))' "$out/rec.chk" &&
