@@ -1080,6 +1080,11 @@ class Analyzer {
     std::map<std::string, std::size_t> flags;
     std::map<const Expr*, std::size_t> olds;
   };
+  /// A callee whose summary's bound mentions only its parameters' logical variables, not the
+  /// extra ones (`-x`, `x - y` of option `symbolic`): for certificates with potentials it is
+  /// called with its parameters only, its precondition kept to the facts over them (the extra
+  /// variables are defined from the parameters, so the shorter summary follows from the full).
+  bool slimSummary(const CertFunInfo& ci) const;
   std::optional<std::pair<CertPiece, std::size_t>> certDivArg(CertCtx& cc, const Expr* arg, QualType pt,
                                                              const cert::Assn& pre);
   std::optional<CertPiece> certCallNode(CertCtx& cc, const CertFunInfo& ci,
@@ -3854,6 +3859,17 @@ bool Analyzer::callsItself(const FunctionDecl* def) {
   scan.self = key;
   scan.TraverseStmt(def->getBody());
   return selfRecursive_[key] = scan.found;
+}
+
+bool Analyzer::slimSummary(const CertFunInfo& ci) const {
+  if (ci.extraGhosts.empty() || ci.index >= certFuns_.size()) return false;
+  const cert::SB& b = certFuns_[ci.index].bound;
+  const std::size_t n = ci.ghostVars.size();
+  for (std::size_t j = n; j < b.co.size(); ++j)
+    if (b.co[j] != 0) return false;
+  for (const cert::QT& t : b.q)
+    if (t.a != 0 && (t.i >= n || t.j >= n)) return false;
+  return true;
 }
 
 std::vector<bool> Analyzer::passedThrough(const FunctionDecl* def) {
@@ -7658,9 +7674,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certCallNode(CertCtx& cc, const Cer
   }
   std::vector<PExp> inst;
   for (std::size_t x : ci.ghostVars) inst.push_back(PExp{cert::unitVec(x), 0});
-  for (const PExp& e : ci.extraGhosts) inst.push_back(e);
+  const bool slim = cc.potMode && slimSummary(ci);
+  if (!slim)
+    for (const PExp& e : ci.extraGhosts) inst.push_back(e);
   Assn goals;
-  for (const Lin& e : F.pre) goals.push_back(instLin(e, inst));
+  for (const Lin& e : F.pre) {
+    if (slim && e.lv.size() > ci.ghostVars.size() &&
+        std::any_of(e.lv.begin() + static_cast<std::ptrdiff_t>(ci.ghostVars.size()), e.lv.end(),
+                    [](std::int64_t v) { return v != 0; }))
+      continue;  // a fact over an extra variable: not in the shorter summary
+    goals.push_back(instLin(e, inst));
+  }
   std::optional<std::vector<Farkas>> pcs = cert::farkasAll(acc.post, goals);
   if (!pcs) return std::nullopt;
   std::vector<cert::SB> ubs;
@@ -8495,7 +8519,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       if (it == cc.flagIdx.end()) return std::nullopt;
       return it->second;
     };
-    in.callee = [this, &cc](const FunctionDecl* fd) -> std::optional<minic::CalleeInfo> {
+    in.callee = [this, &cc, potMode](const FunctionDecl* fd) -> std::optional<minic::CalleeInfo> {
       if (cc.recGroup)
         if (auto rm = cc.recGroup->find(fd->getCanonicalDecl()); rm != cc.recGroup->end()) {
           minic::CalleeInfo r;
@@ -8513,7 +8537,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       minic::CalleeInfo r;
       r.index = ci->index;
       for (std::size_t g = 0; g < ci->ghostVars.size(); ++g) r.params.push_back({ci->ghostParams[g], ci->ghostVars[g]});
-      r.plain = ci->extraGhosts.empty();
+      r.plain = ci->extraGhosts.empty() || (potMode && slimSummary(*ci));
       return r;
     };
     minic::Result r = minic::exportFunction(def, ctx_, in);
@@ -8772,9 +8796,25 @@ Report Analyzer::run() {
   // The summaries that calls may use (Lean `ContractsOk`: each callee meets its summary): an
   // assumed contract's, or the summary of a function with a certificate of its own.
   std::vector<std::optional<cert::CallSummary>> potContracts;
-  for (const cert::FunJson& f : certFuns_)
-    potContracts.push_back(f.post.empty() ? std::optional<cert::CallSummary>(cert::CallSummary{f.pre, f.bound, f.mods})
-                                          : std::nullopt);
+  for (std::size_t k = 0; k < certFuns_.size(); ++k) {
+    const cert::FunJson& f = certFuns_[k];
+    if (!f.post.empty()) {
+      potContracts.push_back(std::nullopt);
+      continue;
+    }
+    cert::Assn pre = f.pre;
+    for (const auto& [fd, ci] : certFunOf_)
+      if (ci.index == k && slimSummary(ci)) {  // the shorter summary (`slimSummary`)
+        cert::Assn kept;
+        for (const cert::Lin& e : f.pre)
+          if (!(e.lv.size() > ci.ghostVars.size() &&
+                std::any_of(e.lv.begin() + static_cast<std::ptrdiff_t>(ci.ghostVars.size()), e.lv.end(),
+                            [](std::int64_t v) { return v != 0; })))
+            kept.push_back(e);
+        pre = kept;
+      }
+    potContracts.push_back(cert::CallSummary{pre, f.bound, f.mods});
+  }
   // the recursive groups, each searched once (`recGroupSearch`)
   std::map<std::string, RecFound> recFound;
   std::map<std::size_t, std::string> recWhy;
