@@ -515,7 +515,7 @@ flowchart TD
 
 ## 3.10 Mechanisation and its limits (`sec:mechanization`, `sec:limitations`)
 
-The development for Paper I: about 15 000 lines of Lean 4 over mathlib, 683 theorems, no
+The development for Paper I: about 19 300 lines of Lean 4 over mathlib, 842 theorems, no
 `sorry`, only Lean's three standard axioms. Table `tab:lean` maps every statement to its
 Lean theorems; `formalization/formalization.yaml` is the same table in machine-readable
 form.

@@ -61,14 +61,36 @@ exported) are all refinements of this one form.
 5. Exact rounding, certificates per edge (`polyCertificate`, Farkas), emitted only if the
    in-process check passes; the checker decides.
 
-## Status (2026-12-11, branch `graph-engine`)
+## Status (2026-12-11, branch `graph-engine`, milestones 1-4 done)
 
-Done in Lean, no `sorry`: `Graph` (`graph_sound`, the direction loop as example),
-`GraphCore` (`toGraph`, `GraphCert`, `checkGraph`), `GraphSim` (`toGraph_sim`: every `JExecD`
-execution, `do` loops with `break`/`continue` included, is a run of the graph), `GraphCheck`
-(`checkGraph_annotated`, **`graphValidated_sound`**). Not yet: an accepted certificate as a
-Lean example (by `decide`; to be produced by the generator), the checker program's reader,
-the JSON schema, the generator, Paper I and Table 1, `CLAUDE.md`'s module table.
+Lean, no `sorry`: `Graph` (`graph_sound`), `GraphCore` (`toGraph`, `checkGraph`), `GraphSim`
+(`toGraph_sim`), `GraphCheck` (**`graphValidated_sound`**), `GraphExamples` (the plugin's
+certificate of `sum` by `decide +kernel`). Checker program: format
+`crosscheck-graph-certificates`, `--lean`; schema `docs/graph-certificate.schema.json`.
+Generator `core/GraphCert.cpp` (option `graph-certificates`): Houdini invariants, one search
+over every copy (`synthesizeSegments`), copies of a loop's nodes by one of its tests when that
+fails (direction loop certified). Paper I `subsec:graph-certs`, Table 1.
+
+Measured 2026-12-11 against the certificates with potentials (validated functions):
+
+| | potentials | graph | both | graph only | potentials only | time (potentials / both) |
+|---|---|---|---|---|---|---|
+| TPDB, 553 programs, symbolic | 280 | 240 | 225 | 15 | 55 | 1,561 s / 11,443 s |
+| TACLeBench, 29 kernels | 160 | 157 | 156 | 1 | 4 | 113 s / 535 s |
+
+Equal numbers wherever both give one (TACLeBench). Graph only: direction and phase loops
+(`speed_pldi09_fig4_5` shape, Cook-See-Zuleger Fig. 8a/8b, `gcd`, `alain`, `t62`,
+`speedSingleSingle2`, two cBench functions).
+
+**Decision: no special case retired yet.** The graph engine is about 7 times slower and
+misses 55 TPDB functions that the current generator certifies. Main identified gap: growth in
+one loop paid by a later loop when the grown variable may be negative (`t07`:
+`while (x > 0) {x--; y += 2;} while (y > 0) y--;`): the linear search over the graph's
+copies is infeasible (unsat, not a limit), while the structured search finds
+`14 x + 4 y`; with `y >= 0` known the graph search finds it. Next: find why (the per-edge
+copies' templates or the sign cases), search straight-line chains as one segment (fewer
+copies, the 7x), then measure again; retire the loop nodes and lowerings only once the graph
+engine covers what they certify.
 
 ## Milestones
 

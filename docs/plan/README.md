@@ -258,10 +258,12 @@ validation compares, so the old nodes would have to stay as abbreviations.
 
 Design and milestones in `docs/plan/graph-engine.md`: certificates as annotated refinements of
 the source's control-flow graph (control-flow refinement checked, not trusted), one
-obligation per edge by `checkPot`, potentials of all nodes from one linear program. Done:
-the Lean chain to the source (`graph_sound`, `toGraph_sim`, `checkGraph_annotated`,
-`graphValidated_sound`). Next: the checker program's reader, the generator, then a certificate
-checked by `decide`.
+obligation per edge by `checkPot`, potentials of all nodes from one linear program. Done
+(2026-12-11): Lean (`graphValidated_sound`, an example by `decide`), the checker program, the
+generator (option `graph-certificates`), Paper I. Measured: TPDB 240 functions against 280
+for certificates with potentials (15 only by the graph), TACLeBench 157 against 160, about 7
+times slower; no special case retired yet. Next steps in `graph-engine.md` (the `t07` gap,
+straight-line chains as one segment).
 
 ## The TPDB gap on 2026-12-11 (36 programs)
 
