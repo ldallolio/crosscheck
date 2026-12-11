@@ -396,6 +396,33 @@ int ok_do(int n) {
   return i;
 }
 
+/* for (;;) left by an `if (c) break;` at its end: `do { b } while (!c)` (minic::breakAtEndLoop),
+   the test of the `if` paid as the loop's; the body's own loop keeps its flags' numbers. */
+int ok_break_at_end(int h) {
+  CROSSCHECK_REQUIRE(h >= -5 && h <= 50);
+  int c = 0;
+  for (int y = h;;) {
+    --y;
+    for (int x = 0; x < 4; x++) {
+      if (x == c) break;
+      c++;
+    }
+    if (y <= 0) break;
+  }
+  return c;
+}
+
+/* the test of the last `if` writes a variable: not a do loop, the loop with its break flag */
+int ok_break_at_end_effect(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 50);
+  int c = 0;
+  for (;;) {
+    c++;
+    if (n-- <= 0) break;
+  }
+  return c;
+}
+
 /* A trusted assumption: the certificate has an `assume` node, which mini-C does not model;
    the exporter refuses the function. */
 int no_assume(int n) {
