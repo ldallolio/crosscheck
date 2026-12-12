@@ -128,8 +128,13 @@ incoming edge (282 instead of 287).
 Then graph certificates with a divisor (field `scale`, Lean `div_step`, `graphValidated_sound`
 with `bound / scale`; must-reject mutations): TPDB graph 289 (`realheapsort_step1`,
 `counterex1b` gained, none lost), TACLeBench 162.
-Next: joins by convex hull (heapsort), relational invariants (MenloPark), the last searches'
-unproved solutions (`Configure`), then decide which loop nodes and lowerings to retire.
+Then joins of template facts (each fact after one edge into a node, at the largest value of its
+linear part after the other edges), the equality of each assignment as a candidate, and the
+linear search tried again with 12 terms when some were left out at 8: TPDB graph 292 (heapsort,
+`alain`, `sendMTFValues` gained, none lost; 13 left that only the structured generator
+certifies), TACLeBench 162 (`bsort` 119,962 against 230,905), time +7%.
+Next: relational invariants (MenloPark), the last searches' unproved solutions (`Configure`),
+then decide which loop nodes and lowerings to retire.
 
 ## Milestones
 
