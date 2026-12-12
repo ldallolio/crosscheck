@@ -1696,10 +1696,11 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   const std::size_t C = R + 1 + prods.size();
   // frames (Lean `PCmd.frame`): without multipliers; the potential after a frame's body is
   // derived from the one after the frame (`Builder::FrameC`)
-  if (!b.frames.empty() && C > 1) return std::nullopt;
+  const bool dbg = [] { const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); return d && *d == '1'; }();
+  if (!b.frames.empty() && C > 1) return dbg && std::fprintf(stderr, "[lin] frames\n"), std::nullopt;
   // quadratic terms of a callee's bound: only `refit`
   for (const Ob& o : b.obs)
-    if (!o.extra2.empty()) return std::nullopt;
+    if (!o.extra2.empty()) return dbg && std::fprintf(stderr, "[lin] quadratic call terms\n"), std::nullopt;
   std::map<int, const Builder::FrameC*> derivedOf;
   for (const Builder::FrameC& f : b.frames) derivedOf[f.B0] = &f;
   auto factors = [&](std::size_t c) -> std::vector<std::size_t> {
@@ -2093,7 +2094,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     const std::uint64_t used = z3limits::used(opt) - before;
     if (res == z3::unknown && used < work) clockStops() += 1;
     work -= std::min(work, std::max<std::uint64_t>(used, 1));
-    if (res != z3::sat) return std::nullopt;
+    if (res != z3::sat) return linDebug(res == z3::unsat ? "no solution (z3)" : "no answer (z3)"), std::nullopt;
     md = opt.get_model();
     rat = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
       z3::expr v = md->eval(e, true);
@@ -2103,19 +2104,87 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     };
   }
   std::int64_t D = 1;
+  bool bigD = false;
   auto denominators = [&](const z3::expr& e) {
     auto [n, d] = rat(e);
     D = std::lcm(D, d);
-    if (D > 1000000) ok = false, D = 1;
+    if (D > 1000000) ok = false, D = 1, bigD = true;
   };
   for (int s = 0; s < b.slots; ++s)
     for (std::size_t c = 0; c < C; ++c) {
       denominators(sl[s][c].k);
       for (const Coef& q : sl[s][c].cs) denominators(q.q);
     }
+  // graph certificates: the comparisons are proved again by the certificate step (`polyCertificate`),
+  // so the weights found here are not needed; potentials with large denominators (conditions with
+  // large constants) rounded up, kept if every comparison is proved again
+  if (b.cutGuards && C == 1 && (ok || bigD)) {
+    if (ok && D == 1) {
+      LSolution r;
+      for (int s = 0; s < b.slots; ++s) {
+        Pot out;
+        out.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, rat(sl[s][0].k).first));
+        for (const Coef& q : sl[s][0].cs)
+          if (const std::int64_t v = rat(q.q).first; v != 0)
+            out.es.push_back(linOf(vsmul(v, q.t.sv), vsmul(v, q.t.lv), v * q.t.c));
+        r.val.push_back(std::move(out));
+      }
+      return r;
+    }
+    if (bigD) {
+      // whole coefficients, exactly: each coefficient equal to an integer unknown, solved again by
+      // Z3 within what is left of the work; then every comparison proved again
+      int ix = 0;
+      for (int s = 0; s < b.slots; ++s) {
+        auto whole = [&](const z3::expr& e) {
+          if (!e.is_const() || e.is_numeral()) return;
+          opt.add(e == z3::to_real(ctx.int_const(("w" + std::to_string(ix++)).c_str())));
+        };
+        whole(sl[s][0].k);
+        for (const Coef& q : sl[s][0].cs) whole(q.q);
+      }
+      z3::params p2(ctx);
+      p2.set("rlimit", static_cast<unsigned>(std::max<std::uint64_t>(work, 1)));
+      p2.set("timeout", kClockMs);
+      opt.set(p2);
+      const std::uint64_t before2 = z3limits::used(opt);
+      const z3::check_result r2 = z3limits::check(opt);
+      const std::uint64_t used2 = z3limits::used(opt) - before2;
+      if (r2 == z3::unknown && used2 < work) clockStops() += 1;
+      work -= std::min(work, std::max<std::uint64_t>(used2, 1));
+      if (r2 != z3::sat)
+        return linDebug(r2 == z3::unsat ? "fractions too large; no whole coefficients"
+                                        : "fractions too large; whole coefficients: no answer"),
+               std::nullopt;
+      const z3::model m2 = opt.get_model();
+      LSolution r;
+      bool fine = true;
+      auto val = [&](const z3::expr& e) -> std::optional<std::int64_t> {
+        std::int64_t n = 0, d = 1;
+        if (!rationalValue(m2.eval(e, true), n, d) || d != 1) return std::nullopt;
+        return n;
+      };
+      for (int s = 0; s < b.slots && fine; ++s) {
+        Pot out;
+        const std::optional<std::int64_t> k = val(sl[s][0].k);
+        fine = k && *k >= 0;
+        out.k = fine ? static_cast<std::uint64_t>(*k) : 0;
+        for (const Coef& q : sl[s][0].cs) {
+          const std::optional<std::int64_t> v = val(q.q);
+          if (!v) { fine = false; break; }
+          if (*v > 0) out.es.push_back(linOf(vsmul(*v, q.t.sv), vsmul(*v, q.t.lv), *v * q.t.c));
+        }
+        r.val.push_back(std::move(out));
+      }
+      const bool proved = fine && provedAll(b, r.val);
+      linDebug(proved ? "fractions too large; whole coefficients proved" : "fractions too large; whole coefficients not proved");
+      if (proved) return r;
+      return std::nullopt;
+    }
+  }
   for (const auto& v : ds)
     for (const z3::expr& e : v) denominators(e);
-  if (!ok) return std::nullopt;
+  if (!ok) return linDebug("fractions too large (potentials)"), std::nullopt;
   auto scaled = [&](const z3::expr& e) {
     auto [n, d] = rat(e);
     return n * (D / d);
@@ -2211,12 +2280,12 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     for (std::size_t j : ka) weight(cs.nu[j], sl[o.A.slot][cs.c].cs[j].q);
     if (cs.c != 0)
       for (std::size_t i = 0; i < cs.nuD.size(); ++i) weight(cs.nuD[i], ds[cs.k][cs.nuDsrc[i].first - 1]);
-    if (!ok) return std::nullopt;
+    if (!ok) return linDebug("fractions too large (weights)"), std::nullopt;
     std::vector<std::uint64_t> m;
     for (auto [a, dn] : mu) m.push_back(static_cast<std::uint64_t>(a * (n / dn)));
     r.weights.emplace(std::make_tuple(cs.k, cs.c, mask), std::make_pair(static_cast<std::uint64_t>(n), std::move(m)));
   }
-  if (!ok) return std::nullopt;
+  if (!ok) return linDebug("negative constant or fractions too large"), std::nullopt;
   return r;
 }
 
@@ -2673,6 +2742,14 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
       bool shown = false;
       if (std::optional<LSolution> r = search(shown)) out = pack(*r);
       else if (shown) out = "none";
+    } catch (const z3::exception& e) {
+      if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[lin] z3 exception: %s\n", e.msg());
+      out.clear();
+    } catch (const std::exception& e) {
+      if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[lin] exception: %s\n", e.what());
+      out.clear();
     } catch (...) {
       out.clear();
     }
@@ -2697,6 +2774,8 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
   while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
   }
   if (WIFSIGNALED(status)) clockStops() += 1;
+  if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1' && (!WIFEXITED(status) || WEXITSTATUS(status) != 0))
+    std::fprintf(stderr, "[lin] search process: %s %d\n", WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
   none = text == "none";
   if (none) return std::nullopt;
@@ -2994,7 +3073,9 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         }
         return false;
       };
-      if (base.empty() || !val.empty()) continue;
+      // graph certificates: also without terms (constant potentials per copy: no loop, or loops
+      // whose tests are not linear)
+      if ((base.empty() && !(b.cutGuards && R == 0)) || !val.empty()) continue;
       const bool none = linear(base);
       if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1')
         std::fprintf(stderr, "[arr] linear search, %zu multipliers, %zu terms: %s\n", R, base.size(),
