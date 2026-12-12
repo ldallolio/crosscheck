@@ -64,7 +64,11 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   if (used) *used = static_cast<long>(mip ? h.getInfo().mip_node_count : h.getInfo().simplex_iteration_count);
   if (stopped) *stopped = st == HighsModelStatus::kTimeLimit;
   if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
-  if (st != HighsModelStatus::kOptimal) return Result::Unknown;
+  // branch and bound stopped by its node limit: the best whole solution found, if any (the callers
+  // prove what they use again)
+  const bool best = mip && st != HighsModelStatus::kOptimal && st != HighsModelStatus::kTimeLimit &&
+                    h.getInfo().primal_solution_status == kSolutionStatusFeasible;
+  if (st != HighsModelStatus::kOptimal && !best) return Result::Unknown;
   if (x) *x = h.getSolution().col_value;
   return Result::Optimal;
 }

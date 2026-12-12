@@ -879,6 +879,44 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         cands.push_back(toLin(g));
         cands.push_back(Lin{g.sv, {}, g.c - 1});
       }
+  // and a variable set to a constant `k`: never below or above `k`, or `k` give or take one (a
+  // variable that only grows, or moves between two values, after `x = k`)
+  for (const GEdgeC& e : gb.es)
+    if (e.cmd->kind == Node::Assign &&
+        std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; })) {
+      const std::int64_t k = e.cmd->a.c;
+      Vec x(e.cmd->x + 1, 0);
+      x[e.cmd->x] = 1;
+      for (const std::int64_t d : {0, 1}) {
+        cands.push_back(Lin{vsmul(-1, x), {}, k - d});  // k - d <= x
+        cands.push_back(Lin{x, {}, -k - d});            // x <= k + d
+      }
+    }
+  // carried through copies `y = x + c` (a few rounds): `x >= k` proposes `y >= k + c`
+  for (int round = 0; round < 3; ++round) {
+    const std::size_t before = cands.size();
+    for (const GEdgeC& e : gb.es) {
+      if (e.cmd->kind != Node::Assign) continue;
+      const Vec& a = e.cmd->a.sv;
+      std::size_t src = 0, n = 0;
+      for (std::size_t i = 0; i < a.size(); ++i)
+        if (a[i] != 0) src = i, ++n;
+      if (n != 1 || a[src] != 1 || src == e.cmd->x) continue;
+      for (std::size_t i = 0; i < before; ++i) {
+        const Lin& c = cands[i];
+        std::size_t m = 0;
+        for (std::int64_t v : c.sv) m += v != 0;
+        bool lvz = std::all_of(c.lv.begin(), c.lv.end(), [](std::int64_t v) { return v == 0; });
+        if (m != 1 || !lvz || coeff(c.sv, src) == 0 || std::abs(coeff(c.sv, src)) != 1) continue;
+        const std::int64_t s = coeff(c.sv, src);  // s x + c0 <= 0
+        Vec y(e.cmd->x + 1, 0);
+        y[e.cmd->x] = s;
+        cands.push_back(Lin{y, {}, c.c - s * e.cmd->a.c});  // s (y - c) + c0 <= 0
+      }
+    }
+    cands = dedupe(cands);
+    if (cands.size() == before) break;
+  }
   cands = dedupe(cands);
   // never the variables of tests the fragment does not model, nor of costs
   cands.erase(std::remove_if(cands.begin(), cands.end(),

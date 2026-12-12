@@ -55,7 +55,7 @@ class BigLp {
   /// that the answer does not depend on the machine) and `seconds` (a backstop only; `*stopped`
   /// set when it stopped the solver); the values of the variables in `x` when Optimal, the
   /// iterations used in `used`. With integer variables, by branch and bound within `kMipNodes`
-  /// nodes (also a limit that decides).
+  /// nodes (also a limit that decides); stopped there, the best whole solution found, if any.
   Result solve(long iterations, double seconds, std::vector<double>* x, long* used = nullptr,
                bool* stopped = nullptr) const;
 
