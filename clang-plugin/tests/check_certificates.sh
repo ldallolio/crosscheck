@@ -543,8 +543,8 @@ for m in no_term no_bound moved; do
   if "$checker" "$out/arr_$m.json" | grep -q '^ACCEPTED'; then echo "array mutation $m accepted"; exit 1; fi
 done
 # Certificates on the graph (option graph-certificates; Lean `MiniC.graphValidated_sound`): every
-# function of graph.cpp, jumps.cpp and loop_tests.cpp accepted; the direction loop (Gulwani, Jain
-# and Koskinen, PLDI 2009) by copies split on its direction. Must be rejected: the bound of `sum`
+# function of graph.cpp, jumps.cpp and loop_tests.cpp accepted; the subtractive gcd by copies split
+# on the sign of x - y. Must be rejected: the bound of `sum`
 # lowered by one (as `GraphExamples.sum_low_rejected`), a split removed from a case tree, a copy's
 # source node changed, a case tree dropped, a fact added to a copy's invariant, the source changed.
 for f in graph jumps loop_tests; do
@@ -553,7 +553,7 @@ for f in graph jumps loop_tests; do
     >/dev/null 2>&1 || true
   "$checker" "$out/g_$f.json" >"$out/g_$f.chk" || { cat "$out/g_$f.chk"; echo "a graph certificate of $f rejected"; exit 1; }
 done
-for f in dirloop flagged sum seqLoops; do
+for f in dirloop flagged sum seqLoops gcd; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_graph.chk" || { cat "$out/g_graph.chk"; echo "$f: no graph certificate"; exit 1; }
 done
 for f in brk cont find both sw nested fallthrough cont_while clip; do
@@ -572,7 +572,7 @@ def unsplit(c):
         if "split" in k["tree"]:
             k["tree"] = k["tree"]["then"]
             return
-    raise SystemExit("no split in the direction loop's certificate")
+    raise SystemExit("no split in the gcd certificate")
 def src(c):
     c["nodes"][1]["src"] += 1
 def drop(c):
@@ -584,7 +584,7 @@ def source(c):
     if s == json.dumps(c["jsource"]):
         raise SystemExit("no literal 1 in the source")
     c["jsource"] = json.loads(s)
-for fn, name, change in (("sum", "low", low), ("dirloop", "unsplit", unsplit), ("dirloop", "src", src),
+for fn, name, change in (("sum", "low", low), ("gcd", "unsplit", unsplit), ("dirloop", "src", src),
                          ("sum", "drop", drop), ("sum", "fact", fact), ("sum", "source", source)):
     c = json.loads(json.dumps(cert[fn]))
     change(c)

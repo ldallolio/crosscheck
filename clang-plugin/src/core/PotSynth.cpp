@@ -1733,25 +1733,44 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       // the sign of each term of B under the assertion: 1 (>= 0), -1 (<= 0), 0 unknown
       std::vector<int> sign;
       std::size_t open = 0;
-      for (const Coef& q : Bc.cs) {
+      // Graph certificates: a term of unknown sign with the linear part of a term of A is paid by
+      // that term, `max(0, t + d) <= max(0, t) + max(0, d)`, instead of a case per sign (2: matched)
+      std::vector<int> match(Bc.cs.size(), -1);
+      std::vector<z3::expr> rho(Ac.cs.size(), R_(0));
+      z3::expr matchedK = R_(0);
+      for (std::size_t i = 0; i < Bc.cs.size(); ++i) {
+        const Coef& q = Bc.cs[i];
         int sg = farkas(prem, q.t) ? -1 : farkas(prem, Lin{vsmul(-1, q.t.sv), vsmul(-1, q.t.lv), -q.t.c}) ? 1 : 0;
+        if (sg == 0 && b.cutGuards) {
+          const Lin lb = linOf(q.t.sv, q.t.lv, 0);
+          for (std::size_t j = 0; j < Ac.cs.size() && match[i] < 0; ++j) {
+            const Lin la = linOf(Ac.cs[j].t.sv, Ac.cs[j].t.lv, 0);
+            if (la.sv == lb.sv && la.lv == lb.lv) {
+              match[i] = static_cast<int>(j);
+              rho[j] = rho[j] + q.q;
+              if (q.t.c > Ac.cs[j].t.c) matchedK = matchedK + q.q * R_(q.t.c - Ac.cs[j].t.c);
+              sg = 2;
+            }
+          }
+        }
         sign.push_back(sg);
         open += sg == 0;
       }
+      for (std::size_t j = 0; j < Ac.cs.size(); ++j) opt.add(rho[j] <= Ac.cs[j].q);
       if (open > 6) return linDebug("more than 6 open signs in one comparison"), std::nullopt;
       for (unsigned mask = 0; mask < (1u << open); ++mask) {
         if (++systems > (R == 0 ? kPlainCases : kProductCases)) return linDebug("too many cases"), std::nullopt;
         Case cs{static_cast<int>(k), c, {}, {}, {}, {}};
         std::size_t bit = 0;
-        for (int sg : sign) cs.in.push_back(sg > 0 || (sg == 0 && (mask >> bit++ & 1)));
+        for (int sg : sign) cs.in.push_back(sg == 1 || (sg == 0 && (mask >> bit++ & 1)));
         std::vector<z3::expr> lam;
         for (std::size_t p = 0; p < prem.size(); ++p) {
           lam.push_back(rv("m" + std::to_string(fresh++)));
           opt.add(lam.back() >= 0);
         }
-        for (const Coef& q : Ac.cs) {
+        for (std::size_t j = 0; j < Ac.cs.size(); ++j) {
           cs.nu.push_back(rv("v" + std::to_string(fresh++)));
-          opt.add(cs.nu.back() >= 0 && cs.nu.back() <= q.q);
+          opt.add(cs.nu.back() >= 0 && cs.nu.back() <= Ac.cs[j].q - rho[j]);
         }
         // what the children give (`d · M_last` on the larger side)
         for (std::size_t ch = 1; ch < C; ++ch)
@@ -1775,7 +1794,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           for (std::size_t p = 0; p < prem.size(); ++p)
             if (f(prem[p]) != 0) r = r + lam[p] * R_(f(prem[p]));
           if (cst) {
-            g = g + Bc.k - Ac.k + (c == 0 ? R_(static_cast<std::int64_t>(o.w)) : ds[k][c - 1]);
+            g = g + Bc.k + matchedK - Ac.k + (c == 0 ? R_(static_cast<std::int64_t>(o.w)) : ds[k][c - 1]);
             opt.add(g <= r);
           }
           return std::make_pair(g, r);
