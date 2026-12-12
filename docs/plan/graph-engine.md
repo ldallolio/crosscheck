@@ -82,15 +82,39 @@ Equal numbers wherever both give one (TACLeBench). Graph only: direction and pha
 (`speed_pldi09_fig4_5` shape, Cook-See-Zuleger Fig. 8a/8b, `gcd`, `alain`, `t62`,
 `speedSingleSingle2`, two cBench functions).
 
-**Decision: no special case retired yet.** The graph engine is about 7 times slower and
-misses 55 TPDB functions that the current generator certifies. Main identified gap: growth in
-one loop paid by a later loop when the grown variable may be negative (`t07`:
-`while (x > 0) {x--; y += 2;} while (y > 0) y--;`): the linear search over the graph's
-copies is infeasible (unsat, not a limit), while the structured search finds
-`14 x + 4 y`; with `y >= 0` known the graph search finds it. Next: find why (the per-edge
-copies' templates or the sign cases), search straight-line chains as one segment (fewer
-copies, the 7x), then measure again; retire the loop nodes and lowerings only once the graph
-engine covers what they certify.
+**Decision: no special case retired yet.**
+
+Step 1 of the plan agreed on 2026-12-12 (make the graph engine complete and fast before
+retiring anything or rewriting Paper I), branch `graph-fast`:
+
+- the potential before an `assume` is a slot of its own (it was copied back from the one after
+  it and so compared at the loop head without the test): `t07` and every two-loop variant
+  certified;
+- a term of unknown sign in the smaller potential paid by the term of the larger one with the
+  same linear part (fewer sign cases; `gcd` certified);
+- the copies made by splitting searched without products of multipliers, parameters times a
+  potential and exponential terms;
+- the linear search hands its linear program to HiGHS (limited in iterations) instead of Z3,
+  whose simplex ran to the clock on the largest programs; fractions in the potentials removed by
+  branch and bound over the coefficients (limited in nodes), else rounded up and proved again;
+  programs with constants above 10^6 keep Z3 (HiGHS's tolerances hid whole units there);
+- the polynomial search of graph certificates limited in iterations times rows.
+
+Measured 2026-12-12 (same scripts):
+
+| | potentials | graph | both | graph only | potentials only | time (potentials / both) |
+|---|---|---|---|---|---|---|
+| TPDB, 553 programs, symbolic | 280 | 285 | 266 | 19 | 14 | 1,244 s / 5,498 s |
+| TACLeBench, 29 kernels | 160 | 158 | 157 | 1 | 3 | 113 s / 496 s |
+
+The graph search now takes about 3.4 times the structured one (7 before); slowest program
+`sendMTFValues`, 81 s (950 s before). Bounds: equal on 283 of the 285 TPDB functions against
+the Z3 run; on TACLeBench equal or smaller except `__kernel_cosf` (41 against 38).
+Remaining misses: TACLeBench `__ieee754_rem_pio2f` (a comparison of the solution not proved
+again: the general case of a potential found that the exact certificate step refuses); TPDB
+14 functions (Fig2a, Fig2b, Avery Table1, Benghazi, aaron1, textbook_ex3 (a quadruple
+nest), heapsort, size11, sipma91, terminatorbubble, local_alloc, xdr3dfcoord, ...).
+Next: those misses, then decide which loop nodes and lowerings to retire.
 
 ## Milestones
 

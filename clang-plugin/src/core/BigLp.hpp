@@ -36,8 +36,14 @@ struct LinX {
 class BigLp {
  public:
   static constexpr double kInf = std::numeric_limits<double>::infinity();
+  static constexpr long kMipNodes = 2000;
   int var(double lo = 0, double hi = kInf, double cost = 0);
   void setCost(int v, double cost) { cost_[static_cast<std::size_t>(v)] = cost; }
+  /// The variable `v` takes whole values (a mixed-integer program, solved by branch and bound).
+  void integer(int v) {
+    integer_.resize(lo_.size(), 0);
+    integer_[static_cast<std::size_t>(v)] = 1;
+  }
   /// `lo <= e <= hi` (the constant of `e` moved to the bounds).
   void row(const LinX& e, double lo, double hi);
   void eq(const LinX& e) { row(e, 0, 0); }   ///< `e = 0`
@@ -48,12 +54,14 @@ class BigLp {
   /// Solves by the simplex method, on one thread, within `iterations` (the limit that decides, so
   /// that the answer does not depend on the machine) and `seconds` (a backstop only; `*stopped`
   /// set when it stopped the solver); the values of the variables in `x` when Optimal, the
-  /// iterations used in `used`.
+  /// iterations used in `used`. With integer variables, by branch and bound within `kMipNodes`
+  /// nodes (also a limit that decides).
   Result solve(long iterations, double seconds, std::vector<double>* x, long* used = nullptr,
                bool* stopped = nullptr) const;
 
  private:
   std::vector<double> lo_, hi_, cost_;
+  std::vector<char> integer_;
   std::vector<double> rowLo_, rowHi_;
   std::vector<int> start_{0}, index_;
   std::vector<double> value_;

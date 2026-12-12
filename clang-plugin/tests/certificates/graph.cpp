@@ -3,7 +3,8 @@
 // `GraphExamples.sum_checks` of the Lean formalization (the same file gives it the same variable
 // numbers: keep the functions and their order).
 // Gulwani, Jain, Koskinen, PLDI 2009, Example 5 (TPDB speed_pldi09_fig4_5): the direction
-// does not change in the loop; no single linear potential bounds it.
+// does not change in the loop; no single linear potential bounds it (the graph search finds a
+// product with the flag, or copies of the loop by its direction).
 void dirloop(int n, int i, int up) {
   while (i > 0 && i < n) {
     if (up > 0) i = i + 1;
@@ -24,4 +25,24 @@ int sum(int n) {
   int s = 0;
   for (int i = 0; i < n; i++) s += i;
   return s;
+}
+
+// growth in one loop paid by the next, from any sign of y (TPDB t07): the potential before the
+// test of a loop is compared under the test, not at the loop's head
+void seqLoops(int x, int y) {
+  while (x > 0) {
+    x = x - 1;
+    y = y + 2;
+  }
+  while (y > 0) y = y - 1;
+}
+
+// subtractive gcd: which of x and y shrinks changes with their order; copies of the loop's
+// nodes by the sign of x - y
+void gcd(int x, int y) {
+  if (x <= 0 || y <= 0) return;
+  while (x != y) {
+    if (x < y) y = y - x;
+    else x = x - y;
+  }
 }
