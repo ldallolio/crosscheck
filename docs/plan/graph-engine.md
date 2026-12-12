@@ -114,7 +114,19 @@ Remaining misses: TACLeBench `__ieee754_rem_pio2f` (a comparison of the solution
 again: the general case of a potential found that the exact certificate step refuses); TPDB
 14 functions (Fig2a, Fig2b, Avery Table1, Benghazi, aaron1, textbook_ex3 (a quadruple
 nest), heapsort, size11, sipma91, terminatorbubble, local_alloc, xdr3dfcoord, ...).
-Next: those misses, then decide which loop nodes and lowerings to retire.
+Later the same day: the linear search with large constants keeps exact whole coefficients
+(Z3 with integer unknowns, every comparison proved again): `__ieee754_rem_pio2f` certified,
+bound 102 (the structured search: 97,715,776,860); candidate invariants from constant
+assignments carried through copies (Benghazi). TACLeBench: graph 162, structured 160, none
+only structured. TPDB: graph 287, structured 280 (21 graph only, 14 structured only).
+Remaining TPDB misses and why: invariants the candidates do not give (MenloPark `y - z >= 99`;
+heapsort `max >= i` after a join of `max = 2i` and `max = i`: a convex hull at joins); a
+potential with halves (`realheapsort_step1`: graph certificates have no divisor); a solution of
+the last searches that the certificate step cannot prove (`Configure`). Measured and set aside:
+12 candidate terms instead of 8 (heapsort still unsolved); whole postconditions at nodes with one
+incoming edge (282 instead of 287).
+Next: a divisor in graph certificates (Lean `PotScale` for graphs), joins by convex hull, then
+decide which loop nodes and lowerings to retire.
 
 ## Milestones
 
