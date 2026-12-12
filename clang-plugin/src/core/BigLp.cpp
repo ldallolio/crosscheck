@@ -40,16 +40,28 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   lp.a_matrix_.start_.assign(start_.begin(), start_.end());
   lp.a_matrix_.index_.assign(index_.begin(), index_.end());
   lp.a_matrix_.value_ = value_;
+  bool mip = false;
+  for (char c : integer_) mip = mip || c;
+  if (mip) {
+    lp.integrality_.assign(lo_.size(), HighsVarType::kContinuous);
+    for (std::size_t i = 0; i < integer_.size(); ++i)
+      if (integer_[i]) lp.integrality_[i] = HighsVarType::kInteger;
+  }
   Highs h;
   h.setOptionValue("output_flag", false);
   h.setOptionValue("threads", 1);
-  h.setOptionValue("solver", "simplex");
+  if (mip) {
+    h.setOptionValue("mip_max_nodes", static_cast<HighsInt>(kMipNodes));
+    h.setOptionValue("mip_rel_gap", 0.0);
+  } else {
+    h.setOptionValue("solver", "simplex");
+  }
   h.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(iterations));
   h.setOptionValue("time_limit", seconds);
   if (h.passModel(lp) != HighsStatus::kOk) return Result::Unknown;
   if (h.run() == HighsStatus::kError) return Result::Unknown;
   const HighsModelStatus st = h.getModelStatus();
-  if (used) *used = static_cast<long>(h.getInfo().simplex_iteration_count);
+  if (used) *used = static_cast<long>(mip ? h.getInfo().mip_node_count : h.getInfo().simplex_iteration_count);
   if (stopped) *stopped = st == HighsModelStatus::kTimeLimit;
   if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
   if (st != HighsModelStatus::kOptimal) return Result::Unknown;

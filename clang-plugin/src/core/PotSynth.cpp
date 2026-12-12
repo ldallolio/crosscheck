@@ -1179,6 +1179,7 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
 constexpr std::size_t kRefitWeights = 400000;
 constexpr long kRefitIterations = 200000;
 constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
+constexpr double kRefitGraphWork = 5e8;  ///< graph certificates: iterations times rows
 constexpr std::size_t kPolyMults = 2;
 /// The largest linear program of the search with products of two terms (`refit`'s `pairs`): they
 /// matter on small nests, and larger programs took minutes (TPDB).
@@ -1491,7 +1492,12 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   const auto t1 = std::chrono::steady_clock::now();
   long iters = 0;
   bool stopped = false;
-  const BigLp::Result res = lp.solve(kRefitIterations, kRefitSeconds, &x, &iters, &stopped);
+  // graph certificates: also at most `kRefitGraphWork` iterations times rows (the largest programs
+  // otherwise run to the clock)
+  const long iterLimit =
+      b.cutGuards ? std::min<long>(kRefitIterations, static_cast<long>(kRefitGraphWork / std::max<std::size_t>(lp.rows(), 1)))
+                  : kRefitIterations;
+  const BigLp::Result res = lp.solve(iterLimit, kRefitSeconds, &x, &iters, &stopped);
   if (stopped) clockStops() += 1;
   if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
     std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s, %ld iterations: %s\n",
@@ -1568,6 +1574,116 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // `MiniC.scaledValidated_sound`; the checker multiplies the contracts' bounds too)
   if (scaleOut && D > 1) *scaleOut = static_cast<std::uint64_t>(D);
   return build(false);
+}
+
+/// The linear search of graph certificates by HiGHS (`BigLp`) instead of Z3: the constraints and
+/// the goal that `solveL` gives Z3 are linear over the reals; HiGHS stops after a number of
+/// iterations, where Z3's simplex method may not look at its limits (and runs to the clock).
+/// Its answer, in floating point, is rounded to fractions; the certificates prove it again.
+struct Z3ToLp {
+  BigLp lp;
+  std::map<unsigned, int> vars;  // Z3 constant -> variable of the program
+  bool ok = true, frozen = false;
+  /// `out += m * e`
+  void lin(const z3::expr& e, double m, LinX& out) {
+    if (!ok) return;
+    if (e.is_numeral()) {
+      std::int64_t n = 0, d = 1;
+      if (!rationalValue(e, n, d)) { ok = false; return; }
+      out.k += m * static_cast<double>(n) / static_cast<double>(d);
+      return;
+    }
+    if (e.is_const()) {
+      const unsigned id = e.decl().id();
+      auto it = vars.find(id);
+      if (it == vars.end()) {
+        if (frozen) return;  // after the solution: a constant no constraint mentions is 0
+        it = vars.emplace(id, lp.var(-BigLp::kInf, BigLp::kInf, 0)).first;
+      }
+      out.c[it->second] += m;
+      return;
+    }
+    if (!e.is_app()) { ok = false; return; }
+    switch (e.decl().decl_kind()) {
+      case Z3_OP_ADD:
+        for (unsigned i = 0; i < e.num_args(); ++i) lin(e.arg(i), m, out);
+        return;
+      case Z3_OP_SUB:
+        for (unsigned i = 0; i < e.num_args(); ++i) lin(e.arg(i), i == 0 ? m : -m, out);
+        return;
+      case Z3_OP_UMINUS: lin(e.arg(0), -m, out); return;
+      case Z3_OP_TO_REAL: lin(e.arg(0), m, out); return;
+      case Z3_OP_MUL: {
+        // a product with one factor that is not a number
+        double k = m;
+        int other = -1;
+        for (unsigned i = 0; i < e.num_args(); ++i) {
+          if (e.arg(i).is_numeral()) {
+            std::int64_t n = 0, d = 1;
+            if (!rationalValue(e.arg(i), n, d)) { ok = false; return; }
+            k *= static_cast<double>(n) / static_cast<double>(d);
+          } else if (other < 0) {
+            other = static_cast<int>(i);
+          } else {
+            ok = false;
+            return;
+          }
+        }
+        if (other < 0) out.k += k;
+        else lin(e.arg(static_cast<unsigned>(other)), k, out);
+        return;
+      }
+      default: ok = false; return;
+    }
+  }
+  void assertion(const z3::expr& a) {
+    if (!ok) return;
+    if (a.is_app() && a.decl().decl_kind() == Z3_OP_AND) {
+      for (unsigned i = 0; i < a.num_args(); ++i) assertion(a.arg(i));
+      return;
+    }
+    if (!a.is_app() || a.num_args() != 2) { ok = false; return; }
+    LinX e;
+    lin(a.arg(0), 1, e);
+    lin(a.arg(1), -1, e);
+    switch (a.decl().decl_kind()) {
+      case Z3_OP_LE: lp.row(e, -BigLp::kInf, 0); return;
+      case Z3_OP_GE: lp.row(e, 0, BigLp::kInf); return;
+      case Z3_OP_EQ: lp.row(e, 0, 0); return;
+      default: ok = false; return;
+    }
+  }
+  /// The value of a linear expression at the solution `x`.
+  double value(const z3::expr& e, const std::vector<double>& x) {
+    LinX l;
+    lin(e, 1, l);
+    double v = l.k;
+    for (const auto& [i, c] : l.c) v += c * x[static_cast<std::size_t>(i)];
+    return v;
+  }
+};
+
+/// The fraction closest to `v` with a denominator at most `maxDen` (continued fractions), if it is
+/// within `1e-6` of `v`.
+std::optional<std::pair<std::int64_t, std::int64_t>> fractionOf(double v, std::int64_t maxDen = 10000) {
+  if (!std::isfinite(v) || std::fabs(v) > 1e12) return std::nullopt;
+  const double r = std::round(v);
+  if (std::fabs(v - r) < 1e-7) return std::make_pair(static_cast<std::int64_t>(r), std::int64_t{1});
+  std::int64_t p0 = 0, q0 = 1, p1 = 1, q1 = 0;
+  double x = v;
+  for (int i = 0; i < 40; ++i) {
+    const double a = std::floor(x);
+    const std::int64_t ai = static_cast<std::int64_t>(a);
+    const std::int64_t p2 = ai * p1 + p0, q2 = ai * q1 + q0;
+    if (q2 > maxDen) break;
+    p0 = p1, q0 = q1, p1 = p2, q1 = q2;
+    if (std::fabs(v - static_cast<double>(p1) / static_cast<double>(q1)) < 1e-9) break;
+    const double f = x - a;
+    if (f < 1e-12) break;
+    x = 1 / f;
+  }
+  if (q1 == 0 || std::fabs(v - static_cast<double>(p1) / static_cast<double>(q1)) > 1e-6) return std::nullopt;
+  return std::make_pair(p1, q1);
 }
 
 /// `none`: set when the linear program is shown to have no solution.
@@ -1877,38 +1993,108 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     for (const Coef& q : sl[A0][c].cs) goal = goal + q.q * R_(10 * wt);
   }
   // First whether there is a solution at all, the equalities solved beforehand.
-  {
-    z3::tactic pre = z3::tactic(ctx, "simplify") & z3::tactic(ctx, "propagate-values") & z3::tactic(ctx, "solve-eqs") &
-                     z3::tactic(ctx, "smt");
-    z3::solver first = pre.mk_solver();
-    z3::params fp(ctx);
-    fp.set("rlimit", static_cast<unsigned>(R > 0 && base.size() > kShortTerms ? std::min(work, kLinearProductWork) : work));
-    fp.set("timeout", kClockMs);
-    first.set(fp);
-    for (const z3::expr& e : opt.assertions()) first.add(e);
-    const z3::check_result any = z3limits::check(first);
-    none = any == z3::unsat;
-    if (any != z3::sat) return linDebug(any == z3::unsat ? "no solution" : "no answer"), std::nullopt;
-  }
-  opt.minimize(goal);
-  z3::params p(ctx);
-  p.set("rlimit", static_cast<unsigned>(work));
-  p.set("timeout", kClockMs);
-  opt.set(p);
-  const std::uint64_t before = z3limits::used(opt);
-  const z3::check_result res = z3limits::check(opt);
-  const std::uint64_t used = z3limits::used(opt) - before;
-  if (res == z3::unknown && used < work) clockStops() += 1;
-  work -= std::min(work, std::max<std::uint64_t>(used, 1));
-  if (res != z3::sat) return std::nullopt;
-  z3::model md = opt.get_model();
   bool ok = true;
-  auto rat = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
-    z3::expr v = md.eval(e, true);
-    std::int64_t n = 0, d = 1;
-    if (!rationalValue(v, n, d)) ok = false;
-    return {n, d};
-  };
+  std::function<std::pair<std::int64_t, std::int64_t>(const z3::expr&)> rat;
+  std::optional<z3::model> md;
+  Z3ToLp tl;
+  std::vector<double> xs;
+  if (b.cutGuards) {
+    // graph certificates: HiGHS, limited in iterations
+    for (const z3::expr& e : opt.assertions()) tl.assertion(e);
+    LinX g;
+    tl.lin(goal, 1, g);
+    if (!tl.ok) return linDebug("not a linear program"), std::nullopt;
+    for (const auto& [v, c] : g.c) tl.lp.setCost(v, c);
+    long iters = 0;
+    bool stopped = false;
+    BigLp::Result res = tl.lp.solve(kRefitIterations, kRefitSeconds, &xs, &iters, &stopped);
+    // fractions in the potentials: whole coefficients by branch and bound (a certificate's
+    // potentials are integers; over a common denominator the bound would be multiplied by it)
+    if (res == BigLp::Result::Optimal) {
+      std::vector<int> coefVars;
+      for (int s = 0; s < b.slots; ++s)
+        for (std::size_t c = 0; c < C; ++c) {
+          auto see = [&](const z3::expr& e) {
+            if (!e.is_const() || e.is_numeral()) return;
+            LinX l;
+            tl.lin(e, 1, l);
+            for (const auto& [v, x] : l.c) coefVars.push_back(v);
+          };
+          see(sl[s][c].k);
+          for (const Coef& q : sl[s][c].cs) see(q.q);
+        }
+      for (const auto& v : ds)
+        for (const z3::expr& e : v) {
+          LinX l;
+          tl.lin(e, 1, l);
+          for (const auto& [i, x] : l.c) coefVars.push_back(i);
+        }
+      bool fractional = false;
+      for (int v : coefVars) {
+        const double x = xs[static_cast<std::size_t>(v)];
+        fractional = fractional || std::fabs(x - std::round(x)) > 1e-7;
+      }
+      if (fractional) {
+        BigLp mip = tl.lp;
+        for (int v : coefVars) mip.integer(v);
+        std::vector<double> xi;
+        long nodes = 0;
+        bool stoppedI = false;
+        const BigLp::Result ri = mip.solve(kRefitIterations, kRefitSeconds, &xi, &nodes, &stoppedI);
+        if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
+          std::fprintf(stderr, "[lin] fractions: whole coefficients %s (%ld nodes)\n",
+                       ri == BigLp::Result::Optimal ? "found" : "not found", nodes);
+        if (ri == BigLp::Result::Optimal) xs = std::move(xi);
+        if (stoppedI) clockStops() += 1;
+      }
+    }
+    tl.frozen = true;
+    if (stopped) clockStops() += 1;
+    work -= std::min<std::uint64_t>(work, static_cast<std::uint64_t>(iters) * 100 + 1);
+    none = res == BigLp::Result::Infeasible;
+    if (res != BigLp::Result::Optimal)
+      return linDebug(none ? "no solution" : "no answer (iteration limit)"), std::nullopt;
+    rat = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
+      const auto f = fractionOf(tl.value(e, xs));
+      if (!f) {
+        ok = false;
+        return {0, 1};
+      }
+      return *f;
+    };
+  } else {
+    {
+      z3::tactic pre = z3::tactic(ctx, "simplify") & z3::tactic(ctx, "propagate-values") & z3::tactic(ctx, "solve-eqs") &
+                       z3::tactic(ctx, "smt");
+      z3::solver first = pre.mk_solver();
+      z3::params fp(ctx);
+      fp.set("rlimit", static_cast<unsigned>(R > 0 && base.size() > kShortTerms ? std::min(work, kLinearProductWork) : work));
+      fp.set("timeout", kClockMs);
+      first.set(fp);
+      for (const z3::expr& e : opt.assertions()) first.add(e);
+      const z3::check_result any = z3limits::check(first);
+      none = any == z3::unsat;
+      if (any != z3::sat) return linDebug(any == z3::unsat ? "no solution" : "no answer"), std::nullopt;
+    }
+    opt.minimize(goal);
+    z3::params p(ctx);
+    p.set("rlimit", static_cast<unsigned>(work));
+    p.set("timeout", kClockMs);
+    opt.set(p);
+    const std::uint64_t before = z3limits::used(opt);
+    const z3::check_result res = z3limits::check(opt);
+    const std::uint64_t used = z3limits::used(opt) - before;
+    if (res == z3::unknown && used < work) clockStops() += 1;
+    work -= std::min(work, std::max<std::uint64_t>(used, 1));
+    if (res != z3::sat) return std::nullopt;
+    md = opt.get_model();
+    rat = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
+      z3::expr v = md->eval(e, true);
+      std::int64_t n = 0, d = 1;
+      if (!rationalValue(v, n, d)) ok = false;
+      return {n, d};
+    };
+  }
   std::int64_t D = 1;
   auto denominators = [&](const z3::expr& e) {
     auto [n, d] = rat(e);
@@ -1952,6 +2138,40 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       pt.mo.push_back(MonoPotC{factors(c), q.k, q.es});
     }
     r.val.push_back(std::move(pt));
+  }
+  // HiGHS (graph certificates), fractions: each coefficient rounded up, kept if every comparison is
+  // proved again as the certificate will prove it; else all over their common denominator `D`,
+  // which multiplies the bound by `D`
+  if (b.cutGuards && D > 1 && C == 1 && ok) {
+    std::vector<double> up = xs;
+    for (double& v : up) v = std::ceil(v - 1e-6);
+    std::vector<Pot> val2;
+    bool fine = true;
+    for (int s = 0; s < b.slots && fine; ++s) {
+      Pot out;
+      const double k = std::round(tl.value(sl[s][0].k, up));
+      fine = k >= 0;
+      out.k = static_cast<std::uint64_t>(std::max(0.0, k));
+      for (std::size_t j = 0; j < sl[s][0].cs.size(); ++j) {
+        const std::int64_t q = static_cast<std::int64_t>(std::round(tl.value(sl[s][0].cs[j].q, up)));
+        if (q <= 0) continue;
+        const Lin& t = sl[s][0].cs[j].t;
+        out.es.push_back(linOf(vsmul(q, t.sv), vsmul(q, t.lv), q * t.c));
+      }
+      val2.push_back(std::move(out));
+    }
+    const bool proved = fine && provedAll(b, val2);
+    if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "[lin] denominator %lld: rounded up %s\n", static_cast<long long>(D),
+                   proved ? "and proved" : "but not proved");
+    if (proved) {
+      r.val = std::move(val2);
+      for (int s = 0; s < b.slots; ++s) {
+        kept[s][0].clear();
+        for (std::size_t j = 0; j < sl[s][0].cs.size(); ++j)
+          if (std::round(tl.value(sl[s][0].cs[j].q, up)) > 0) kept[s][0].push_back(j);
+      }
+    }
   }
   for (const auto& v : ds) {
     std::vector<std::uint64_t> o;
