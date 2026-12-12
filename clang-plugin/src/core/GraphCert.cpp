@@ -2,6 +2,8 @@
 #include "GraphCert.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -1026,8 +1028,17 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         segs.push_back(SegC{an.weaken(inv[u], inv[u], nSkip()), inv[u], slotOf(u), Assn{}, 1});
       }
 
+    const auto t0 = std::chrono::steady_clock::now();
     std::optional<SegResult> r =
         synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms);
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
+      std::size_t np = 0;
+      for (const auto& p : preds) np += p.size();
+      std::fprintf(stderr, "[graph] nodes %zu, edges %zu, predicates %zu: %zu copies, %zu segments, %.2f s: %s\n", N, E, np,
+                   L, segs.size(),
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                   r ? "found" : awhy.c_str());
+    }
     if (!r) return std::nullopt;
 
     GraphCertResult res;

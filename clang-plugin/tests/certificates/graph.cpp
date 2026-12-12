@@ -25,3 +25,13 @@ int sum(int n) {
   for (int i = 0; i < n; i++) s += i;
   return s;
 }
+
+// growth in one loop paid by the next, from any sign of y (TPDB t07): the potential before the
+// test of a loop is compared under the test, not at the loop's head
+void seqLoops(int x, int y) {
+  while (x > 0) {
+    x = x - 1;
+    y = y + 2;
+  }
+  while (y > 0) y = y - 1;
+}

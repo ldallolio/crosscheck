@@ -216,6 +216,10 @@ struct Builder {
   std::vector<FrameC> frames;
   /// The cells of the function's own logarithmic terms (`RecCtxC::logTerms`), in order.
   std::vector<std::size_t> ownLogs;
+  /// The potential before an `assume` is a slot of its own (graph certificates): copied back
+  /// from the one after it, it would be compared where the assumption is not known (the test
+  /// of a loop at its head), and no potential would fit.
+  bool cutGuards = false;
   std::set<std::size_t> calls;
   std::set<std::size_t> ghosts;
   std::vector<Ob> obs;
@@ -412,6 +416,7 @@ struct Builder {
       case Node::Assume:
         s->kind = PNode::Assume; s->w = n.w; s->gs = n.gs;
         s->ob1 = ob(Q, n.w, Term{B}, Term{A});
+        if (cutGuards && !n.gs.empty()) obs[s->ob1].cut = true;
         return s;
       case Node::Seq: {
         if (!n.c1 || !n.c2) return fail("internal: a sequence without its parts");
@@ -1594,6 +1599,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   };
   struct Coef { Lin t; z3::expr q; };
   struct Comp { std::vector<Coef> cs; z3::expr k; };
+  std::size_t systems = 0;
   z3::context ctx;
   z3::optimize opt(ctx);
   auto rv = [&](const std::string& s) { return ctx.real_const(s.c_str()); };
@@ -1605,6 +1611,24 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  // `CROSSCHECK_LIN_DEBUG=1`: why a linear search ends without a solution
+  auto linDebug = [&](const char* why) {
+    if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1') {
+      std::fprintf(stderr, "[lin] %zu multipliers, %zu terms, %zu obligations, %zu cases: %s\n", R, base.size(),
+                   b.obs.size(), systems, why);
+      if (d[1] == 'v')
+        for (const Lin& t : base) std::fprintf(stderr, "[lin]   term %s\n", linString(t, {}).c_str());
+      if (d[1] == 'o')
+        for (std::size_t k = 0; k < b.obs.size(); ++k) {
+          const Ob& o = b.obs[k];
+          std::string pr;
+          for (const Lin& e : o.prem) pr += linString(e, {}) + " <= 0; ";
+          std::fprintf(stderr, "[lin] ob %zu: %zu + slot %d%s <= slot %d%s | %s\n", k, static_cast<std::size_t>(o.w),
+                       o.B.slot, o.B.sub ? (" [x" + std::to_string(o.B.x) + " := " + linString(toLin(o.B.a), {}) + "]").c_str() : "",
+                       o.A.slot, def[o.A.slot] == static_cast<int>(k) ? " (defined)" : "", pr.c_str());
+        }
+    }
+  };
   for (int s = 0; s < b.slots; ++s) {
     std::set<int> seen;
     for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
@@ -1671,7 +1695,6 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   std::vector<Case> cases;
   std::vector<std::vector<z3::expr>> ds(b.obs.size());
   unsigned fresh = 0;
-  std::size_t systems = 0;
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
     if (def[o.A.slot] == static_cast<int>(k) || (!o.B.sub && o.A.slot == o.B.slot && o.w == 0)) continue;
@@ -1715,9 +1738,9 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         sign.push_back(sg);
         open += sg == 0;
       }
-      if (open > 6) return std::nullopt;
+      if (open > 6) return linDebug("more than 6 open signs in one comparison"), std::nullopt;
       for (unsigned mask = 0; mask < (1u << open); ++mask) {
-        if (++systems > (R == 0 ? kPlainCases : kProductCases)) return std::nullopt;
+        if (++systems > (R == 0 ? kPlainCases : kProductCases)) return linDebug("too many cases"), std::nullopt;
         Case cs{static_cast<int>(k), c, {}, {}, {}, {}};
         std::size_t bit = 0;
         for (int sg : sign) cs.in.push_back(sg > 0 || (sg == 0 && (mask >> bit++ & 1)));
@@ -1846,7 +1869,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     for (const z3::expr& e : opt.assertions()) first.add(e);
     const z3::check_result any = z3limits::check(first);
     none = any == z3::unsat;
-    if (any != z3::sat) return std::nullopt;
+    if (any != z3::sat) return linDebug(any == z3::unsat ? "no solution" : "no answer"), std::nullopt;
   }
   opt.minimize(goal);
   z3::params p(ctx);
@@ -1962,6 +1985,16 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
   if (hasExtra(b)) return std::nullopt;
   struct Coef { Lin t; z3::expr q; int comp; std::size_t j; };
   struct Comp { std::vector<Coef> cs; z3::expr k; Lin e; };
+  std::size_t systems = 0;
+  // `CROSSCHECK_LIN_DEBUG=1`: why a linear search ends without a solution
+  auto linDebug = [&](const char* why) {
+    if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1') {
+      std::fprintf(stderr, "[exp] %zu terms, %zu obligations, %zu cases: %s\n", base.size(),
+                   b.obs.size(), systems, why);
+      if (d[1] == 'v')
+        for (const Lin& t : base) std::fprintf(stderr, "[exp]   term %s\n", linString(t, {}).c_str());
+    }
+  };
   z3::context ctx;
   z3::optimize opt(ctx);
   auto rv = [&](const std::string& s) { return ctx.real_const(s.c_str()); };
@@ -2023,7 +2056,6 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
   struct Case { int k; int c; std::vector<bool> in; std::vector<z3::expr> nu; std::vector<std::pair<int, std::size_t>> bs, as; };
   std::vector<Case> cases;
   unsigned fresh = 0;
-  std::size_t systems = 0;
   bool tooMany = false;
   // `w + sum_B <= sum_A` under `prem`, one linear system per choice of the B terms of unknown sign
   auto addCases = [&](int k, int c, const Assn& prem, const Comp& Bc, const Comp& Ac, std::int64_t w) {
@@ -2139,7 +2171,7 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
     for (const z3::expr& e : opt.assertions()) first.add(e);
     const z3::check_result any = z3limits::check(first);
     none = any == z3::unsat;
-    if (any != z3::sat) return std::nullopt;
+    if (any != z3::sat) return linDebug(any == z3::unsat ? "no solution" : "no answer"), std::nullopt;
   }
   opt.minimize(goal);
   z3::params p(ctx);
@@ -2448,7 +2480,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
                                           const RecCtxC* rec, const ArraysC* arrays,
                                           std::vector<PNodeP>* progsOut, std::vector<Pot>* potsOut,
                                           const std::vector<Lin>& loopTermsIn = {},
-                                          const std::vector<Lin>& testTermsIn = {}) {
+                                          const std::vector<Lin>& testTermsIn = {}, bool cutGuards = false) {
   const std::uint64_t stopsBefore = clockStops();
   // Logarithms `log2 max(1, e)` as cells of a pretend array (`kLogArr`): the function's own terms,
   // the callees' at the arguments of each call, and what they become before each assignment.
@@ -2512,6 +2544,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   b.contracts = contracts;
   b.rec = rec;
   b.ownLogs = ownLogs;
+  b.cutGuards = cutGuards;
   for (const SegC& sg : segs) b.collectGhosts(*sg.body);
   for (int i = 0; i < nslots; ++i) b.slot();
   const int A0 = 0, Bz = 1;
@@ -3124,7 +3157,9 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   }
   if (val.empty()) {
     if (why) {
-      *why = work == 0 ? "the search reached its work limit" : "no potentials satisfy the rules (or the solver gave up)";
+      *why = work != 0       ? "no potentials satisfy the rules (or the solver gave up)"
+             : undecided ? "the search reached its work limit"
+                         : "no linear potential, and the other searches reached their work limit";
       if (clockStops() != stopsBefore) *why += "; a query was stopped by the clock: another machine may differ";
     }
     return std::nullopt;
@@ -3421,7 +3456,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms) {
   SegResult out;
   std::optional<PotResult> r =
-      synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms);
+      synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true);
   if (!r) return std::nullopt;
   if (r->scale != 1) {
     if (why) *why = "the potentials need a divisor, which graph certificates do not have";
