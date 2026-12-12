@@ -125,8 +125,11 @@ potential with halves (`realheapsort_step1`: graph certificates have no divisor)
 the last searches that the certificate step cannot prove (`Configure`). Measured and set aside:
 12 candidate terms instead of 8 (heapsort still unsolved); whole postconditions at nodes with one
 incoming edge (282 instead of 287).
-Next: a divisor in graph certificates (Lean `PotScale` for graphs), joins by convex hull, then
-decide which loop nodes and lowerings to retire.
+Then graph certificates with a divisor (field `scale`, Lean `div_step`, `graphValidated_sound`
+with `bound / scale`; must-reject mutations): TPDB graph 289 (`realheapsort_step1`,
+`counterex1b` gained, none lost), TACLeBench 162.
+Next: joins by convex hull (heapsort), relational invariants (MenloPark), the last searches'
+unproved solutions (`Configure`), then decide which loop nodes and lowerings to retire.
 
 ## Milestones
 
