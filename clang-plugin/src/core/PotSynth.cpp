@@ -2499,7 +2499,8 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
                                           const RecCtxC* rec, const ArraysC* arrays,
                                           std::vector<PNodeP>* progsOut, std::vector<Pot>* potsOut,
                                           const std::vector<Lin>& loopTermsIn = {},
-                                          const std::vector<Lin>& testTermsIn = {}, bool cutGuards = false) {
+                                          const std::vector<Lin>& testTermsIn = {}, bool cutGuards = false,
+                                          bool light = false) {
   const std::uint64_t stopsBefore = clockStops();
   // Logarithms `log2 max(1, e)` as cells of a pretend array (`kLogArr`): the function's own terms,
   // the callees' at the arguments of each call, and what they become before each assignment.
@@ -2805,7 +2806,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     }
     // Products of multipliers (Lean `MonoPot`): with one or two parameters, every product of two
     // or three of them, each giving to its parent; the base and the multipliers as above.
-    if (val.empty() && !base.empty() && !params.empty() && params.size() <= 2) {
+    if (val.empty() && !light && !base.empty() && !params.empty() && params.size() <= 2) {
       std::vector<std::vector<std::size_t>> prods;
       const std::size_t R = params.size();
       for (std::size_t deg = 2; deg <= 3; ++deg) {
@@ -3093,7 +3094,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       scale = fallbackScale;
     }
     // A logical variable (a parameter's value) times a potential.
-    if (val.empty()) {
+    if (val.empty() && !light) {
       for (std::size_t i = 0; i < m && mults.size() < 3; ++i)
         if (!b.ghosts.count(i)) {
           Lin e;
@@ -3116,7 +3117,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     // An exponential term (Lean `ExpTerm`), when an assignment may multiply a value: a loop's
     // counter as the exponent, `p` over the variables of such assignments (at most three, both
     // signs), bases 2, 4, 8 in that order.
-    if (val.empty()) {
+    if (val.empty() && !light) {
       std::vector<std::size_t> vars;
       auto add = [&](std::size_t y) {
         if (vars.size() < 4 && !b.ghosts.count(y) && std::find(vars.begin(), vars.end(), y) == vars.end())
@@ -3472,10 +3473,11 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
                                             std::string* why,
                                             const std::vector<std::optional<CallSummary>>& contracts,
-                                            const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms) {
+                                            const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms,
+                                            bool light) {
   SegResult out;
   std::optional<PotResult> r =
-      synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true);
+      synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light);
   if (!r) return std::nullopt;
   if (r->scale != 1) {
     if (why) *why = "the potentials need a divisor, which graph certificates do not have";

@@ -898,7 +898,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
 
   // One attempt with the predicates `preds[v]` of each node: a copy per sign of each (Lean: the
   // case trees split on them after every edge into the node).
-  auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy) -> std::optional<GraphCertResult> {
+  auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy,
+                     bool light) -> std::optional<GraphCertResult> {
     // copies: (node, signs), numbered in order
     std::vector<std::size_t> srcOf;
     std::vector<std::vector<PExp>> atomsOf;  // the atoms of the copy's signs, in the order of `preds`
@@ -1030,7 +1031,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
 
     const auto t0 = std::chrono::steady_clock::now();
     std::optional<SegResult> r =
-        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms);
+        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;
       for (const auto& p : preds) np += p.size();
@@ -1079,7 +1080,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // tests (control-flow refinement: the copy a run is in is chosen by the test after each edge)
   std::vector<std::vector<PExp>> none(N);
   std::string w0;
-  if (auto r = attempt(none, w0)) return r;
+  if (auto r = attempt(none, w0, false)) return r;
   std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
   for (const GEdgeC& e : gb.es) {
     if (e.cmd->kind != Node::Assume || e.cmd->gs.size() != 1 || !reached[e.src]) continue;
@@ -1096,7 +1097,10 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     for (std::size_t v = 0; v < N; ++v)
       if (scc[v] == c) preds[v] = {g};
     std::string w;
-    if (auto r = attempt(preds, w)) return r;
+    // the copies are for loops whose direction or phase is fixed on entry: a potential per copy
+    // without products of multipliers, parameters times a potential, or exponential terms (whose
+    // searches may run up to the clock)
+    if (auto r = attempt(preds, w, true)) return r;
   }
   return fail(w0);
 }
