@@ -1975,7 +1975,8 @@ std::string graphCertificateJson(const std::string& function, const std::vector<
   xs += "]";
   const std::string ks = contractsJsonOf(contracts);
   return "{\"function\":" + str(function) + ",\"variables\":" + vs + ",\"pre\":" + assn(c.pre) +
-         ",\"bound\":" + potj(c.bound) + ",\"post\":" + assn(c.post) + ",\"nodes\":" + ns +
+         ",\"bound\":" + potj(c.bound) + (c.scale == 1 ? std::string() : ",\"scale\":" + std::to_string(c.scale)) +
+         ",\"post\":" + assn(c.post) + ",\"nodes\":" + ns +
          ",\"entry\":" + gtreeJson(*c.entry) + ",\"copies\":" + cs + ",\"exits\":" + xs +
          ",\"jsource\":" + source + (contracts.empty() ? std::string() : ",\"contracts\":[" + ks + "]") +
          (numeric ? ",\"numeric\":{\"bound\":" + std::to_string(numeric->first) + ",\"cert\":" + pc(numeric->second) + "}"

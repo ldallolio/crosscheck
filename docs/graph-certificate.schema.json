@@ -32,6 +32,7 @@
         "variables": {"type": "array", "items": {"type": "string"}},
         "pre": {"type": "array", "items": {"$ref": "#/$defs/Lin"}},
         "bound": {"$ref": "#/$defs/Pot"},
+        "scale": {"type": "integer", "minimum": 1, "description": "divisor of the potentials (Lean GraphCert.scale): the edges are checked with every cost multiplied by it; absent = 1"},
         "post": {"type": "array", "items": {"$ref": "#/$defs/Lin"}},
         "nodes": {"type": "array", "items": {"$ref": "#/$defs/Node"}},
         "entry": {"$ref": "#/$defs/Tree"},

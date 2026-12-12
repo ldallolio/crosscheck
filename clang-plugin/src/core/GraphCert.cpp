@@ -1084,6 +1084,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     GraphCertC& g = res.cert;
     g.pre = pre;
     g.bound = r->potential;
+    g.scale = r->scale;
     for (std::size_t u = 0; u < C; ++u)
       if (live[u]) g.nodes.push_back(GNodeC{srcOf[u], inv[u], r->pots[slotOf(u)]});
     // the tree over the predicates of `v`, from the leaves in the order of the signs

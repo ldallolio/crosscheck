@@ -1295,8 +1295,11 @@ def parseGraphFile (j : Json) : Except String (List GraphCertificate) := do
       pure (⟨← getNat k "node", ← getNat k "edge", ← parseGTree (← field k "tree")⟩ : GCopy)
     let exits ← parseArr c "exits" fun k => do pure (← getNat k "node", ← parsePCmd (← field k "cert"))
     let src ← field c "jsource"
+    let scale ← match c.getObjVal? "scale" with
+      | .error _ => pure 1
+      | .ok _ => getNat c "scale"
     pure ⟨nameOf c "function", strList c "variables",
-      ⟨← parseArr c "pre" parseLin, ← parsePot (← field c "bound"), ← parseArr c "post" parseLin, nodes,
+      ⟨← parseArr c "pre" parseLin, ← parsePot (← field c "bound"), scale, ← parseArr c "post" parseLin, nodes,
         ← parseGTree (← field c "entry"), copies, exits⟩,
       ← parseJStmt (← field src "body"), ← parseContracts c,
       ← match c.getObjVal? "numeric" with
@@ -1305,8 +1308,8 @@ def parseGraphFile (j : Json) : Except String (List GraphCertificate) := do
 
 /-- Each certificate is checked by the verified `checkGraph` against the graph of its mini-C
     source (theorem `MiniC.graphValidated_sound`): every execution of the source from `pre`,
-    terminated or not, costs at most the bound; a number is checked by `qLe` (theorem
-    `qLe_sound`). -/
+    terminated or not, costs at most the bound divided by the divisor `scale`; a number `N` is
+    checked by `qLe` against `scale * N` (theorem `qLe_sound`). -/
 def runGraph (certs : List GraphCertificate) (leanIt : Bool := false) : IO UInt32 := do
   let mut status : UInt32 := 0
   for c in certs do
@@ -1315,7 +1318,7 @@ def runGraph (certs : List GraphCertificate) (leanIt : Bool := false) : IO UInt3
       if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showFB F}"
     let ok := checkGraph Γ c.cert c.source
     let (okN, num) := match c.numeric with
-      | some (N, cN) => (qLe c.cert.pre 0 c.cert.bound (kq N) cN, s!", at most {N}")
+      | some (N, cN) => (qLe c.cert.pre 0 c.cert.bound (kq (c.cert.scale * N)) cN, s!", at most {N}")
       | none => (true, "")
     let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
     let ok := ok && okN
@@ -1324,7 +1327,7 @@ def runGraph (certs : List GraphCertificate) (leanIt : Bool := false) : IO UInt3
       IO.println s!"-- {c.name}"
       IO.println s!"def gCert : GraphCert := {(repr c.cert).pretty 100000000}"
       IO.println s!"def gSrc : JStmt := {(repr c.source).pretty 100000000}"
-    IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: graph certificate of {c.cert.nodes.length} node copies, bound {showQPot c.vars c.cert.bound}{num}{rel}"
+    IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {c.name}: graph certificate of {c.cert.nodes.length} node copies, bound {showQPot c.vars c.cert.bound}{if c.cert.scale == 1 then "" else s!" / {c.cert.scale}"}{num}{rel}"
     if !ok then status := 1
   return status
 

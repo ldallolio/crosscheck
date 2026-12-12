@@ -3787,10 +3787,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
   std::optional<PotResult> r =
       synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light);
   if (!r) return std::nullopt;
-  if (r->scale != 1) {
-    if (why) *why = "the potentials need a divisor, which graph certificates do not have";
-    return std::nullopt;
-  }
+  out.scale = r->scale;
   out.potential = r->potential;
   out.numeric = r->numeric;
   out.calls = r->calls;
