@@ -172,10 +172,13 @@ structure GCopy where
 
 /-- A certificate on the graph of a function's body: precondition, bound (a potential at the
     entry state), postcondition, copies, the entry's case tree, the edges' case trees, and the
-    certificates of the exits (copy, certificate of `skip`). -/
+    certificates of the exits (copy, certificate of `skip`). With a divisor `scale` (at least
+    1), the edges' costs are multiplied by it (`PCmd.scaleW`, the contracts' bounds too) and the
+    bound is the potential divided by it. -/
 structure GraphCert where
   pre : List Lin
   bound : QPot
+  scale : Nat
   post : List Lin
   nodes : List GNode
   entry : GTree
@@ -192,15 +195,17 @@ def leafOk (c : ACmd) (L : List PExp) : PCmd → Bool
 
 /-- The case tree of an edge with the program `c` to the node `dst`, from the assertion `I`
     and the potential `A`; `L`: the atoms of the path so far. -/
-def checkTree (Γ : List (Option FunCert)) (ns : List GNode) (c : ACmd) (dst : Nat) (I : List Lin)
-    (A : QPot) : List PExp → GTree → Bool
+def checkTree (Γ : List (Option FunCert)) (d : Nat) (ns : List GNode) (c : ACmd) (dst : Nat)
+    (I : List Lin) (A : QPot) : List PExp → GTree → Bool
   | L, .leaf v p =>
       match ns[v]? with
-      | some nd => nd.src == dst && leafOk c L p && checkPot Γ I A p nd.inv nd.pot
+      | some nd => nd.src == dst && leafOk c L p &&
+          checkPot (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) nd.inv nd.pot
       | none => false
-  | L, .dead p => leafOk c L p && checkPot Γ I A p [Lin.const 1] (kq 0)
+  | L, .dead p => leafOk c L p &&
+      checkPot (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) [Lin.const 1] (kq 0)
   | L, .split g t f =>
-      checkTree Γ ns c dst I A (L ++ [g]) t && checkTree Γ ns c dst I A (L ++ [negG g]) f
+      checkTree Γ d ns c dst I A (L ++ [g]) t && checkTree Γ d ns c dst I A (L ++ [negG g]) f
 
 /-- `f k a` for every element `a` of the list, `k` its position from `k₀`. -/
 def allIdx {α : Type} (f : Nat → α → Bool) : List α → Nat → Bool
@@ -212,11 +217,11 @@ def copyOf (cs : List GCopy) (u k : Nat) : Option GTree :=
   (cs.find? fun c => c.node == u && c.edge == k).map GCopy.tree
 
 /-- Every edge leaving the node of the copy `u` has its case tree. -/
-def nodeOk (Γ : List (Option FunCert)) (ns : List GNode) (es : List GEdge) (cs : List GCopy)
-    (u : Nat) (nd : GNode) : Bool :=
+def nodeOk (Γ : List (Option FunCert)) (d : Nat) (ns : List GNode) (es : List GEdge)
+    (cs : List GCopy) (u : Nat) (nd : GNode) : Bool :=
   allIdx (fun k (e : GEdge) => e.src != nd.src ||
     match copyOf cs u k with
-    | some t => checkTree Γ ns e.cmd e.dst nd.inv nd.pot [] t
+    | some t => checkTree Γ d ns e.cmd e.dst nd.inv nd.pot [] t
     | none => false) es 0
 
 /-- A copy of an exit node (`1` or `2`) proves the postcondition. -/
@@ -232,8 +237,9 @@ def checkGraph (Γ : List (Option FunCert)) (C : GraphCert) (j : JStmt) : Bool :
   match toGraph j with
   | none => false
   | some es =>
-      allIdx (nodeOk Γ C.nodes es C.copies) C.nodes 0 &&
+      0 < C.scale &&
+      allIdx (nodeOk Γ C.scale C.nodes es C.copies) C.nodes 0 &&
       allIdx (exitOk Γ C.post C.exits) C.nodes 0 &&
-      checkTree Γ C.nodes .skip 0 C.pre C.bound [] C.entry
+      checkTree Γ C.scale C.nodes .skip 0 C.pre C.bound [] C.entry
 
 end ImperativeOptimization.MiniC

@@ -563,6 +563,7 @@ struct GCopyC {
 struct GraphCertC {
   Assn pre;
   Pot bound;
+  std::uint64_t scale = 1;  ///< the divisor of the potentials (Lean `GraphCert.scale`)
   Assn post;
   std::vector<GNodeC> nodes;
   std::shared_ptr<const GTreeC> entry;

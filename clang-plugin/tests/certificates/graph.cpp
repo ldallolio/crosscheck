@@ -2,6 +2,7 @@
 // `MiniC.graphValidated_sound`), checked in check_certificates.sh. `sum` is also the example
 // `GraphExamples.sum_checks` of the Lean formalization (the same file gives it the same variable
 // numbers: keep the functions and their order).
+#include <crosscheck/attributes.hpp>
 // Gulwani, Jain, Koskinen, PLDI 2009, Example 5 (TPDB speed_pldi09_fig4_5): the direction
 // does not change in the loop; no single linear potential bounds it (the graph search finds a
 // product with the flag, or copies of the loop by its direction).
@@ -44,5 +45,21 @@ void gcd(int x, int y) {
   while (x != y) {
     if (x < y) y = y - x;
     else x = x - y;
+  }
+}
+
+// a nest whose inner loop halves its counter: the least potential has halves (15 n^2 / 2), so the
+// certificate has a divisor (2)
+CROSSCHECK_COST(1) int coin();
+void siftAll(int n) {
+  int t;
+  if (n > 2) {
+    for (int k = 1; k <= n - 1; k++) {
+      int j = k;
+      while (j > 0 && coin() > coin()) {
+        t = coin();
+        j = (j + 1) / 2 - 1;
+      }
+    }
   }
 }

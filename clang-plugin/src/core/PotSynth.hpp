@@ -113,6 +113,7 @@ struct SegResult {
   std::vector<PNodeP> progs;  ///< one per segment
   std::vector<Pot> pots;      ///< one per slot
   Pot potential;              ///< slot 0
+  std::uint64_t scale = 1;    ///< the divisor of the potentials (Lean `GraphCert.scale`)
   std::optional<std::pair<std::uint64_t, QCert>> numeric;
   std::set<std::size_t> calls;
   bool clockStopped = false;

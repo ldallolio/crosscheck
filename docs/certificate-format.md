@@ -492,7 +492,10 @@ other nodes are numbered from `4` in the order `toGraph` creates them, and the e
 last created (`0`) to the first. Each certificate holds:
 
 - `function`, `variables`, `pre`, `bound` (a potential, as `potential` in certificates with
-  potentials), `post`, `contracts`, `numeric` (optional), `jsource` `{ret, body}`;
+  potentials), `scale` (optional, at least 1, default 1: a divisor; every leaf's `PCmd` is
+  checked with its weights and the contracts' bounds multiplied by it, `PCmd.scaleW`,
+  `FunCert.scaleB`, and the bound is `bound / scale` rounded down; `numeric` `N` is checked as
+  `bound <= scale * N`), `post`, `contracts`, `numeric` (optional), `jsource` `{ret, body}`;
 - `nodes`: the copies, each `{src, inv, pot}`: the source node, its invariant (a list of `Lin`)
   and its potential;
 - `entry`: the case tree from the precondition and the bound to the copies of node `0`;

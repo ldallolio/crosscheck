@@ -5,6 +5,7 @@ Authors: Luca Dall'Olio
 -/
 import ImperativeOptimization.GraphSim
 import ImperativeOptimization.PotValidate
+import ImperativeOptimization.PotScale
 
 /-!
 # Soundness of graph certificates
@@ -55,12 +56,13 @@ theorem leafOk_sound {c : ACmd} {L : List PExp} :
 /-- **A checked case tree**: from the assertion `I`, the edge's program costs at most `A` when
     stopped, and when completed in a state where the path's atoms `L` hold, the tree's leaves
     give a copy of the target whose invariant holds, with the potential paid. -/
-theorem checkTree_sound {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {ns : List GNode}
-    {c : ACmd} {dst : ℕ} {I : List Lin} {A : QPot} (ρ : Env) :
-    ∀ (t : GTree) (L : List PExp), checkTree Γ ns c dst I A L t = true → ∀ s, holds I ρ s →
-      (∀ m, Pre Φ c.toCmd s m → m ≤ qVal A ρ s) ∧
+theorem checkTree_sound {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {d : ℕ}
+    {ns : List GNode} {c : ACmd} {dst : ℕ} {I : List Lin} {A : QPot} (ρ : Env) :
+    ∀ (t : GTree) (L : List PExp), checkTree Γ d ns c dst I A L t = true → ∀ s, holds I ρ s →
+      (∀ m, Pre Φ c.toCmd s m → d * m ≤ qVal A ρ s) ∧
       (∀ τ n, Exec Φ c.toCmd s τ n → (∀ g ∈ L, g.eval τ ≤ 0) →
-        ∃ v : ℕ, ∃ nd : GNode, ns[v]? = some nd ∧ nd.src = dst ∧ holds nd.inv ρ τ ∧ n + qVal nd.pot ρ τ ≤ qVal A ρ s) := by
+        ∃ v : ℕ, ∃ nd : GNode, ns[v]? = some nd ∧ nd.src = dst ∧ holds nd.inv ρ τ ∧
+          d * n + qVal nd.pot ρ τ ≤ qVal A ρ s) := by
   intro t
   induction t with
   | leaf v p =>
@@ -71,9 +73,10 @@ theorem checkTree_sound {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {
       simp only [Bool.and_eq_true, beq_iff_eq] at h
       obtain ⟨⟨hsrc, hl⟩, hc⟩ := h
       have hl' := leafOk_sound (Φ := Φ) hl
-      have hv := checkPot_sound Φ hΓ _ _ _ _ _ hc ρ s hs
-      refine ⟨fun m hm => hv.1 m (hl'.1 s m hm), fun τ n hx hL => ?_⟩
-      obtain ⟨hQ, hle⟩ := hv.2 τ _ (hl'.2 s τ n hx hL)
+      have hv := checkPot_sound (fun p => (Φ p).scale d) (contractsOk_scale d hΓ) _ _ _ _ _ hc ρ s hs
+      rw [scaleW_toCmd] at hv
+      refine ⟨fun m hm => hv.1 _ (pre_scale d (hl'.1 s m hm)), fun τ n hx hL => ?_⟩
+      obtain ⟨hQ, hle⟩ := hv.2 τ _ (exec_scale d (hl'.2 s τ n hx hL))
       exact ⟨v, nd, hnd, hsrc, hQ, hle⟩
     · simp at h
   | dead p =>
@@ -81,9 +84,10 @@ theorem checkTree_sound {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {
     simp only [checkTree, Bool.and_eq_true] at h
     obtain ⟨hl, hc⟩ := h
     have hl' := leafOk_sound (Φ := Φ) hl
-    have hv := checkPot_sound Φ hΓ _ _ _ _ _ hc ρ s hs
-    refine ⟨fun m hm => hv.1 m (hl'.1 s m hm), fun τ n hx hL => ?_⟩
-    have := (hv.2 τ _ (hl'.2 s τ n hx hL)).1 (Lin.const 1) (by simp)
+    have hv := checkPot_sound (fun p => (Φ p).scale d) (contractsOk_scale d hΓ) _ _ _ _ _ hc ρ s hs
+    rw [scaleW_toCmd] at hv
+    refine ⟨fun m hm => hv.1 _ (pre_scale d (hl'.1 s m hm)), fun τ n hx hL => ?_⟩
+    have := (hv.2 τ _ (exec_scale d (hl'.2 s τ n hx hL))).1 (Lin.const 1) (by simp)
     simp [Lin.const, Lin.eval, dot] at this
   | split g t f iht ihf =>
     intro L h s hs
@@ -113,15 +117,24 @@ theorem allIdx_get {α : Type} {f : ℕ → α → Bool} :
 /-- The copies of a certificate: their source node, invariant and potential. -/
 def cSrc (ns : List GNode) (u : ℕ) : ℕ := ((ns[u]?).map GNode.src).getD 0
 def cInv (ns : List GNode) (ρ : Env) (u : ℕ) (s : Env) : Prop := ∃ nd, ns[u]? = some nd ∧ holds nd.inv ρ s
-def cPot (ns : List GNode) (ρ : Env) (u : ℕ) (s : Env) : ℕ :=
+def cPot (ns : List GNode) (d : ℕ) (ρ : Env) (u : ℕ) (s : Env) : ℕ :=
   match ns[u]? with
-  | some nd => qVal nd.pot ρ s
+  | some nd => qVal nd.pot ρ s / d
   | none => 0
 
-/-- **A checked certificate is an annotated refinement** of the graph of its source. -/
-theorem checkGraph_annotated {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {ns : List GNode}
-    {es : List GEdge} {cs : List GCopy} (h : allIdx (nodeOk Γ ns es cs) ns 0 = true) (ρ : Env) :
-    Annotated Φ (GE es) (cSrc ns) (cInv ns ρ) (cPot ns ρ) := by
+/-- `d n + b ≤ a` gives `n + b / d ≤ a / d` (the potentials of a certificate with a divisor). -/
+theorem div_step {d n a b : ℕ} (hd : 0 < d) (h : d * n + b ≤ a) : n + b / d ≤ a / d := by
+  have : (d * n + b) / d = n + b / d := by
+    rw [Nat.add_comm, Nat.add_mul_div_left _ _ hd, Nat.add_comm]
+  rw [← this]
+  exact Nat.div_le_div_right h
+
+/-- **A checked certificate is an annotated refinement** of the graph of its source, with the
+    potentials divided by the certificate's divisor. -/
+theorem checkGraph_annotated {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {d : ℕ} (hd : 0 < d)
+    {ns : List GNode} {es : List GEdge} {cs : List GCopy}
+    (h : allIdx (nodeOk Γ d ns es cs) ns 0 = true) (ρ : Env) :
+    Annotated Φ (GE es) (cSrc ns) (cInv ns ρ) (cPot ns d ρ) := by
   intro u s hI c v he
   obtain ⟨nd, hnd, hinv⟩ := hI
   obtain ⟨e, hemem, hsrc, hdst, rfl⟩ := he
@@ -135,32 +148,37 @@ theorem checkGraph_annotated {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ 
   split at he'
   · rename_i t _
     have r := checkTree_sound hΓ ρ t [] he' s hinv
-    refine ⟨fun m hm => by simpa [cPot, hnd] using r.1 m hm, fun τ n hx => ?_⟩
+    refine ⟨fun m hm => ?_, fun τ n hx => ?_⟩
+    · have := r.1 m hm
+      simp only [cPot, hnd]
+      exact (Nat.le_div_iff_mul_le hd).2 (by rw [Nat.mul_comm]; exact this)
     obtain ⟨v', nd', hv', hs', hI', hle⟩ := r.2 τ n hx (by simp)
-    exact ⟨v', by simp [cSrc, hv', hs', hdst], ⟨nd', hv', hI'⟩, by simpa [cPot, hnd, hv'] using hle⟩
+    exact ⟨v', by simp [cSrc, hv', hs', hdst], ⟨nd', hv', hI'⟩, by simpa [cPot, hnd, hv'] using div_step hd hle⟩
   · simp at he'
 
 /-- **Soundness of graph certificates.** If the checker accepts the certificate `C` for the
     mini-C source `j`, then from every state satisfying the precondition every execution,
-    terminated or stopped, costs at most the bound, and an execution that ends normally or by
-    `return` ends in the postcondition. -/
+    terminated or stopped, costs at most the bound divided by the certificate's divisor, and an
+    execution that ends normally or by `return` ends in the postcondition. -/
 theorem graphValidated_sound {Γ : List (Option FunCert)} (hΓ : ContractsOk Φ Γ) {C : GraphCert}
     {j : JStmt} (h : checkGraph Γ C j = true) (ρ σ : Env) (hpre : holds C.pre ρ σ) :
-    (∀ τ o n, JExecD Φ j σ τ o n → n ≤ qVal C.bound ρ σ) ∧
+    (∀ τ o n, JExecD Φ j σ τ o n → n ≤ qVal C.bound ρ σ / C.scale) ∧
     (∀ τ o n, JExecD Φ j σ τ o n → (o = .normal ∨ o = .ret) → holds C.post ρ τ) := by
   simp only [checkGraph] at h
   split at h
   · simp at h
   rename_i es hg
-  simp only [Bool.and_eq_true] at h
-  obtain ⟨⟨hn, hx⟩, he⟩ := h
-  have hA := checkGraph_annotated hΓ hn ρ
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨hd, hn⟩, hx⟩, he⟩ := h
+  have hA := checkGraph_annotated hΓ hd hn ρ
   -- the entry: a copy of node 0 with its invariant, its potential at most the bound
   have r := checkTree_sound hΓ ρ _ [] he σ hpre
   obtain ⟨v, nd, hv, hsrc, hinv, hle⟩ := r.2 σ 0 (Exec.skip σ) (by simp)
   have hIv : cInv C.nodes ρ v σ := ⟨nd, hv, hinv⟩
   have hhv : cSrc C.nodes v = 0 := by simp [cSrc, hv, hsrc]
-  have hpot : cPot C.nodes ρ v σ ≤ qVal C.bound ρ σ := by simp [cPot, hv]; omega
+  have hpot : cPot C.nodes C.scale ρ v σ ≤ qVal C.bound ρ σ / C.scale := by
+    simp only [cPot, hv]
+    exact Nat.div_le_div_right (by omega)
   have sound := graph_sound hA hIv
   rw [hhv] at sound
   -- an exit: the copy reached proves the postcondition

@@ -9864,7 +9864,8 @@ Report Analyzer::run() {
             }
             report.graphCertificates.push_back(
                 cert::graphCertificateJson(f.name, certNames_, g->cert, *f.source, used, g->numeric));
-            text = "bound " + cert::potString(g->cert.bound, certNames_, potGhosts_[f.name]) + " (" +
+            text = "bound " + cert::potString(g->cert.bound, certNames_, potGhosts_[f.name]) +
+                   (g->cert.scale == 1 ? std::string() : " / " + std::to_string(g->cert.scale)) + " (" +
                    std::to_string(g->copies) + " node copies, " + std::to_string(g->edges) + " edges)";
             if (g->numeric) text += ", at most " + std::to_string(g->numeric->first);
           }
