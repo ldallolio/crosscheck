@@ -1180,6 +1180,7 @@ constexpr std::size_t kRefitWeights = 400000;
 constexpr long kRefitIterations = 200000;
 constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
 constexpr double kRefitGraphWork = 5e8;  ///< graph certificates: iterations times rows
+constexpr std::int64_t kExactAbove = 1000000;  ///< constants for which the linear search keeps Z3
 constexpr std::size_t kPolyMults = 2;
 /// The largest linear program of the search with products of two terms (`refit`'s `pairs`): they
 /// matter on small nests, and larger programs took minutes (TPDB).
@@ -1998,7 +1999,13 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   std::optional<z3::model> md;
   Z3ToLp tl;
   std::vector<double> xs;
-  if (b.cutGuards) {
+  // HiGHS works in floating point: with large constants (the limits of 32-bit types) its tolerances
+  // let a small multiplier hide whole units, so those programs go to Z3, exactly
+  bool bigConstants = false;
+  for (const Ob& o : b.obs)
+    for (const Lin& e : o.prem) bigConstants = bigConstants || std::llabs(e.c) > kExactAbove;
+  for (const Lin& t : base) bigConstants = bigConstants || std::llabs(t.c) > kExactAbove;
+  if (b.cutGuards && !bigConstants) {
     // graph certificates: HiGHS, limited in iterations
     for (const z3::expr& e : opt.assertions()) tl.assertion(e);
     LinX g;
@@ -2142,7 +2149,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   // HiGHS (graph certificates), fractions: each coefficient rounded up, kept if every comparison is
   // proved again as the certificate will prove it; else all over their common denominator `D`,
   // which multiplies the bound by `D`
-  if (b.cutGuards && D > 1 && C == 1 && ok) {
+  if (b.cutGuards && !bigConstants && D > 1 && C == 1 && ok) {
     std::vector<double> up = xs;
     for (double& v : up) v = std::ceil(v - 1e-6);
     std::vector<Pot> val2;
