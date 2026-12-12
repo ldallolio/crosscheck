@@ -795,7 +795,25 @@ struct Annotator {
 // --- The certificate --------------------------------------------------------------------------
 
 constexpr std::size_t kCandidates = 64;
+constexpr int kJoinRounds = 2;            ///< rounds of joins (candidates from the facts after each edge)
+constexpr std::size_t kJoinFacts = 24;    ///< join candidates added to a copy per round
 constexpr std::size_t kSplits = 6;  ///< predicates tried for the copies of a loop, one at a time
+
+/// The least integer `k` with `p |- e <= k` (`e` over program and logical variables); none if
+/// `e` has no largest value under `p`.
+std::optional<std::int64_t> supLin(const Assn& p, const Lin& e) {
+  std::size_t n = e.sv.size();
+  for (const Lin& c : p) n = std::max(n, c.sv.size());
+  auto flat = [&](const Lin& l) {
+    Vec v = l.sv;
+    v.resize(n, 0);
+    v.insert(v.end(), l.lv.begin(), l.lv.end());
+    return v;
+  };
+  Assn q;
+  for (const Lin& c : p) q.push_back(Lin{flat(c), {}, c.c});
+  return upperBound(q, PExp{flat(e), e.c});
+}
 
 }  // namespace
 
@@ -832,6 +850,10 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         if (!reached[gb.es[i].dst]) reached[gb.es[i].dst] = true, stack.push_back(gb.es[i].dst);
     }
   }
+  // the edges into each node from nodes reached
+  std::vector<std::size_t> indeg(N, 0);
+  for (const GEdgeC& e : gb.es)
+    if (reached[e.src]) ++indeg[e.dst];
   // the strongly connected components of the graph (Tarjan), for the loops
   std::vector<std::size_t> scc(N, 0), sccSize;
   {
@@ -891,6 +913,17 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         cands.push_back(Lin{vsmul(-1, x), {}, k - d});  // k - d <= x
         cands.push_back(Lin{x, {}, -k - d});            // x <= k + d
       }
+    }
+  // the equality of each assignment `x = a` (kept where neither side changed since: `l = 2 i`
+  // until the join after `max = l` or `max = i`, where `max >= i` is found)
+  for (const GEdgeC& e : gb.es)
+    if (e.cmd->kind == Node::Assign && coeff(e.cmd->a.sv, e.cmd->x) == 0 &&
+        std::any_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v != 0; })) {
+      Vec x(e.cmd->x + 1, 0);
+      x[e.cmd->x] = 1;
+      const Lin d{vadd(x, vsmul(-1, e.cmd->a.sv)), {}, -e.cmd->a.c};  // x - a
+      cands.push_back(d);
+      cands.push_back(Lin{vsmul(-1, d.sv), {}, -d.c});
     }
   // carried through copies `y = x + c` (a few rounds): `x >= k` proposes `y >= k + c`
   for (int round = 0; round < 3; ++round) {
@@ -960,10 +993,18 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       for (const PExp& g : at) p.push_back(toLin(g));
       return p;
     };
+    // the candidates of each copy: `cands` with its atoms, and the joins found below
+    std::vector<Assn> full(C);
+    for (std::size_t k = 0; k < C; ++k) full[k] = dedupe(withAtoms(cands, atomsOf[k]));
     std::vector<Assn> inv(C);
-    for (std::size_t k = 0; k < C; ++k) inv[k] = dedupe(withAtoms(cands, atomsOf[k]));
-    // the entry: what the precondition with the atoms of each copy of node 0 keeps
+    std::vector<bool> live(C, false);
     std::vector<bool> dirty(C, false);
+    // Houdini over the candidates `full`
+    auto houdini = [&]() -> bool {
+    for (std::size_t k = 0; k < C; ++k) inv[k] = full[k];
+    std::fill(dirty.begin(), dirty.end(), false);
+    std::fill(live.begin(), live.end(), false);
+    // the entry: what the precondition with the atoms of each copy of node 0 keeps
     for (std::size_t sg = 0; sg < (std::size_t(1) << preds[0].size()); ++sg) {
       const std::size_t k = copyAt(0, sg);
       const Assn p = withAtoms(pre, atomsOf[k]);
@@ -976,13 +1017,10 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     }
     // Houdini: a candidate that some edge does not keep is dropped, until every edge keeps the
     // invariant of its target; copies never reached keep `1 <= 0`
-    std::vector<bool> live(C, false);
     for (std::size_t k = 0; k < C; ++k)
       if (srcOf[k] == 0 && feasible(inv[k])) live[k] = true;
     for (std::size_t k = 0; k < C; ++k)
       if (srcOf[k] != 0) inv[k] = Assn{falseLin};
-    std::vector<Assn> full(C);
-    for (std::size_t k = 0; k < C; ++k) full[k] = dedupe(withAtoms(cands, atomsOf[k]));
     std::size_t limit = C * (cands.size() + 4) + 16;
     for (std::size_t round = 0; round < limit; ++round) {
       std::size_t u = C;
@@ -993,7 +1031,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       if (!live[u] || !feasible(inv[u])) continue;
       for (std::size_t i : out[srcOf[u]]) {
         auto a = an.run(gb.es[i].cmd, inv[u]);
-        if (!a) return awhy = an.why, std::nullopt;
+        if (!a) return awhy = an.why, false;
         if (!feasible(a->post)) continue;
         const std::size_t v = gb.es[i].dst;
         for (std::size_t sg = 0; sg < (std::size_t(1) << preds[v].size()); ++sg) {
@@ -1014,7 +1052,70 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       }
     }
     for (bool d : dirty)
-      if (d) return awhy = "the invariants did not settle", std::nullopt;
+      if (d) return awhy = "the invariants did not settle", false;
+    return true;
+    };
+    if (!houdini()) return std::nullopt;
+    // Joins (template polyhedra): at a node with several edges in, each fact `a x + c <= 0` after
+    // one edge, at the largest value of `a x` after every other edge, when all are finite, is a
+    // candidate (the least such bound holding after all of them: `max >= i` after `max = 2 i` and
+    // `max = i`, with `i >= 1`); Houdini again with them, a few rounds
+    for (int round = 0; round < kJoinRounds; ++round) {
+      std::vector<std::vector<Assn>> posts(C);
+      for (std::size_t u = 0; u < C; ++u) {
+        if (!live[u] || !feasible(inv[u])) continue;
+        for (std::size_t i : out[srcOf[u]]) {
+          const std::size_t v = gb.es[i].dst;
+          if (indeg[v] < 2) continue;
+          auto a = an.run(gb.es[i].cmd, inv[u]);
+          if (!a) return awhy = an.why, std::nullopt;
+          for (std::size_t sg = 0; sg < (std::size_t(1) << preds[v].size()); ++sg) {
+            const std::size_t k = copyAt(v, sg);
+            Assn post = withAtoms(a->post, atomsOf[k]);
+            if (feasible(post)) posts[k].push_back(dedupe(post));
+          }
+        }
+      }
+      bool added = false;
+      for (std::size_t k = 0; k < C; ++k) {
+        if (posts[k].size() < 2) continue;
+        Assn extra;
+        for (std::size_t p = 0; p < posts[k].size() && extra.size() < kJoinFacts; ++p)
+          for (const Lin& f : posts[k][p]) {
+            if (extra.size() >= kJoinFacts) break;
+            Lin lin = f;
+            lin.c = 0;
+            std::int64_t c = -f.c;  // a x <= c after edge p
+            bool bounded = true;
+            for (std::size_t q = 0; q < posts[k].size() && bounded; ++q) {
+              if (q == p) continue;
+              const std::optional<std::int64_t> m = supLin(posts[k][q], lin);
+              if (!m) bounded = false;
+              else c = std::max(c, *m);
+            }
+            if (!bounded) continue;
+            Lin cand = lin;
+            cand.c = -c;
+            bool known = false;
+            for (const Lin& e : full[k]) known = known || e == cand;
+            for (const Lin& e : extra) known = known || e == cand;
+            if (!known && !farkas(inv[k], cand)) extra.push_back(cand);
+          }
+        if (!extra.empty()) {
+          for (const Lin& e : extra) full[k].push_back(e);
+          added = true;
+        }
+      }
+      if (!added) break;
+      if (!houdini()) return std::nullopt;
+    }
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
+      for (std::size_t k = 0; k < C; ++k)
+        if (live[k]) {
+          std::string t;
+          for (const Lin& e : inv[k]) t += linString(e, {}) + " <= 0; ";
+          std::fprintf(stderr, "[inv] copy %zu (node %zu, %zu edges in): %s\n", k, srcOf[k], indeg[srcOf[k]], t.c_str());
+        }
 
     // only the copies some run reaches, numbered again
     std::vector<std::size_t> idx(C, 0);

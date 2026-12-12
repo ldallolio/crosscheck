@@ -660,6 +660,9 @@ constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an eme
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
 constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
+constexpr std::size_t kGraphTerms = 12;           ///< graph certificates: tried again with this many when `kTerms` were not enough
+thread_local std::size_t gTermCap = 0;            ///< the cap of the linear search's terms in this search (0: `kTerms`)
+thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 constexpr std::size_t kArrayTerms = 4;            ///< more of them for a function that reads arrays
 constexpr std::size_t kShortTerms = 6, kSecondTerms = 10;
 constexpr std::uint64_t kAfterNone = 10;  ///< the share of the limits of the later searches when the linear one has no solution
@@ -2942,7 +2945,11 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   auto addTerm = [&](const Lin& t0, bool keepConst = false) {
     const Lin t = linOf(t0.sv, t0.lv, t0.c);
     // with arrays, room for the terms over cells too (only functions that read arrays)
-    if ((t.sv.empty() && t.lv.empty()) || base.size() >= kTerms + (gArrays ? kArrayTerms : 0)) return;
+    if (t.sv.empty() && t.lv.empty()) return;
+    if (base.size() >= (gTermCap ? gTermCap : kTerms) + (gArrays ? kArrayTerms : 0)) {
+      gTermCapHit = true;
+      return;
+    }
     if (gArrays)
       for (const auto& [x, a] : b.assigns)
         if (!substOk(*gArrays, t, x, a)) {
@@ -3784,8 +3791,17 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms,
                                             bool light) {
   SegResult out;
+  gTermCap = 0;
+  gTermCapHit = false;
   std::optional<PotResult> r =
       synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light);
+  // more terms only when some were left out (more terms give more sign cases, so not first)
+  if (!r && gTermCapHit && !light) {
+    out = SegResult{};
+    gTermCap = kGraphTerms;
+    r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light);
+    gTermCap = 0;
+  }
   if (!r) return std::nullopt;
   out.scale = r->scale;
   out.potential = r->potential;
