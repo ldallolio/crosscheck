@@ -662,6 +662,8 @@ constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
 constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
 constexpr std::size_t kOpenBeforeMatch = 0;      ///< graph: open signs split as cases before matching terms
+constexpr std::size_t kConstOverCap = 2;        ///< graph: extra terms of the retry beyond the cap
+constexpr std::int64_t kMatchGainMax = 8;        ///< graph: the largest gain credited to a matched term
 constexpr std::size_t kGraphTerms = 12;           ///< graph certificates: tried again with this many when `kTerms` were not enough
 thread_local std::size_t gTermCap = 0;            ///< the cap of the linear search's terms in this search (0: `kTerms`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
@@ -1918,7 +1920,16 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             addG(r >= 0);
             parts = parts + r;
             rho[j] = rho[j] + r;
-            if (q.t.c > Ac.cs[j].t.c) matchedK = matchedK + r * R_(q.t.c - Ac.cs[j].t.c);
+            const std::int64_t dj = Ac.cs[j].t.c;
+            if (q.t.c > dj) matchedK = matchedK + r * R_(q.t.c - dj);
+            // a smaller constant where A's term is at least m >= 1: `max(0, t + d) + min(d_j - d, m)
+            // <= max(0, t + d_j)` (a counter stepped by more than one, `k += 3` below `k < run`)
+            if (q.t.c < dj)
+              for (std::int64_t m = std::min<std::int64_t>(dj - q.t.c, kMatchGainMax); m >= 1; --m)
+                if (farkas(prem, Lin{vsmul(-1, q.t.sv), vsmul(-1, q.t.lv), m - dj})) {
+                  matchedK = matchedK - r * R_(m);
+                  break;
+                }
           }
           addG(parts == q.q);
           sign[i] = 2;
@@ -3041,7 +3052,9 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     const Lin t = linOf(t0.sv, t0.lv, t0.c);
     // with arrays, room for the terms over cells too (only functions that read arrays)
     if (t.sv.empty() && t.lv.empty()) return;
-    if (base.size() >= (gTermCap ? gTermCap : kTerms) + (gArrays ? kArrayTerms : 0)) {
+    // (the extra terms of the retry, `keepConst`, a few beyond the cap: else a full base leaves none)
+    if (base.size() >= (gTermCap ? gTermCap : kTerms) + (gArrays ? kArrayTerms : 0) +
+                           (keepConst && b.cutGuards ? kConstOverCap : 0)) {
       gTermCapHit = true;
       return;
     }
@@ -3558,7 +3571,12 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
               const auto tD = std::chrono::steady_clock::now();
               std::optional<std::vector<Pot>> m3 = refit(b, A0, Bz, known, pterms0, dc, 2, &rwhy, false, nullptr, &mScale);
               if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
-                std::fprintf(stderr, "DEEP %zu multipliers, %.2f s, work left %.3g: %s\n", dc.size(),
+                std::fprintf(stderr, "DEEP %zu multipliers (%s), %.2f s, work left %.3g: %s\n", dc.size(),
+                             [&] {
+                               std::string t;
+                               for (const Lin& c : dc) t += linString(c, {}) + "; ";
+                               return t;
+                             }().c_str(),
                              std::chrono::duration<double>(std::chrono::steady_clock::now() - tD).count(), gRefitWorkLeft,
                              m3 ? "found" : rwhy.c_str());
               gDeepWork = gRefitWorkLeft;
@@ -3607,7 +3625,11 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       std::uint64_t workQ = scaled(kProductWork, b.obs.size());
       if (!undecided && !base.empty()) workQ /= kAfterNone;
       std::optional<QSolution> r;
+      const std::uint64_t workQ0 = workQ;
       if (!mults.empty()) r = solveQ(b, A0, Bz, n, m, mults.size(), workQ);
+      if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "SOLVEQ %zu multipliers, work %llu, used %llu: %s\n", mults.size(),
+                     (unsigned long long)workQ0, (unsigned long long)(workQ0 - workQ), r ? "found" : "none");
       if (r) {
         val = std::move(r->val);
       } else {

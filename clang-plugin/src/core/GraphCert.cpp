@@ -799,6 +799,7 @@ struct Annotator {
 constexpr std::size_t kCandidates = 64;
 constexpr std::size_t kPairCands = 6;     ///< pairs of variables of a loop set to constants before it
 constexpr std::size_t kStepTerms = 6;     ///< terms of a loop's tests before one of its steps
+constexpr std::size_t kEntryTerms = 4;    ///< terms of a loop's tests at its entry
 constexpr std::size_t kElimTerms = 8;     ///< sums of tests and differences of assignments of loops
 constexpr int kJoinRounds = 2;            ///< rounds of joins (candidates from the facts after each edge)
 constexpr std::size_t kJoinFacts = 24;    ///< join candidates added to a copy per round
@@ -894,6 +895,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // the loops around each edge (0: none), by nesting: the components of the graph, then those of
   // each component without its head (the node entered from outside), and so on (Bourdoncle)
   std::vector<int> edgeDepth(gb.es.size(), 0);
+  std::vector<int> edgeLoop(gb.es.size(), -1);  // the innermost loop of each edge (index in `loopNodes`)
+  std::vector<std::vector<bool>> loopNodes;     // the nodes of each loop, its head included
   {
     std::function<void(const std::vector<bool>&, int)> nest = [&](const std::vector<bool>& in, int level) {
       std::vector<long> idx(N, -1), low(N, 0);
@@ -932,7 +935,9 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           if (inC[gb.es[i].src] && inC[gb.es[i].dst] && reached[gb.es[i].src]) {
             cycle = true;
             edgeDepth[i] = level + 1;
+            edgeLoop[i] = static_cast<int>(loopNodes.size());
           }
+        loopNodes.push_back(inC);
         if (!cycle || c.size() < 2) continue;
         std::size_t head = c.front();
         bool found = false;
@@ -974,6 +979,33 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         cands.push_back(Lin{x, {}, -k - d});            // x <= k + d
       }
     }
+  // a flag set to a constant `k` after a test `g <= 0` (on the edges just before, without
+  // assignments): `g + (y - k) <= 0`, the test where the flag has that value, weakened by
+  // `k - y` elsewhere (`i + is_small <= size` after `if (i + 1 < size) is_small = 1; i++`)
+  {
+    std::vector<std::vector<std::size_t>> inE(N);
+    for (std::size_t i = 0; i < gb.es.size(); ++i) inE[gb.es[i].dst].push_back(i);
+    for (const GEdgeC& e : gb.es) {
+      if (e.cmd->kind != Node::Assign ||
+          !std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; }))
+        continue;
+      const std::size_t y = e.cmd->x;
+      std::size_t u = e.src;
+      for (int step = 0; step < 4 && inE[u].size() == 1; ++step) {
+        const GEdgeC& p = gb.es[inE[u].front()];
+        if (p.cmd->kind != Node::Assume) break;
+        for (const PExp& g : p.cmd->gs) {
+          if (coeff(g.sv, y) != 0) continue;
+          Vec v = g.sv;
+          if (v.size() <= y) v.resize(y + 1, 0);
+          v[y] += 1;
+          cands.push_back(Lin{v, {}, g.c - e.cmd->a.c});
+          cands.push_back(Lin{v, {}, g.c - e.cmd->a.c - 1});  // weakened by one, as the tests
+        }
+        u = p.src;
+      }
+    }
+  }
   // the equality of each assignment `x = a` (kept where neither side changed since: `l = 2 i`
   // until the join after `max = l` or `max = i`, where `max >= i` is found)
   for (const GEdgeC& e : gb.es)
@@ -1157,6 +1189,45 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       }
     }
     constTerms.insert(constTerms.begin(), steps.begin(), steps.end());  // before the tests plus one
+  }
+  // and, first, what is left of each test of a loop at its entry, where a variable is set to a
+  // constant on the edge into it (`run` from `k < run` after `k = 0`: what an enclosing loop
+  // keeps to pay for the inner loop's later run)
+  {
+    std::vector<std::pair<int, Lin>> entry;  // (depth of the test, term): the innermost first
+    for (std::size_t ei = 0; ei < gb.es.size(); ++ei) {
+      const GEdgeC& e = gb.es[ei];
+      if (e.cmd->kind != Node::Assign || sccSize[scc[e.dst]] < 2 ||
+          !std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; }))
+        continue;
+      const std::size_t x = e.cmd->x;
+      // the tests of the loops it enters (from outside) that write the variable
+      for (std::size_t ti = 0; ti < gb.es.size(); ++ti) {
+        const GEdgeC& t = gb.es[ti];
+        if (t.cmd->kind != Node::Assume || !reached[t.src] || edgeLoop[ti] < 0) continue;
+        const std::vector<bool>& in = loopNodes[static_cast<std::size_t>(edgeLoop[ti])];
+        if (in[e.src] || !in[e.dst] ||
+            std::none_of(gb.es.begin(), gb.es.end(), [&](const GEdgeC& w) {
+              return w.cmd->kind == Node::Assign && w.cmd->x == x && in[w.src] && in[w.dst];
+            }))
+          continue;
+        for (const PExp& g : t.cmd->gs) {
+          const std::int64_t cx = coeff(g.sv, x);
+          if (cx == 0) continue;
+          Vec v = vsmul(-1, g.sv);
+          v[x] = 0;
+          if (std::all_of(v.begin(), v.end(), [](std::int64_t c) { return c == 0; })) continue;
+          const Lin u{v, {}, 1 - g.c - cx * e.cmd->a.c};
+          if (std::none_of(entry.begin(), entry.end(), [&](const auto& p) { return p.second == u; }))
+            entry.emplace_back(edgeDepth[ti], u);
+        }
+      }
+    }
+    std::stable_sort(entry.begin(), entry.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
+      for (const auto& [dp, t] : entry) std::fprintf(stderr, "[inv] entry term %s (depth %d)\n", linString(t, {}).c_str(), dp);
+    if (entry.size() > kEntryTerms) entry.resize(kEntryTerms);
+    for (std::size_t k = 0; k < entry.size(); ++k) constTerms.insert(constTerms.begin() + k, entry[k].second);
   }
   // and the sums of two tests of a loop that cancel a variable (`y - 2 oldx` from `x < y` and
   // `x > 2 oldx`, the variable `x` given any value by the body), the difference `y - e` of each
