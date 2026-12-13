@@ -1027,16 +1027,24 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
               cands.end());
   // the cap on the candidates other than the precondition's facts (with option `symbolic` the
   // precondition alone defines a dozen logical variables, which would fill it)
+  // two lists: without the pairs, and with them first (tried only when the first fails: they
+  // take room under the cap that other functions' invariants need)
+  Assn candsPairs;
   {
-    Assn own;
-    for (const Lin& e : pairC)
-      if (std::find(pre.begin(), pre.end(), e) == pre.end() && own.size() < kCandidates / 2) own.push_back(e);
-    for (const Lin& e : cands)
-      if (std::find(pre.begin(), pre.end(), e) == pre.end() && std::find(own.begin(), own.end(), e) == own.end())
-        own.push_back(e);
-    if (own.size() > kCandidates) own.resize(kCandidates);
-    cands = dedupe(pre);
-    for (const Lin& e : own) cands.push_back(e);
+    auto capped = [&](const Assn& first) {
+      Assn own;
+      for (const Lin& e : first)
+        if (std::find(pre.begin(), pre.end(), e) == pre.end() && own.size() < kCandidates / 2) own.push_back(e);
+      for (const Lin& e : cands)
+        if (std::find(pre.begin(), pre.end(), e) == pre.end() && std::find(own.begin(), own.end(), e) == own.end())
+          own.push_back(e);
+      if (own.size() > kCandidates) own.resize(kCandidates);
+      Assn all = dedupe(pre);
+      for (const Lin& e : own) all.push_back(e);
+      return all;
+    };
+    if (!pairC.empty()) candsPairs = capped(pairC);
+    cands = capped({});
   }
   if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2') {
     std::string t;
@@ -1310,6 +1318,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // tests (control-flow refinement: the copy a run is in is chosen by the test after each edge)
   std::vector<std::vector<PExp>> none(N);
   std::string w0;
+  for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
+  if (withPairs) cands = candsPairs;
   if (auto r = attempt(none, w0, false)) return r;
   std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
   for (const GEdgeC& e : gb.es) {
@@ -1331,6 +1341,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     // without products of multipliers, parameters times a potential, or exponential terms (whose
     // searches may run up to the clock)
     if (auto r = attempt(preds, w, true)) return r;
+  }
   }
   return fail(w0);
 }
