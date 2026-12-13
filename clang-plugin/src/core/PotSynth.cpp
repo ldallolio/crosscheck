@@ -661,7 +661,7 @@ constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an eme
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
 constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
-constexpr std::size_t kOpenBeforeMatch = 3;      ///< graph: open signs split as cases before matching terms
+constexpr std::size_t kOpenBeforeMatch = 0;      ///< graph: open signs split as cases before matching terms
 constexpr std::size_t kGraphTerms = 12;           ///< graph certificates: tried again with this many when `kTerms` were not enough
 thread_local std::size_t gTermCap = 0;            ///< the cap of the linear search's terms in this search (0: `kTerms`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
@@ -3878,9 +3878,11 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
   gTermCap = 0;
   gTermCapHit = false;
   std::optional<PotResult> r =
-      synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
-  // more terms only when some were left out (more terms give more sign cases, so not first)
-  if (!r && gTermCapHit && !light) {
+      synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light);
+  // the retry, only when the first search fails: up to 12 terms, and the extra terms (`constTerms`:
+  // with their larger constants, the first search would find potentials as good by its objective
+  // but higher, and more terms give more sign cases)
+  if (!r && ((gTermCapHit && !light) || !constTerms.empty())) {
     out = SegResult{};
     gTermCap = kGraphTerms;
     r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
