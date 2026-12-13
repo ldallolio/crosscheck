@@ -1005,6 +1005,28 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         u = p.src;
       }
     }
+    // a test `g <= 0` just before an assignment `x = x + e` (`e` free of `x`), after it:
+    // `g[x := x - e] <= 0` (`b <= a` after `a = a + b` below `a >= 0`)
+    for (const GEdgeC& e : gb.es) {
+      if (e.cmd->kind != Node::Assign || coeff(e.cmd->a.sv, e.cmd->x) != 1) continue;
+      const std::size_t x = e.cmd->x;
+      Vec ev = e.cmd->a.sv;  // e = a - x
+      ev[x] = 0;
+      if (std::all_of(ev.begin(), ev.end(), [](std::int64_t v) { return v == 0; })) continue;  // a constant step
+      std::size_t u = e.src;
+      for (int step = 0; step < 4 && inE[u].size() == 1; ++step) {
+        const GEdgeC& p = gb.es[inE[u].front()];
+        if (p.cmd->kind != Node::Assume) break;
+        for (const PExp& g : p.cmd->gs) {
+          const std::int64_t cx = coeff(g.sv, x);
+          if (cx == 0) continue;
+          Vec v(std::max(g.sv.size(), ev.size()), 0);
+          for (std::size_t k = 0; k < v.size(); ++k) v[k] = coeff(g.sv, k) - cx * coeff(ev, k);
+          cands.push_back(Lin{v, {}, g.c - cx * e.cmd->a.c});
+        }
+        u = p.src;
+      }
+    }
   }
   // the equality of each assignment `x = a` (kept where neither side changed since: `l = 2 i`
   // until the join after `max = l` or `max = i`, where `max >= i` is found)
@@ -1291,7 +1313,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // One attempt with the predicates `preds[v]` of each node: a copy per sign of each (Lean: the
   // case trees split on them after every edge into the node).
   auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy,
-                     bool light) -> std::optional<GraphCertResult> {
+                     bool light, bool relaxed = false) -> std::optional<GraphCertResult> {
     // copies: (node, signs), numbered in order
     std::vector<std::size_t> srcOf;
     std::vector<std::vector<PExp>> atomsOf;  // the atoms of the copy's signs, in the order of `preds`
@@ -1514,7 +1536,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
 
     const auto t0 = std::chrono::steady_clock::now();
     std::optional<SegResult> r =
-        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms, elimTerms, loopDepths);
+        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms, elimTerms, loopDepths, relaxed);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;
       for (const auto& p : preds) np += p.size();
@@ -1564,6 +1586,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // tests (control-flow refinement: the copy a run is in is chosen by the test after each edge)
   std::vector<std::vector<PExp>> none(N);
   std::string w0;
+  const Assn cands0 = cands;
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)
@@ -1590,6 +1613,13 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     // searches may run up to the clock)
     if (auto r = attempt(preds, w, true)) return r;
   }
+  }
+  // last, the graph as it is with the relaxed linear search (`synthesizeSegments`)
+  if (!constTerms.empty()) {
+    cands = cands0;
+    retryPairs = false;
+    std::string w;
+    if (auto r = attempt(none, w, false, true)) return r;
   }
   return fail(w0);
 }

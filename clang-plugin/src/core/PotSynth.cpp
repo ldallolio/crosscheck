@@ -666,6 +666,8 @@ constexpr std::size_t kConstOverCap = 2;        ///< graph: extra terms of the r
 constexpr std::int64_t kMatchGainMax = 8;        ///< graph: the largest gain credited to a matched term
 constexpr std::size_t kGraphTerms = 12;           ///< graph certificates: tried again with this many when `kTerms` were not enough
 thread_local std::size_t gTermCap = 0;            ///< the cap of the linear search's terms in this search (0: `kTerms`)
+thread_local bool gNoMatch = false;               ///< graph, the last stage: matches only where they cost nothing, with credit
+thread_local bool gConstOver = false;             ///< graph, the last stage: the extra terms beyond the cap
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
@@ -1912,6 +1914,9 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             const Lin la = linOf(Ac.cs[j].t.sv, Ac.cs[j].t.lv, 0);
             if (la.sv == lb.sv && la.lv == lb.lv) js.push_back(j);
           }
+          // (the last stage: only with a term of A whose constant is at least B's, the others by cases)
+          if (gNoMatch)
+            js.erase(std::remove_if(js.begin(), js.end(), [&](std::size_t j) { return Ac.cs[j].t.c < q.t.c; }), js.end());
           if (js.empty()) continue;
           match[i] = static_cast<int>(js[0]);
           z3::expr parts = R_(0);
@@ -1922,9 +1927,10 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             rho[j] = rho[j] + r;
             const std::int64_t dj = Ac.cs[j].t.c;
             if (q.t.c > dj) matchedK = matchedK + r * R_(q.t.c - dj);
-            // a smaller constant where A's term is at least m >= 1: `max(0, t + d) + min(d_j - d, m)
-            // <= max(0, t + d_j)` (a counter stepped by more than one, `k += 3` below `k < run`)
-            if (q.t.c < dj)
+            // (the last stage) a smaller constant where A's term is at least m >= 1: `max(0, t + d) +
+            // min(d_j - d, m) <= max(0, t + d_j)` (a counter stepped by more than one, `k += 3` below
+            // `k < run`); not in the first search: its objective would take such credits for gains
+            if (q.t.c < dj && gNoMatch)
               for (std::int64_t m = std::min<std::int64_t>(dj - q.t.c, kMatchGainMax); m >= 1; --m)
                 if (farkas(prem, Lin{vsmul(-1, q.t.sv), vsmul(-1, q.t.lv), m - dj})) {
                   matchedK = matchedK - r * R_(m);
@@ -3052,9 +3058,9 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     const Lin t = linOf(t0.sv, t0.lv, t0.c);
     // with arrays, room for the terms over cells too (only functions that read arrays)
     if (t.sv.empty() && t.lv.empty()) return;
-    // (the extra terms of the retry, `keepConst`, a few beyond the cap: else a full base leaves none)
+    // (the last stage: its first extra terms, `keepConst`, beyond the cap)
     if (base.size() >= (gTermCap ? gTermCap : kTerms) + (gArrays ? kArrayTerms : 0) +
-                           (keepConst && b.cutGuards ? kConstOverCap : 0)) {
+                           (keepConst && gConstOver ? kConstOverCap : 0)) {
       gTermCapHit = true;
       return;
     }
@@ -3594,7 +3600,15 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       // No potentials over the program's terms: seldom others, and those soon.
       // (graph certificates: the full work, their linear search has more cases and fails more often)
       if (T == 2 && !undecided && !base.empty() && !b.cutGuards) work = std::min(work, scaled(kFunctionWork, b.obs.size()) / kAfterNone);
-      if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, T, fixed, work, why)) {
+      const auto tS = std::chrono::steady_clock::now();
+      const std::uint64_t work0 = work;
+      std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, T, fixed, work, why);
+      if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "SOLVE T=%zu%s, %d slots, %zu obligations, %.2f s, work %llu used %llu: %s\n", T,
+                     fixed ? " fixed" : "", b.slots, b.obs.size(),
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - tS).count(),
+                     (unsigned long long)work0, (unsigned long long)(work0 - work), r ? "found" : (why ? why->c_str() : ""));
+      if (r) {
         val = std::move(*r);
         break;
       }
@@ -4006,7 +4020,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms,
                                             bool light, const std::vector<Lin>& constTerms,
                                             const std::vector<Lin>& onlyTerms,
-                                            const std::vector<int>& loopDepths) {
+                                            const std::vector<int>& loopDepths, bool relaxed) {
   gLoopDepths = &loopDepths;
   gDeepTried = false;
   if (!light) gDeepWork = kDeepWork, gDeepTooLarge = 99;  // the first attempt of a function: a new budget
@@ -4014,6 +4028,24 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
   SegResult out;
   gTermCap = 0;
   gTermCapHit = false;
+  // `relaxed` (the last attempt of a function, after every other failed): one linear search with the
+  // usual cap and the first extra terms beyond it (a full base leaves none of them), where an open
+  // term is paid by a matched term of A only when that costs nothing, and is credited with what it
+  // loses (`run - k - 3` against `run - k` below `k < run`); earlier, its solutions would come
+  // before better ones of the other searches
+  if (relaxed) {
+    gConstOver = gNoMatch = gLinearOnly = true;
+    struct Off { ~Off() { gConstOver = gNoMatch = gLinearOnly = false; } } off;
+    std::optional<PotResult> r =
+        synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
+    if (!r) return std::nullopt;
+    out.scale = r->scale;
+    out.potential = r->potential;
+    out.numeric = r->numeric;
+    out.calls = r->calls;
+    out.clockStopped = r->clockStopped;
+    return out;
+  }
   std::optional<PotResult> r =
       synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light);
   // the retry, only when the first search fails: up to 12 terms, and the extra terms (`constTerms`:

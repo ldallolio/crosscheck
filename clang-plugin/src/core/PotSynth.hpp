@@ -130,7 +130,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<Lin>& testTerms = {}, bool light = false,
                                             const std::vector<Lin>& constTerms = {},
                                             const std::vector<Lin>& onlyTerms = {},
-                                            const std::vector<int>& loopDepths = {});
+                                            const std::vector<int>& loopDepths = {}, bool relaxed = false);
 
 }  // namespace crosscheck::cert
 
