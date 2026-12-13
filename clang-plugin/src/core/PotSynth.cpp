@@ -3882,7 +3882,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
   // the retry, only when the first search fails: up to 12 terms, and the extra terms (`constTerms`:
   // with their larger constants, the first search would find potentials as good by its objective
   // but higher, and more terms give more sign cases)
-  if (!r && ((gTermCapHit && !light) || !constTerms.empty())) {
+  if (!r && !light && (gTermCapHit || !constTerms.empty())) {  // not for the copies by signs (light)
     out = SegResult{};
     gTermCap = kGraphTerms;
     r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
