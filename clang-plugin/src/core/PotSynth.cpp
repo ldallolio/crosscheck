@@ -665,6 +665,8 @@ constexpr std::size_t kOpenBeforeMatch = 0;      ///< graph: open signs split as
 constexpr std::size_t kGraphTerms = 12;           ///< graph certificates: tried again with this many when `kTerms` were not enough
 thread_local std::size_t gTermCap = 0;            ///< the cap of the linear search's terms in this search (0: `kTerms`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
+thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
+thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 constexpr std::size_t kArrayTerms = 4;            ///< more of them for a function that reads arrays
 constexpr std::size_t kShortTerms = 6, kSecondTerms = 10;
 constexpr std::uint64_t kAfterNone = 10;  ///< the share of the limits of the later searches when the linear one has no solution
@@ -3080,7 +3082,36 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   }
   for (const Lin& t : b.invTerms) addTerm(t);
   for (const Lin& t : b.testTerms) addTerm(t);
+  if (gOnlyTerms) base.clear();  // the last stage of graph certificates: these terms alone
   for (const Lin& t : b.constTerms) addTerm(t, true);
+  // debugging: CROSSCHECK_LIN_ADD="x4:1,x5:-2,c:1;..." adds terms over program variables
+  if (const char* add = std::getenv("CROSSCHECK_LIN_ADD"); add && *add) {
+    std::string all = add;
+    std::size_t p0 = 0;
+    while (p0 <= all.size()) {
+      const std::size_t e = std::min(all.find(';', p0), all.size());
+      const std::string one = all.substr(p0, e - p0);
+      Lin t;
+      std::size_t q = 0;
+      while (q < one.size()) {
+        const std::size_t f = std::min(one.find(',', q), one.size());
+        const std::string kv = one.substr(q, f - q);
+        const std::size_t c = kv.find(':');
+        if (c != std::string::npos) {
+          const std::int64_t v = std::stoll(kv.substr(c + 1));
+          if (kv[0] == 'c') t.c = v;
+          else {
+            const std::size_t x = std::stoul(kv.substr(1, c - 1));  // `x<i>` is variable i, as `linString` prints it
+            if (t.sv.size() <= x) t.sv.resize(x + 1, 0);
+            t.sv[x] = v;
+          }
+        }
+        q = f + 1;
+      }
+      base.push_back(t);
+      p0 = e + 1;
+    }
+  }
   // debugging: CROSSCHECK_LIN_ONLY="t1;t2" keeps only these terms (as `linString` prints them)
   if (const char* only = std::getenv("CROSSCHECK_LIN_ONLY"); only && *only) {
     const std::string want = std::string(";") + only + ";";
@@ -3205,7 +3236,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     }
     // Products of multipliers (Lean `MonoPot`): with one or two parameters, every product of two
     // or three of them, each giving to its parent; the base and the multipliers as above.
-    if (val.empty() && !light && !base.empty() && !params.empty() && params.size() <= 2) {
+    if (val.empty() && !light && !gLinearOnly && !base.empty() && !params.empty() && params.size() <= 2) {
       std::vector<std::vector<std::size_t>> prods;
       const std::size_t R = params.size();
       for (std::size_t deg = 2; deg <= 3; ++deg) {
@@ -3272,7 +3303,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       return p.k >= static_cast<std::uint64_t>(kLarge) ||
              std::any_of(p.es.begin(), p.es.end(), [](const Lin& e) { return std::abs(e.c) >= kLarge; });
     };
-    if ((val.empty() || !mults.empty() ||
+    if (!gLinearOnly && (val.empty() || !mults.empty() ||
          (largest(val[A0]) >= kLarge || largeConst(val[A0])) && numericBound(P0, val[A0])) && !base.empty()) {
       std::map<std::size_t, std::size_t> logOf;  // program variable -> its logical variable
       for (const Lin& e : P0) {
@@ -3471,7 +3502,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       }
     }
     if (fromRefit) retryLarge();
-    if (val.empty())
+    if (val.empty() && !gLinearOnly)
     for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}}) {
       // No potentials over the program's terms: seldom others, and those soon.
       // (graph certificates: the full work, their linear search has more cases and fails more often)
@@ -3494,7 +3525,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       scale = fallbackScale;
     }
     // A logical variable (a parameter's value) times a potential.
-    if (val.empty() && !light) {
+    if (val.empty() && !light && !gLinearOnly) {
       for (std::size_t i = 0; i < m && mults.size() < 3; ++i)
         if (!b.ghosts.count(i)) {
           Lin e;
@@ -3517,7 +3548,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     // An exponential term (Lean `ExpTerm`), when an assignment may multiply a value: a loop's
     // counter as the exponent, `p` over the variables of such assignments (at most three, both
     // signs), bases 2, 4, 8 in that order.
-    if (val.empty() && !light) {
+    if (val.empty() && !light && !gLinearOnly) {
       std::vector<std::size_t> vars;
       auto add = [&](std::size_t y) {
         if (vars.size() < 4 && !b.ghosts.count(y) && std::find(vars.begin(), vars.end(), y) == vars.end())
@@ -3874,7 +3905,8 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             std::string* why,
                                             const std::vector<std::optional<CallSummary>>& contracts,
                                             const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms,
-                                            bool light, const std::vector<Lin>& constTerms) {
+                                            bool light, const std::vector<Lin>& constTerms,
+                                            const std::vector<Lin>& onlyTerms) {
   SegResult out;
   gTermCap = 0;
   gTermCapHit = false;
@@ -3895,6 +3927,16 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
       r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
       gTermCap = 0;
     }
+  }
+  // last, a linear search over `onlyTerms` alone: with every term, a potential over few may be out
+  // of reach (more than six signs open in a comparison)
+  if (!r && !light && !onlyTerms.empty()) {
+    out = SegResult{};
+    gOnlyTerms = &onlyTerms;
+    gLinearOnly = true;
+    r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, onlyTerms);
+    gOnlyTerms = nullptr;
+    gLinearOnly = false;
   }
   if (!r) return std::nullopt;
   out.scale = r->scale;
