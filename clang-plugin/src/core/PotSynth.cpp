@@ -3263,6 +3263,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       }
     }
     std::optional<std::vector<Pot>> polyFallback;  // see `refit`'s `pairs` below
+    std::function<std::optional<std::pair<std::vector<Pot>, std::uint64_t>>()> deepRetry;
     std::uint64_t fallbackScale = 1;
     // the number of a potential with a divisor: the precondition's bound, divided and rounded up
     auto numOf = [&](const Pot& A, std::uint64_t d) -> std::optional<std::uint64_t> {
@@ -3392,6 +3393,18 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           if (f.lv[i] > 0 && !b.ghosts.count(i)) single(i);
       for (std::size_t i = 0; i < m && (forms.empty() || (rec && rec->rankDef && forms.size() == 1)); ++i)
         if (!b.ghosts.count(i)) single(i);
+      // graph certificates: first the parameters, as before the loops' nesting was known; the
+      // ranges of the inner loops (`deepCands`, up to three) only when these give nothing (they
+      // change the bounds found before, and three make the linear program much larger)
+      std::vector<Lin> deepCands;
+      if (b.cutGuards && gLoopDepths) {
+        deepCands = std::move(cands);
+        cands.clear();
+        if (rec && rec->rankDef) single(rec->vars.size() + *rec->rankDef);
+        for (std::size_t i = 0; i < m && cands.size() < kPolyMults; ++i)
+          if (!b.ghosts.count(i)) single(i);
+        if (deepCands == cands) deepCands.clear();
+      }
       std::vector<Lin> pterms;
       auto addP = [&](const Lin& t0) {
         const Lin t = linOf(t0.sv, t0.lv, t0.c);
@@ -3425,10 +3438,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       for (std::size_t k = 0, end = b.loopTerms.size(); k < end; ++k)
         for (const auto& [x, a] : b.assigns)
           if (at(b.loopTerms[k].sv, x) != 0) addP(substT(b.loopTerms[k], x, a));
-      // graph certificates: a third multiplier only when two give nothing (the linear program grows
-      // with the square of their number)
-      std::vector<Lin> moreCands;
-      if (cands.size() > kPolyMults) moreCands = cands, cands.resize(kPolyMults);
+      if (cands.size() > kPolyMults) cands.resize(kPolyMults);
       const std::size_t R = cands.size();
       if (const char* dbg = std::getenv("CROSSCHECK_POLY_DEBUG"); dbg && *dbg == '1') {
         std::fprintf(stderr, "POLYSEARCH %zu multipliers:", R);
@@ -3507,18 +3517,22 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         } else if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
           std::fprintf(stderr, "REFIT failed: %s\n", rwhy.c_str());
         }
-        if (val.empty() && !moreCands.empty()) {
-          std::uint64_t mScale = 1;
-          std::optional<std::vector<Pot>> m3 = refit(b, A0, Bz, known, pterms0, moreCands, 2, &rwhy, false, nullptr, &mScale);
-          if (!m3) m3 = refit(b, A0, Bz, known, pterms, moreCands, 2, &rwhy, true, &P0, &mScale);
-          if (m3) {
-            val = std::move(*m3);
-            lweights.clear();
-            mults.clear();
-            scale = mScale;
-            fromRefit = true;
-          }
-        }
+        // the ranges of the inner loops as multipliers: after every other search (`deepRetry`)
+        if (!deepCands.empty())
+          deepRetry = [&b, A0, Bz, &known, pterms0, pterms, deepCands, deg, &P0]() -> std::optional<std::pair<std::vector<Pot>, std::uint64_t>> {
+            std::string rwhy;
+            for (std::size_t k = kPolyMults; k <= kPolyMultsGraph; ++k) {
+              std::vector<Lin> dc = deepCands;
+              if (dc.size() > k) dc.resize(k);
+              if (k > kPolyMults && dc.size() < k) break;
+              std::uint64_t mScale = 1;
+              std::optional<std::vector<Pot>> m3 = refit(b, A0, Bz, known, pterms0, dc, 2, &rwhy, false, nullptr, &mScale);
+              if (!m3) m3 = refit(b, A0, Bz, known, pterms, dc, 2, &rwhy, true, &P0, &mScale);
+              if (m3) return std::make_pair(std::move(*m3), mScale);
+            }
+            (void)deg;
+            return std::nullopt;
+          };
       }
     }
     if (fromRefit) retryLarge();
@@ -3622,6 +3636,13 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           }
         }
     }
+    if (val.empty() && deepRetry)
+      if (auto r = deepRetry()) {
+        val = std::move(r->first);
+        lweights.clear();
+        mults.clear();
+        scale = r->second;
+      }
   } catch (const z3::exception& e) {
     if (why) *why = std::string("solver error: ") + e.msg();
     return std::nullopt;
