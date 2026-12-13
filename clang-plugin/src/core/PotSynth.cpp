@@ -1816,13 +1816,23 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   std::vector<Case> cases;
   std::vector<std::vector<z3::expr>> ds(b.obs.size());
   unsigned fresh = 0;
+  // CROSSCHECK_LIN_CORE=1: each obligation's constraints recorded, for an unsat core when there is
+  // no solution (debugging only)
+  const bool coreDbg = [] { const char* d = std::getenv("CROSSCHECK_LIN_CORE"); return d && *d == '1'; }();
+  std::vector<std::vector<z3::expr>> obCons(b.obs.size());
+  std::size_t curOb = 0;
+  auto addG = [&](const z3::expr& e) {
+    opt.add(e);
+    if (coreDbg) obCons[curOb].push_back(e);
+  };
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     const Ob& o = b.obs[k];
+    curOb = k;
     if (def[o.A.slot] == static_cast<int>(k) || (!o.B.sub && o.A.slot == o.B.slot && o.w == 0)) continue;
     for (std::size_t j = 0; j + 1 < C; ++j) {
       ds[k].push_back(rv("d" + std::to_string(k) + "_" + std::to_string(j)));
-      opt.add(ds[k].back() >= 0);
-      if (parent(j + 1) == C) opt.add(ds[k].back() == 0);
+      addG(ds[k].back() >= 0);
+      if (parent(j + 1) == C) addG(ds[k].back() == 0);
     }
     for (std::size_t c = 0; c < C; ++c) {
       Assn prem = o.prem;
@@ -1877,8 +1887,18 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         sign.push_back(sg);
         open += sg == 0;
       }
-      for (std::size_t j = 0; j < Ac.cs.size(); ++j) opt.add(rho[j] <= Ac.cs[j].q);
-      if (open > 6) return linDebug("more than 6 open signs in one comparison"), std::nullopt;
+      for (std::size_t j = 0; j < Ac.cs.size(); ++j) addG(rho[j] <= Ac.cs[j].q);
+      if (open > 6) {
+        if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '2') {
+          std::string t;
+          for (std::size_t i = 0; i < Bc.cs.size(); ++i)
+            if (sign[i] == 0) t += linString(Bc.cs[i].t, {}) + "; ";
+          std::string pr;
+          for (const Lin& e : prem) pr += linString(e, {}) + " <= 0; ";
+          std::fprintf(stderr, "[lin] open terms (obligation %zu, slot %d -> %d): %s| %s\n", k, o.A.slot, o.B.slot, t.c_str(), pr.c_str());
+        }
+        return linDebug("more than 6 open signs in one comparison"), std::nullopt;
+      }
       for (unsigned mask = 0; mask < (1u << open); ++mask) {
         if (++systems > (R == 0 ? kPlainCases : kProductCases)) return linDebug("too many cases"), std::nullopt;
         Case cs{static_cast<int>(k), c, {}, {}, {}, {}};
@@ -1887,18 +1907,18 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         std::vector<z3::expr> lam;
         for (std::size_t p = 0; p < prem.size(); ++p) {
           lam.push_back(rv("m" + std::to_string(fresh++)));
-          opt.add(lam.back() >= 0);
+          addG(lam.back() >= 0);
         }
         for (std::size_t j = 0; j < Ac.cs.size(); ++j) {
           cs.nu.push_back(rv("v" + std::to_string(fresh++)));
-          opt.add(cs.nu.back() >= 0 && cs.nu.back() <= Ac.cs[j].q - rho[j]);
+          addG(cs.nu.back() >= 0 && cs.nu.back() <= Ac.cs[j].q - rho[j]);
         }
         // what the children give (`d · M_last` on the larger side)
         for (std::size_t ch = 1; ch < C; ++ch)
           if (parent(ch) == c) {
             cs.nuD.push_back(rv("v" + std::to_string(fresh++)));
             cs.nuDsrc.push_back({ch, factors(ch).back()});
-            opt.add(cs.nuD.back() >= 0 && cs.nuD.back() <= ds[k][ch - 1]);
+            addG(cs.nuD.back() >= 0 && cs.nuD.back() <= ds[k][ch - 1]);
           }
         std::size_t N = 0, M = R;
         auto dims = [&](const Lin& e) { N = std::max(N, e.sv.size()); M = std::max(M, e.lv.size()); };
@@ -1916,19 +1936,19 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             if (f(prem[p]) != 0) r = r + lam[p] * R_(f(prem[p]));
           if (cst) {
             g = g + Bc.k + matchedK - Ac.k + (c == 0 ? R_(static_cast<std::int64_t>(o.w)) : ds[k][c - 1]);
-            opt.add(g <= r);
+            addG(g <= r);
           }
           return std::make_pair(g, r);
         };
         for (std::size_t i = 0; i < N; ++i) {
           auto [g, r] = row([&](const Lin& e) { return at(e.sv, i); }, false);
-          opt.add(g == r);
+          addG(g == r);
         }
         for (std::size_t i = 0; i < M; ++i) {
           auto [g, r] = row([&](const Lin& e) { return at(e.lv, i); }, false);
           for (std::size_t z = 0; z < cs.nuD.size(); ++z)
             if (cs.nuDsrc[z].second == i) g = g - cs.nuD[z];  // `d M_last`
-          opt.add(g == r);
+          addG(g == r);
         }
         row([](const Lin& e) { return e.c; }, true);
         cases.push_back(std::move(cs));
@@ -2063,6 +2083,27 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     if (stopped) clockStops() += 1;
     work -= std::min<std::uint64_t>(work, static_cast<std::uint64_t>(iters) * 100 + 1);
     none = res == BigLp::Result::Infeasible;
+    if (none && coreDbg) {
+      z3::solver sv(ctx);
+      std::set<unsigned> tagged;
+      for (const auto& v : obCons) for (const z3::expr& e : v) tagged.insert(e.id());
+      z3::expr_vector as = opt.assertions();
+      for (unsigned i = 0; i < as.size(); ++i)
+        if (!tagged.count(as[i].id())) sv.add(as[i]);
+      z3::expr_vector gs(ctx);
+      for (std::size_t k = 0; k < obCons.size(); ++k) {
+        if (obCons[k].empty()) continue;
+        z3::expr g = ctx.bool_const(("ob" + std::to_string(k)).c_str());
+        for (const z3::expr& e : obCons[k]) sv.add(z3::implies(g, e));
+        gs.push_back(g);
+      }
+      if (sv.check(gs) == z3::unsat) {
+        z3::expr_vector core = sv.unsat_core();
+        std::fprintf(stderr, "[lin] core:");
+        for (unsigned i = 0; i < core.size(); ++i) std::fprintf(stderr, " %s", core[i].to_string().c_str());
+        std::fprintf(stderr, "\n");
+      }
+    }
     if (res != BigLp::Result::Optimal)
       return linDebug(none ? "no solution" : "no answer (iteration limit)"), std::nullopt;
     rat = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
