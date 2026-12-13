@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <numeric>
 
 #include "PotSynth.hpp"
 
@@ -798,6 +799,7 @@ struct Annotator {
 constexpr std::size_t kCandidates = 64;
 constexpr std::size_t kPairCands = 6;     ///< pairs of variables of a loop set to constants before it
 constexpr std::size_t kStepTerms = 6;     ///< terms of a loop's tests before one of its steps
+constexpr std::size_t kElimTerms = 8;     ///< sums of tests and differences of assignments of loops
 constexpr int kJoinRounds = 2;            ///< rounds of joins (candidates from the facts after each edge)
 constexpr std::size_t kJoinFacts = 24;    ///< join candidates added to a copy per round
 constexpr std::size_t kSplits = 6;  ///< predicates tried for the copies of a loop, one at a time
@@ -1060,7 +1062,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   const Lin falseLin{{}, {}, 1};
   // candidate terms of the potentials: what is left of each test inside a loop (`1 - g`, at least 1
   // where `g <= 0` holds), and of the other tests
-  std::vector<Lin> loopTerms, testTerms, constTerms;
+  std::vector<Lin> loopTerms, testTerms, constTerms, elimTerms;
   for (const GEdgeC& e : gb.es)
     if (e.cmd->kind == Node::Assume && reached[e.src])
       for (const PExp& g : e.cmd->gs) {
@@ -1094,6 +1096,64 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       }
     }
     constTerms.insert(constTerms.begin(), steps.begin(), steps.end());  // before the tests plus one
+  }
+  // and the sums of two tests of a loop that cancel a variable (`y - 2 oldx` from `x < y` and
+  // `x > 2 oldx`, the variable `x` given any value by the body), the difference `y - e` of each
+  // assignment `y = e` of a loop with `e` free of `y`, and those sums with `y` replaced by `e`
+  // (`z - 2 oldx` after `y = z`): the terms of potentials that follow the loop's assignments
+  {
+    std::vector<Lin> elim;
+    auto put = [&](Lin t) {
+      std::int64_t g = 0;
+      for (std::int64_t v : t.sv) g = std::gcd(g, v < 0 ? -v : v);
+      if (g == 0) return;
+      bool small = true;
+      for (std::int64_t& v : t.sv) v /= g, small = small && (v <= 8 && v >= -8);
+      t.c = t.c >= 0 ? t.c / g : -((-t.c + g - 1) / g);  // the gap rounded down stays at least 0
+      if (!small || std::find(elim.begin(), elim.end(), t) != elim.end()) return;
+      if (std::find(loopTerms.begin(), loopTerms.end(), t) != loopTerms.end()) return;
+      if (elim.size() < kElimTerms) elim.push_back(t);
+    };
+    std::vector<std::pair<PExp, std::size_t>> gs;  // the loop's tests, by component
+    for (const GEdgeC& e : gb.es)
+      if (e.cmd->kind == Node::Assume && reached[e.src] && sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst])
+        for (const PExp& g : e.cmd->gs) gs.emplace_back(g, scc[e.src]);
+    std::vector<std::pair<Lin, std::size_t>> sums;
+    for (std::size_t i = 0; i < gs.size(); ++i)
+      for (std::size_t j = i + 1; j < gs.size(); ++j) {
+        if (gs[i].second != gs[j].second) continue;
+        const Vec& a = gs[i].first.sv;
+        const Vec& b2 = gs[j].first.sv;
+        for (std::size_t x = 0; x < std::max(a.size(), b2.size()); ++x) {
+          const std::int64_t ca = coeff(a, x), cb = coeff(b2, x);
+          if (ca == 0 || cb == 0 || (ca > 0) == (cb > 0)) continue;
+          const std::int64_t l = std::lcm(ca < 0 ? -ca : ca, cb < 0 ? -cb : cb);
+          const std::int64_t ma = l / (ca < 0 ? -ca : ca), mb = l / (cb < 0 ? -cb : cb);
+          // the sum of what is left of the two tests, `ma (1 - g_i) + mb (1 - g_j)`
+          Vec v(std::max(a.size(), b2.size()), 0);
+          for (std::size_t k = 0; k < v.size(); ++k) v[k] = -(ma * coeff(a, k) + mb * coeff(b2, k));
+          sums.emplace_back(Lin{v, {}, ma + mb - (ma * gs[i].first.c + mb * gs[j].first.c)}, gs[i].second);
+          put(sums.back().first);
+          break;
+        }
+      }
+    for (const GEdgeC& e : gb.es) {
+      if (e.cmd->kind != Node::Assign || sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
+      const std::size_t y = e.cmd->x;
+      if (coeff(e.cmd->a.sv, y) != 0) continue;
+      Vec d(std::max(e.cmd->a.sv.size(), y + 1), 0);
+      for (std::size_t k = 0; k < e.cmd->a.sv.size(); ++k) d[k] = -e.cmd->a.sv[k];
+      d[y] += 1;
+      put(Lin{d, {}, -e.cmd->a.c});
+      for (const auto& [t, c] : sums) {
+        const std::int64_t cy = coeff(t.sv, y);
+        if (cy == 0 || c != scc[e.src]) continue;
+        Vec v(std::max(t.sv.size(), e.cmd->a.sv.size()), 0);
+        for (std::size_t k = 0; k < v.size(); ++k) v[k] = (k == y ? 0 : coeff(t.sv, k)) + cy * coeff(e.cmd->a.sv, k);
+        put(Lin{v, {}, t.c + cy * e.cmd->a.c});
+      }
+    }
+    elimTerms = elim;
   }
 
   // One attempt with the predicates `preds[v]` of each node: a copy per sign of each (Lean: the
@@ -1322,7 +1382,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
 
     const auto t0 = std::chrono::steady_clock::now();
     std::optional<SegResult> r =
-        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms);
+        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms, elimTerms);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;
       for (const auto& p : preds) np += p.size();
