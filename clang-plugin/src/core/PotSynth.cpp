@@ -668,6 +668,7 @@ thread_local bool gTermCapHit = false;            ///< some term was left out by
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 thread_local const std::vector<int>* gLoopDepths = nullptr;  ///< graph: the loops around each loop term
+thread_local bool gDeepTried = false;             ///< graph: the inner loops' ranges tried in this attempt
 constexpr std::size_t kArrayTerms = 4;            ///< more of them for a function that reads arrays
 constexpr std::size_t kShortTerms = 6, kSecondTerms = 10;
 constexpr std::uint64_t kAfterNone = 10;  ///< the share of the limits of the later searches when the linear one has no solution
@@ -3519,18 +3520,17 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         }
         // the ranges of the inner loops as multipliers: after every other search (`deepRetry`)
         if (!deepCands.empty())
-          deepRetry = [&b, A0, Bz, &known, pterms0, pterms, deepCands, deg, &P0]() -> std::optional<std::pair<std::vector<Pot>, std::uint64_t>> {
+          deepRetry = [&b, A0, Bz, &known, pterms0, deepCands]() -> std::optional<std::pair<std::vector<Pot>, std::uint64_t>> {
             std::string rwhy;
             for (std::size_t k = kPolyMults; k <= kPolyMultsGraph; ++k) {
               std::vector<Lin> dc = deepCands;
               if (dc.size() > k) dc.resize(k);
               if (k > kPolyMults && dc.size() < k) break;
               std::uint64_t mScale = 1;
+              // without products of two terms (with them the linear program is several times larger)
               std::optional<std::vector<Pot>> m3 = refit(b, A0, Bz, known, pterms0, dc, 2, &rwhy, false, nullptr, &mScale);
-              if (!m3) m3 = refit(b, A0, Bz, known, pterms, dc, 2, &rwhy, true, &P0, &mScale);
               if (m3) return std::make_pair(std::move(*m3), mScale);
             }
-            (void)deg;
             return std::nullopt;
           };
       }
@@ -3636,7 +3636,8 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           }
         }
     }
-    if (val.empty() && deepRetry)
+    // once per attempt: the retries with more terms do not change these multipliers
+    if (val.empty() && deepRetry && !gDeepTried && (gDeepTried = true))
       if (auto r = deepRetry()) {
         val = std::move(r->first);
         lweights.clear();
@@ -3950,6 +3951,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<Lin>& onlyTerms,
                                             const std::vector<int>& loopDepths) {
   gLoopDepths = &loopDepths;
+  gDeepTried = false;
   struct Reset { ~Reset() { gLoopDepths = nullptr; } } reset;
   SegResult out;
   gTermCap = 0;
