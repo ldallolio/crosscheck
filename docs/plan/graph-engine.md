@@ -166,8 +166,17 @@ loop's assignments alone (the sum of what is left of two tests that cancels a va
 the difference `y - e` of an assignment `y = e`; the sums with `y` replaced by `e`, `z - 2 oldx`;
 `kElimTerms` = 8; mixed with the other terms, more than six signs stay open): TPDB graph 300 (Ex2.09,
 Ex3.09, Configure gained, none lost, no bound changed), TACLeBench 162 unchanged, time 6,300 s.
-Left: Ex2.07 (found by the polynomial search only with few terms), Masse Fig1a, jama_ex6,
-ex_paper3, xdr3dfcoord.
+Then the product search (`refit`) with the loops' nesting: the depth of each edge by nested
+components (Bourdoncle: the components, then each without its head), so the inner loops' ranges
+become multipliers as in the structured generator; tried only after every other search (with
+them first, jama_ex5 was lost and four bounds rose), without products of two terms, two then
+three multipliers (three only when one is a value a variable is reset to, `y = z`), once per
+attempt, with a budget per function in iterations times unknowns (`kDeepWork` = 1.5e9; sizes
+found too large not tried again). TPDB graph 302 (jama_ex6, ex_paper3; none lost, no bound
+changed), TACLeBench 162 unchanged; graph time +9% on TPDB (6,890 s), +5% on TACLeBench. ex_paper3's
+bound has a cubic term where the structured one is quadratic.
+Left: Ex2.07 (found by the polynomial search only with few terms), Masse Fig1a (the potential
+inside the body, after `a = a + b`, needs the sign of `a`), xdr3dfcoord.
 Then: decide which loop nodes and lowerings to retire.
 
 ## Milestones
