@@ -3883,10 +3883,17 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
   // with their larger constants, the first search would find potentials as good by its objective
   // but higher, and more terms give more sign cases)
   if (!r && !light && (gTermCapHit || !constTerms.empty())) {  // not for the copies by signs (light)
-    out = SegResult{};
-    gTermCap = kGraphTerms;
-    r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
-    gTermCap = 0;
+    // the extra terms with the usual cap first (12 terms leave more signs open), then 12 terms
+    if (!constTerms.empty()) {
+      out = SegResult{};
+      r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
+    }
+    if (!r && gTermCapHit) {
+      out = SegResult{};
+      gTermCap = kGraphTerms;
+      r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
+      gTermCap = 0;
+    }
   }
   if (!r) return std::nullopt;
   out.scale = r->scale;
