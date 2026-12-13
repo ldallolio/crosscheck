@@ -175,8 +175,20 @@ attempt, with a budget per function in iterations times unknowns (`kDeepWork` = 
 found too large not tried again). TPDB graph 302 (jama_ex6, ex_paper3; none lost, no bound
 changed), TACLeBench 162 unchanged; graph time +9% on TPDB (6,890 s), +5% on TACLeBench. ex_paper3's
 bound has a cubic term where the structured one is quadratic.
-Left: Ex2.07 (found by the polynomial search only with few terms), Masse Fig1a (the potential
-inside the body, after `a = a + b`, needs the sign of `a`), xdr3dfcoord.
+Then the last three (2026-12-14): candidate invariants for a flag set to a constant just after a
+test (`i + is_small <= size`) and for a test carried through `x = x + e` (`b <= a` after
+`a = a + b` below `a >= 0`); extra terms of the retry: each loop test at the loop's entry, where an
+edge from outside sets a variable the loop writes to a constant (`run` from `k < run` after
+`k = 0`), innermost first; and a last attempt, after every other one failed, with a relaxed
+linear search: the extra terms may go two beyond the cap, an open term is matched with a term of
+A only when that costs nothing (the others split by cases), and a matched term with a smaller
+constant is credited with what it loses (`run - k - 3` against `run - k` below `k < run`). In
+every search, the credit let the objective prefer higher bounds (Fig8a, PastaA10, wise) and the
+terms beyond the cap lost speed_pldi10_ex1; hence the last attempt. TPDB graph 305, every
+function the structured generator certifies (Ex2.07, Masse Fig1a with the structured bounds;
+xdr3dfcoord `8 + 19 size`, the structured one `8 + 22 size + 18 limit size`); none lost, no bound
+higher (svcomp_c.08 mixed: `16 + 18(i+1) + 3.5(i+1)^2` instead of `4 + 5(i+1) + 4(i+1)^2`);
+TACLeBench 162 unchanged, two bounds lower; time unchanged (6,967 s).
 Then: decide which loop nodes and lowerings to retire.
 
 ## Milestones
