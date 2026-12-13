@@ -1030,7 +1030,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // two lists: without the pairs, and with them first (tried only when the first fails: they
   // take room under the cap that other functions' invariants need)
   Assn candsPairs;
-  bool retryPairs = false;
+  bool retryPairs = false, pairsUseless = false;
+  std::map<std::size_t, Assn> firstInv;  // node -> invariant of the first attempt without copies
   {
     auto capped = [&](const Assn& first) {
       Assn own;
@@ -1208,18 +1209,28 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       if (!added) break;
       if (!houdini()) return std::nullopt;
     }
-    // the second attempt (with the pairs) only if one of them is kept somewhere
+    // the invariants of the first attempt without copies, per node; the second attempt (with the
+    // pairs) only if one of them is kept inside a loop where the first attempt did not imply it
+    bool plain = true;
+    for (const auto& p : preds) plain = plain && p.empty();
+    if (!retryPairs && plain)
+      for (std::size_t k = 0; k < C; ++k)
+        if (live[k]) firstInv[srcOf[k]] = inv[k];
     if (retryPairs) {
       bool kept = false;
       for (std::size_t k = 0; k < C && !kept; ++k)
         if (live[k] && sccSize[scc[srcOf[k]]] > 1)  // inside a loop, a fact over two variables
           for (const Lin& e : inv[k])
             if (std::count_if(e.sv.begin(), e.sv.end(), [](std::int64_t q) { return q != 0; }) == 2 &&
-                std::find(pairC.begin(), pairC.end(), e) != pairC.end()) {
+                std::find(pairC.begin(), pairC.end(), e) != pairC.end() &&
+                !(firstInv.count(srcOf[k]) && farkas(firstInv[srcOf[k]], e))) {
               kept = true;
               break;
             }
-      if (!kept) return awhy = "no relational candidate is invariant", std::nullopt;
+      if (!kept) {
+        pairsUseless = true;
+        return awhy = "no relational candidate is invariant", std::nullopt;
+      }
     }
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
       for (std::size_t k = 0; k < C; ++k)
@@ -1334,7 +1345,9 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   std::string w0;
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
-  if (auto r = attempt(none, w0, false)) return r;
+  // (the second attempt light throughout: it is for loops whose invariant the first one missed)
+  if (auto r = attempt(none, w0, withPairs != 0)) return r;
+  if (pairsUseless) break;
   std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
   for (const GEdgeC& e : gb.es) {
     if (e.cmd->kind != Node::Assume || e.cmd->gs.size() != 1 || !reached[e.src]) continue;
