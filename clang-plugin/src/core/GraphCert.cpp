@@ -1030,6 +1030,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // two lists: without the pairs, and with them first (tried only when the first fails: they
   // take room under the cap that other functions' invariants need)
   Assn candsPairs;
+  bool retryPairs = false;
   {
     auto capped = [&](const Assn& first) {
       Assn own;
@@ -1207,6 +1208,19 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       if (!added) break;
       if (!houdini()) return std::nullopt;
     }
+    // the second attempt (with the pairs) only if one of them is kept somewhere
+    if (retryPairs) {
+      bool kept = false;
+      for (std::size_t k = 0; k < C && !kept; ++k)
+        if (live[k] && sccSize[scc[srcOf[k]]] > 1)  // inside a loop, a fact over two variables
+          for (const Lin& e : inv[k])
+            if (std::count_if(e.sv.begin(), e.sv.end(), [](std::int64_t q) { return q != 0; }) == 2 &&
+                std::find(pairC.begin(), pairC.end(), e) != pairC.end()) {
+              kept = true;
+              break;
+            }
+      if (!kept) return awhy = "no relational candidate is invariant", std::nullopt;
+    }
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
       for (std::size_t k = 0; k < C; ++k)
         if (live[k]) {
@@ -1319,7 +1333,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   std::vector<std::vector<PExp>> none(N);
   std::string w0;
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
-  if (withPairs) cands = candsPairs;
+  if (withPairs) cands = candsPairs, retryPairs = true;
   if (auto r = attempt(none, w0, false)) return r;
   std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
   for (const GEdgeC& e : gb.es) {
