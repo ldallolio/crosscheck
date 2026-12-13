@@ -1884,22 +1884,6 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             }
           }
         }
-        // Graph certificates: a term over a variable no premise mentions (one with no value yet) can
-        // be as large as it likes, so the larger potential cannot pay it: coefficient 0, no case
-        if (sg == 0 && b.cutGuards) {
-          auto mentioned = [&](bool lvSide, std::size_t v) {
-            for (const Lin& e : prem)
-              if ((lvSide ? coeff(e.lv, v) : coeff(e.sv, v)) != 0) return true;
-            return false;
-          };
-          bool freeVar = false;
-          for (std::size_t v = 0; v < q.t.sv.size() && !freeVar; ++v) freeVar = q.t.sv[v] != 0 && !mentioned(false, v);
-          for (std::size_t v = 0; v < q.t.lv.size() && !freeVar; ++v) freeVar = q.t.lv[v] != 0 && !mentioned(true, v);
-          if (freeVar) {
-            addG(q.q == 0);
-            sg = -1;
-          }
-        }
         sign.push_back(sg);
         open += sg == 0;
       }
