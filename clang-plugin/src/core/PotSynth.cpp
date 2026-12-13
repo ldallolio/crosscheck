@@ -1189,9 +1189,11 @@ constexpr std::size_t kRefitWeights = 400000;
 constexpr long kRefitIterations = 200000;
 constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
 constexpr double kRefitGraphWork = 5e8;  ///< graph certificates: iterations times rows
-thread_local double gRefitWorkLeft = -1; ///< when not negative, what `refit` may still use (iterations times rows)
-constexpr double kDeepWork = 5e8;        ///< of the last product search (`deepRetry`) over all attempts of a function
+thread_local double gRefitWorkLeft = -1; ///< when not negative, what `refit` may still use (iterations times unknowns)
+constexpr double kDeepWork = 1.5e9;        ///< of the last product search (`deepRetry`) over all attempts of a function
 thread_local double gDeepWork = kDeepWork;  ///< what is left of it
+constexpr double kDeepMin = 2e7;            ///< below this, spent
+thread_local std::size_t gDeepTooLarge = 99;  ///< the number of multipliers found too large in this function
 constexpr std::int64_t kExactAbove = 1000000;  ///< constants for which the linear search keeps Z3
 constexpr std::size_t kPolyMults = 2;
 constexpr std::size_t kPolyMultsGraph = 3;  ///< graph certificates: a value a loop may be reset to too
@@ -1512,14 +1514,14 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       b.cutGuards ? std::min<long>(kRefitIterations, static_cast<long>(kRefitGraphWork / std::max<std::size_t>(lp.rows(), 1)))
                   : kRefitIterations;
   if (gRefitWorkLeft >= 0)
-    iterLimit = std::min<long>(iterLimit, static_cast<long>(gRefitWorkLeft / std::max<std::size_t>(lp.rows(), 1)));
+    iterLimit = std::min<long>(iterLimit, static_cast<long>(gRefitWorkLeft / std::max<std::size_t>(lp.vars(), 1)));
   if (iterLimit <= 0) {
     if (why) *why = "the search gave up";
     return std::nullopt;
   }
   const BigLp::Result res = lp.solve(iterLimit, kRefitSeconds, &x, &iters, &stopped);
   if (gRefitWorkLeft >= 0)
-    gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.rows()));
+    gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.vars()));
   if (stopped) clockStops() += 1;
   if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
     std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s, %ld iterations: %s\n",
@@ -3549,10 +3551,18 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
                 break;
               std::uint64_t mScale = 1;
               // without products of two terms (with them the linear program is several times larger)
-              if (gDeepWork <= 0) break;
+              // spent (a few hundred iterations are left), or too large in an earlier attempt of the
+              // function (the later attempts have more copies)
+              if (gDeepWork < kDeepMin || k >= gDeepTooLarge) break;
               gRefitWorkLeft = gDeepWork;
+              const auto tD = std::chrono::steady_clock::now();
               std::optional<std::vector<Pot>> m3 = refit(b, A0, Bz, known, pterms0, dc, 2, &rwhy, false, nullptr, &mScale);
+              if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+                std::fprintf(stderr, "DEEP %zu multipliers, %.2f s, work left %.3g: %s\n", dc.size(),
+                             std::chrono::duration<double>(std::chrono::steady_clock::now() - tD).count(), gRefitWorkLeft,
+                             m3 ? "found" : rwhy.c_str());
               gDeepWork = gRefitWorkLeft;
+              if (!m3 && rwhy == "too large") gDeepTooLarge = std::min(gDeepTooLarge, k);
               gRefitWorkLeft = -1;
               if (m3) return std::make_pair(std::move(*m3), mScale);
             }
@@ -3662,7 +3672,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         }
     }
     // once per attempt: the retries with more terms do not change these multipliers
-    if (val.empty() && deepRetry && !gDeepTried && (gDeepTried = true))
+    if (val.empty() && deepRetry && !gDeepTried && (gDeepTried = true) && !std::getenv("CROSSCHECK_NO_DEEP"))
       if (auto r = deepRetry()) {
         val = std::move(r->first);
         lweights.clear();
@@ -3977,7 +3987,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<int>& loopDepths) {
   gLoopDepths = &loopDepths;
   gDeepTried = false;
-  if (!light) gDeepWork = kDeepWork;  // the first attempt of a function: a new budget
+  if (!light) gDeepWork = kDeepWork, gDeepTooLarge = 99;  // the first attempt of a function: a new budget
   struct Reset { ~Reset() { gLoopDepths = nullptr; } } reset;
   SegResult out;
   gTermCap = 0;
