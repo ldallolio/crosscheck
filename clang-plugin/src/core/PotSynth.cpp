@@ -667,6 +667,7 @@ thread_local std::size_t gTermCap = 0;            ///< the cap of the linear sea
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
+thread_local const std::vector<int>* gLoopDepths = nullptr;  ///< graph: the loops around each loop term
 constexpr std::size_t kArrayTerms = 4;            ///< more of them for a function that reads arrays
 constexpr std::size_t kShortTerms = 6, kSecondTerms = 10;
 constexpr std::uint64_t kAfterNone = 10;  ///< the share of the limits of the later searches when the linear one has no solution
@@ -1189,6 +1190,7 @@ constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
 constexpr double kRefitGraphWork = 5e8;  ///< graph certificates: iterations times rows
 constexpr std::int64_t kExactAbove = 1000000;  ///< constants for which the linear search keeps Z3
 constexpr std::size_t kPolyMults = 2;
+constexpr std::size_t kPolyMultsGraph = 3;  ///< graph certificates: a value a loop may be reset to too
 /// The largest linear program of the search with products of two terms (`refit`'s `pairs`): they
 /// matter on small nests, and larger programs took minutes (TPDB).
 constexpr std::size_t kPairWeights = 20000;
@@ -2962,7 +2964,9 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       return std::nullopt;
     }
   }
-  for (const Lin& t : loopTermsIn) b.loopTerms.push_back(t), b.loopTermDepth.push_back(0);
+  for (std::size_t i = 0; i < loopTermsIn.size(); ++i)
+    b.loopTerms.push_back(loopTermsIn[i]),
+        b.loopTermDepth.push_back(gLoopDepths && i < gLoopDepths->size() ? (*gLoopDepths)[i] : 0);
   for (const Lin& t : testTermsIn) b.testTerms.push_back(t);
   for (const Lin& t : constTermsIn) b.constTerms.push_back(t);
   // The facts of the logarithms, from the premises (Lean `LgCert`): each at least 0; one at least 1
@@ -3325,7 +3329,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
             q.c = std::max(q.c, t.c);
             return;
           }
-        if (cands.size() < kPolyMults) cands.push_back(t);
+        if (cands.size() < (b.cutGuards ? kPolyMultsGraph : kPolyMults)) cands.push_back(t);
       };
       // A loop variable out of a range: by its loop's limit where its coefficient is positive
       // (`x <= x + t - 1` for a loop term `t` with `-x`, at least 1 in the loop), by its first value
@@ -3421,6 +3425,10 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       for (std::size_t k = 0, end = b.loopTerms.size(); k < end; ++k)
         for (const auto& [x, a] : b.assigns)
           if (at(b.loopTerms[k].sv, x) != 0) addP(substT(b.loopTerms[k], x, a));
+      // graph certificates: a third multiplier only when two give nothing (the linear program grows
+      // with the square of their number)
+      std::vector<Lin> moreCands;
+      if (cands.size() > kPolyMults) moreCands = cands, cands.resize(kPolyMults);
       const std::size_t R = cands.size();
       if (const char* dbg = std::getenv("CROSSCHECK_POLY_DEBUG"); dbg && *dbg == '1') {
         std::fprintf(stderr, "POLYSEARCH %zu multipliers:", R);
@@ -3498,6 +3506,18 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           fromRefit = true;
         } else if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
           std::fprintf(stderr, "REFIT failed: %s\n", rwhy.c_str());
+        }
+        if (val.empty() && !moreCands.empty()) {
+          std::uint64_t mScale = 1;
+          std::optional<std::vector<Pot>> m3 = refit(b, A0, Bz, known, pterms0, moreCands, 2, &rwhy, false, nullptr, &mScale);
+          if (!m3) m3 = refit(b, A0, Bz, known, pterms, moreCands, 2, &rwhy, true, &P0, &mScale);
+          if (m3) {
+            val = std::move(*m3);
+            lweights.clear();
+            mults.clear();
+            scale = mScale;
+            fromRefit = true;
+          }
         }
       }
     }
@@ -3906,7 +3926,10 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<std::optional<CallSummary>>& contracts,
                                             const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms,
                                             bool light, const std::vector<Lin>& constTerms,
-                                            const std::vector<Lin>& onlyTerms) {
+                                            const std::vector<Lin>& onlyTerms,
+                                            const std::vector<int>& loopDepths) {
+  gLoopDepths = &loopDepths;
+  struct Reset { ~Reset() { gLoopDepths = nullptr; } } reset;
   SegResult out;
   gTermCap = 0;
   gTermCapHit = false;
