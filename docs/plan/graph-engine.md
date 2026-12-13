@@ -142,8 +142,12 @@ functions lost; run again in full, they doubled `minver`'s time). The preconditi
 longer count under the cap of candidates. TPDB graph 293 (MenloPark gained, none lost; 12 left
 that only the structured generator certifies), TACLeBench 162, time +4% (TACLeBench) and +9%
 (TPDB).
-Next: the last searches' unproved solutions (`Configure`), then decide which loop nodes and
-lowerings to retire.
+`Configure` (an amortised bound over two inner loops) is still missed: its invariants are right
+and a potential exists with the search's terms, but the linear program has no solution; the
+unsat core (`CROSSCHECK_LIN_CORE=1`) mixes the paths into the outer loop with the inner loop's
+exit, and the cause is not found. Set aside: coefficient 0 for terms over variables no premise
+mentions (130 -> 51 cases on `Configure`, but four functions lost).
+Next: decide which loop nodes and lowerings to retire.
 
 ## Milestones
 
