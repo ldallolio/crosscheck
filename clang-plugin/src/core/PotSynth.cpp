@@ -193,6 +193,7 @@ struct Builder {
   /// Candidate terms of the potentials, by kind: tests of loops, tests of conditionals,
   /// relations kept by loops.
   std::vector<Lin> loopTerms, testTerms, invTerms;
+  std::vector<Lin> constTerms;  ///< last, kept apart from a term with the same linear part (graph: a test plus one)
   /// The terms of the callees' bounds at the arguments of each call (sizes of the parts of a
   /// divide and conquer function: `p - lo`, `hi - p - 1`).
   std::vector<Lin> callTerms;
@@ -660,6 +661,7 @@ constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an eme
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
 constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
+constexpr std::size_t kOpenBeforeMatch = 0;      ///< graph: open signs split as cases before matching terms
 constexpr std::size_t kGraphTerms = 12;           ///< graph certificates: tried again with this many when `kTerms` were not enough
 thread_local std::size_t gTermCap = 0;            ///< the cap of the linear search's terms in this search (0: `kTerms`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
@@ -1869,24 +1871,41 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       std::vector<int> match(Bc.cs.size(), -1);
       std::vector<z3::expr> rho(Ac.cs.size(), R_(0));
       z3::expr matchedK = R_(0);
+      // the sign of each term first; then, only if too many are open, the open terms whose linear
+      // part is that of a term of A are paid by those terms (graph certificates), the rest split
+      // (a case per sign is exact; paying by A is a restriction that saves cases)
       for (std::size_t i = 0; i < Bc.cs.size(); ++i) {
         const Coef& q = Bc.cs[i];
-        int sg = farkas(prem, q.t) ? -1 : farkas(prem, Lin{vsmul(-1, q.t.sv), vsmul(-1, q.t.lv), -q.t.c}) ? 1 : 0;
-        if (sg == 0 && b.cutGuards) {
-          const Lin lb = linOf(q.t.sv, q.t.lv, 0);
-          for (std::size_t j = 0; j < Ac.cs.size() && match[i] < 0; ++j) {
-            const Lin la = linOf(Ac.cs[j].t.sv, Ac.cs[j].t.lv, 0);
-            if (la.sv == lb.sv && la.lv == lb.lv) {
-              match[i] = static_cast<int>(j);
-              rho[j] = rho[j] + q.q;
-              if (q.t.c > Ac.cs[j].t.c) matchedK = matchedK + q.q * R_(q.t.c - Ac.cs[j].t.c);
-              sg = 2;
-            }
-          }
-        }
+        const int sg = farkas(prem, q.t) ? -1 : farkas(prem, Lin{vsmul(-1, q.t.sv), vsmul(-1, q.t.lv), -q.t.c}) ? 1 : 0;
         sign.push_back(sg);
         open += sg == 0;
       }
+      if (b.cutGuards && open > kOpenBeforeMatch)
+        for (std::size_t i = 0; i < Bc.cs.size(); ++i) {
+          if (sign[i] != 0) continue;
+          const Coef& q = Bc.cs[i];
+          // paid by any of the terms of A with the same linear part, in parts the program chooses
+          // (`max(0, t + d) <= max(0, t + d_j) + max(0, d - d_j)`)
+          const Lin lb = linOf(q.t.sv, q.t.lv, 0);
+          std::vector<std::size_t> js;
+          for (std::size_t j = 0; j < Ac.cs.size(); ++j) {
+            const Lin la = linOf(Ac.cs[j].t.sv, Ac.cs[j].t.lv, 0);
+            if (la.sv == lb.sv && la.lv == lb.lv) js.push_back(j);
+          }
+          if (js.empty()) continue;
+          match[i] = static_cast<int>(js[0]);
+          z3::expr parts = R_(0);
+          for (std::size_t j : js) {
+            const z3::expr r = rv("mp" + std::to_string(fresh++));
+            addG(r >= 0);
+            parts = parts + r;
+            rho[j] = rho[j] + r;
+            if (q.t.c > Ac.cs[j].t.c) matchedK = matchedK + r * R_(q.t.c - Ac.cs[j].t.c);
+          }
+          addG(parts == q.q);
+          sign[i] = 2;
+          --open;
+        }
       for (std::size_t j = 0; j < Ac.cs.size(); ++j) addG(rho[j] <= Ac.cs[j].q);
       if (open > 6) {
         if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '2') {
@@ -2015,7 +2034,9 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   for (std::size_t c = 0; c < C; ++c) {
     const std::int64_t wt = c == 0 ? 1 : 1000;  // products only where needed
     goal = goal + sl[A0][c].k * R_(wt);
-    for (const Coef& q : sl[A0][c].cs) goal = goal + q.q * R_(10 * wt);
+    // a term's constant counts too in graph certificates (`y - x + 1` is worth more than `y - x`)
+    for (const Coef& q : sl[A0][c].cs)
+      goal = goal + q.q * R_((10 + (b.cutGuards ? std::max<std::int64_t>(0, std::min<std::int64_t>(q.t.c, 1000)) : 0)) * wt);
   }
   // First whether there is a solution at all, the equalities solved beforehand.
   bool ok = true;
@@ -2075,7 +2096,19 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
           std::fprintf(stderr, "[lin] fractions: whole coefficients %s (%ld nodes)\n",
                        ri == BigLp::Result::Optimal ? "found" : "not found", nodes);
-        if (ri == BigLp::Result::Optimal) xs = std::move(xi);
+        // the solver may stop at its limits with a whole solution far from the best: then the
+        // fractions are rounded up instead (and proved again)
+        auto cost = [&](const std::vector<double>& v) {
+          double t = 0;
+          for (const auto& [i, c] : g.c) t += c * v[static_cast<std::size_t>(i)];
+          return t;
+        };
+        if (ri == BigLp::Result::Optimal && cost(xi) <= cost(xs) * 2 + 10) xs = std::move(xi);
+        else if (ri == BigLp::Result::Optimal) {
+          if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
+            std::fprintf(stderr, "[lin] whole coefficients cost %.0f against %.0f: fractions rounded instead\n",
+                         cost(xi), cost(xs));
+        }
         if (stoppedI) clockStops() += 1;
       }
     }
@@ -2850,7 +2883,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
                                           std::vector<PNodeP>* progsOut, std::vector<Pot>* potsOut,
                                           const std::vector<Lin>& loopTermsIn = {},
                                           const std::vector<Lin>& testTermsIn = {}, bool cutGuards = false,
-                                          bool light = false) {
+                                          bool light = false, const std::vector<Lin>& constTermsIn = {}) {
   const std::uint64_t stopsBefore = clockStops();
   // Logarithms `log2 max(1, e)` as cells of a pretend array (`kLogArr`): the function's own terms,
   // the callees' at the arguments of each call, and what they become before each assignment.
@@ -2929,6 +2962,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   }
   for (const Lin& t : loopTermsIn) b.loopTerms.push_back(t), b.loopTermDepth.push_back(0);
   for (const Lin& t : testTermsIn) b.testTerms.push_back(t);
+  for (const Lin& t : constTermsIn) b.constTerms.push_back(t);
   // The facts of the logarithms, from the premises (Lean `LgCert`): each at least 0; one at least 1
   // below another whose argument is at least 2 and at least twice its own (`half`); at most another
   // whose argument is at least its own (`same`); 0 when its argument is at most 1 (`small`); at most
@@ -3046,6 +3080,15 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   }
   for (const Lin& t : b.invTerms) addTerm(t);
   for (const Lin& t : b.testTerms) addTerm(t);
+  for (const Lin& t : b.constTerms) addTerm(t, true);
+  // debugging: CROSSCHECK_LIN_ONLY="t1;t2" keeps only these terms (as `linString` prints them)
+  if (const char* only = std::getenv("CROSSCHECK_LIN_ONLY"); only && *only) {
+    const std::string want = std::string(";") + only + ";";
+    std::vector<Lin> kept;
+    for (const Lin& t : base)
+      if (want.find(";" + linString(t, {}) + ";") != std::string::npos) kept.push_back(t);
+    base = kept;
+  }
   // Frames: the terms over the variables put back last, so that the potential after a frame is
   // written as the part after its body followed by the kept part (Lean `QPot.add`)
   if (!b.frames.empty())
@@ -3830,17 +3873,19 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             std::string* why,
                                             const std::vector<std::optional<CallSummary>>& contracts,
                                             const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms,
-                                            bool light) {
+                                            bool light, const std::vector<Lin>& constTerms) {
   SegResult out;
   gTermCap = 0;
   gTermCapHit = false;
   std::optional<PotResult> r =
       synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light);
-  // more terms only when some were left out (more terms give more sign cases, so not first)
-  if (!r && gTermCapHit && !light) {
+  // the retry, only when the first search fails: up to 12 terms, and the extra terms (`constTerms`:
+  // with their larger constants, the first search would find potentials as good by its objective
+  // but higher, and more terms give more sign cases)
+  if (!r && !light && (gTermCapHit || !constTerms.empty())) {  // not for the copies by signs (light)
     out = SegResult{};
     gTermCap = kGraphTerms;
-    r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light);
+    r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
     gTermCap = 0;
   }
   if (!r) return std::nullopt;

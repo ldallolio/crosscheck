@@ -797,6 +797,7 @@ struct Annotator {
 
 constexpr std::size_t kCandidates = 64;
 constexpr std::size_t kPairCands = 6;     ///< pairs of variables of a loop set to constants before it
+constexpr std::size_t kStepTerms = 6;     ///< terms of a loop's tests before one of its steps
 constexpr int kJoinRounds = 2;            ///< rounds of joins (candidates from the facts after each edge)
 constexpr std::size_t kJoinFacts = 24;    ///< join candidates added to a copy per round
 constexpr std::size_t kSplits = 6;  ///< predicates tried for the copies of a loop, one at a time
@@ -1059,13 +1060,41 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   const Lin falseLin{{}, {}, 1};
   // candidate terms of the potentials: what is left of each test inside a loop (`1 - g`, at least 1
   // where `g <= 0` holds), and of the other tests
-  std::vector<Lin> loopTerms, testTerms;
+  std::vector<Lin> loopTerms, testTerms, constTerms;
   for (const GEdgeC& e : gb.es)
     if (e.cmd->kind == Node::Assume && reached[e.src])
       for (const PExp& g : e.cmd->gs) {
         const Lin gap{vsmul(-1, g.sv), {}, 1 - g.c};
         (sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst] ? loopTerms : testTerms).push_back(gap);
       }
+  // and, last, what is left of each test leaving or inside a loop plus one (`2 - x` after the exit
+  // test `x <= 0`: a variable doubled from 1 gains on a gap that does not shrink at 1)
+  for (const GEdgeC& e : gb.es)
+    if (e.cmd->kind == Node::Assume && reached[e.src] && sccSize[scc[e.src]] > 1)
+      for (const PExp& g : e.cmd->gs) constTerms.push_back(Lin{vsmul(-1, g.sv), {}, 2 - g.c});
+  // and what is left of each test inside a loop before a step `x = x + k` of the loop (`111 - n`
+  // before `n -= 10`, from the test `n <= 100`), a few per loop
+  {
+    std::vector<Lin> steps;
+    for (const GEdgeC& e : gb.es) {
+      if (e.cmd->kind != Node::Assign || sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
+      const Vec& a = e.cmd->a.sv;
+      bool shift = coeff(a, e.cmd->x) == 1 && e.cmd->a.c != 0;
+      for (std::size_t i = 0; i < a.size() && shift; ++i) shift = i == e.cmd->x || a[i] == 0;
+      if (!shift) continue;
+      for (const GEdgeC& t : gb.es) {
+        if (t.cmd->kind != Node::Assume || !reached[t.src] || scc[t.src] != scc[e.src]) continue;
+        for (const PExp& g : t.cmd->gs) {
+          const std::int64_t cx = coeff(g.sv, e.cmd->x);
+          if (cx == 0) continue;
+          // gap 1 - g, with x replaced by x + k: constant 1 - g.c - cx k
+          const Lin u{vsmul(-1, g.sv), {}, 1 - g.c - cx * e.cmd->a.c};
+          if (std::find(steps.begin(), steps.end(), u) == steps.end() && steps.size() < kStepTerms) steps.push_back(u);
+        }
+      }
+    }
+    constTerms.insert(constTerms.begin(), steps.begin(), steps.end());  // before the tests plus one
+  }
 
   // One attempt with the predicates `preds[v]` of each node: a copy per sign of each (Lean: the
   // case trees split on them after every edge into the node).
@@ -1293,7 +1322,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
 
     const auto t0 = std::chrono::steady_clock::now();
     std::optional<SegResult> r =
-        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light);
+        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;
       for (const auto& p : preds) np += p.size();
