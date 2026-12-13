@@ -3474,7 +3474,8 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     if (val.empty())
     for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}}) {
       // No potentials over the program's terms: seldom others, and those soon.
-      if (T == 2 && !undecided && !base.empty()) work = std::min(work, scaled(kFunctionWork, b.obs.size()) / kAfterNone);
+      // (graph certificates: the full work, their linear search has more cases and fails more often)
+      if (T == 2 && !undecided && !base.empty() && !b.cutGuards) work = std::min(work, scaled(kFunctionWork, b.obs.size()) / kAfterNone);
       if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, T, fixed, work, why)) {
         val = std::move(*r);
         break;
