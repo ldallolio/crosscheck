@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 
 #include "PotSynth.hpp"
@@ -795,6 +796,7 @@ struct Annotator {
 // --- The certificate --------------------------------------------------------------------------
 
 constexpr std::size_t kCandidates = 64;
+constexpr std::size_t kPairCands = 6;     ///< pairs of variables of a loop set to constants before it
 constexpr int kJoinRounds = 2;            ///< rounds of joins (candidates from the facts after each edge)
 constexpr std::size_t kJoinFacts = 24;    ///< join candidates added to a copy per round
 constexpr std::size_t kSplits = 6;  ///< predicates tried for the copies of a loop, one at a time
@@ -925,6 +927,74 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       cands.push_back(d);
       cands.push_back(Lin{vsmul(-1, d.sv), {}, -d.c});
     }
+  // two variables that a loop writes and that are set to constants `k`, `l` before it: their sum
+  // and difference at `k + l` and `k - l`, give or take one (`y - z >= 99` after `y = 100`,
+  // `z = 1`, when the loop exchanges what each one loses: `y -= z; z = -z`)
+  Assn pairC;  // kept first under the cap
+  {
+    std::map<std::size_t, std::set<std::size_t>> loopWrites;  // loop -> variables written in it
+    for (const GEdgeC& e : gb.es)
+      if (e.cmd->kind == Node::Assign && sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst])
+        loopWrites[scc[e.src]].insert(e.cmd->x);
+    std::map<std::size_t, std::set<std::int64_t>> consts;  // variable -> constants set outside the loops writing it
+    for (const GEdgeC& e : gb.es)
+      if (e.cmd->kind == Node::Assign &&
+          std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; }))
+        consts[e.cmd->x].insert(e.cmd->a.c);
+    std::size_t added = 0;
+    for (const auto& [c, xs] : loopWrites)
+      for (std::size_t x : xs)
+        for (std::size_t y : xs) {
+          if (y <= x || !consts.count(x) || !consts.count(y) || consts[x].size() != 1 || consts[y].size() != 1) continue;
+          if (x == kChoiceVar || y == kChoiceVar || x == kCostVar || y == kCostVar || added >= kPairCands) continue;
+          const std::int64_t k = *consts[x].begin(), l = *consts[y].begin();
+          Vec v(std::max(x, y) + 1, 0);
+          for (const std::int64_t sy : {1, -1}) {  // x + sy y at k + sy l
+            v[x] = 1;
+            v[y] = sy;
+            const std::int64_t m = k + sy * l;
+            for (const std::int64_t d : {0, 1}) {
+              pairC.push_back(Lin{vsmul(-1, v), {}, m - d});  // m - d <= x + sy y
+              pairC.push_back(Lin{v, {}, -m - d});            // x + sy y <= m + d
+            }
+          }
+          ++added;
+          if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
+            std::fprintf(stderr, "[inv] pair x%zu = %lld, x%zu = %lld before loop %zu\n", x, (long long)k, y, (long long)l, c);
+        }
+    // carried forward through the loops' assignments `x = s x + e`, `s` = 1 or -1 (the fact at each
+    // point of the body: `y - z >= 99` gives `y >= 99` after `y -= z`), a few rounds
+    if (added > 0)
+      for (int round = 0; round < 3; ++round) {
+        const std::size_t end = pairC.size();
+        for (const GEdgeC& e : gb.es) {
+          if (e.cmd->kind != Node::Assign || sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
+          const std::size_t x = e.cmd->x;
+          const std::int64_t sx = coeff(e.cmd->a.sv, x);
+          if (sx != 1 && sx != -1) continue;
+          Vec rest = e.cmd->a.sv;  // e
+          if (rest.size() > x) rest[x] = 0;
+          for (std::size_t i = 0; i < end; ++i) {
+            const Lin f = pairC[i];
+            const std::int64_t cx = coeff(f.sv, x);
+            if (cx == 0) continue;
+            // x_old = s x - s e: f becomes cx s x + (f without x) - cx s e
+            Vec v = f.sv;
+            v[x] = 0;
+            v = vadd(v, vsmul(-cx * sx, rest));
+            if (v.size() <= x) v.resize(x + 1, 0);
+            v[x] += cx * sx;
+            // octagonal facts only (+-x +-y), or the variants multiply
+            std::size_t nz = 0;
+            bool unit = true;
+            for (std::int64_t q : v) nz += q != 0, unit = unit && std::abs(q) <= 1;
+            if (unit && nz >= 1 && nz <= 2) pairC.push_back(Lin{v, f.lv, f.c - cx * sx * e.cmd->a.c});
+          }
+        }
+        pairC = dedupe(pairC);
+        if (pairC.size() == end || pairC.size() > kCandidates / 2) break;
+      }
+  }
   // carried through copies `y = x + c` (a few rounds): `x >= k` proposes `y >= k + c`
   for (int round = 0; round < 3; ++round) {
     const std::size_t before = cands.size();
@@ -955,7 +1025,37 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   cands.erase(std::remove_if(cands.begin(), cands.end(),
                              [](const Lin& e) { return coeff(e.sv, kChoiceVar) != 0 || coeff(e.sv, kCostVar) != 0; }),
               cands.end());
-  if (cands.size() > kCandidates) cands.resize(kCandidates);
+  // the cap on the candidates other than the precondition's facts (with option `symbolic` the
+  // precondition alone defines a dozen logical variables, which would fill it)
+  // two lists: without the pairs, and with them first (tried only when the first fails: they
+  // take room under the cap that other functions' invariants need)
+  Assn candsPairs;
+  bool retryPairs = false, pairsUseless = false;
+  std::map<std::size_t, Assn> firstInv;  // node -> invariant of the first attempt without copies
+  {
+    auto capped = [&](const Assn& first) {
+      Assn own;
+      for (const Lin& e : first)
+        if (std::find(pre.begin(), pre.end(), e) == pre.end() && own.size() < kCandidates / 2) own.push_back(e);
+      for (const Lin& e : cands)
+        if (std::find(pre.begin(), pre.end(), e) == pre.end() && std::find(own.begin(), own.end(), e) == own.end())
+          own.push_back(e);
+      if (own.size() > kCandidates) own.resize(kCandidates);
+      Assn all = dedupe(pre);
+      for (const Lin& e : own) all.push_back(e);
+      return all;
+    };
+    if (!pairC.empty()) candsPairs = capped(pairC);
+    cands = capped({});
+  }
+  if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2') {
+    std::string t;
+    for (const Lin& e : cands) t += linString(e, {}) + " <= 0; ";
+    std::fprintf(stderr, "[inv] candidates: %s\n", t.c_str());
+    for (const GEdgeC& e : gb.es)
+      if (e.cmd->kind == Node::Assign)
+        std::fprintf(stderr, "[inv] edge %zu -> %zu: x%zu := %s\n", e.src, e.dst, e.cmd->x, linString(Lin{e.cmd->a.sv, {}, e.cmd->a.c}, {}).c_str());
+  }
   const Lin falseLin{{}, {}, 1};
   // candidate terms of the potentials: what is left of each test inside a loop (`1 - g`, at least 1
   // where `g <= 0` holds), and of the other tests
@@ -1109,6 +1209,29 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       if (!added) break;
       if (!houdini()) return std::nullopt;
     }
+    // the invariants of the first attempt without copies, per node; the second attempt (with the
+    // pairs) only if one of them is kept inside a loop where the first attempt did not imply it
+    bool plain = true;
+    for (const auto& p : preds) plain = plain && p.empty();
+    if (!retryPairs && plain)
+      for (std::size_t k = 0; k < C; ++k)
+        if (live[k]) firstInv[srcOf[k]] = inv[k];
+    if (retryPairs) {
+      bool kept = false;
+      for (std::size_t k = 0; k < C && !kept; ++k)
+        if (live[k] && sccSize[scc[srcOf[k]]] > 1)  // inside a loop, a fact over two variables
+          for (const Lin& e : inv[k])
+            if (std::count_if(e.sv.begin(), e.sv.end(), [](std::int64_t q) { return q != 0; }) == 2 &&
+                std::find(pairC.begin(), pairC.end(), e) != pairC.end() &&
+                !(firstInv.count(srcOf[k]) && farkas(firstInv[srcOf[k]], e))) {
+              kept = true;
+              break;
+            }
+      if (!kept) {
+        pairsUseless = true;
+        return awhy = "no relational candidate is invariant", std::nullopt;
+      }
+    }
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
       for (std::size_t k = 0; k < C; ++k)
         if (live[k]) {
@@ -1220,7 +1343,11 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // tests (control-flow refinement: the copy a run is in is chosen by the test after each edge)
   std::vector<std::vector<PExp>> none(N);
   std::string w0;
-  if (auto r = attempt(none, w0, false)) return r;
+  for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
+  if (withPairs) cands = candsPairs, retryPairs = true;
+  // (the second attempt light throughout: it is for loops whose invariant the first one missed)
+  if (auto r = attempt(none, w0, withPairs != 0)) return r;
+  if (pairsUseless) break;
   std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
   for (const GEdgeC& e : gb.es) {
     if (e.cmd->kind != Node::Assume || e.cmd->gs.size() != 1 || !reached[e.src]) continue;
@@ -1241,6 +1368,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     // without products of multipliers, parameters times a potential, or exponential terms (whose
     // searches may run up to the clock)
     if (auto r = attempt(preds, w, true)) return r;
+  }
   }
   return fail(w0);
 }

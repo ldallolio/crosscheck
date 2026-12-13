@@ -133,8 +133,17 @@ linear part after the other edges), the equality of each assignment as a candida
 linear search tried again with 12 terms when some were left out at 8: TPDB graph 292 (heapsort,
 `alain`, `sendMTFValues` gained, none lost; 13 left that only the structured generator
 certifies), TACLeBench 162 (`bsort` 119,962 against 230,905), time +7%.
-Next: relational invariants (MenloPark), the last searches' unproved solutions (`Configure`),
-then decide which loop nodes and lowerings to retire.
+Then relational candidates: two variables that a loop writes, each set to one constant before
+it, give their sum and difference at those constants (give or take one), carried forward through
+the loop's assignments `x = +-x + e` (octagonal facts only); tried in a second, light attempt
+only when the first fails and one of them is kept inside a loop where the first attempt's
+invariant did not imply it (in the first attempt they crowded out other candidates: three
+functions lost; run again in full, they doubled `minver`'s time). The precondition's facts no
+longer count under the cap of candidates. TPDB graph 293 (MenloPark gained, none lost; 12 left
+that only the structured generator certifies), TACLeBench 162, time +4% (TACLeBench) and +9%
+(TPDB).
+Next: the last searches' unproved solutions (`Configure`), then decide which loop nodes and
+lowerings to retire.
 
 ## Milestones
 
