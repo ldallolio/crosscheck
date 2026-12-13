@@ -891,6 +891,61 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     for (std::size_t u = 0; u < N; ++u)
       if (idx[u] < 0) visit(u);
   }
+  // the loops around each edge (0: none), by nesting: the components of the graph, then those of
+  // each component without its head (the node entered from outside), and so on (Bourdoncle)
+  std::vector<int> edgeDepth(gb.es.size(), 0);
+  {
+    std::function<void(const std::vector<bool>&, int)> nest = [&](const std::vector<bool>& in, int level) {
+      std::vector<long> idx(N, -1), low(N, 0);
+      std::vector<bool> on(N, false);
+      std::vector<std::size_t> st;
+      std::vector<std::vector<std::size_t>> comps;
+      long counter = 0;
+      std::function<void(std::size_t)> visit = [&](std::size_t u) {
+        idx[u] = low[u] = counter++;
+        st.push_back(u);
+        on[u] = true;
+        for (std::size_t i : out[u]) {
+          const std::size_t v = gb.es[i].dst;
+          if (!in[v]) continue;
+          if (idx[v] < 0) visit(v), low[u] = std::min(low[u], low[v]);
+          else if (on[v]) low[u] = std::min(low[u], idx[v]);
+        }
+        if (low[u] == idx[u]) {
+          comps.emplace_back();
+          for (;;) {
+            const std::size_t v = st.back();
+            st.pop_back();
+            on[v] = false;
+            comps.back().push_back(v);
+            if (v == u) break;
+          }
+        }
+      };
+      for (std::size_t u = 0; u < N; ++u)
+        if (in[u] && idx[u] < 0) visit(u);
+      for (const std::vector<std::size_t>& c : comps) {
+        std::vector<bool> inC(N, false);
+        for (std::size_t v : c) inC[v] = true;
+        bool cycle = c.size() > 1;
+        for (std::size_t i = 0; i < gb.es.size(); ++i)
+          if (inC[gb.es[i].src] && inC[gb.es[i].dst] && reached[gb.es[i].src]) {
+            cycle = true;
+            edgeDepth[i] = level + 1;
+          }
+        if (!cycle || c.size() < 2) continue;
+        std::size_t head = c.front();
+        bool found = false;
+        for (std::size_t i = 0; i < gb.es.size() && !found; ++i)
+          if (!inC[gb.es[i].src] && inC[gb.es[i].dst] && reached[gb.es[i].src]) head = gb.es[i].dst, found = true;
+        inC[head] = false;
+        nest(inC, level + 1);
+      }
+    };
+    std::vector<bool> all(N);
+    for (std::size_t u = 0; u < N; ++u) all[u] = reached[u];
+    nest(all, 0);
+  }
 
   // fresh variables above every variable of the program
   std::size_t top = std::max<std::size_t>(topVar(pre), topVar(hints));
@@ -1063,12 +1118,18 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // candidate terms of the potentials: what is left of each test inside a loop (`1 - g`, at least 1
   // where `g <= 0` holds), and of the other tests
   std::vector<Lin> loopTerms, testTerms, constTerms, elimTerms;
-  for (const GEdgeC& e : gb.es)
+  std::vector<int> loopDepths;  // the loops around the loop of each of `loopTerms`
+  for (std::size_t i = 0; i < gb.es.size(); ++i) {
+    const GEdgeC& e = gb.es[i];
     if (e.cmd->kind == Node::Assume && reached[e.src])
       for (const PExp& g : e.cmd->gs) {
         const Lin gap{vsmul(-1, g.sv), {}, 1 - g.c};
-        (sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst] ? loopTerms : testTerms).push_back(gap);
+        if (sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst])
+          loopTerms.push_back(gap), loopDepths.push_back(std::max(0, edgeDepth[i] - 1));
+        else
+          testTerms.push_back(gap);
       }
+  }
   // and, last, what is left of each test leaving or inside a loop plus one (`2 - x` after the exit
   // test `x <= 0`: a variable doubled from 1 gains on a gap that does not shrink at 1)
   for (const GEdgeC& e : gb.es)
@@ -1382,7 +1443,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
 
     const auto t0 = std::chrono::steady_clock::now();
     std::optional<SegResult> r =
-        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms, elimTerms);
+        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms, elimTerms, loopDepths);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;
       for (const auto& p : preds) np += p.size();

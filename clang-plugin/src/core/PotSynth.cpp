@@ -667,6 +667,8 @@ thread_local std::size_t gTermCap = 0;            ///< the cap of the linear sea
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
+thread_local const std::vector<int>* gLoopDepths = nullptr;  ///< graph: the loops around each loop term
+thread_local bool gDeepTried = false;             ///< graph: the inner loops' ranges tried in this attempt
 constexpr std::size_t kArrayTerms = 4;            ///< more of them for a function that reads arrays
 constexpr std::size_t kShortTerms = 6, kSecondTerms = 10;
 constexpr std::uint64_t kAfterNone = 10;  ///< the share of the limits of the later searches when the linear one has no solution
@@ -1187,8 +1189,14 @@ constexpr std::size_t kRefitWeights = 400000;
 constexpr long kRefitIterations = 200000;
 constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
 constexpr double kRefitGraphWork = 5e8;  ///< graph certificates: iterations times rows
+thread_local double gRefitWorkLeft = -1; ///< when not negative, what `refit` may still use (iterations times unknowns)
+constexpr double kDeepWork = 1.5e9;        ///< of the last product search (`deepRetry`) over all attempts of a function
+thread_local double gDeepWork = kDeepWork;  ///< what is left of it
+constexpr double kDeepMin = 2e7;            ///< below this, spent
+thread_local std::size_t gDeepTooLarge = 99;  ///< the number of multipliers found too large in this function
 constexpr std::int64_t kExactAbove = 1000000;  ///< constants for which the linear search keeps Z3
 constexpr std::size_t kPolyMults = 2;
+constexpr std::size_t kPolyMultsGraph = 3;  ///< graph certificates: a value a loop may be reset to too
 /// The largest linear program of the search with products of two terms (`refit`'s `pairs`): they
 /// matter on small nests, and larger programs took minutes (TPDB).
 constexpr std::size_t kPairWeights = 20000;
@@ -1502,10 +1510,18 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   bool stopped = false;
   // graph certificates: also at most `kRefitGraphWork` iterations times rows (the largest programs
   // otherwise run to the clock)
-  const long iterLimit =
+  long iterLimit =
       b.cutGuards ? std::min<long>(kRefitIterations, static_cast<long>(kRefitGraphWork / std::max<std::size_t>(lp.rows(), 1)))
                   : kRefitIterations;
+  if (gRefitWorkLeft >= 0)
+    iterLimit = std::min<long>(iterLimit, static_cast<long>(gRefitWorkLeft / std::max<std::size_t>(lp.vars(), 1)));
+  if (iterLimit <= 0) {
+    if (why) *why = "the search gave up";
+    return std::nullopt;
+  }
   const BigLp::Result res = lp.solve(iterLimit, kRefitSeconds, &x, &iters, &stopped);
+  if (gRefitWorkLeft >= 0)
+    gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.vars()));
   if (stopped) clockStops() += 1;
   if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
     std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s, %ld iterations: %s\n",
@@ -2962,7 +2978,9 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       return std::nullopt;
     }
   }
-  for (const Lin& t : loopTermsIn) b.loopTerms.push_back(t), b.loopTermDepth.push_back(0);
+  for (std::size_t i = 0; i < loopTermsIn.size(); ++i)
+    b.loopTerms.push_back(loopTermsIn[i]),
+        b.loopTermDepth.push_back(gLoopDepths && i < gLoopDepths->size() ? (*gLoopDepths)[i] : 0);
   for (const Lin& t : testTermsIn) b.testTerms.push_back(t);
   for (const Lin& t : constTermsIn) b.constTerms.push_back(t);
   // The facts of the logarithms, from the premises (Lean `LgCert`): each at least 0; one at least 1
@@ -3259,6 +3277,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       }
     }
     std::optional<std::vector<Pot>> polyFallback;  // see `refit`'s `pairs` below
+    std::function<std::optional<std::pair<std::vector<Pot>, std::uint64_t>>()> deepRetry;
     std::uint64_t fallbackScale = 1;
     // the number of a potential with a divisor: the precondition's bound, divided and rounded up
     auto numOf = [&](const Pot& A, std::uint64_t d) -> std::optional<std::uint64_t> {
@@ -3325,7 +3344,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
             q.c = std::max(q.c, t.c);
             return;
           }
-        if (cands.size() < kPolyMults) cands.push_back(t);
+        if (cands.size() < (b.cutGuards ? kPolyMultsGraph : kPolyMults)) cands.push_back(t);
       };
       // A loop variable out of a range: by its loop's limit where its coefficient is positive
       // (`x <= x + t - 1` for a loop term `t` with `-x`, at least 1 in the loop), by its first value
@@ -3369,11 +3388,15 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         }
         return out;
       };
+      std::vector<Lin> resets;  // candidates from an assignment that resets a variable (`y = z`)
       for (std::size_t q = 0; q < b.loopTerms.size(); ++q)
         if (q < b.loopTermDepth.size() && b.loopTermDepth[q] > 0)
           for (const auto& [x, a] : b.assigns)
             if (at(b.loopTerms[q].sv, x) != 0)
-              if (std::optional<Lin> l = overInputs(substT(b.loopTerms[q], x, a))) addCand(*l);
+              if (std::optional<Lin> l = overInputs(substT(b.loopTerms[q], x, a))) {
+                addCand(*l);
+                if (at(a.sv, x) == 0) resets.push_back(*l);
+              }
       auto single = [&](std::size_t i) {
         Lin e;
         e.lv.assign(i + 1, 0);
@@ -3388,6 +3411,18 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           if (f.lv[i] > 0 && !b.ghosts.count(i)) single(i);
       for (std::size_t i = 0; i < m && (forms.empty() || (rec && rec->rankDef && forms.size() == 1)); ++i)
         if (!b.ghosts.count(i)) single(i);
+      // graph certificates: first the parameters, as before the loops' nesting was known; the
+      // ranges of the inner loops (`deepCands`, up to three) only when these give nothing (they
+      // change the bounds found before, and three make the linear program much larger)
+      std::vector<Lin> deepCands;
+      if (b.cutGuards && gLoopDepths) {
+        deepCands = std::move(cands);
+        cands.clear();
+        if (rec && rec->rankDef) single(rec->vars.size() + *rec->rankDef);
+        for (std::size_t i = 0; i < m && cands.size() < kPolyMults; ++i)
+          if (!b.ghosts.count(i)) single(i);
+        if (deepCands == cands) deepCands.clear();
+      }
       std::vector<Lin> pterms;
       auto addP = [&](const Lin& t0) {
         const Lin t = linOf(t0.sv, t0.lv, t0.c);
@@ -3421,6 +3456,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       for (std::size_t k = 0, end = b.loopTerms.size(); k < end; ++k)
         for (const auto& [x, a] : b.assigns)
           if (at(b.loopTerms[k].sv, x) != 0) addP(substT(b.loopTerms[k], x, a));
+      if (cands.size() > kPolyMults) cands.resize(kPolyMults);
       const std::size_t R = cands.size();
       if (const char* dbg = std::getenv("CROSSCHECK_POLY_DEBUG"); dbg && *dbg == '1') {
         std::fprintf(stderr, "POLYSEARCH %zu multipliers:", R);
@@ -3499,6 +3535,39 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         } else if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
           std::fprintf(stderr, "REFIT failed: %s\n", rwhy.c_str());
         }
+        // the ranges of the inner loops as multipliers: after every other search (`deepRetry`)
+        if (!deepCands.empty())
+          deepRetry = [&b, A0, Bz, &known, pterms0, deepCands, resets]() -> std::optional<std::pair<std::vector<Pot>, std::uint64_t>> {
+            std::string rwhy;
+            for (std::size_t k = kPolyMults; k <= kPolyMultsGraph; ++k) {
+              std::vector<Lin> dc = deepCands;
+              if (dc.size() > k) dc.resize(k);
+              if (k > kPolyMults && dc.size() < k) break;
+              // three only when one of them is a value that a variable is reset to (the linear
+              // program grows with the square of their number)
+              if (k > kPolyMults && std::none_of(dc.begin(), dc.end(), [&](const Lin& c) {
+                    return std::any_of(resets.begin(), resets.end(), [&](const Lin& r) { return r.lv == c.lv; });
+                  }))
+                break;
+              std::uint64_t mScale = 1;
+              // without products of two terms (with them the linear program is several times larger)
+              // spent (a few hundred iterations are left), or too large in an earlier attempt of the
+              // function (the later attempts have more copies)
+              if (gDeepWork < kDeepMin || k >= gDeepTooLarge) break;
+              gRefitWorkLeft = gDeepWork;
+              const auto tD = std::chrono::steady_clock::now();
+              std::optional<std::vector<Pot>> m3 = refit(b, A0, Bz, known, pterms0, dc, 2, &rwhy, false, nullptr, &mScale);
+              if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+                std::fprintf(stderr, "DEEP %zu multipliers, %.2f s, work left %.3g: %s\n", dc.size(),
+                             std::chrono::duration<double>(std::chrono::steady_clock::now() - tD).count(), gRefitWorkLeft,
+                             m3 ? "found" : rwhy.c_str());
+              gDeepWork = gRefitWorkLeft;
+              if (!m3 && rwhy == "too large") gDeepTooLarge = std::min(gDeepTooLarge, k);
+              gRefitWorkLeft = -1;
+              if (m3) return std::make_pair(std::move(*m3), mScale);
+            }
+            return std::nullopt;
+          };
       }
     }
     if (fromRefit) retryLarge();
@@ -3602,6 +3671,14 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           }
         }
     }
+    // once per attempt: the retries with more terms do not change these multipliers
+    if (val.empty() && deepRetry && !gDeepTried && (gDeepTried = true) && !std::getenv("CROSSCHECK_NO_DEEP"))
+      if (auto r = deepRetry()) {
+        val = std::move(r->first);
+        lweights.clear();
+        mults.clear();
+        scale = r->second;
+      }
   } catch (const z3::exception& e) {
     if (why) *why = std::string("solver error: ") + e.msg();
     return std::nullopt;
@@ -3906,7 +3983,12 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<std::optional<CallSummary>>& contracts,
                                             const std::vector<Lin>& loopTerms, const std::vector<Lin>& testTerms,
                                             bool light, const std::vector<Lin>& constTerms,
-                                            const std::vector<Lin>& onlyTerms) {
+                                            const std::vector<Lin>& onlyTerms,
+                                            const std::vector<int>& loopDepths) {
+  gLoopDepths = &loopDepths;
+  gDeepTried = false;
+  if (!light) gDeepWork = kDeepWork, gDeepTooLarge = 99;  // the first attempt of a function: a new budget
+  struct Reset { ~Reset() { gLoopDepths = nullptr; } } reset;
   SegResult out;
   gTermCap = 0;
   gTermCapHit = false;
