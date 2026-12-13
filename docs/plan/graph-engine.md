@@ -154,11 +154,13 @@ from terms with the same linear part (`Builder::constTerms`), in a second search
 first fails and only without copies by signs (in the first search they gave higher bounds, and
 in every attempt they doubled the time); a term of unknown sign paid by all the terms of the
 larger potential with its linear part, in parts, not only the first (with `101 - n` first, the
-potential over `c` and `111 - n` of McCarthy's 91 loop was out of reach). TPDB graph 296
-(McCarthyIterative, McCarthy91_Iteration, sipma91 gained, none lost; bounds 7 lower, 3 higher),
+potential over `c` and `111 - n` of McCarthy's 91 loop was out of reach). The retry tries the
+extra terms with the usual 8 terms first, then 12 (with 12, more signs stay open). TPDB graph 297
+(McCarthyIterative, McCarthy91_Iteration, sipma91, speed_pldi10_ex1 gained, none lost; bounds 7
+lower, 3 higher),
 TACLeBench 162 with the same bounds, time unchanged relative to the structured search.
 Set aside: a case per sign before matching terms (two functions lost, TACLeBench bounds changed).
-Left: Ex2.07 and speed_pldi10_ex1 (found by the polynomial search only with few terms), Ex2.09,
+Left: Ex2.07 (found by the polynomial search only with few terms), Ex2.09,
 Ex3.09, Masse Fig1a, jama_ex6, ex_paper3, xdr3dfcoord, Configure.
 Then: decide which loop nodes and lowerings to retire.
 
