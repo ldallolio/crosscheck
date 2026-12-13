@@ -160,8 +160,14 @@ extra terms with the usual 8 terms first, then 12 (with 12, more signs stay open
 lower, 3 higher),
 TACLeBench 162 with the same bounds, time unchanged relative to the structured search.
 Set aside: a case per sign before matching terms (two functions lost, TACLeBench bounds changed).
-Left: Ex2.07 (found by the polynomial search only with few terms), Ex2.09,
-Ex3.09, Masse Fig1a, jama_ex6, ex_paper3, xdr3dfcoord, Configure.
+Then the search whose terms are unknown too with its full work after a linear search without
+solution (a tenth before; Ex2.09 in 0.9 s), and a last linear search over terms that follow the
+loop's assignments alone (the sum of what is left of two tests that cancels a variable, `y - 2 oldx`;
+the difference `y - e` of an assignment `y = e`; the sums with `y` replaced by `e`, `z - 2 oldx`;
+`kElimTerms` = 8; mixed with the other terms, more than six signs stay open): TPDB graph 300 (Ex2.09,
+Ex3.09, Configure gained, none lost, no bound changed), TACLeBench 162 unchanged, time 6,300 s.
+Left: Ex2.07 (found by the polynomial search only with few terms), Masse Fig1a, jama_ex6,
+ex_paper3, xdr3dfcoord.
 Then: decide which loop nodes and lowerings to retire.
 
 ## Milestones
