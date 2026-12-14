@@ -2138,6 +2138,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           for (const auto& [i, c] : g.c) t += c * v[static_cast<std::size_t>(i)];
           return t;
         };
+        if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1' && ri == BigLp::Result::Optimal)
+          std::fprintf(stderr, "[lin] fractions: cost %.3f, whole %.3f\n", cost(xs), cost(xi)), linDebug("solved");
         if (ri == BigLp::Result::Optimal && cost(xi) <= cost(xs) * 2 + 10) xs = std::move(xi);
         else if (ri == BigLp::Result::Optimal) {
           if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')

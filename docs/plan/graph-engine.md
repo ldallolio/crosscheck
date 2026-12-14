@@ -191,6 +191,29 @@ higher (svcomp_c.08 mixed: `16 + 18(i+1) + 3.5(i+1)^2` instead of `4 + 5(i+1) + 
 TACLeBench 162 unchanged, two bounds lower; time unchanged (6,967 s).
 Then: decide which loop nodes and lowerings to retire.
 
+### Before retiring anything (2026-12-14)
+
+Coverage, every function of the repository's certificate tests, TACLeBench and TPDB, with all
+three generators (program certificates, certificates with potentials, graph certificates;
+`--all --opt=minic`, TPDB with `symbolic`), each function's graph bound compared with the other
+two (the number when both have one, else every variable at 1, 10, 100 and 1000):
+
+- certified without a graph certificate: 23 functions. Recursion (14 in `recursion.cpp`: graph
+  certificates refuse functions that call themselves), arrays (3 in `arrays.cpp`), logarithmic
+  loops (TACLeBench `fft_bit_reduct`, `whileGeo`; `binarysearch_binary_search`, `isqrt_main`),
+  `ludcmp_test` (`whileAnd`, `whileUp`), TPDB Fig9a (`while`) and Amir-Minimum (`whileP`);
+- higher bounds: TACLeBench 27 numbers above the program certificates' (most by 1 to 6:
+  paths joined after a test that decides a later one, which the structured lowering keeps apart
+  by copying what follows a `return`; `iir_init` 1,253 against 20,256, `ludcmp_main` 3,474
+  against 11.7 million); the tests' logarithmic loops (`digits` 35 against 599,948: no logarithmic
+  terms in the graph search); loops whose direction is fixed on entry bounded by a product
+  (`phases` 2,405 against 163,205) where the structured lowering splits the loop by the case.
+
+So no node is retired yet. Order: (1) precision: copies by tests a loop does not change and by
+earlier tests that decide later ones, kept only when the bound is lower; (2) logarithmic terms in
+the graph search; (3) arrays; (4) recursion in graph certificates (Lean: a group's summaries, as
+`PotRec`); (5) the remaining functions; then measure again and retire the nodes nothing needs.
+
 ## Milestones
 
 1. Lean `Graph`: generic theorem, examples (the direction loop of `speed_pldi09_fig4_5`

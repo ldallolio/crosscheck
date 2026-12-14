@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -804,6 +805,48 @@ constexpr std::size_t kElimTerms = 8;     ///< sums of tests and differences of 
 constexpr int kJoinRounds = 2;            ///< rounds of joins (candidates from the facts after each edge)
 constexpr std::size_t kJoinFacts = 24;    ///< join candidates added to a copy per round
 constexpr std::size_t kSplits = 6;  ///< predicates tried for the copies of a loop, one at a time
+constexpr std::size_t kRefinePreds = 4;   ///< predicates of the refinement for precision, in all
+constexpr std::size_t kRefineNodes = 64;  ///< nodes copied by the refinement for precision, in all
+
+/// The value of a potential with every variable at `v`; none for terms other than `max(0, e)`,
+/// polynomial and logarithmic ones (only to choose between two certificates)
+std::optional<long double> potAt(const Pot& p, long double v) {
+  if (!p.hi.empty() || !p.ex.empty() || !p.mo.empty()) return std::nullopt;
+  auto lin = [&](const Lin& e) {
+    long double r = static_cast<long double>(e.c);
+    for (std::int64_t a : e.sv) r += static_cast<long double>(a) * v;
+    for (std::int64_t a : e.lv) r += static_cast<long double>(a) * v;
+    return r;
+  };
+  long double r = static_cast<long double>(p.k);
+  for (const Lin& e : p.es) r += std::max<long double>(0, lin(e));
+  for (const auto& [q, ls] : p.po) {
+    long double t = static_cast<long double>(q);
+    for (const Lin& e : ls) t *= std::max<long double>(0, lin(e));
+    r += t;
+  }
+  for (const auto& [q, e] : p.lg) r += static_cast<long double>(q) * std::floor(std::log2(std::max<long double>(1, lin(e))));
+  return r;
+}
+
+/// The variables a command may write: none if it may write any (a call without a summary)
+std::optional<std::set<std::size_t>> writesOf(const Node& n, const std::vector<std::optional<CallSummary>>& contracts) {
+  std::set<std::size_t> w;
+  std::function<bool(const Node&)> go = [&](const Node& c) -> bool {
+    switch (c.kind) {
+      case Node::Skip: case Node::Assume: case Node::ArrFact: return true;
+      case Node::Assign: case Node::Havoc: case Node::HavocC: case Node::Read: w.insert(c.x); return true;
+      case Node::Seq: case Node::Ite: return (!c.c1 || go(*c.c1)) && (!c.c2 || go(*c.c2));
+      case Node::Call:
+        if (c.f >= contracts.size() || !contracts[c.f]) return false;
+        w.insert(contracts[c.f]->mods.begin(), contracts[c.f]->mods.end());
+        return true;
+      default: return false;
+    }
+  };
+  if (!go(n)) return std::nullopt;
+  return w;
+}
 
 /// The least integer `k` with `p |- e <= k` (`e` over program and logical variables); none if
 /// `e` has no largest value under `p`.
@@ -1582,6 +1625,132 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     return res;
   };
 
+  // A refinement for precision, once a certificate is found: copies by the sign of tests whose
+  // variables nothing writes from the test on, (a) a test inside a loop that the loop does not
+  // change (loop unswitching: a direction fixed on entry, `if (fwd > 0) ++i; else --i;`), and
+  // (b) a test outside loops that decides a later one on every path between them (`ix < 2^27`
+  // before `ix < 0x3e99999a`, the paths joined in between); searched light, kept only if its
+  // bound is lower (the number, else with every variable at 100 and 1000)
+  auto refine = [&](GraphCertResult r0) -> GraphCertResult {
+    std::vector<std::optional<std::set<std::size_t>>> wr(E);
+    for (std::size_t i = 0; i < E; ++i) wr[i] = writesOf(*gb.es[i].cmd, contracts);
+    auto varsOf = [](const PExp& g) {
+      std::set<std::size_t> v;
+      for (std::size_t k = 0; k < g.sv.size(); ++k)
+        if (g.sv[k] != 0) v.insert(k);
+      return v;
+    };
+    // whether no edge among `nodes` (both ends in it) writes a variable of `vs`
+    auto keeps = [&](const std::vector<bool>& nodes, const std::set<std::size_t>& vs) {
+      for (std::size_t i = 0; i < E; ++i) {
+        if (!nodes[gb.es[i].src] || !nodes[gb.es[i].dst] || !reached[gb.es[i].src]) continue;
+        if (!wr[i]) return false;
+        for (std::size_t x : vs)
+          if (wr[i]->count(x)) return false;
+      }
+      return true;
+    };
+    auto sameTest = [](const PExp& a, const PExp& b) {
+      const PExp nb = negG(b);
+      return (a.sv == b.sv && a.c == b.c) || (a.sv == nb.sv && a.c == nb.c);
+    };
+    std::vector<std::vector<PExp>> preds(N);
+    std::size_t npreds = 0, nnodes = 0;
+    auto add = [&](const std::vector<bool>& nodes, const PExp& g) {
+      std::size_t n = 0;
+      for (std::size_t v = 0; v < N; ++v) {
+        if (!nodes[v] || !reached[v]) continue;
+        bool seen = false;
+        for (const PExp& q : preds[v]) seen = seen || sameTest(q, g);
+        if (!seen && preds[v].size() < 2) ++n;
+      }
+      if (n == 0 || npreds >= kRefinePreds || nnodes + n > kRefineNodes) return;
+      for (std::size_t v = 0; v < N; ++v) {
+        if (!nodes[v] || !reached[v]) continue;
+        bool seen = false;
+        for (const PExp& q : preds[v]) seen = seen || sameTest(q, g);
+        if (!seen && preds[v].size() < 2) preds[v].push_back(g);
+      }
+      ++npreds;
+      nnodes += n;
+    };
+    std::vector<const GEdgeC*> tests;
+    for (const GEdgeC& e : gb.es)
+      if (e.cmd->kind == Node::Assume && e.cmd->gs.size() == 1 && reached[e.src] && !e.cmd->gs[0].sv.empty()) tests.push_back(&e);
+    // (a) tests a loop does not change
+    for (const GEdgeC* e : tests) {
+      if (sccSize[scc[e->src]] < 2 || scc[e->src] != scc[e->dst]) continue;
+      std::vector<bool> nodes(N, false);
+      for (std::size_t v = 0; v < N; ++v) nodes[v] = scc[v] == scc[e->src];
+      if (keeps(nodes, varsOf(e->cmd->gs[0]))) add(nodes, e->cmd->gs[0]);
+    }
+    // (b) a test outside loops that decides a later one: the nodes after it that reach the later one
+    auto reach = [&](std::size_t from, bool forward) {
+      std::vector<bool> r(N, false);
+      std::vector<std::size_t> st{from};
+      r[from] = true;
+      while (!st.empty()) {
+        const std::size_t u = st.back();
+        st.pop_back();
+        for (std::size_t i = 0; i < E; ++i) {
+          const std::size_t a = forward ? gb.es[i].src : gb.es[i].dst, b = forward ? gb.es[i].dst : gb.es[i].src;
+          if (a == u && !r[b]) r[b] = true, st.push_back(b);
+        }
+      }
+      return r;
+    };
+    for (const GEdgeC* e1 : tests) {
+      if (sccSize[scc[e1->src]] > 1) continue;
+      const PExp& g1 = e1->cmd->gs[0];
+      const std::vector<bool> after = reach(e1->src, true);
+      for (const GEdgeC* e2 : tests) {
+        if (e2 == e1 || !after[e2->src] || e2->src == e1->src || sccSize[scc[e2->src]] > 1) continue;
+        const PExp& g2 = e2->cmd->gs[0];
+        if (sameTest(g1, g2)) continue;
+        const Assn a1{toLin(g1)}, b1{toLin(negG(g1))};
+        const Lin l2 = toLin(g2), n2 = toLin(negG(g2));
+        if (!(farkas(a1, l2) || farkas(a1, n2) || farkas(b1, l2) || farkas(b1, n2))) continue;
+        const std::vector<bool> before = reach(e2->src, false);
+        std::vector<bool> nodes(N, false);
+        bool joined = false;
+        for (std::size_t v = 0; v < N; ++v) {
+          nodes[v] = after[v] && before[v] && v != e1->src;
+          joined = joined || (nodes[v] && indeg[v] > 1);
+        }
+        if (!joined) continue;  // no join between them: each path keeps the earlier test
+        std::set<std::size_t> vs = varsOf(g1);
+        for (std::size_t x : varsOf(g2)) vs.insert(x);
+        if (keeps(nodes, vs)) add(nodes, g1);
+      }
+    }
+    const bool dbg = std::getenv("CROSSCHECK_GRAPH_DEBUG") != nullptr;
+    if (dbg) std::fprintf(stderr, "[graph] refinement for precision: %zu predicates on %zu nodes\n", npreds, nnodes);
+    if (npreds == 0) return r0;
+    std::string w;
+    std::optional<GraphCertResult> r = attempt(preds, w, true);
+    if (dbg && !r) std::fprintf(stderr, "[graph] refinement for precision: none (%s)\n", w.c_str());
+    if (dbg && r && r0.numeric && r->numeric)
+      std::fprintf(stderr, "[graph] refinement for precision: %llu against %llu\n", (unsigned long long)r->numeric->first,
+                   (unsigned long long)r0.numeric->first);
+    if (!r) return r0;
+    if (r0.numeric && r->numeric) return r->numeric->first < r0.numeric->first ? std::move(*r) : r0;
+    bool lower = false;
+    for (const long double v : {100.0L, 1000.0L}) {
+      const std::optional<long double> a = potAt(r0.cert.bound, v), b = potAt(r->cert.bound, v);
+      if (!a || !b) {
+        if (dbg) std::fprintf(stderr, "[graph] refinement for precision: a bound with other terms\n");
+        return r0;
+      }
+      const long double x = *a / static_cast<long double>(r0.cert.scale), y = *b / static_cast<long double>(r->cert.scale);
+      if (dbg) std::fprintf(stderr, "[graph] refinement for precision: at %Lg, %Lg against %Lg\n", v, y, x);
+      // (at large values: a bound a few units higher on small inputs and lower in its growth is kept)
+      if (v >= 100 && y > x) return r0;
+      lower = lower || (v >= 1000 && y < x);
+    }
+    if (dbg) std::fprintf(stderr, "[graph] refinement for precision: %s\n", lower ? "kept" : "not lower");
+    return lower ? std::move(*r) : r0;
+  };
+
   // First the graph as it is; then, for a loop, copies of its nodes by the sign of one of its
   // tests (control-flow refinement: the copy a run is in is chosen by the test after each edge)
   std::vector<std::vector<PExp>> none(N);
@@ -1590,7 +1759,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)
-  if (auto r = attempt(none, w0, withPairs != 0)) return r;
+  if (auto r = attempt(none, w0, withPairs != 0)) return refine(std::move(*r));
   if (pairsUseless) break;
   std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
   for (const GEdgeC& e : gb.es) {
