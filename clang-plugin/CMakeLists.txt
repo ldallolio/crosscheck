@@ -247,6 +247,8 @@ if(BUILD_TESTING)
     add_test(NAME certificates_accepted_by_lean_checker
       COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_certificates.sh $<TARGET_FILE:crosscheck-tool>
         ${CROSSCHECK_CHECKER} "${BENCH}:${CMAKE_CURRENT_SOURCE_DIR}/tests/certificates" ${CMAKE_CURRENT_SOURCE_DIR}/include ${CROSSCHECK_CLANG_EXTRA_FLAGS_LIST})
+    # every kind of certificate of the examples, generated and checked (about 20 minutes on CI)
+    set_tests_properties(certificates_accepted_by_lean_checker PROPERTIES TIMEOUT 3600)
     if(Python3_FOUND)
       add_test(NAME minic_sources_validated
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_minic.py
