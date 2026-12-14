@@ -137,6 +137,14 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
 /// over `f`), where the first searches keep one of them; each loop term less one is a term too, and
 /// a matched term of smaller constant is credited with what it loses (`3 - f` against `4 - f` after
 /// `f < 4`).
+/// Graph certificates: while one lives, the logarithms `log2 max(1, e)` of `terms` are candidate
+/// terms of the potentials (what loops divide by a constant, and its value before the division).
+struct LogTermsScope {
+  explicit LogTermsScope(const std::vector<Lin>& terms);
+  ~LogTermsScope();
+  LogTermsScope(const LogTermsScope&) = delete;
+  LogTermsScope& operator=(const LogTermsScope&) = delete;
+};
 struct LoopConstsScope {
   LoopConstsScope();
   ~LoopConstsScope();

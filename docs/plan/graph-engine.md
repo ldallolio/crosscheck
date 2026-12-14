@@ -225,6 +225,16 @@ earlier tests that decide later ones, kept only when the bound is lower; (2) log
 the graph search; (3) arrays; (4) recursion in graph certificates (Lean: a group's summaries, as
 `PotRec`); (5) the remaining functions; then measure again and retire the nodes nothing needs.
 
+Done (2): the checker's rules for logarithms made general (`LgCert`: `up k`, x <= 2^k y, costs
+k q; `down k`, 2^k x <= y and 2^k <= y, frees k q; `bound m`, x <= 2^(m+1) - 1, costs m q; they
+replace `same`, `half`, `small`, `dbl`, which are the cases k = 0, 1 and m = 0), so a division by
+4 or 10 and a range up to 1024 are covered; in the graph search, the logarithms of twice what a
+loop divides by a constant (before and after), in the refinement for precision and as a last
+attempt (`LogTermsScope`). Measured: `halvings` 82 (from 49,156), `digits` 39 (from 599,948),
+`stages` 39 (from 6,144); nothing else changed, none lost, time unchanged. Binary search
+(TACLeBench) and `fft_bit_reduct` still have no graph certificate: their invariants, not the
+logarithms, are what is missing (with (5)).
+
 ## Milestones
 
 1. Lean `Graph`: generic theorem, examples (the direction loop of `speed_pldi09_fig4_5`

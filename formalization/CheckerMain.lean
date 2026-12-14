@@ -980,15 +980,19 @@ def parseLgb (k : Json) : Except String (List (Nat × Nat)) := do
       | [a, g] => pure (a, g)
       | _ => throw "a logarithmic term of a bound is [coefficient, variable]"
 
-/-- A comparison of logarithmic terms: `{"same": farkas}`, `{"half": [farkas, farkas]}` or
-    `{"small": farkas}` (Lean `LgCert`). -/
+/-- A comparison of logarithmic terms (Lean `LgCert`): `{"up": farkas, "k": k}`,
+    `{"down": [farkas, farkas], "k": k}` or `{"bound": farkas, "m": m}`, with `k`, `m` at most
+    `maxLgShift` (the checker computes `2^k`). -/
+def maxLgShift : Nat := 256
+
 def parseLgCert (j : Json) : Except String LgCert := do
-  match j.getObjVal? "same", j.getObjVal? "half", j.getObjVal? "small", j.getObjVal? "dbl" with
-  | .ok c, _, _, _ => pure (.same (← parseFarkas c))
-  | _, .ok (.arr #[c₁, c₂]), _, _ => pure (.half (← parseFarkas c₁) (← parseFarkas c₂))
-  | _, _, .ok c, _ => pure (.small (← parseFarkas c))
-  | _, _, _, .ok c => pure (.dbl (← parseFarkas c))
-  | _, _, _, _ => throw "a comparison of logarithmic terms is same, half, small or dbl"
+  let small (n : Nat) : Except String Nat :=
+    if n ≤ maxLgShift then pure n else throw s!"a logarithmic shift above {maxLgShift}"
+  match j.getObjVal? "up", j.getObjVal? "down", j.getObjVal? "bound" with
+  | .ok c, _, _ => pure (.up (← small (← getNat j "k")) (← parseFarkas c))
+  | _, .ok (.arr #[c₁, c₂]), _ => pure (.down (← small (← getNat j "k")) (← parseFarkas c₁) (← parseFarkas c₂))
+  | _, _, .ok c => pure (.bound (← small (← getNat j "m")) (← parseFarkas c))
+  | _, _, _ => throw "a comparison of logarithmic terms is up, down or bound"
 
 /-- The certificate of a comparison: `{"poly": tree}` (the potentials compared as polynomials,
     by a tree of cases) or `{"base": tree, "ex": [...]}` (with exponential terms: one comparison

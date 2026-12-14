@@ -308,67 +308,93 @@ theorem qLe0_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
 /-- The logarithm of the value of a form, rounded down (`0` at most `1`). -/
 abbrev lgOf (e : Lin) (ρ s : Env) : ℕ := Nat.log 2 (e.eval ρ s).toNat
 
-/-- One comparison of logarithmic terms. -/
+/-- `⌊log₂ (n · 2^k)⌋ = ⌊log₂ n⌋ + k` for `n ≠ 0`. -/
+theorem log2_mul_pow {n : ℕ} (hn : n ≠ 0) (k : ℕ) : Nat.log 2 (n * 2 ^ k) = Nat.log 2 n + k := by
+  induction k with
+  | zero => simp
+  | succ k ih =>
+    have h0 : n * 2 ^ k ≠ 0 := Nat.mul_ne_zero hn (by positivity)
+    rw [pow_succ, ← Nat.mul_assoc, Nat.log_mul_base (by norm_num) h0, ih]
+    omega
+
+/-- One comparison of logarithmic terms (Paper I `prop:pot-log`). -/
 theorem lgOne_sound {P : List Lin} {tB tA : ℕ × Lin} {c : LgCert}
     (h : (lgOne P tB tA c).1 = true) {ρ s : Env} (hP : holds P ρ s) :
     tB.1 * lgOf tB.2 ρ s + (lgOne P tB tA c).2.1 ≤ tA.1 * lgOf tA.2 ρ s + (lgOne P tB tA c).2.2 := by
   cases c with
-  | same c =>
+  | up k c =>
     simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
     have he := entails1_sound h.2 hP
     rw [Lin.add_eval, Lin.smul_eval] at he
-    have hmono : lgOf tB.2 ρ s ≤ lgOf tA.2 ρ s := Nat.log_mono_right (by omega)
+    -- the logarithm of `x` is at most `k` above that of `y`
+    have hmono : lgOf tB.2 ρ s ≤ lgOf tA.2 ρ s + k := by
+      set a := tA.2.eval ρ s
+      set b := tB.2.eval ρ s
+      have hK : (0 : ℤ) < 2 ^ k := by positivity
+      by_cases hy : a.toNat = 0
+      · have ha : a ≤ 0 := by omega
+        have : b ≤ 0 := by nlinarith
+        have : b.toNat = 0 := by omega
+        simp [lgOf, b, this]
+      · have ha : 0 < a := by omega
+        have hle : b.toNat ≤ a.toNat * 2 ^ k := by
+          have hc : ((a.toNat * 2 ^ k : ℕ) : ℤ) = a * 2 ^ k := by
+            push_cast; rw [Int.toNat_of_nonneg ha.le]
+          have : b ≤ a * 2 ^ k := by linarith
+          omega
+        have := Nat.log_mono_right (b := 2) hle
+        rw [log2_mul_pow hy] at this
+        exact this
     have := Nat.mul_le_mul h.1 hmono
-    omega
-  | half c₁ c₂ =>
+    nlinarith
+  | down k c₁ c₂ =>
     simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
     obtain ⟨⟨hq, h₁⟩, h₂⟩ := h
     have e₁ := entails1_sound h₁ hP
     have e₂ := entails1_sound h₂ hP
     rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at e₁
     rw [Lin.add_eval, Lin.smul_eval, Lin.const_eval] at e₂
-    -- the logarithm of `x` is at least one below that of `y`, or `x ≤ 0` and `y ≥ 2`
-    have hmono : lgOf tB.2 ρ s + 1 ≤ lgOf tA.2 ρ s := by
-      by_cases hx : (tB.2.eval ρ s).toNat = 0
-      · have : lgOf tB.2 ρ s = 0 := by simp [lgOf, hx]
-        rw [this]
-        have h2 : 2 ≤ (tA.2.eval ρ s).toNat := by omega
-        have := Nat.log_mono_right (b := 2) h2
-        have h22 : Nat.log 2 2 = 1 := by decide
-        rw [h22] at this
-        simpa [lgOf] using this
-      · have hdbl : Nat.log 2 ((tB.2.eval ρ s).toNat * 2) = lgOf tB.2 ρ s + 1 :=
-          Nat.log_mul_base (by norm_num) hx
-        have hle : (tB.2.eval ρ s).toNat * 2 ≤ (tA.2.eval ρ s).toNat := by omega
-        rw [← hdbl]; exact Nat.log_mono_right hle
+    -- the logarithm of `x` is at least `k` below that of `y`, or `x ≤ 0` and `y ≥ 2^k`
+    have hmono : lgOf tB.2 ρ s + k ≤ lgOf tA.2 ρ s := by
+      set a := tA.2.eval ρ s
+      set b := tB.2.eval ρ s
+      have hK : (0 : ℤ) < 2 ^ k := by positivity
+      have hKa : ((2 ^ k : ℕ) : ℤ) ≤ a := by push_cast; linarith
+      by_cases hx : b.toNat = 0
+      · have : lgOf tB.2 ρ s = 0 := by simp [lgOf, b, hx]
+        rw [this, Nat.zero_add]
+        have h2 : 2 ^ k ≤ a.toNat := by omega
+        exact Nat.le_log_of_pow_le (by norm_num) h2
+      · have hb : 0 < b := by omega
+        have hle : b.toNat * 2 ^ k ≤ a.toNat := by
+          have hc : ((b.toNat * 2 ^ k : ℕ) : ℤ) = b * 2 ^ k := by
+            push_cast; rw [Int.toNat_of_nonneg hb.le]
+          have : b * 2 ^ k ≤ a := by linarith
+          omega
+        have := Nat.log_mono_right (b := 2) hle
+        rw [log2_mul_pow hx] at this
+        exact this
     have := Nat.mul_le_mul_left tB.1 hmono
     have := Nat.mul_le_mul_right (lgOf tA.2 ρ s) hq
     nlinarith
-  | small c =>
+  | bound m c =>
     simp only [lgOne] at h ⊢
     have he := entails1_sound h hP
     rw [Lin.add_eval, Lin.const_eval] at he
-    have h0 : lgOf tB.2 ρ s = 0 := by
-      have : (tB.2.eval ρ s).toNat ≤ 1 := by omega
-      exact Nat.le_zero.mp (le_trans (Nat.log_mono_right this) (by simp))
-    simp [h0]
-  | dbl c =>
-    simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
-    obtain ⟨hq, h₁⟩ := h
-    have e₁ := entails1_sound h₁ hP
-    rw [Lin.add_eval, Lin.smul_eval] at e₁
-    -- the logarithm of `x` is at most one above that of `y`
-    have hmono : lgOf tB.2 ρ s ≤ lgOf tA.2 ρ s + 1 := by
-      by_cases hy : (tA.2.eval ρ s).toNat = 0
-      · have : (tB.2.eval ρ s).toNat = 0 := by omega
-        simp [lgOf, this]
-      · have hdbl : Nat.log 2 ((tA.2.eval ρ s).toNat * 2) = lgOf tA.2 ρ s + 1 :=
-          Nat.log_mul_base (by norm_num) hy
-        have hle : (tB.2.eval ρ s).toNat ≤ (tA.2.eval ρ s).toNat * 2 := by omega
-        rw [← hdbl]; exact Nat.log_mono_right hle
-    have := Nat.mul_le_mul_left tB.1 hmono
-    have := Nat.mul_le_mul_right (lgOf tA.2 ρ s) hq
-    nlinarith
+    -- the logarithm of `x` is at most `m`
+    have hm : lgOf tB.2 ρ s ≤ m := by
+      have hlt : (tB.2.eval ρ s).toNat < 2 ^ (m + 1) := by
+        have h1 : (((2 : ℕ) ^ (m + 1) : ℕ) : ℤ) = (2 : ℤ) ^ (m + 1) := by push_cast; ring
+        rw [← Int.ofNat_lt, h1]
+        rcases le_or_gt 0 (tB.2.eval ρ s) with h0 | h0
+        · rw [Int.toNat_of_nonneg h0]; linarith
+        · rw [Int.toNat_eq_zero.mpr h0.le]; positivity
+      by_cases h0 : (tB.2.eval ρ s).toNat = 0
+      · simp [lgOf, h0]
+      · have := Nat.log_lt_of_lt_pow h0 hlt
+        simp only [lgOf]; omega
+    have := Nat.mul_le_mul_left tB.1 hm
+    omega
 
 theorem lgVal_head (ρ s : Env) (ts : List (ℕ × Lin)) :
     lgVal ts ρ s = (ts.headD lgZero).1 * lgOf (ts.headD lgZero).2 ρ s + lgVal ts.tail ρ s := by
