@@ -1643,6 +1643,7 @@
       "if",
       "while",
       "for",
+      "frame",
       "read"
      ]
     }
@@ -2054,6 +2055,39 @@
        "x",
        "a",
        "e"
+      ],
+      "additionalProperties": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "frame"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "frame"
+       },
+       "xs": {
+        "type": "array",
+        "items": {
+         "type": "integer",
+         "minimum": 0
+        }
+       },
+       "body": {
+        "$ref": "#/$defs/MStmt"
+       }
+      },
+      "required": [
+       "s",
+       "xs",
+       "body"
       ],
       "additionalProperties": false
      }

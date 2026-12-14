@@ -47,7 +47,16 @@
             "cells": {"type": "array", "items": {"type": "object", "properties": {"code": {"type": "integer", "minimum": 0}, "arr": {"type": "integer", "minimum": 0}, "idx": {"$ref": "#/$defs/PExp"}}, "required": ["code", "arr", "idx"], "additionalProperties": false}},
             "properties": {"type": "array", "items": {"type": "object", "properties": {"elems": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}, "guards": {"type": "array", "items": {"$ref": "#/$defs/Lin"}}, "fact": {"$ref": "#/$defs/Lin"}}, "required": ["elems", "guards", "fact"], "additionalProperties": false}}
           },
-          "required": ["cells", "properties"], "additionalProperties": false}
+          "required": ["cells", "properties"], "additionalProperties": false},
+        "recursive": {"type": "object", "description": "a function of a recursive group (Lean RecGraph, recGraphGroupOk, MiniC.recGraph_sound): the group's ranks, its own index and rank, the certificate of its bound against its summary (a QCert), the certificates of its summary's postcondition; checked with the certificates of the file of the same group and contracts",
+          "properties": {
+            "group": {"type": "array", "items": {"type": "object", "properties": {"index": {"type": "integer", "minimum": 0}, "rank": {"$ref": "#/$defs/Lin"}}, "required": ["index", "rank"], "additionalProperties": false}},
+            "index": {"type": "integer", "minimum": 0},
+            "rank": {"$ref": "#/$defs/Lin"},
+            "bound_cert": {"type": "object"},
+            "post_certs": {"type": "array"}
+          },
+          "required": ["group", "index", "rank", "bound_cert", "post_certs"], "additionalProperties": false}
       },
       "required": ["function", "pre", "bound", "post", "nodes", "entry", "copies", "exits", "jsource"],
       "additionalProperties": false

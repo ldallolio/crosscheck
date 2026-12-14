@@ -198,17 +198,25 @@ def leafOk (c : ACmd) (L : List PExp) : PCmd → Bool
 
 /-- The case tree of an edge with the program `c` to the node `dst`, from the assertion `I`
     and the potential `A`; `L`: the atoms of the path so far. -/
-def checkTree (ac : ACtx) (Γ : List (Option FunCert)) (d : Nat) (ns : List GNode) (c : ACmd)
-    (dst : Nat) (I : List Lin) (A : QPot) : List PExp → GTree → Bool
+def checkTree (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (d : Nat)
+    (ns : List GNode) (c : ACmd) (dst : Nat) (I : List Lin) (A : QPot) : List PExp → GTree → Bool
   | L, .leaf v p =>
       match ns[v]? with
       | some nd => nd.src == dst && leafOk c L p &&
-          checkPotR ac none (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) nd.inv nd.pot
+          checkPotR ac self (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) nd.inv nd.pot
       | none => false
   | L, .dead p => leafOk c L p &&
-      checkPotR ac none (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) [Lin.const 1] (kq 0)
+      checkPotR ac self (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) [Lin.const 1] (kq 0)
   | L, .split g t f =>
-      checkTree ac Γ d ns c dst I A (L ++ [g]) t && checkTree ac Γ d ns c dst I A (L ++ [negG g]) f
+      checkTree ac self Γ d ns c dst I A (L ++ [g]) t &&
+        checkTree ac self Γ d ns c dst I A (L ++ [negG g]) f
+
+/-- The variables the leaves of a case tree may write, as they are checked (costs multiplied by
+    `d`, the contracts' bounds too). -/
+def GTree.writesW (Γ : List (Option FunCert)) (d : Nat) : GTree → List Nat
+  | .leaf _ p => (p.scaleW d).writes (Γ.map (Option.map (FunCert.scaleB d)))
+  | .dead p => (p.scaleW d).writes (Γ.map (Option.map (FunCert.scaleB d)))
+  | .split _ t f => t.writesW Γ d ++ f.writesW Γ d
 
 /-- `f k a` for every element `a` of the list, `k` its position from `k₀`. -/
 def allIdx {α : Type} (f : Nat → α → Bool) : List α → Nat → Bool
@@ -220,29 +228,70 @@ def copyOf (cs : List GCopy) (u k : Nat) : Option GTree :=
   (cs.find? fun c => c.node == u && c.edge == k).map GCopy.tree
 
 /-- Every edge leaving the node of the copy `u` has its case tree. -/
-def nodeOk (ac : ACtx) (Γ : List (Option FunCert)) (d : Nat) (ns : List GNode) (es : List GEdge)
-    (cs : List GCopy) (u : Nat) (nd : GNode) : Bool :=
+def nodeOk (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (d : Nat)
+    (ns : List GNode) (es : List GEdge) (cs : List GCopy) (u : Nat) (nd : GNode) : Bool :=
   allIdx (fun k (e : GEdge) => e.src != nd.src ||
     match copyOf cs u k with
-    | some t => checkTree ac Γ d ns e.cmd e.dst nd.inv nd.pot [] t
+    | some t => checkTree ac self Γ d ns e.cmd e.dst nd.inv nd.pot [] t
     | none => false) es 0
 
 /-- A copy of an exit node (`1` or `2`) proves the postcondition. -/
-def exitOk (ac : ACtx) (Γ : List (Option FunCert)) (post : List Lin) (xs : List (Nat × PCmd))
-    (u : Nat) (nd : GNode) : Bool :=
+def exitOk (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (post : List Lin)
+    (xs : List (Nat × PCmd)) (u : Nat) (nd : GNode) : Bool :=
   (nd.src != 1 && nd.src != 2) ||
     match xs.lookup u with
-    | some p => vmatch [] (nf p.erase) ACmd.skip && checkPotR ac none Γ nd.inv nd.pot p post (kq 0)
+    | some p => vmatch [] (nf p.erase) ACmd.skip && checkPotR ac self Γ nd.inv nd.pot p post (kq 0)
     | none => false
 
-/-- **The checker of graph certificates** for the function whose mini-C source is `j`. -/
-def checkGraph (Γ : List (Option FunCert)) (C : GraphCert) (j : JStmt) : Bool :=
+/-- The checker of graph certificates with the recursion context `self` (a function of a
+    recursive group: the calls of the group checked with the ranks, as in `checkPotR`). -/
+def checkGraphR (self : Option RecCtx) (Γ : List (Option FunCert)) (C : GraphCert) (j : JStmt) :
+    Bool :=
   match toGraph j with
   | none => false
   | some es =>
       0 < C.scale && C.arrays.wf &&
-      allIdx (nodeOk C.arrays Γ C.scale C.nodes es C.copies) C.nodes 0 &&
-      allIdx (exitOk C.arrays Γ C.post C.exits) C.nodes 0 &&
-      checkTree C.arrays Γ C.scale C.nodes .skip 0 C.pre C.bound [] C.entry
+      allIdx (nodeOk C.arrays self Γ C.scale C.nodes es C.copies) C.nodes 0 &&
+      allIdx (exitOk C.arrays self Γ C.post C.exits) C.nodes 0 &&
+      checkTree C.arrays self Γ C.scale C.nodes .skip 0 C.pre C.bound [] C.entry
+
+/-- **The checker of graph certificates** for the function whose mini-C source is `j`. -/
+def checkGraph (Γ : List (Option FunCert)) (C : GraphCert) (j : JStmt) : Bool :=
+  checkGraphR none Γ C j
+
+/-- The variables the edges of a certificate may write (the leaves of its copies' trees). -/
+def GraphCert.writesW (Γ : List (Option FunCert)) (C : GraphCert) : List Nat :=
+  C.copies.flatMap (fun k => k.tree.writesW Γ C.scale)
+
+/-- A function of a recursive group with a graph certificate: its number, its rank, the
+    certificate, its mini-C source, the certificates that the bound is at most the summary's and
+    that the postcondition gives the summary's. -/
+structure RecGraph where
+  idx : Nat
+  rank : Lin
+  cert : GraphCert
+  source : JStmt
+  boundCert : QCert
+  postCerts : List (Nat × List Nat)
+
+/-- One function of a recursive group: its summary in `Γ` (its precondition the certificate's),
+    the certificate checked with the group's ranks (divisor 1, no arrays), the bound at most the
+    summary's, the postcondition giving the summary's, the edges writing only the summary's
+    variables; its rank over the logical variables only and the one of `grp`. -/
+def recGraphOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rg : RecGraph) : Bool :=
+  match Γ[rg.idx]? with
+  | some (some F) =>
+      decide (rg.cert.scale = 1) && decide (rg.cert.arrays = ACtx.empty) &&
+      decide (rg.cert.pre = F.pre) && checkGraphR (some (grp, rg.rank)) Γ rg.cert rg.source &&
+      qLe F.pre 0 rg.cert.bound (funPot F) rg.boundCert && entailsAll rg.cert.post F.post rg.postCerts &&
+      (rg.cert.writesW Γ).all (fun x => decide (x ∈ F.mods)) && decide (rg.rank.sv = []) &&
+      decide (grp.lookup rg.idx = some rg.rank)
+  | _ => false
+
+/-- A recursive group of graph certificates: every certificate accepted, every function of the
+    group certified. -/
+def recGraphGroupOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rgs : List RecGraph) :
+    Bool :=
+  rgs.all (recGraphOk Γ grp) && grp.all (fun g => rgs.any (fun rg => rg.idx == g.1))
 
 end ImperativeOptimization.MiniC

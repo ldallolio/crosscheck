@@ -251,3 +251,13 @@ certificates with potentials; nothing else changed, none lost, time unchanged.
 3. Generator: option `graph-certificates=FILE`; must-reject mutations.
 4. Measure on TPDB and TACLeBench against the current generator; then decide which special
    lowerings and checker nodes to retire.
+
+Done (4): recursion in graph certificates (Lean `RecGraph`, `checkGraphR`, `recGraphOk`,
+`recGraphGroupOk`, `recGraph_sound`, by induction on the ranks as `recGroup_sound`; the frame of a
+summary from the copies' invariants: variables no leaf writes stay as at the entry). The generator
+reuses the summaries, ranks and mini-C source that `recGroupSearch` finds, with the summary's bound
+as the cap of the graph's entry potential, and lowers frames. Measured on `recursion.cpp`: 13 of
+the 15 recursive functions with a source, with their summaries' bounds; `rangeSort` (its rank falls,
+but no graph potential below its quadratic summary is found) and `splitLoop` (no potential) not
+yet. An argument passed unchanged (`lo := lo`) keeps every fact (the elimination's cap had dropped
+`lo >= lo0`). Measured (TACLeBench, TPDB, tests): 12 gained, nothing else changed, time unchanged.

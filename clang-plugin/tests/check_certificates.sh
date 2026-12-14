@@ -675,3 +675,40 @@ PY
 for m in no_prop no_arrays move_cell; do
   if "$checker" "$out/gam_$m.json" | grep -q '^ACCEPTED'; then echo "graph arrays mutation $m accepted"; exit 1; fi
 done
+
+# Recursion in graph certificates (Lean `recGraphOk`, `recGraphGroupOk`, theorem
+# `MiniC.recGraph_sound`): each function of a group checked on its graph with the group's summaries
+# and ranks, its bound at most its summary's. Must be rejected: a rank that does not fall (a
+# constant), a lower summary bound, a group with a member missing (odd without even), and a graph
+# bound above the summary's.
+"$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/grec.pot.json" \
+  --opt=graph-certificates="$out/g_rec.json" "$(dirname "$0")/certificates/recursion.cpp" -- -std=c++20 -I"$inc" "$@" \
+  >/dev/null 2>&1 || true
+"$checker" "$out/g_rec.json" >"$out/g_rec.chk" || { cat "$out/g_rec.chk"; echo "a graph certificate of recursion.cpp rejected"; exit 1; }
+for f in fac sumto walk poll even odd ping pong split sorter rangeDown bits; do
+  grep -q "^ACCEPTED $f: graph certificate.*(recursive group of" "$out/g_rec.chk" || { cat "$out/g_rec.chk"; echo "$f: no recursive graph certificate"; exit 1; }
+done
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/g_rec.json"))
+cert = {c["function"]: c for c in d["certificates"]}
+def const_rank(cs):
+    c = cs[0]
+    r = {"sv": [], "lv": [], "c": 1}
+    c["recursive"]["rank"] = r
+    c["recursive"]["group"][0]["rank"] = r
+def lower_c(cs):
+    c = cs[0]
+    c["contracts"][c["recursive"]["index"]]["bound"]["c"] -= 1
+def high_bound(cs):
+    cs[0]["bound"]["k"] = cs[0]["bound"]["k"] + 1000
+for name, fns, change in (("rank_const", ["fac"], const_rank), ("lower_c", ["poll"], lower_c),
+                          ("no_partner", ["odd"], lambda cs: None), ("high_bound", ["fac"], high_bound)):
+    cs = [json.loads(json.dumps(cert[f])) for f in fns]
+    change(cs)
+    json.dump({**d, "certificates": cs}, open(f"{out}/grm_{name}.json", "w"))
+PY
+for m in rank_const lower_c no_partner high_bound; do
+  if "$checker" "$out/grm_$m.json" | grep -q '^ACCEPTED'; then echo "graph recursion mutation $m accepted"; exit 1; fi
+done

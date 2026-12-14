@@ -577,7 +577,8 @@ std::string graphCertificateJson(const std::string& function, const std::vector<
                                  const GraphCertC& c, const std::string& source,
                                  const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
                                  const std::optional<std::pair<std::uint64_t, QCert>>& numeric,
-                                 const ArraysC* arrays = nullptr);
+                                 const ArraysC* arrays = nullptr,
+                                 const std::optional<RecJson>& recursive = std::nullopt);
 std::string graphFileJson(const std::vector<std::string>& certificates);
 
 }  // namespace crosscheck::cert

@@ -1584,6 +1584,9 @@ class Analyzer {
     /// and the group's summaries by number.
     std::set<std::size_t> calls;
     std::map<std::size_t, std::pair<std::string, cert::CallSummary>> summaries;
+    /// Its recursion context (the group's ranks, its own rank, terms, its bound as the cap), for the search of
+    /// its graph certificate.
+    cert::RecCtxC ctx;
   };
   std::optional<std::vector<cert::Lin>> groupRanks(const std::vector<const PotRec*>& grp,
                                              const std::vector<std::vector<const cert::Node*>>& sites,
@@ -9613,6 +9616,10 @@ void Analyzer::fillInContext(Report& report, const std::vector<const FunctionDec
   }
 }
 
+namespace {
+cert::Pot sbPotL(const cert::SB& b, const std::vector<std::pair<std::uint64_t, std::size_t>>& lgb);
+}  // namespace
+
 Report Analyzer::run() {
   Collector collector(ctx_, opts_.analyzeAll);
   collector.TraverseDecl(ctx_.getTranslationUnitDecl());
@@ -9838,9 +9845,21 @@ Report Analyzer::run() {
         if (!f.source) text = "no graph certificate: no source";
         else if (fs == &potFuns_ && std::any_of(potRec_.begin(), potRec_.end(), [&](const PotRec& q) {
                    return q.at == static_cast<std::size_t>(&f - potFuns_.data());
-                 }))
-          text = "no graph certificate: a recursive function";
+                 }) && !recFound.count(f.name))
+          text = "no graph certificate: a recursive function without the summaries of its group";
         else {
+          // a function of a recursive group: the group's summaries (found with the certificates with
+          // potentials, `recGroupSearch`) as contracts, the ranks checked at its calls of the group
+          // (Lean `MiniC.recGraph_sound`)
+          const RecFound* rf = nullptr;
+          if (fs == &potFuns_)
+            if (auto it = recFound.find(f.name); it != recFound.end()) rf = &it->second;
+          std::vector<std::optional<cert::CallSummary>> gContracts = potContracts;
+          if (rf)
+            for (const auto& [k, sm] : rf->summaries) {
+              if (gContracts.size() <= k) gContracts.resize(k + 1);
+              gContracts[k] = sm.second;
+            }
           // candidate invariants: the loop invariants of its certificate
           cert::Assn hints;
           std::function<void(const cert::Node&)> walk = [&](const cert::Node& n) {
@@ -9852,18 +9871,43 @@ Report Analyzer::run() {
           };
           walk(*f.body);
           std::string why;
-          std::optional<cert::GraphCertResult> g = cert::graphCertificate(*f.source, f.pre, hints, potContracts, &why, f.arrays.get());
+          std::optional<cert::GraphCertResult> g =
+              rf ? cert::graphCertificate(*rf->source, rf->pre, hints, gContracts, &why, nullptr, &rf->ctx)
+                 : cert::graphCertificate(*f.source, f.pre, hints, potContracts, &why, f.arrays.get());
+          // in a group: divisor 1, the bound at most the summary's (Lean `recGraphOk`)
+          std::optional<cert::RecJson> rj;
+          if (g && rf) {
+            rj = rf->rec;
+            const cert::Pot cap = sbPotL(rf->bound, rf->lgb);
+            std::optional<cert::QCert> bc;
+            if (g->cert.scale == 1) bc = cert::potLeCert(rf->pre, 0, g->cert.bound, cap);
+            if (!bc) {
+              why = "recursive, and its graph's potential is not at most its summary's bound";
+              g.reset();
+            } else {
+              rj->boundCert = *bc;
+              g->numeric = rf->r.numeric;  // the number of the summary's bound
+            }
+          }
           if (!g) {
             text = "no graph certificate: " + why;
           } else {
             std::vector<std::optional<std::pair<std::string, cert::CallSummary>>> used;
-            for (std::size_t k : g->calls) {
+            std::set<std::size_t> callsUsed = g->calls;
+            if (rf) callsUsed.insert(rf->calls.begin(), rf->calls.end());
+            for (std::size_t k : callsUsed) {
               if (used.size() <= k) used.resize(k + 1);
+              if (rf)
+                if (auto it = rf->summaries.find(k); it != rf->summaries.end()) {
+                  used[k] = it->second;
+                  continue;
+                }
               const std::string cn = certFuns_[k].name.rfind("contract ", 0) == 0 ? certFuns_[k].name.substr(9) : certFuns_[k].name;
               used[k] = std::make_pair(cn, *potContracts[k]);
             }
-            report.graphCertificates.push_back(
-                cert::graphCertificateJson(f.name, certNames_, g->cert, *f.source, used, g->numeric, f.arrays.get()));
+            report.graphCertificates.push_back(cert::graphCertificateJson(
+                f.name, certNames_, g->cert, rf ? *rf->source : *f.source, used, g->numeric,
+                rf ? nullptr : f.arrays.get(), rj));
             text = "bound " + cert::potString(g->cert.bound, certNames_, potGhosts_[f.name]) +
                    (g->cert.scale == 1 ? std::string() : " / " + std::to_string(g->cert.scale)) + " (" +
                    std::to_string(g->copies) + " node copies, " + std::to_string(g->edges) + " edges)";
@@ -10581,6 +10625,11 @@ std::map<std::string, Analyzer::RecFound> Analyzer::recGroupSearch(
     f.rec.index = K[i];
     f.rec.rank = rank[i];
     f.rec.boundCert = best->second.qc[i];
+    f.ctx = rc[i];
+    // the summary's bound as the limit of the potential at the entry (slot 0 of the graph's search)
+    f.ctx.cap = best->first[i];
+    f.ctx.capLg.clear();
+    for (const auto& [a, j] : lgbNow[i]) f.ctx.capLg.push_back(a);
     // the number: of the summary's bound (what the checker compares it with)
     f.lgb = lgbNow[i];
     f.r.numeric = cert::numericBound(preA[i], sbPotL(f.bound, lgbNow[i]));
