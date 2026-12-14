@@ -209,7 +209,18 @@ two (the number when both have one, else every variable at 1, 10, 100 and 1000):
   terms in the graph search); loops whose direction is fixed on entry bounded by a product
   (`phases` 2,405 against 163,205) where the structured lowering splits the loop by the case.
 
-So no node is retired yet. Order: (1) precision: copies by tests a loop does not change and by
+So no node is retired yet.
+
+Done (1): a refinement for precision once a certificate is found, kept only when its bound is
+lower (the number, else with every variable at 100 and 1000), searched light: copies by the sign
+of a test a loop does not change (loop unswitching) and of a test outside loops that decides a
+later one with the paths joined in between; the terms of loop tests with the same linear part and
+different constants kept apart (`20 - f`, `8 - f` of two loops over `f`); each loop term less one,
+with the credit of a matched term of smaller constant, so a loop pays an iteration from its term at
+the test and its head's constant is not one iteration's cost (`iir_main` 256 -> 210). Measured:
+102 graph bounds lower, one mixed (TPDB Ex9: linear instead of quadratic), none higher, none lost;
+TACLeBench: 2 numbers above the program certificates' (from 27: `ludcmp_init` 1,122 against 1,109,
+`ludcmp_main` waits for `ludcmp_test`); time +3%. Order: (1) precision: copies by tests a loop does not change and by
 earlier tests that decide later ones, kept only when the bound is lower; (2) logarithmic terms in
 the graph search; (3) arrays; (4) recursion in graph certificates (Lean: a group's summaries, as
 `PotRec`); (5) the remaining functions; then measure again and retire the nodes nothing needs.

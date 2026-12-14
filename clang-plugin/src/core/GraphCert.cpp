@@ -1629,7 +1629,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // variables nothing writes from the test on, (a) a test inside a loop that the loop does not
   // change (loop unswitching: a direction fixed on entry, `if (fwd > 0) ++i; else --i;`), and
   // (b) a test outside loops that decides a later one on every path between them (`ix < 2^27`
-  // before `ix < 0x3e99999a`, the paths joined in between); searched light, kept only if its
+  // before `ix < 0x3e99999a`, the paths joined in between), and with (c) below; searched light, kept only if its
   // bound is lower (the number, else with every variable at 100 and 1000)
   auto refine = [&](GraphCertResult r0) -> GraphCertResult {
     std::vector<std::optional<std::set<std::size_t>>> wr(E);
@@ -1723,11 +1723,25 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         if (keeps(nodes, vs)) add(nodes, g1);
       }
     }
+    // (c) the terms of the tests of two loops with the same linear part and different constants kept
+    // apart (`20 - f` and `8 - f`: else the second loop is paid from `20 - f`)
+    // and each loop term less one, with the credit of a matched term of smaller constant (a loop
+    // pays its iterations from its term at the test, so the constant at its head is not the cost of
+    // one iteration)
+    const bool loopConsts = !loopTerms.empty();
     const bool dbg = std::getenv("CROSSCHECK_GRAPH_DEBUG") != nullptr;
-    if (dbg) std::fprintf(stderr, "[graph] refinement for precision: %zu predicates on %zu nodes\n", npreds, nnodes);
-    if (npreds == 0) return r0;
+    if (dbg)
+      std::fprintf(stderr, "[graph] refinement for precision: %zu predicates on %zu nodes%s\n", npreds, nnodes,
+                   loopConsts ? ", loop terms by constant" : "");
+    if (npreds == 0 && !loopConsts) return r0;
     std::string w;
-    std::optional<GraphCertResult> r = attempt(preds, w, true);
+    std::optional<GraphCertResult> r;
+    {
+      std::optional<LoopConstsScope> scope;
+      if (loopConsts) scope.emplace();
+      r = attempt(preds, w, true);
+    }
+    if (!r && loopConsts && npreds > 0) r = attempt(preds, w, true);
     if (dbg && !r) std::fprintf(stderr, "[graph] refinement for precision: none (%s)\n", w.c_str());
     if (dbg && r && r0.numeric && r->numeric)
       std::fprintf(stderr, "[graph] refinement for precision: %llu against %llu\n", (unsigned long long)r->numeric->first,

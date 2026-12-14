@@ -132,6 +132,18 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<Lin>& onlyTerms = {},
                                             const std::vector<int>& loopDepths = {}, bool relaxed = false);
 
+/// Graph certificates, the refinement for precision: while one lives, the terms of loop tests with
+/// the same linear part and different constants are kept apart (`20 - f` and `8 - f` of two loops
+/// over `f`), where the first searches keep one of them; each loop term less one is a term too, and
+/// a matched term of smaller constant is credited with what it loses (`3 - f` against `4 - f` after
+/// `f < 4`).
+struct LoopConstsScope {
+  LoopConstsScope();
+  ~LoopConstsScope();
+  LoopConstsScope(const LoopConstsScope&) = delete;
+  LoopConstsScope& operator=(const LoopConstsScope&) = delete;
+};
+
 }  // namespace crosscheck::cert
 
 #endif
