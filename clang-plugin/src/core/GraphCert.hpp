@@ -31,7 +31,7 @@ struct GraphCertResult {
 /// functions it may call. None, with the reason in `why`, if no certificate was found.
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
-                                                std::string* why);
+                                                std::string* why, const ArraysC* arrays = nullptr);
 
 }  // namespace crosscheck::cert
 

@@ -4050,6 +4050,9 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<int>& loopDepths, bool relaxed) {
   gLoopDepths = &loopDepths;
   gDeepTried = false;
+  // the arrays of a graph certificate (`graphCertificate`'s `ArraysScope`)
+  const ArraysC* arrays = currentArrays();
+  if (arrays && arrays->empty()) arrays = nullptr;
   if (!light) gDeepWork = kDeepWork, gDeepTooLarge = 99;  // the first attempt of a function: a new budget
   struct Reset { ~Reset() { gLoopDepths = nullptr; } } reset;
   SegResult out;
@@ -4064,7 +4067,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
     gConstOver = gNoMatch = gLinearOnly = true;
     struct Off { ~Off() { gConstOver = gNoMatch = gLinearOnly = false; } } off;
     std::optional<PotResult> r =
-        synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
+        synthImpl(segs, nslots, pre, why, contracts, nullptr, arrays, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
     if (!r) return std::nullopt;
     out.scale = r->scale;
     out.potential = r->potential;
@@ -4074,7 +4077,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
     return out;
   }
   std::optional<PotResult> r =
-      synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light);
+      synthImpl(segs, nslots, pre, why, contracts, nullptr, arrays, &out.progs, &out.pots, loopTerms, testTerms, true, light);
   // the retry, only when the first search fails: up to 12 terms, and the extra terms (`constTerms`:
   // with their larger constants, the first search would find potentials as good by its objective
   // but higher, and more terms give more sign cases)
@@ -4082,12 +4085,12 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
     // the extra terms with the usual cap first (12 terms leave more signs open), then 12 terms
     if (!constTerms.empty()) {
       out = SegResult{};
-      r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
+      r = synthImpl(segs, nslots, pre, why, contracts, nullptr, arrays, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
     }
     if (!r && gTermCapHit) {
       out = SegResult{};
       gTermCap = kGraphTerms;
-      r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
+      r = synthImpl(segs, nslots, pre, why, contracts, nullptr, arrays, &out.progs, &out.pots, loopTerms, testTerms, true, light, constTerms);
       gTermCap = 0;
     }
   }
@@ -4097,7 +4100,7 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
     out = SegResult{};
     gOnlyTerms = &onlyTerms;
     gLinearOnly = true;
-    r = synthImpl(segs, nslots, pre, why, contracts, nullptr, nullptr, &out.progs, &out.pots, loopTerms, testTerms, true, light, onlyTerms);
+    r = synthImpl(segs, nslots, pre, why, contracts, nullptr, arrays, &out.progs, &out.pots, loopTerms, testTerms, true, light, onlyTerms);
     gOnlyTerms = nullptr;
     gLinearOnly = false;
   }

@@ -1889,14 +1889,7 @@ static std::string contractsJsonOf(
   return ks;
 }
 
-std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
-                               const Assn& pre, const Pot& potential, const Assn& post,
-                               const Pot& potentialAfter, const PNode& program,
-                               const std::optional<std::string>& source,
-                               const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
-                               const std::optional<std::pair<std::uint64_t, QCert>>& numeric,
-                               std::uint64_t scale, const std::optional<RecJson>& recursive,
-                               const ArraysC* arrays) {
+static std::string arraysJson(const ArraysC* arrays) {
   std::string as;
   if (arrays && !arrays->empty()) {
     as = ",\"arrays\":{\"names\":[";
@@ -1919,6 +1912,18 @@ std::string potCertificateJson(const std::string& function, const std::vector<st
     }
     as += "]}";
   }
+  return as;
+}
+
+std::string potCertificateJson(const std::string& function, const std::vector<std::string>& variables,
+                               const Assn& pre, const Pot& potential, const Assn& post,
+                               const Pot& potentialAfter, const PNode& program,
+                               const std::optional<std::string>& source,
+                               const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
+                               const std::optional<std::pair<std::uint64_t, QCert>>& numeric,
+                               std::uint64_t scale, const std::optional<RecJson>& recursive,
+                               const ArraysC* arrays) {
+  const std::string as = arraysJson(arrays);
   std::string rs;
   if (recursive) {
     rs = ",\"recursive\":{\"group\":[";
@@ -1955,7 +1960,8 @@ static std::string gtreeJson(const GTreeC& t) {
 std::string graphCertificateJson(const std::string& function, const std::vector<std::string>& variables,
                                  const GraphCertC& c, const std::string& source,
                                  const std::vector<std::optional<std::pair<std::string, CallSummary>>>& contracts,
-                                 const std::optional<std::pair<std::uint64_t, QCert>>& numeric) {
+                                 const std::optional<std::pair<std::uint64_t, QCert>>& numeric,
+                                 const ArraysC* arrays) {
   std::string vs = "[";
   for (std::size_t i = 0; i < variables.size(); ++i) vs += (i ? "," : "") + str(variables[i]);
   vs += "]";
@@ -1982,7 +1988,7 @@ std::string graphCertificateJson(const std::string& function, const std::vector<
          ",\"jsource\":" + source + (contracts.empty() ? std::string() : ",\"contracts\":[" + ks + "]") +
          (numeric ? ",\"numeric\":{\"bound\":" + std::to_string(numeric->first) + ",\"cert\":" + pc(numeric->second) + "}"
                   : std::string()) +
-         "}";
+         arraysJson(arrays) + "}";
 }
 
 std::string graphFileJson(const std::vector<std::string>& certificates) {

@@ -13,7 +13,7 @@ The function `sum` of `clang-plugin/tests/certificates/graph.cpp`
 mini-C (`sumSrc`), and the graph certificate its option `graph-certificates` wrote for it
 (`sumCert`, printed by `crosscheck-check --lean`): eight copies of the graph's nodes, bound
 `6 + max(0, 6 n)`. `sum_checks`: the checker accepts it; `sum_low_rejected`: not with a bound one
-less; `sum_cost`: by `graphValidated_sound`, every execution from the precondition costs at most
+less; `sum_cost`: by `graphValidated_sound_plain`, every execution from the precondition costs at most
 the bound (the hypotheses of the theorem hold: an example that it is not vacuous).
 -/
 
@@ -38,7 +38,7 @@ theorem sum_low_rejected : checkGraph [] sumLow sumSrc = false := by decide +ker
     `6 + max(0, 6 n)` (`n` is variable 8). -/
 theorem sum_cost (Φ : ℕ → Cmd ℕ Env) (ρ σ : Env) (hpre : holds sumCert.pre ρ σ) {τ : Env} {o : Outcome} {k : ℕ}
     (h : JExecD Φ sumSrc σ τ o k) : k ≤ qVal sumCert.bound ρ σ := by
-  have := (graphValidated_sound (contractsOk_nil Φ) sum_checks ρ σ hpre).1 τ o k h
+  have := (graphValidated_sound_plain (contractsOk_nil Φ) sum_checks rfl ρ σ hpre).1 τ o k h
   rwa [show sumCert.scale = 1 from rfl, Nat.div_one] at this
 
 end ImperativeOptimization.MiniC.GraphExamples

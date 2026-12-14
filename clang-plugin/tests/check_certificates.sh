@@ -644,3 +644,34 @@ PY
 for m in down bound; do
   if "$checker" "$out/glm_$m.json" | grep -q '^ACCEPTED'; then echo "logarithm mutation $m accepted"; exit 1; fi
 done
+
+# Arrays in graph certificates (Lean `GraphCert.arrays`, `checkPotR` with the cells, theorem
+# `MiniC.graphValidated_sound`): spmv, rows and clearRows of arrays.cpp accepted. Must be rejected:
+# a property of the arrays removed (the bound needs `rowStart[j] <= nnz`), the arrays removed, a
+# cell moved to another index.
+"$tool" --all --opt=minic --opt=pot-certificates="$out/garr.pot.json" \
+  --opt=graph-certificates="$out/g_arr.json" "$(dirname "$0")/certificates/arrays.cpp" -- -std=c++20 -I"$inc" "$@" \
+  >/dev/null 2>&1 || true
+"$checker" "$out/g_arr.json" >"$out/g_arr.chk" || { cat "$out/g_arr.chk"; echo "a graph certificate of arrays.cpp rejected"; exit 1; }
+for f in spmv rows clearRows; do
+  grep -q "^ACCEPTED $f: graph certificate" "$out/g_arr.chk" || { cat "$out/g_arr.chk"; echo "$f: no graph certificate"; exit 1; }
+done
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/g_arr.json"))
+c0 = next(c for c in d["certificates"] if c["function"] == "rows")
+def no_prop(c):
+    c["arrays"]["properties"] = [p for p in c["arrays"]["properties"] if p["fact"]["lv"] == []]
+def no_arrays(c):
+    del c["arrays"]
+def move_cell(c):
+    c["arrays"]["cells"][0]["idx"]["c"] += 1
+for name, change in (("no_prop", no_prop), ("no_arrays", no_arrays), ("move_cell", move_cell)):
+    c = json.loads(json.dumps(c0))
+    change(c)
+    json.dump({**d, "certificates": [c]}, open(f"{out}/gam_{name}.json", "w"))
+PY
+for m in no_prop no_arrays move_cell; do
+  if "$checker" "$out/gam_$m.json" | grep -q '^ACCEPTED'; then echo "graph arrays mutation $m accepted"; exit 1; fi
+done

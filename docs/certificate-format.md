@@ -496,7 +496,11 @@ last created (`0`) to the first. Each certificate holds:
   potentials), `scale` (optional, at least 1, default 1: a divisor; every leaf's `PCmd` is
   checked with its weights and the contracts' bounds multiplied by it, `PCmd.scaleW`,
   `FunCert.scaleB`, and the bound is `bound / scale` rounded down; `numeric` `N` is checked as
-  `bound <= scale * N`), `post`, `contracts`, `numeric` (optional), `jsource` `{ret, body}`;
+  `bound <= scale * N`), `post`, `contracts`, `numeric` (optional), `jsource` `{ret, body}`,
+  `arrays` (optional: the cells and the assumed properties of the arrays the function reads, as
+  in certificates with potentials; the leaves are then checked by `checkPotR` with them, and
+  the precondition, bound and postcondition are read with each cell holding its element; the
+  checker prints the properties as `ASSUMED`);
 - `nodes`: the copies, each `{src, inv, pot}`: the source node, its invariant (a list of `Lin`)
   and its potential;
 - `entry`: the case tree from the precondition and the bound to the copies of node `0`;
@@ -508,7 +512,7 @@ A case tree is `{"leaf": copy, "cert": PCmd}`, `{"dead": PCmd}` or
 `{"split": PExp, "then": tree, "else": tree}` (`then`: where the test `<= 0` holds). The `PCmd` of a leaf
 is the edge's command followed by `assume` (weight 0) of the tests on the path to the leaf,
 possibly inside `weaken` nodes, from the copy's invariant and potential to the leaf copy's
-(checked by `checkPot`); the command must have the normal form of the edge's. A `dead` leaf
+(checked by `checkPot`, or with arrays by `checkPotR` with the certificate's cells); the command must have the normal form of the edge's. A `dead` leaf
 proves its path impossible (`post` = `[1 <= 0]`). `crosscheck-check --lean FILE` prints each
 accepted certificate and its source as Lean terms (`GraphExamples`). The plugin writes them
 with `--opt=graph-certificates=FILE` (with `pot-certificates`), `core/GraphCert.cpp`.
