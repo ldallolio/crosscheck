@@ -235,6 +235,13 @@ attempt (`LogTermsScope`). Measured: `halvings` 82 (from 49,156), `digits` 39 (f
 (TACLeBench) and `fft_bit_reduct` still have no graph certificate: their invariants, not the
 logarithms, are what is missing (with (5)).
 
+Done (3): arrays in graph certificates (Lean `GraphCert.arrays`, an `ACtx`: the leaves checked by
+`checkPotR` with the cells, `graphValidated_sound` for arrays holding `M` with the assumed
+properties); in the generator a read of an element with a cell is an assignment of the cell
+followed by the properties whose guards hold, and assignments forget the cells whose index
+mentions the variable. Measured: `spmv`, `rows`, `clearRows` gained with the bounds of their
+certificates with potentials; nothing else changed, none lost, time unchanged.
+
 ## Milestones
 
 1. Lean `Graph`: generic theorem, examples (the direction loop of `speed_pldi09_fig4_5`

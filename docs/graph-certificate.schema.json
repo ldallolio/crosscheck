@@ -40,7 +40,14 @@
         "exits": {"type": "array", "items": {"type": "object", "properties": {"node": {"type": "integer", "minimum": 0}, "cert": {"$ref": "#/$defs/PCmd"}}, "required": ["node", "cert"], "additionalProperties": false}},
         "jsource": {"type": "object", "properties": {"ret": {"type": "integer"}, "body": {"$ref": "certificate-format.schema.json#/$defs/JStmt"}}, "required": ["body"]},
         "contracts": {"type": "array"},
-        "numeric": {"type": "object", "properties": {"bound": {"type": "integer", "minimum": 0}, "cert": {"type": "object"}}, "required": ["bound", "cert"]}
+        "numeric": {"type": "object", "properties": {"bound": {"type": "integer", "minimum": 0}, "cert": {"type": "object"}}, "required": ["bound", "cert"]},
+        "arrays": {"type": "object", "description": "the arrays the function reads (Lean GraphCert.arrays, an ACtx): cells and assumed properties, as in certificates with potentials; absent = none",
+          "properties": {
+            "names": {"type": "array", "items": {"type": "string"}},
+            "cells": {"type": "array", "items": {"type": "object", "properties": {"code": {"type": "integer", "minimum": 0}, "arr": {"type": "integer", "minimum": 0}, "idx": {"$ref": "#/$defs/PExp"}}, "required": ["code", "arr", "idx"], "additionalProperties": false}},
+            "properties": {"type": "array", "items": {"type": "object", "properties": {"elems": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}, "guards": {"type": "array", "items": {"$ref": "#/$defs/Lin"}}, "fact": {"$ref": "#/$defs/Lin"}}, "required": ["elems", "guards", "fact"], "additionalProperties": false}}
+          },
+          "required": ["cells", "properties"], "additionalProperties": false}
       },
       "required": ["function", "pre", "bound", "post", "nodes", "entry", "copies", "exits", "jsource"],
       "additionalProperties": false

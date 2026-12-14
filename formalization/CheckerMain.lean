@@ -1122,6 +1122,18 @@ def parseArrPre (j : Json) : Except String ArrPre := do
       | _ => throw "an element of an array property is [array, offset]"),
     ← parseArr j "guards" parseLin, ← parseLin (← field j "fact")⟩
 
+/-- `{"arrays": {"cells": [...], "properties": [...], "names": [...]}}`, or no arrays. -/
+def parseArrays (c : Json) : Except String ACtx :=
+  match c.getObjVal? "arrays" with
+  | .error _ => pure ACtx.empty
+  | .ok k => do pure ⟨← parseArr k "cells" parseCell, ← parseArr k "properties" parseArrPre⟩
+
+/-- The arrays' names, for the messages. -/
+def arrayNamesOf (c : Json) : List String :=
+  match c.getObjVal? "arrays" with
+  | .error _ => []
+  | .ok k => strList k "names"
+
 /-- The functions a certificate may call: name and assumed summary, or none. -/
 def parseContracts (c : Json) : Except String (List (Option (String × FunCert))) :=
   match c.getObjVal? "contracts" with
@@ -1160,12 +1172,7 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
           let grp ← parseArr k "group" fun g => do pure (← getNat g "index", ← parseLin (← field g "rank"))
           pure (some (grp, ← getNat k "index", ← parseLin (← field k "rank"),
             ← parsePotCert (← field k "bound_cert"), ← parseArr k "post_certs" parseFarkas)),
-      ← match c.getObjVal? "arrays" with
-        | .error _ => pure ACtx.empty
-        | .ok k => do pure ⟨← parseArr k "cells" parseCell, ← parseArr k "properties" parseArrPre⟩,
-      match c.getObjVal? "arrays" with
-        | .error _ => []
-        | .ok k => strList k "names"⟩
+      ← parseArrays c, arrayNamesOf c⟩
 
 /-- The same summaries (precondition, bound, postcondition, variables modified). -/
 def sameContracts (a b : List (Option FunCert)) : Bool :=
@@ -1174,6 +1181,17 @@ def sameContracts (a b : List (Option FunCert)) : Bool :=
         decide (F.post = G.post) && decide (F.mods = G.mods)
     | (none, none) => true
     | _ => false
+
+/-- The properties assumed of the arrays: for every index `j`, if the guards hold, the fact does
+    (the hypothesis of theorems `checkPotA_sound` and `MiniC.graphValidated_sound`). -/
+def showArrayPres (fn : String) (vars : List String) (ac : ACtx) (names : List String) : IO Unit := do
+  for pr in ac.pres do
+    let arrName (a : Nat) : String := names.getD a s!"array#{a}"
+    let slots := "j" :: pr.elems.map fun (a, o) =>
+      s!"{arrName a}[j{if o = 0 then "" else if o > 0 then s!" + {o}" else s!" - {-o}"}]"
+    let showL (e : Lin) : String := showAffine (slots ++ vars) e.sv e.lv e.c ++ " <= 0"
+    let gs := if pr.guards.isEmpty then "" else s!"if {" and ".intercalate (pr.guards.map showL)} then "
+    IO.println s!"ASSUMED  array property of {fn}: for every j, {gs}{showL pr.fact}"
 
 /-- A potential, for the messages. -/
 def showQPot (vars : List String) (P : QPot) : String :=
@@ -1204,14 +1222,7 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
       if let some (name, F) := k then
         if grpIdx.contains i then IO.println s!"SUMMARY  {name} (recursive group): bound {showFB F}"
         else IO.println s!"ASSUMED  contract {name}: bound {showFB F}"
-    -- the properties assumed of the arrays: for every index `j`, if the guards hold, the fact does
-    for pr in c.arrays.pres do
-      let arrName (a : Nat) : String := c.arrayNames.getD a s!"array#{a}"
-      let slots := "j" :: pr.elems.map fun (a, o) =>
-        s!"{arrName a}[j{if o = 0 then "" else if o > 0 then s!" + {o}" else s!" - {-o}"}]"
-      let showL (e : Lin) : String := showAffine (slots ++ c.vars) e.sv e.lv e.c ++ " <= 0"
-      let gs := if pr.guards.isEmpty then "" else s!"if {" and ".intercalate (pr.guards.map showL)} then "
-      IO.println s!"ASSUMED  array property of {c.name}: for every j, {gs}{showL pr.fact}"
+    showArrayPres c.name c.vars c.arrays c.arrayNames
     -- with a divisor (theorem `MiniC.scaledValidated_sound`): the program with every cost
     -- multiplied by it, the contracts' bounds too
     let d := c.scale
@@ -1284,6 +1295,7 @@ partial def parseGTree (j : Json) : Except String GTree :=
 structure GraphCertificate where
   name : String
   vars : List String
+  arrayNames : List String
   cert : GraphCert
   source : JStmt
   contracts : List (Option (String × FunCert))
@@ -1302,9 +1314,9 @@ def parseGraphFile (j : Json) : Except String (List GraphCertificate) := do
     let scale ← match c.getObjVal? "scale" with
       | .error _ => pure 1
       | .ok _ => getNat c "scale"
-    pure ⟨nameOf c "function", strList c "variables",
+    pure ⟨nameOf c "function", strList c "variables", arrayNamesOf c,
       ⟨← parseArr c "pre" parseLin, ← parsePot (← field c "bound"), scale, ← parseArr c "post" parseLin, nodes,
-        ← parseGTree (← field c "entry"), copies, exits⟩,
+        ← parseGTree (← field c "entry"), copies, exits, ← parseArrays c⟩,
       ← parseJStmt (← field src "body"), ← parseContracts c,
       ← match c.getObjVal? "numeric" with
         | .error _ => pure none
@@ -1320,6 +1332,7 @@ def runGraph (certs : List GraphCertificate) (leanIt : Bool := false) : IO UInt3
     let Γ := c.contracts.map (·.map (·.2))
     for k in c.contracts do
       if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showFB F}"
+    showArrayPres c.name c.vars c.cert.arrays c.arrayNames
     let ok := checkGraph Γ c.cert c.source
     let (okN, num) := match c.numeric with
       | some (N, cN) => (qLe c.cert.pre 0 c.cert.bound (kq (c.cert.scale * N)) cN, s!", at most {N}")

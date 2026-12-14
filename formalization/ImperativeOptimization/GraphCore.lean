@@ -144,8 +144,9 @@ A certificate lists copies of the source's nodes (`GNode`: the source node, an i
 potential). For each copy and each source edge leaving its node, a case tree on the state after
 the edge (`GTree`, atoms `g ≤ 0` and their negations) leads to a copy of the edge's target, or
 to `1 ≤ 0`; each leaf carries a certificate with potentials (`PCmd`) of the edge's program
-followed by `assume` of the leaf's atoms, checked by `checkPot` from the copy's invariant and
-potential to the target's. The entry is a case tree on `skip` from the precondition and the
+followed by `assume` of the leaf's atoms, checked by `checkPotR` from the copy's invariant and
+potential to the target's, with the cells of the arrays the function reads (`ACtx`, as
+`checkPotA`; none: `checkPot`). The entry is a case tree on `skip` from the precondition and the
 bound; each copy of an exit node has a certificate of `skip` from its invariant to the
 postcondition. -/
 
@@ -174,7 +175,8 @@ structure GCopy where
     entry state), postcondition, copies, the entry's case tree, the edges' case trees, and the
     certificates of the exits (copy, certificate of `skip`). With a divisor `scale` (at least
     1), the edges' costs are multiplied by it (`PCmd.scaleW`, the contracts' bounds too) and the
-    bound is the potential divided by it. -/
+    bound is the potential divided by it. `arrays`: the cells and the properties assumed of the
+    arrays the function reads (none by default). -/
 structure GraphCert where
   pre : List Lin
   bound : QPot
@@ -184,6 +186,7 @@ structure GraphCert where
   entry : GTree
   copies : List GCopy
   exits : List (Nat × PCmd)
+  arrays : ACtx := ACtx.empty
   deriving Repr
 
 /-- The certificate of a leaf is the edge's program, then `assume` of the leaf's atoms,
@@ -195,17 +198,17 @@ def leafOk (c : ACmd) (L : List PExp) : PCmd → Bool
 
 /-- The case tree of an edge with the program `c` to the node `dst`, from the assertion `I`
     and the potential `A`; `L`: the atoms of the path so far. -/
-def checkTree (Γ : List (Option FunCert)) (d : Nat) (ns : List GNode) (c : ACmd) (dst : Nat)
-    (I : List Lin) (A : QPot) : List PExp → GTree → Bool
+def checkTree (ac : ACtx) (Γ : List (Option FunCert)) (d : Nat) (ns : List GNode) (c : ACmd)
+    (dst : Nat) (I : List Lin) (A : QPot) : List PExp → GTree → Bool
   | L, .leaf v p =>
       match ns[v]? with
       | some nd => nd.src == dst && leafOk c L p &&
-          checkPot (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) nd.inv nd.pot
+          checkPotR ac none (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) nd.inv nd.pot
       | none => false
   | L, .dead p => leafOk c L p &&
-      checkPot (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) [Lin.const 1] (kq 0)
+      checkPotR ac none (Γ.map (Option.map (FunCert.scaleB d))) I A (p.scaleW d) [Lin.const 1] (kq 0)
   | L, .split g t f =>
-      checkTree Γ d ns c dst I A (L ++ [g]) t && checkTree Γ d ns c dst I A (L ++ [negG g]) f
+      checkTree ac Γ d ns c dst I A (L ++ [g]) t && checkTree ac Γ d ns c dst I A (L ++ [negG g]) f
 
 /-- `f k a` for every element `a` of the list, `k` its position from `k₀`. -/
 def allIdx {α : Type} (f : Nat → α → Bool) : List α → Nat → Bool
@@ -217,19 +220,19 @@ def copyOf (cs : List GCopy) (u k : Nat) : Option GTree :=
   (cs.find? fun c => c.node == u && c.edge == k).map GCopy.tree
 
 /-- Every edge leaving the node of the copy `u` has its case tree. -/
-def nodeOk (Γ : List (Option FunCert)) (d : Nat) (ns : List GNode) (es : List GEdge)
+def nodeOk (ac : ACtx) (Γ : List (Option FunCert)) (d : Nat) (ns : List GNode) (es : List GEdge)
     (cs : List GCopy) (u : Nat) (nd : GNode) : Bool :=
   allIdx (fun k (e : GEdge) => e.src != nd.src ||
     match copyOf cs u k with
-    | some t => checkTree Γ d ns e.cmd e.dst nd.inv nd.pot [] t
+    | some t => checkTree ac Γ d ns e.cmd e.dst nd.inv nd.pot [] t
     | none => false) es 0
 
 /-- A copy of an exit node (`1` or `2`) proves the postcondition. -/
-def exitOk (Γ : List (Option FunCert)) (post : List Lin) (xs : List (Nat × PCmd)) (u : Nat)
-    (nd : GNode) : Bool :=
+def exitOk (ac : ACtx) (Γ : List (Option FunCert)) (post : List Lin) (xs : List (Nat × PCmd))
+    (u : Nat) (nd : GNode) : Bool :=
   (nd.src != 1 && nd.src != 2) ||
     match xs.lookup u with
-    | some p => vmatch [] (nf p.erase) ACmd.skip && checkPot Γ nd.inv nd.pot p post (kq 0)
+    | some p => vmatch [] (nf p.erase) ACmd.skip && checkPotR ac none Γ nd.inv nd.pot p post (kq 0)
     | none => false
 
 /-- **The checker of graph certificates** for the function whose mini-C source is `j`. -/
@@ -237,9 +240,9 @@ def checkGraph (Γ : List (Option FunCert)) (C : GraphCert) (j : JStmt) : Bool :
   match toGraph j with
   | none => false
   | some es =>
-      0 < C.scale &&
-      allIdx (nodeOk Γ C.scale C.nodes es C.copies) C.nodes 0 &&
-      allIdx (exitOk Γ C.post C.exits) C.nodes 0 &&
-      checkTree Γ C.scale C.nodes .skip 0 C.pre C.bound [] C.entry
+      0 < C.scale && C.arrays.wf &&
+      allIdx (nodeOk C.arrays Γ C.scale C.nodes es C.copies) C.nodes 0 &&
+      allIdx (exitOk C.arrays Γ C.post C.exits) C.nodes 0 &&
+      checkTree C.arrays Γ C.scale C.nodes .skip 0 C.pre C.bound [] C.entry
 
 end ImperativeOptimization.MiniC

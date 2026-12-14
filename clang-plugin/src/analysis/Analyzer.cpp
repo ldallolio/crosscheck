@@ -9852,7 +9852,7 @@ Report Analyzer::run() {
           };
           walk(*f.body);
           std::string why;
-          std::optional<cert::GraphCertResult> g = cert::graphCertificate(*f.source, f.pre, hints, potContracts, &why);
+          std::optional<cert::GraphCertResult> g = cert::graphCertificate(*f.source, f.pre, hints, potContracts, &why, f.arrays.get());
           if (!g) {
             text = "no graph certificate: " + why;
           } else {
@@ -9863,7 +9863,7 @@ Report Analyzer::run() {
               used[k] = std::make_pair(cn, *potContracts[k]);
             }
             report.graphCertificates.push_back(
-                cert::graphCertificateJson(f.name, certNames_, g->cert, *f.source, used, g->numeric));
+                cert::graphCertificateJson(f.name, certNames_, g->cert, *f.source, used, g->numeric, f.arrays.get()));
             text = "bound " + cert::potString(g->cert.bound, certNames_, potGhosts_[f.name]) +
                    (g->cert.scale == 1 ? std::string() : " / " + std::to_string(g->cert.scale)) + " (" +
                    std::to_string(g->copies) + " node copies, " + std::to_string(g->edges) + " edges)";

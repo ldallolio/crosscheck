@@ -695,6 +695,108 @@ struct Annotator {
   const std::vector<std::optional<CallSummary>>& contracts;
   std::size_t fresh;
   std::string why;
+  const ArraysC* arrays = nullptr;  ///< the arrays the function reads (Lean `ACtx`), if any
+
+  /// `P` without the cells whose index mentions `x` (they hold other elements once `x` changes)
+  Assn forgetCells(const Assn& P, std::size_t x) const {
+    if (!arrays) return P;
+    Assn q = P;
+    for (const CellC& k : depCells(*arrays, x)) q = eliminatePlain(q, k.code);
+    return q;
+  }
+  /// The cell of `arr[idx]`, if the function has one (Lean `ACtx.cells.find?`)
+  std::optional<std::size_t> cellOf(std::size_t arr, const PExp& idx) const {
+    if (!arrays) return std::nullopt;
+    for (const CellC& k : arrays->cells) {
+      if (k.arr != arr) continue;
+      bool same = k.idx.c == idx.c;
+      for (std::size_t i = 0; same && i < std::max(k.idx.sv.size(), idx.sv.size()); ++i)
+        same = coeff(k.idx.sv, i) == coeff(idx.sv, i);
+      if (same) return k.code;
+    }
+    return std::nullopt;
+  }
+  /// What holds after `x := a` from `P` (with the old `x` renamed and eliminated), and the node
+  /// with the assertion the checker's rule asks for before it (`Q[a/x]`, cells moved)
+  Annot assignAnnot(const NodeP& c, const Assn& P0, std::size_t x, const PExp& a0) {
+    const Assn P = forgetCells(P0, x);
+    const std::size_t z = fresh;
+    const PExp zv = unitE(z);
+    Assn R;
+    for (const Lin& e : P) R.push_back(subst(e, x, zv));
+    Lin ax = toLin(a0);
+    ax = subst(ax, x, zv);
+    const Lin xv{unitVec(x), {}, 0};
+    R.push_back(Lin{vadd(xv.sv, vsmul(-1, ax.sv)), {}, -ax.c});
+    R.push_back(Lin{vadd(ax.sv, vsmul(-1, xv.sv)), {}, ax.c});
+    const Assn Q = dedupe(eliminatePlain(R, z));
+    Assn Pq;
+    for (const Lin& e : Q) Pq.push_back(subst(e, x, a0));
+    return Annot{weaken(Pq, Q, c), Q};
+  }
+  /// After a read of `arr[idx]`, the properties of the arrays at each index that puts one of
+  /// their elements there, when the guards are proved and every element has a cell (Lean
+  /// `arrFact`; the generator of certificates with potentials, `certArrFacts`)
+  std::optional<Annot> arrFacts(std::size_t arr, const PExp& idx, const Assn& P) {
+    if (!arrays) return std::nullopt;
+    std::optional<Annot> acc;
+    Assn cur = P;
+    for (std::size_t pi = 0; pi < arrays->pres.size(); ++pi) {
+      const ArrPreC& pr = arrays->pres[pi];
+      for (const auto& [ea, eo] : pr.elems) {
+        if (ea != arr) continue;
+        PExp t = idx;
+        t.c -= eo;
+        bool elemGuard = false;
+        for (const Lin& g : pr.guards)
+          for (std::size_t i = 1; i < g.sv.size(); ++i) elemGuard = elemGuard || g.sv[i] != 0;
+        if (elemGuard) continue;
+        std::vector<Farkas> gc;
+        bool ok = true;
+        for (const Lin& g : pr.guards) {
+          std::optional<Farkas> f = farkas(cur, slotsLin(g, {t}));
+          if (!f) { ok = false; break; }
+          gc.push_back(*f);
+        }
+        if (!ok) continue;
+        std::vector<PExp> slots{t};
+        std::vector<std::size_t> cells;
+        for (const auto& [a2, o2] : pr.elems) {
+          PExp i2 = t;
+          i2.c += o2;
+          std::optional<std::size_t> k = cellOf(a2, i2);
+          if (!k) { ok = false; break; }
+          cells.push_back(*k);
+          slots.push_back(PExp{unitVec(*k), 0});
+        }
+        if (!ok) continue;
+        const Lin fact = slotsLin(pr.fact, slots);
+        if (std::find(cur.begin(), cur.end(), fact) != cur.end()) continue;
+        Node n;
+        n.kind = Node::ArrFact;
+        n.arr = pi;
+        n.a = t;
+        n.cells = cells;
+        n.preCerts = gc;
+        Assn post = cur;
+        post.push_back(fact);
+        n.post = post;
+        Annot piece{mk(n), post};
+        if (acc) {
+          Node sq;
+          sq.kind = Node::Seq;
+          sq.mid = acc->post;
+          sq.c1 = acc->node;
+          sq.c2 = piece.node;
+          acc = Annot{mk(sq), post};
+        } else {
+          acc = piece;
+        }
+        cur = post;
+      }
+    }
+    return acc;
+  }
 
   NodeP weaken(const Assn& pre, const Assn& post, NodeP c) {
     Node n;
@@ -714,29 +816,34 @@ struct Annotator {
         for (const PExp& g : n.gs) Q.push_back(toLin(g));
         return Annot{c, Q};
       }
-      case Node::Assign: {
+      case Node::Assign:
         // what holds after `x := a`: the facts of `P` about the old `x` (renamed `z`), `x = a(z)`,
         // `z` eliminated; the checker's rule asks for `Q[a/x]` before, which `P` entails
-        const std::size_t z = fresh;
-        const PExp zv = unitE(z);
-        Assn R;
-        for (const Lin& e : P) R.push_back(subst(e, n.x, zv));
-        Lin ax = toLin(n.a);
-        ax = subst(ax, n.x, zv);
-        const Lin xv{unitVec(n.x), {}, 0};
-        R.push_back(Lin{vadd(xv.sv, vsmul(-1, ax.sv)), {}, -ax.c});
-        R.push_back(Lin{vadd(ax.sv, vsmul(-1, xv.sv)), {}, ax.c});
-        const Assn Q = dedupe(eliminatePlain(R, z));
-        Assn Pq;
-        for (const Lin& e : Q) Pq.push_back(subst(e, n.x, n.a));
-        return Annot{weaken(Pq, Q, c), Q};
+        return assignAnnot(c, P, n.x, n.a);
+      case Node::Read: {
+        // with the cell of the element (an index without `x`): an assignment of the cell, then the
+        // properties of the arrays there; else an unknown value
+        if (std::optional<std::size_t> k = cellOf(n.arr, n.a); k && coeff(n.a.sv, n.x) == 0) {
+          Annot r = assignAnnot(c, P, n.x, PExp{unitVec(*k), 0});
+          if (std::optional<Annot> f = arrFacts(n.arr, n.a, r.post)) {
+            Node sq;
+            sq.kind = Node::Seq;
+            sq.mid = r.post;
+            sq.c1 = r.node;
+            sq.c2 = f->node;
+            return Annot{mk(sq), f->post};
+          }
+          return r;
+        }
+        const Assn Q = dedupe(eliminatePlain(forgetCells(P, n.x), n.x));
+        return Annot{weaken(Q, Q, c), Q};
       }
-      case Node::Havoc: case Node::Read: {
-        const Assn Q = dedupe(eliminatePlain(P, n.x));
+      case Node::Havoc: {
+        const Assn Q = dedupe(eliminatePlain(forgetCells(P, n.x), n.x));
         return Annot{weaken(Q, Q, c), Q};
       }
       case Node::HavocC: {
-        const Assn P0 = dedupe(eliminatePlain(P, n.x));
+        const Assn P0 = dedupe(eliminatePlain(forgetCells(P, n.x), n.x));
         Assn Q = P0;
         for (const PExp& g : n.gs) Q.push_back(toLin(g));
         return Annot{weaken(P0, Q, c), Q};
@@ -785,7 +892,9 @@ struct Annotator {
       case Node::Call: {
         if (n.f >= contracts.size() || !contracts[n.f]) return why = "a call of a function without a summary", std::nullopt;
         Assn Q;
-        for (const Lin& e : P) {
+        Assn P1 = P;
+        for (std::size_t x : contracts[n.f]->mods) P1 = forgetCells(P1, x);
+        for (const Lin& e : P1) {
           bool keep = true;
           for (std::size_t x : contracts[n.f]->mods) keep = keep && coeff(e.sv, x) == 0;
           if (keep) Q.push_back(e);
@@ -872,7 +981,11 @@ std::optional<std::int64_t> supLin(const Assn& p, const Lin& e) {
 
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
-                                                std::string* why) {
+                                                std::string* why, const ArraysC* arrays) {
+  if (arrays && arrays->empty()) arrays = nullptr;
+  // while it runs, substitutions and eliminations follow the cells (`cert::ArraysScope`), and the
+  // potentials' search reads the arrays (`synthesizeSegments`)
+  ArraysScope arraysScope(arrays);
   auto fail = [&](const std::string& w) -> std::optional<GraphCertResult> {
     if (why) *why = w;
     return std::nullopt;
@@ -1012,7 +1125,9 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // fresh variables above every variable of the program
   std::size_t top = std::max<std::size_t>(topVar(pre), topVar(hints));
   for (const GEdgeC& e : gb.es) varsOf(*e.cmd, top);
-  Annotator an{contracts, top + 1, {}};
+  if (arrays)
+    for (const CellC& k : arrays->cells) top = std::max(top, k.code + 1);
+  Annotator an{contracts, top + 1, {}, arrays};
 
   // candidate invariants: the precondition, the hints, the tests and the tests weakened by one
   Assn cands = pre;
