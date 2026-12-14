@@ -668,6 +668,7 @@ constexpr std::size_t kGraphTerms = 12;           ///< graph certificates: tried
 thread_local std::size_t gTermCap = 0;            ///< the cap of the linear search's terms in this search (0: `kTerms`)
 thread_local bool gNoMatch = false;               ///< graph, the last stage: matches only where they cost nothing, with credit
 thread_local bool gConstOver = false;             ///< graph, the last stage: the extra terms beyond the cap
+thread_local bool gLoopConsts = false;            ///< graph, the refinement for precision: loop terms kept by constant
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
@@ -1930,7 +1931,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             // (the last stage) a smaller constant where A's term is at least m >= 1: `max(0, t + d) +
             // min(d_j - d, m) <= max(0, t + d_j)` (a counter stepped by more than one, `k += 3` below
             // `k < run`); not in the first search: its objective would take such credits for gains
-            if (q.t.c < dj && gNoMatch)
+            if (q.t.c < dj && (gNoMatch || gLoopConsts))
               for (std::int64_t m = std::min<std::int64_t>(dj - q.t.c, kMatchGainMax); m >= 1; --m)
                 if (farkas(prem, Lin{vsmul(-1, q.t.sv), vsmul(-1, q.t.lv), m - dj})) {
                   matchedK = matchedK - r * R_(m);
@@ -2138,6 +2139,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           for (const auto& [i, c] : g.c) t += c * v[static_cast<std::size_t>(i)];
           return t;
         };
+        if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1' && ri == BigLp::Result::Optimal)
+          std::fprintf(stderr, "[lin] fractions: cost %.3f, whole %.3f\n", cost(xs), cost(xi)), linDebug("solved");
         if (ri == BigLp::Result::Optimal && cost(xi) <= cost(xs) * 2 + 10) xs = std::move(xi);
         else if (ri == BigLp::Result::Optimal) {
           if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
@@ -3103,7 +3106,11 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         if (cancels) addTerm(sum, true);  // kept apart from `hi - lo`: the parts are one shorter
       }
   }
-  for (const Lin& t : b.loopTerms) addTerm(t);
+  for (const Lin& t : b.loopTerms) addTerm(t, gLoopConsts);
+  // (the refinement for precision) each loop term less one, inside the loop after its test: the test
+  // edge pays an iteration from the term (`3 - f` after `f < 4` below `4 - f`), not the constant
+  if (gLoopConsts)
+    for (const Lin& t : b.loopTerms) addTerm(Lin{t.sv, t.lv, t.c - 1}, true);
   for (std::size_t k = 0, end = base.size(); k < end; ++k)
     for (const auto& [x, a] : b.assigns)
       if (at(base[k].sv, x) != 0) addTerm(substT(base[k], x, a));
@@ -4013,6 +4020,9 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
   const std::vector<SegC> segs{SegC{std::make_shared<const Node>(body), pre, 0, post, 1}};
   return synthImpl(segs, 2, pre, why, contracts, rec, arrays, nullptr, nullptr);
 }
+
+LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
+LoopConstsScope::~LoopConstsScope() { gLoopConsts = false; }
 
 std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
                                             std::string* why,
