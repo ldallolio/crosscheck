@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "Cert.hpp"
+#include "PotSynth.hpp"
 
 namespace crosscheck::cert {
 
@@ -31,7 +32,8 @@ struct GraphCertResult {
 /// functions it may call. None, with the reason in `why`, if no certificate was found.
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
-                                                std::string* why, const ArraysC* arrays = nullptr);
+                                                std::string* why, const ArraysC* arrays = nullptr,
+                                                const RecCtxC* rec = nullptr);
 
 }  // namespace crosscheck::cert
 

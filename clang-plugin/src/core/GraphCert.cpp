@@ -157,6 +157,7 @@ struct MStmt {
   std::int64_t c = 0, hi = 0;
   std::optional<std::size_t> old;
   std::vector<MArg> args;
+  std::vector<std::size_t> xs;  // Frame: the variables put back
   MCondP cond;
   std::vector<MCondP> cs;
   MStmtP a, b, inc;
@@ -257,7 +258,15 @@ struct Parse {
         g.e = exp(sub(x, "e"));
         m->args.push_back(g);
       }
-    } else if (s == "frame") m->k = MStmt::Frame, m->a = stmt(sub(j, "body"));
+    } else if (s == "frame") {
+      m->k = MStmt::Frame, m->a = stmt(sub(j, "body"));
+      const J& xs = sub(j, "xs");
+      if (xs.t != J::Arr) ok = false;
+      for (const J& x : xs.a) {
+        if (x.t != J::Num || x.n < 0) ok = false;
+        else m->xs.push_back(static_cast<std::size_t>(x.n));
+      }
+    }
     else if (s == "read") m->k = MStmt::Read, m->w = nat(j, "w"), m->x = nat(j, "x"), m->arr = nat(j, "a"), m->e = exp(sub(j, "e"));
     else if (s == "assignU")
       m->k = MStmt::AssignU, m->w = nat(j, "w"), m->x = nat(j, "x"), m->hi = integer(j, "hi"), m->e = exp(sub(j, "e"));
@@ -511,7 +520,18 @@ NodeP lower(const MStmt* s, std::string& why) {
       return a && b ? lowerCond(s->w, s->cond.get(), a, b) : nullptr;
     }
     case MStmt::While: case MStmt::For: return why = "a loop inside a basic statement", nullptr;
-    case MStmt::Frame: return why = "a frame (a call that may run the caller again)", nullptr;
+    case MStmt::Frame: {
+      // a call that may run the caller again, the caller's own variables put back (Lean
+      // `ACmd.frame`, `PCmd.frame`)
+      NodeP body = lower(s->a.get(), why);
+      if (!body) return nullptr;
+      Node fr;
+      fr.kind = Node::Frame;
+      fr.keep = s->xs;
+      std::sort(fr.keep.begin(), fr.keep.end());
+      fr.c1 = body;
+      return mk(fr);
+    }
   }
   return nullptr;
 }
@@ -720,6 +740,18 @@ struct Annotator {
   /// with the assertion the checker's rule asks for before it (`Q[a/x]`, cells moved)
   Annot assignAnnot(const NodeP& c, const Assn& P0, std::size_t x, const PExp& a0) {
     const Assn P = forgetCells(P0, x);
+    if (a0.c == 0 && coeff(a0.sv, x) == 1 &&
+        std::all_of(a0.sv.begin(), a0.sv.end(), [](std::int64_t v) { return v == 0 || v == 1; }) &&
+        std::count(a0.sv.begin(), a0.sv.end(), 1) == 1) {
+      // `x := x` (an argument passed unchanged): nothing changes; the elimination, whose cap on the
+      // number of facts may drop some, would lose `lo >= lo0` before a call of the group
+      Assn Q;
+      for (const Lin& e : P) Q.push_back(subst(e, x, a0));
+      Q = dedupe(normalize(Q));  // trimmed, as the checker compares assertions
+      Assn Pq;
+      for (const Lin& e : Q) Pq.push_back(subst(e, x, a0));
+      return Annot{weaken(Pq, Q, c), Q};
+    }
     const std::size_t z = fresh;
     const PExp zv = unitE(z);
     Assn R;
@@ -889,6 +921,31 @@ struct Annotator {
         s.c2 = f2 ? weaken(p2, b->post, b->node) : b->node;
         return Annot{mk(s), Q};
       }
+      case Node::Frame: {
+        // after it: what the body leaves about the other variables, then what was known about the
+        // variables put back alone (Lean `frameOf`, `keptOf`, in this order)
+        auto a = run(n.c1, P);
+        if (!a) return std::nullopt;
+        auto touches = [&](const Lin& e) {
+          for (std::size_t x : n.keep)
+            if (coeff(e.sv, x) != 0) return true;
+          return false;
+        };
+        auto onlyIn = [&](const Lin& e) {
+          for (std::size_t x = 0; x < e.sv.size(); ++x)
+            if (e.sv[x] != 0 && !std::binary_search(n.keep.begin(), n.keep.end(), x)) return false;
+          return true;
+        };
+        Assn after;
+        for (const Lin& e : a->post)
+          if (!touches(e)) after.push_back(e);
+        for (const Lin& e : P)
+          if (onlyIn(e)) after.push_back(e);
+        Node fr = n;
+        fr.mid = a->post;
+        fr.c1 = a->node;
+        return Annot{mk(fr), after};
+      }
       case Node::Call: {
         if (n.f >= contracts.size() || !contracts[n.f]) return why = "a call of a function without a summary", std::nullopt;
         Assn Q;
@@ -954,6 +1011,14 @@ std::optional<std::set<std::size_t>> writesOf(const Node& n, const std::vector<s
         if (c.f >= contracts.size() || !contracts[c.f]) return false;
         w.insert(contracts[c.f]->mods.begin(), contracts[c.f]->mods.end());
         return true;
+      case Node::Frame: {  // what the body writes, but the variables put back (Lean `PCmd.writes`)
+        std::set<std::size_t> inner;
+        std::swap(inner, w);
+        if (!c.c1 || !go(*c.c1)) return false;
+        for (std::size_t x : c.keep) w.erase(x);
+        w.insert(inner.begin(), inner.end());
+        return true;
+      }
       default: return false;
     }
   };
@@ -981,7 +1046,8 @@ std::optional<std::int64_t> supLin(const Assn& p, const Lin& e) {
 
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
-                                                std::string* why, const ArraysC* arrays) {
+                                                std::string* why, const ArraysC* arrays,
+                                                const RecCtxC* rec) {
   if (arrays && arrays->empty()) arrays = nullptr;
   // while it runs, substitutions and eliminations follow the cells (`cert::ArraysScope`), and the
   // potentials' search reads the arrays (`synthesizeSegments`)
@@ -1197,6 +1263,22 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           cands.push_back(Lin{v, {}, g.c - cx * e.cmd->a.c});
         }
         u = p.src;
+      }
+    }
+    // the precondition's facts carried through such an assignment (`n <= n0` gives `n + j + 1 <= n0`
+    // after `n = n - j - 1`: the rank of a recursive call in the loop falls)
+    for (const GEdgeC& e : gb.es) {
+      if (e.cmd->kind != Node::Assign || coeff(e.cmd->a.sv, e.cmd->x) != 1) continue;
+      const std::size_t x = e.cmd->x;
+      Vec ev = e.cmd->a.sv;
+      ev[x] = 0;
+      if (std::all_of(ev.begin(), ev.end(), [](std::int64_t v) { return v == 0; })) continue;
+      for (const Lin& f : pre) {
+        const std::int64_t cx = coeff(f.sv, x);
+        if (cx == 0) continue;
+        Vec v(std::max(f.sv.size(), ev.size()), 0);
+        for (std::size_t k = 0; k < v.size(); ++k) v[k] = coeff(f.sv, k) - cx * coeff(ev, k);
+        cands.push_back(Lin{v, f.lv, f.c - cx * e.cmd->a.c});
       }
     }
   }
@@ -1708,7 +1790,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
 
     const auto t0 = std::chrono::steady_clock::now();
     std::optional<SegResult> r =
-        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms, elimTerms, loopDepths, relaxed);
+        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms, elimTerms, loopDepths, relaxed, rec);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;
       for (const auto& p : preds) np += p.size();

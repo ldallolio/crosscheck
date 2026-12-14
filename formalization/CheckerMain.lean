@@ -1122,6 +1122,17 @@ def parseArrPre (j : Json) : Except String ArrPre := do
       | _ => throw "an element of an array property is [array, offset]"),
     ← parseArr j "guards" parseLin, ← parseLin (← field j "fact")⟩
 
+/-- `{"recursive": {"group": [...], "index": i, "rank": r, "bound_cert": c, "post_certs": [...]}}`,
+    or none. -/
+def parseRecur (c : Json) :
+    Except String (Option (List (Nat × Lin) × Nat × Lin × QCert × List (Nat × List Nat))) :=
+  match c.getObjVal? "recursive" with
+  | .error _ => pure none
+  | .ok k => do
+    let grp ← parseArr k "group" fun g => do pure (← getNat g "index", ← parseLin (← field g "rank"))
+    pure (some (grp, ← getNat k "index", ← parseLin (← field k "rank"),
+      ← parsePotCert (← field k "bound_cert"), ← parseArr k "post_certs" parseFarkas))
+
 /-- `{"arrays": {"cells": [...], "properties": [...], "names": [...]}}`, or no arrays. -/
 def parseArrays (c : Json) : Except String ACtx :=
   match c.getObjVal? "arrays" with
@@ -1166,12 +1177,7 @@ def parsePotFile (j : Json) : Except String (List PotCertificate) := do
       ← match c.getObjVal? "scale" with
         | .error _ => pure 1
         | .ok _ => getNat c "scale",
-      ← match c.getObjVal? "recursive" with
-        | .error _ => pure none
-        | .ok k => do
-          let grp ← parseArr k "group" fun g => do pure (← getNat g "index", ← parseLin (← field g "rank"))
-          pure (some (grp, ← getNat k "index", ← parseLin (← field k "rank"),
-            ← parsePotCert (← field k "bound_cert"), ← parseArr k "post_certs" parseFarkas)),
+      ← parseRecur c,
       ← parseArrays c, arrayNamesOf c⟩
 
 /-- The same summaries (precondition, bound, postcondition, variables modified). -/
@@ -1296,6 +1302,9 @@ structure GraphCertificate where
   name : String
   vars : List String
   arrayNames : List String
+  /-- A function of a recursive group (theorem `MiniC.recGraph_sound`): the group, its own
+      index, its rank, the certificates of its bound and postcondition against its summary. -/
+  recur : Option (List (Nat × Lin) × Nat × Lin × QCert × List (Nat × List Nat))
   cert : GraphCert
   source : JStmt
   contracts : List (Option (String × FunCert))
@@ -1314,7 +1323,7 @@ def parseGraphFile (j : Json) : Except String (List GraphCertificate) := do
     let scale ← match c.getObjVal? "scale" with
       | .error _ => pure 1
       | .ok _ => getNat c "scale"
-    pure ⟨nameOf c "function", strList c "variables", arrayNamesOf c,
+    pure ⟨nameOf c "function", strList c "variables", arrayNamesOf c, ← parseRecur c,
       ⟨← parseArr c "pre" parseLin, ← parsePot (← field c "bound"), scale, ← parseArr c "post" parseLin, nodes,
         ← parseGTree (← field c "entry"), copies, exits, ← parseArrays c⟩,
       ← parseJStmt (← field src "body"), ← parseContracts c,
@@ -1333,11 +1342,33 @@ def runGraph (certs : List GraphCertificate) (leanIt : Bool := false) : IO UInt3
     for k in c.contracts do
       if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showFB F}"
     showArrayPres c.name c.vars c.cert.arrays c.arrayNames
-    let ok := checkGraph Γ c.cert c.source
-    let (okN, num) := match c.numeric with
-      | some (N, cN) => (qLe c.cert.pre 0 c.cert.bound (kq (c.cert.scale * N)) cN, s!", at most {N}")
-      | none => (true, "")
-    let rel := if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
+    -- a function of a recursive group (theorem `MiniC.recGraph_sound`): the group checked with
+    -- the certificates in the file of the same group and the same contracts; its number bounds
+    -- its summary's bound
+    let ok := match c.recur with
+      | some (grp, _, _, _, _) =>
+        let members := certs.filter (fun m => (match m.recur with
+          | some (g', _, _, _, _) => g' == grp | none => false) &&
+          sameContracts (m.contracts.map (·.map (·.2))) Γ)
+        let rgs := members.filterMap (fun m => m.recur.map fun (_, i, rk, bc, pcs) =>
+          (⟨i, rk, m.cert, m.source, bc, pcs⟩ : RecGraph))
+        recGraphGroupOk Γ grp rgs
+      | none => checkGraph Γ c.cert c.source
+    let numPot := match c.recur with
+      | some (_, i, _, _, _) => match Γ[i]? with
+        | some (some F) => some (funPot F, 1)
+        | _ => none
+      | none => some (c.cert.bound, c.cert.scale)
+    let (okN, num) := match c.numeric, numPot with
+      | some (N, cN), some (A, d) => (qLe c.cert.pre 0 A (kq (d * N)) cN, s!", at most {N}")
+      | some _, none => (false, "")
+      | none, _ => (true, "")
+    let rel := match c.recur with
+      | some (grp, _, _, _, _) =>
+        let others := (List.range c.contracts.length).filter (fun k =>
+          (c.contracts.getD k none).isSome && (grp.lookup k).isNone)
+        s!" (recursive group of {grp.length} function(s){if others.isEmpty then "" else ", relative to the assumed contracts"})"
+      | none => if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
     let ok := ok && okN
     -- `--lean`: the certificate and its source as Lean terms (for examples checked by `decide`)
     if leanIt then

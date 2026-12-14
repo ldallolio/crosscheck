@@ -500,7 +500,14 @@ last created (`0`) to the first. Each certificate holds:
   `arrays` (optional: the cells and the assumed properties of the arrays the function reads, as
   in certificates with potentials; the leaves are then checked by `checkPotR` with them, and
   the precondition, bound and postcondition are read with each cell holding its element; the
-  checker prints the properties as `ASSUMED`);
+  checker prints the properties as `ASSUMED`), `recursive` (optional: a function of a recursive
+  group, as in certificates with potentials: `group` (`[{index, rank}]`), `index`, `rank`,
+  `bound_cert` (a `QCert`: the graph's bound at most the summary's), `post_certs`; Lean
+  `RecGraph`, `recGraphOk`, `recGraphGroupOk`, `MiniC.recGraph_sound`. The leaves are checked
+  with the group's ranks (`checkGraphR`); divisor 1 and no arrays; every variable a leaf writes
+  among the summary's `mods`; the certificates of the file with the same group and contracts
+  are checked together, and each member of the group must have one; `numeric` bounds the
+  summary's bound);
 - `nodes`: the copies, each `{src, inv, pot}`: the source node, its invariant (a list of `Lin`)
   and its potential;
 - `entry`: the case tree from the precondition and the bound to the copies of node `0`;

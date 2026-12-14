@@ -130,7 +130,8 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<Lin>& testTerms = {}, bool light = false,
                                             const std::vector<Lin>& constTerms = {},
                                             const std::vector<Lin>& onlyTerms = {},
-                                            const std::vector<int>& loopDepths = {}, bool relaxed = false);
+                                            const std::vector<int>& loopDepths = {}, bool relaxed = false,
+                                            const RecCtxC* rec = nullptr);
 
 /// Graph certificates, the refinement for precision: while one lives, the terms of loop tests with
 /// the same linear part and different constants are kept apart (`20 - f` and `8 - f` of two loops
