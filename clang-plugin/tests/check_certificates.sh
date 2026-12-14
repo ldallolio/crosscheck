@@ -249,8 +249,8 @@ PY
 if "$checker" "$out/split_lower.json" | grep -q '^ACCEPTED'; then echo "splitLoop mutation lower accepted"; exit 1; fi
 # bits: a call of itself on n / 2, bound 3 + 6 log2 max(1, 2 n) (Lean `FunCert.lgb`, `LgCert`).
 # Must be rejected: the logarithm's coefficient or the constant lowered, the logarithm removed,
-# the value 2 n defined as n (the last call, on 0, no longer frees a unit), a rule `half` (which
-# frees a unit) replaced by `same`.
+# the value 2 n defined as n (the last call, on 0, no longer frees a unit), a rule `down` (which
+# frees a unit) replaced by `up` with no shift.
 grep -qF 'ACCEPTED bits: potential 3 + 6 * log2(max(1, 2*bits::n))' "$out/rec.chk" &&
   grep -q '^VALIDATED bits' "$out/rec.chk" || { cat "$out/rec.chk"; echo "bits not certified with a logarithm"; exit 1; }
 python3 - "$out" <<'PY'
@@ -273,8 +273,9 @@ def def_n(c):
 def half_same(c):
     def walk(x):
         if isinstance(x, dict):
-            if "half" in x:
-                x["same"] = x.pop("half")[0]
+            if "down" in x:
+                x["up"] = x.pop("down")[0]
+                x["k"] = 0
                 return True
             return any(walk(v) for v in x.values())
         if isinstance(x, list):
@@ -600,4 +601,46 @@ for fn, name, change in (("sum", "low", low), ("gcd", "unsplit", unsplit), ("dir
 PY
 for m in low unsplit src drop fact source scale2 scale0; do
   if "$checker" "$out/gm_$m.json" | grep -q '^ACCEPTED'; then echo "graph mutation $m accepted"; exit 1; fi
+done
+
+# Logarithmic terms in graph certificates (Lean `LgCert`: `up`, `down`, `bound`): halvings, digits
+# and stages of logarithmic.cpp accepted with a logarithm (stages: a number below 100). Must be rejected: a shift `down k` one
+# larger (frees more than the division gives), a `bound m` one smaller (the number below the
+# logarithm's largest value).
+"$tool" --all --opt=minic --opt=pot-certificates="$out/glog.pot.json" \
+  --opt=graph-certificates="$out/g_log.json" "$(dirname "$0")/certificates/logarithmic.cpp" -- -std=c++20 -I"$inc" "$@" \
+  >/dev/null 2>&1 || true
+"$checker" "$out/g_log.json" >"$out/g_log.chk" || { cat "$out/g_log.chk"; echo "a graph certificate of logarithmic.cpp rejected"; exit 1; }
+for f in halvings digits; do
+  grep -q "^ACCEPTED $f: graph certificate.*log2" "$out/g_log.chk" || { cat "$out/g_log.chk"; echo "$f: no logarithmic graph certificate"; exit 1; }
+done
+# stages: `len >>= 2` from 1024, a number below 100 (a linear potential gives 6144)
+grep -Eq "^ACCEPTED stages: graph certificate of [0-9]+ node copies, bound [0-9]{1,2}," "$out/g_log.chk" ||
+  { cat "$out/g_log.chk"; echo "stages: no logarithmic graph certificate"; exit 1; }
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+d = json.load(open(f"{out}/g_log.json"))
+cert = {c["function"]: c for c in d["certificates"]}
+def bump(key, field, by):
+    def change(c):
+        found = []
+        def walk(x):
+            if isinstance(x, dict):
+                if key in x and field in x and not found:
+                    x[field] += by
+                    found.append(1)
+                for v in x.values(): walk(v)
+            elif isinstance(x, list):
+                for v in x: walk(v)
+        walk(c)
+        if not found: raise SystemExit(f"no rule {key}")
+    return change
+for fn, name, change in (("halvings", "down", bump("down", "k", 1)), ("digits", "bound", bump("bound", "m", -1))):
+    c = json.loads(json.dumps(cert[fn]))
+    change(c)
+    json.dump({**d, "certificates": [c]}, open(f"{out}/glm_{name}.json", "w"))
+PY
+for m in down bound; do
+  if "$checker" "$out/glm_$m.json" | grep -q '^ACCEPTED'; then echo "logarithm mutation $m accepted"; exit 1; fi
 done

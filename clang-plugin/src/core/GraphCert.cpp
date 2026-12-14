@@ -441,6 +441,9 @@ NodeP storeOf(std::uint64_t w, std::size_t x, std::vector<PExp> cs) {
   return cs.empty() ? nHavoc(w, x) : nHavocC(w, x, std::move(cs));
 }
 
+/// The divisions of the function lowered last, `x = y / c` with `c >= 2` (`y` a variable): `x`, `y`
+thread_local std::vector<std::pair<std::size_t, std::size_t>> gDivs;
+
 NodeP divOf(std::uint64_t w, std::size_t x, int op, const PExp& y, std::int64_t c) {
   const PExp xv = unitE(x);
   std::vector<PExp> f1, f2;
@@ -495,6 +498,7 @@ NodeP lower(const MStmt* s, std::string& why) {
       }
       const std::size_t t = *s->old;
       if (t == s->x || t == kChoiceVar || t == kCostVar) return why = "a division outside the fragment", nullptr;
+      if (s->op == 0 && s->c >= 2) gDivs.push_back({s->x, t});
       return nSeq(nAssign(0, t, *a), divOf(s->w, s->x, s->op, unitE(t), s->c));
     }
     case MStmt::Cost: return nHavoc(s->w, kCostVar);
@@ -880,7 +884,17 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   JStmtP body = ps.jstmt(*src.get("body"));
   if (!ps.ok) return fail("internal: the source is not mini-C");
   GBuild gb;
+  gDivs.clear();
   if (!buildG(gb, body.get(), 0, 1, 3, 3, 2)) return fail(gb.why.empty() ? "the source is outside the fragment" : gb.why);
+  // logarithmic terms: twice what is divided by a constant, before and after (`n = n / 10`: `t = n`,
+  // then `10 n <= t`; twice, so that the last division, of 1 to 0, frees a unit: `log2(2 t) >= 1`),
+  // a few (the checker compares logarithmic terms by position: one per variable)
+  std::vector<Lin> logTerms;
+  for (const auto& [x, t] : gDivs)
+    for (std::size_t v : {x, t}) {
+      const Lin l{vsmul(2, unitVec(v)), {}, 0};
+      if (logTerms.size() < 4 && std::find(logTerms.begin(), logTerms.end(), l) == logTerms.end()) logTerms.push_back(l);
+    }
   const std::size_t E = gb.es.size(), N = gb.next;
   // the checker's number of the edge made `i`-th
   auto edgeNo = [&](std::size_t i) { return E - 1 - i; };
@@ -1631,6 +1645,20 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // (b) a test outside loops that decides a later one on every path between them (`ix < 2^27`
   // before `ix < 0x3e99999a`, the paths joined in between), and with (c) below; searched light, kept only if its
   // bound is lower (the number, else with every variable at 100 and 1000)
+  // whether `r`'s bound is lower than `r0`'s: the number, else with every variable at 100 and 1000
+  // (a bound a few units higher on small inputs and lower in its growth is lower)
+  auto betterThan = [&](const GraphCertResult& r0, const GraphCertResult& r) -> bool {
+    if (r0.numeric && r.numeric) return r.numeric->first < r0.numeric->first;
+    bool lower = false;
+    for (const long double v : {100.0L, 1000.0L}) {
+      const std::optional<long double> a = potAt(r0.cert.bound, v), b = potAt(r.cert.bound, v);
+      if (!a || !b) return false;
+      const long double x = *a / static_cast<long double>(r0.cert.scale), y = *b / static_cast<long double>(r.cert.scale);
+      if (y > x) return false;
+      lower = lower || (v >= 1000 && y < x);
+    }
+    return lower;
+  };
   auto refine = [&](GraphCertResult r0) -> GraphCertResult {
     std::vector<std::optional<std::set<std::size_t>>> wr(E);
     for (std::size_t i = 0; i < E; ++i) wr[i] = writesOf(*gb.es[i].cmd, contracts);
@@ -1729,17 +1757,25 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     // pays its iterations from its term at the test, so the constant at its head is not the cost of
     // one iteration)
     const bool loopConsts = !loopTerms.empty();
+    // (d) the logarithms of what is divided (`logTerms`)
     const bool dbg = std::getenv("CROSSCHECK_GRAPH_DEBUG") != nullptr;
     if (dbg)
       std::fprintf(stderr, "[graph] refinement for precision: %zu predicates on %zu nodes%s\n", npreds, nnodes,
                    loopConsts ? ", loop terms by constant" : "");
-    if (npreds == 0 && !loopConsts) return r0;
+    if (npreds == 0 && !loopConsts && logTerms.empty()) return r0;
     std::string w;
     std::optional<GraphCertResult> r;
     {
       std::optional<LoopConstsScope> scope;
       if (loopConsts) scope.emplace();
       r = attempt(preds, w, true);
+      if (!logTerms.empty()) {
+        LogTermsScope logs(logTerms);
+        std::string wl;
+        std::optional<GraphCertResult> rl = attempt(preds, wl, true);
+        if (dbg) std::fprintf(stderr, "[graph] refinement for precision with logarithms: %s\n", rl ? "found" : wl.c_str());
+        if (rl && (!r || betterThan(*r, *rl))) r = std::move(rl);
+      }
     }
     if (!r && loopConsts && npreds > 0) r = attempt(preds, w, true);
     if (dbg && !r) std::fprintf(stderr, "[graph] refinement for precision: none (%s)\n", w.c_str());
@@ -1747,20 +1783,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       std::fprintf(stderr, "[graph] refinement for precision: %llu against %llu\n", (unsigned long long)r->numeric->first,
                    (unsigned long long)r0.numeric->first);
     if (!r) return r0;
-    if (r0.numeric && r->numeric) return r->numeric->first < r0.numeric->first ? std::move(*r) : r0;
-    bool lower = false;
-    for (const long double v : {100.0L, 1000.0L}) {
-      const std::optional<long double> a = potAt(r0.cert.bound, v), b = potAt(r->cert.bound, v);
-      if (!a || !b) {
-        if (dbg) std::fprintf(stderr, "[graph] refinement for precision: a bound with other terms\n");
-        return r0;
-      }
-      const long double x = *a / static_cast<long double>(r0.cert.scale), y = *b / static_cast<long double>(r->cert.scale);
-      if (dbg) std::fprintf(stderr, "[graph] refinement for precision: at %Lg, %Lg against %Lg\n", v, y, x);
-      // (at large values: a bound a few units higher on small inputs and lower in its growth is kept)
-      if (v >= 100 && y > x) return r0;
-      lower = lower || (v >= 1000 && y < x);
-    }
+    const bool lower = betterThan(r0, *r);
     if (dbg) std::fprintf(stderr, "[graph] refinement for precision: %s\n", lower ? "kept" : "not lower");
     return lower ? std::move(*r) : r0;
   };
@@ -1796,6 +1819,14 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     // searches may run up to the clock)
     if (auto r = attempt(preds, w, true)) return r;
   }
+  }
+  // then with the logarithms of what is divided
+  if (!logTerms.empty()) {
+    cands = cands0;
+    retryPairs = false;
+    LogTermsScope logs(logTerms);
+    std::string w;
+    if (auto r = attempt(none, w, false)) return r;
   }
   // last, the graph as it is with the relaxed linear search (`synthesizeSegments`)
   if (!constTerms.empty()) {

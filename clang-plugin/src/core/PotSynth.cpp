@@ -669,6 +669,7 @@ thread_local std::size_t gTermCap = 0;            ///< the cap of the linear sea
 thread_local bool gNoMatch = false;               ///< graph, the last stage: matches only where they cost nothing, with credit
 thread_local bool gConstOver = false;             ///< graph, the last stage: the extra terms beyond the cap
 thread_local bool gLoopConsts = false;            ///< graph, the refinement for precision: loop terms kept by constant
+thread_local const std::vector<Lin>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide (`LogTermsScope`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
@@ -2965,6 +2966,8 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     };
     if (rec)
       for (const Lin& t : rec->logTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}));
+    if (gLogTerms)
+      for (const Lin& t : *gLogTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}));
     for (const PExp& e : callArgs) cellFor(e);
     // what each becomes before an assignment (once)
     const std::vector<CellC> first = logAc.cells;
@@ -3003,10 +3006,10 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         b.loopTermDepth.push_back(gLoopDepths && i < gLoopDepths->size() ? (*gLoopDepths)[i] : 0);
   for (const Lin& t : testTermsIn) b.testTerms.push_back(t);
   for (const Lin& t : constTermsIn) b.constTerms.push_back(t);
-  // The facts of the logarithms, from the premises (Lean `LgCert`): each at least 0; one at least 1
-  // below another whose argument is at least 2 and at least twice its own (`half`); at most another
-  // whose argument is at least its own (`same`); 0 when its argument is at most 1 (`small`); at most
-  // 1 above another whose argument is at least half its own (`dbl`). Only the searches read them: the
+  // The facts of the logarithms, from the premises (Lean `LgCert`): each at least 0; at most `k`
+  // where its argument is below `2^(k+1)` (`bound`); `k` below another whose argument is at least
+  // `2^k` and at least `2^k` times its own (`down`); at most `k` above another whose argument is at
+  // least its own divided by `2^k` (`up`). Only the searches read them: the
   // certificate's comparisons prove them again (`potCert`).
   std::vector<CellC> logs;
   {
@@ -3022,16 +3025,28 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       };
       for (const CellC& ci : logs) {
         o.prem.push_back(Lin{vsmul(-1, unitVec(ci.code)), {}, 0});
-        if (farkas(P, comb(el(ci), 1, Lin{}, 0, -1))) o.prem.push_back(Lin{unitVec(ci.code), {}, 0});
+        // at most `k` where the argument is below `2^(k+1)`
+        if (const std::optional<std::int64_t> u = supOf(P, el(ci))) {
+          std::int64_t k = 0;
+          while (k < 62 && (std::int64_t(2) << k) <= *u) ++k;
+          o.prem.push_back(Lin{unitVec(ci.code), {}, -k});
+        }
         for (const CellC& cj : logs) {
           if (ci.code == cj.code) continue;
           const Lin d{vadd(unitVec(ci.code), vsmul(-1, unitVec(cj.code))), {}, 0};
-          if (farkas(P, comb(el(ci), 2, el(cj), -1, 0)) && farkas(P, comb(el(cj), -1, Lin{}, 0, 2)))
-            o.prem.push_back(Lin{d.sv, {}, 1});
-          else if (farkas(P, comb(el(ci), 1, el(cj), -1, 0)))
-            o.prem.push_back(d);
-          else if (farkas(P, comb(el(ci), 1, el(cj), -2, 0)))
-            o.prem.push_back(Lin{d.sv, {}, -1});
+          // `k` below where `2^k x <= y` and `2^k <= y` (the largest `k` up to a few), else at
+          // most `k` above where `x <= 2^k y` (the smallest)
+          bool down = false;
+          for (std::int64_t k = 6; k >= 1 && !down; --k) {
+            const std::int64_t p = std::int64_t(1) << k;
+            if (farkas(P, comb(el(cj), -1, Lin{}, 0, p)) && farkas(P, comb(el(ci), p, el(cj), -1, 0)))
+              o.prem.push_back(Lin{d.sv, {}, k}), down = true;
+          }
+          for (std::int64_t k = 0; k <= 2 && !down; ++k)
+            if (farkas(P, comb(el(ci), 1, el(cj), -(std::int64_t(1) << k), 0))) {
+              o.prem.push_back(Lin{d.sv, {}, -k});
+              break;
+            }
         }
       }
     }
@@ -4023,6 +4038,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
 LoopConstsScope::~LoopConstsScope() { gLoopConsts = false; }
+LogTermsScope::LogTermsScope(const std::vector<Lin>& terms) { gLogTerms = &terms; }
+LogTermsScope::~LogTermsScope() { gLogTerms = nullptr; }
 
 std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
                                             std::string* why,
@@ -4145,6 +4162,8 @@ bool potReadable(const Node& n) {
   }
 }
 
+constexpr std::uint64_t kLgShift = 30;  ///< the largest power of two tried in comparisons of logarithms
+
 std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<std::pair<std::uint64_t, Lin>>& B,
                                const std::vector<std::pair<std::uint64_t, Lin>>& A) {
   auto lc = [](const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k) {
@@ -4157,18 +4176,23 @@ std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<std::pair<std::u
     const auto& [qA, y] = tA;
     LgCertC g;
     std::optional<Farkas> f1, f2;
-    // preferred: `half` (frees the coefficient), then `small`, `same`, `dbl` (costs it)
-    if (qB <= qA && (f1 = farkas(P, lc(x, 2, y, -1, 0))) && (f2 = farkas(P, lc(y, -1, Lin{}, 0, 2)))) {
-      g.kind = LgCertC::Half, g.c1 = *f1, g.c2 = *f2, m.gain += qB;
-    } else if ((f1 = farkas(P, lc(x, 1, Lin{}, 0, -1)))) {
-      g.kind = LgCertC::Small, g.c1 = *f1;
-    } else if (qB <= qA && (f1 = farkas(P, lc(x, 1, y, -1, 0)))) {
-      g.kind = LgCertC::Same, g.c1 = *f1;
-    } else if (qB <= qA && (f1 = farkas(P, lc(x, 1, y, -2, 0)))) {
-      g.kind = LgCertC::Dbl, g.c1 = *f1, m.cost += qB;
-    } else {
-      return std::nullopt;
+    // preferred: `down` with the largest shift (frees the most), then what costs least of `up`
+    // (`x <= 2^k y`) and `bound` (`x < 2^(k+1)`), `k` the smallest
+    bool found = false;
+    if (qB <= qA)
+      for (std::uint64_t k = kLgShift; k >= 1 && !found; --k) {
+        const std::int64_t p = std::int64_t(1) << k;
+        if ((f2 = farkas(P, lc(y, -1, Lin{}, 0, p))) && (f1 = farkas(P, lc(x, p, y, -1, 0))))
+          g.kind = LgCertC::Down, g.k = k, g.c1 = *f1, g.c2 = *f2, m.gain += qB * k, found = true;
+      }
+    for (std::uint64_t k = 0; k <= kLgShift && !found; ++k) {
+      const std::int64_t p = std::int64_t(1) << k;
+      if ((f1 = farkas(P, lc(x, 1, Lin{}, 0, 1 - 2 * p))))
+        g.kind = LgCertC::Bound, g.k = k, g.c1 = *f1, m.cost += qB * k, found = true;
+      else if (qB <= qA && (f1 = farkas(P, lc(x, 1, y, -p, 0))))
+        g.kind = LgCertC::Up, g.k = k, g.c1 = *f1, m.cost += qB * k, found = true;
     }
+    if (!found) return std::nullopt;
     m.certs.push_back(g);
   }
   return m;
@@ -4192,7 +4216,18 @@ std::optional<QCert> potLeCert(const Assn& P, std::uint64_t w, Pot B, Pot A) {
 }
 
 std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A) {
-  if (!A.lg.empty()) return std::nullopt;  // the checker's number has no logarithmic terms
+  if (!A.lg.empty()) {
+    // each logarithm at most `k` where its argument is below `2^(k+1)` (Lean `LgCert.bound`)
+    const std::optional<LgCmp> m = lgCompare(pre, A.lg, {});
+    if (!m) return std::nullopt;
+    Pot R = A;
+    R.lg.clear();
+    R.k += m->cost;
+    std::optional<std::pair<std::uint64_t, QCert>> r = numericBound(pre, R);
+    if (!r) return std::nullopt;
+    r->second.lg = m->certs;
+    return r;
+  }
   if (!feasible(pre)) return std::nullopt;  // nothing runs: no number worth reporting
   QCert qc;
   if (!A.po.empty()) {

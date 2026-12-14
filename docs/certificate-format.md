@@ -315,9 +315,10 @@ Farkas certificate per sublist of the terms, Lean `potLe`):
 With logarithmic terms, either form has a field `"lg": [...]` (Lean `QCert.lg`, `lgLe`): one entry
 per logarithmic term `q' log2(x)` of `B`, compared with the term `q log2(y)` of `A` at the same
 position (a missing term is `0`), each inequality a Farkas certificate `f` under the assertion:
-`{"same": f}` (`x <= y`, `q' <= q`), `{"half": [f1, f2]}` (`2x <= y` and `2 <= y`, `q' <= q`;
-frees `q'`, added to `A`'s constant), `{"small": f}` (`x <= 1`: the term is `0`) or `{"dbl": f}`
-(`x <= 2y`, `q' <= q`; costs `q'`, added to `B`'s constant). The rest of the potentials is then
+`{"up": f, "k": k}` (`x <= 2^k y`, `q' <= q`; costs `k q'`, added to `B`'s constant),
+`{"down": [f1, f2], "k": k}` (`2^k x <= y` and `2^k <= y`, `q' <= q`; frees `k q'`, added to `A`'s
+constant) or `{"bound": f, "m": m}` (`x <= 2^(m+1) - 1`: the logarithm is at most `m`; costs
+`m q'`, added to `B`'s constant), with `k`, `m` at most 256. The rest of the potentials is then
 compared as above, without their logarithmic terms (Lean `qLe`, `qLe0`).
 
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |

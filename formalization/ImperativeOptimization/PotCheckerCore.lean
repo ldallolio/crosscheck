@@ -122,16 +122,17 @@ inductive ExCert where
 
 /-- How a logarithmic term of the smaller potential compares with the one of the larger at the same
     position (`x` its argument, `y` the other's):
-    - `same`: `x ≤ y`, and its coefficient at most the other's;
-    - `half`: `2 x ≤ y` and `2 ≤ y`: its logarithm is at least one less, which frees its coefficient
-      (certificates of `2 x ≤ y` and `2 ≤ y`; if `x ≤ 0` its logarithm is `0` and the other's at least 1);
-    - `small`: `x ≤ 1`: it is `0`;
-    - `dbl`: `x ≤ 2 y`: its logarithm is at most one more, which costs its coefficient. -/
+    - `up k`: `x ≤ 2^k y`, and its coefficient at most the other's: its logarithm is at most `k`
+      more, which costs `k` times its coefficient (`k = 0`: at most the other's);
+    - `down k`: `2^k x ≤ y` and `2^k ≤ y`, its coefficient at most the other's: its logarithm is at
+      least `k` less, which frees `k` times its coefficient (if `x ≤ 0` its logarithm is `0` and the
+      other's at least `k`);
+    - `bound m`: `x ≤ 2^(m+1) - 1`: its logarithm is at most `m`, which costs `m` times its
+      coefficient (`m = 0`: it is `0`). -/
 inductive LgCert where
-  | same (c : Nat × List Nat)
-  | half (c₁ c₂ : Nat × List Nat)
-  | small (c : Nat × List Nat)
-  | dbl (c : Nat × List Nat)
+  | up (k : Nat) (c : Nat × List Nat)
+  | down (k : Nat) (c₁ c₂ : Nat × List Nat)
+  | bound (m : Nat) (c : Nat × List Nat)
   deriving Repr
 
 /-- A certificate of `w + B ≤ A`: the comparison of the whole potentials as polynomials
@@ -209,14 +210,13 @@ def qLe0 (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
 def lgZero : Nat × Lin := (0, Lin.const 0)
 
 /-- One logarithmic term of `B` against the one of `A` at the same position: whether it is shown,
-    what it frees on `A`'s side (`half`) and what it costs on `B`'s side (`dbl`). -/
+    what it frees on `A`'s side (`down`) and what it costs on `B`'s side (`up`, `bound`). -/
 def lgOne (P : List Lin) (tB tA : Nat × Lin) : LgCert → Bool × Nat × Nat
-  | .same c => (decide (tB.1 ≤ tA.1) && entails1 P (tB.2.add (tA.2.smul (-1))) c, 0, 0)
-  | .half c₁ c₂ =>
-      (decide (tB.1 ≤ tA.1) && entails1 P ((tB.2.smul 2).add (tA.2.smul (-1))) c₁ &&
-        entails1 P ((Lin.const 2).add (tA.2.smul (-1))) c₂, tB.1, 0)
-  | .small c => (entails1 P (tB.2.add (Lin.const (-1))) c, 0, 0)
-  | .dbl c => (decide (tB.1 ≤ tA.1) && entails1 P (tB.2.add (tA.2.smul (-2))) c, 0, tB.1)
+  | .up k c => (decide (tB.1 ≤ tA.1) && entails1 P (tB.2.add (tA.2.smul (-(2 ^ k : Int)))) c, 0, tB.1 * k)
+  | .down k c₁ c₂ =>
+      (decide (tB.1 ≤ tA.1) && entails1 P ((tB.2.smul (2 ^ k : Int)).add (tA.2.smul (-1))) c₁ &&
+        entails1 P ((Lin.const (2 ^ k : Int)).add (tA.2.smul (-1))) c₂, tB.1 * k, 0)
+  | .bound m c => (entails1 P (tB.2.add (Lin.const (1 - 2 ^ (m + 1) : Int))) c, 0, tB.1 * m)
 
 /-- The logarithmic terms of `B` against those of `A`, one certificate per term of `B` (a missing term
     of `A` is `0`; the other terms of `A` are left out, being at least `0`): whether they are shown,

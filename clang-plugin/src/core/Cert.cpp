@@ -1700,10 +1700,11 @@ std::string pc(const QCert& c) {
       const LgCertC& g = c.lg[i];
       lg += i ? "," : "";
       switch (g.kind) {
-        case LgCertC::Same: lg += "{\"same\":" + fk(g.c1) + "}"; break;
-        case LgCertC::Half: lg += "{\"half\":[" + fk(g.c1) + "," + fk(g.c2) + "]}"; break;
-        case LgCertC::Small: lg += "{\"small\":" + fk(g.c1) + "}"; break;
-        case LgCertC::Dbl: lg += "{\"dbl\":" + fk(g.c1) + "}"; break;
+        case LgCertC::Up: lg += "{\"up\":" + fk(g.c1) + ",\"k\":" + std::to_string(g.k) + "}"; break;
+        case LgCertC::Down:
+          lg += "{\"down\":[" + fk(g.c1) + "," + fk(g.c2) + "],\"k\":" + std::to_string(g.k) + "}";
+          break;
+        case LgCertC::Bound: lg += "{\"bound\":" + fk(g.c1) + ",\"m\":" + std::to_string(g.k) + "}"; break;
       }
     }
     lg += "]";

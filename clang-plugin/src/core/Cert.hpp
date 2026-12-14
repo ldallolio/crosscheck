@@ -404,11 +404,12 @@ struct CaseTreeC {
 /// Lean `QCert`: a comparison of potentials, as polynomials (`poly`), or, with exponential terms,
 /// one comparison per exponential term (`ex`) and the linear parts (`base`, a tree of cases).
 /// Lean `LgCert`: how one logarithmic term of the smaller potential compares with the one of the
-/// larger at the same position (`x` its argument, `y` the other's): `Same` (`x <= y`), `Half`
-/// (`2 x <= y` and `2 <= y`: frees its coefficient), `Small` (`x <= 1`: it is 0), `Dbl` (`x <= 2 y`:
-/// costs its coefficient).
+/// larger at the same position (`x` its argument, `y` the other's): `Up` (`x <= 2^k y`: costs `k`
+/// times its coefficient), `Down` (`2^k x <= y` and `2^k <= y`: frees `k` times its coefficient),
+/// `Bound` (`x <= 2^(k+1) - 1`: costs `k` times its coefficient).
 struct LgCertC {
-  enum Kind { Same, Half, Small, Dbl } kind = Same;
+  enum Kind { Up, Down, Bound } kind = Up;
+  std::uint64_t k = 0;
   Farkas c1, c2;
 };
 
