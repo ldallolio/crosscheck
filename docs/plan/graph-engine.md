@@ -301,3 +301,18 @@ candidate terms (`ConstVarsScope`): `ludcmp_init` lower. Each half of `fft_bit_r
 certified alone; the whole function is not: the first search keeps 8 terms for the whole function
 and the bit reversal's terms (`i`, `j`, `m`) take most of them; with 12 HiGHS reaches its
 iteration limit. Next idea: terms chosen per loop nest (per region of the graph), not one list.
+
+Measured and set aside (6, 2026-12-15): for `fft_bit_reduct`, functions with several outermost
+loops given candidate terms per loop (each loop, and the tests of no loop, with room for 8; a loop's
+terms only where the loop can still be reached, not outside it if they mention a variable another
+loop writes; none of variables dead at a copy, or not yet set in the entry's segment; tests that end
+no loop as plain terms, before the others: `if (j > i)`). The search then has the 22 terms the
+function needs, but HiGHS gives no answer (also with ten times the iterations, 3 minutes).
+On the benchmarks: TPDB 5 lost (Benamram amir1/6/7/9, Lommen non_linear18), 7 higher, 1 gained
+(Lommen size02). Ordering the tests that end a loop first, alone and for every function: about 20
+bounds lower (`zig` 26,121 -> 1,584, `walk` 22,295 -> 11,005) but 5 TPDB higher (DivMinus2,
+Gothenburg x2, t13, realbubble). Local branch `per-nest-setaside`. Lesson, again: changes to the
+first search's terms move many functions; such a change needs to be a retry. For `fft`, the size
+of the linear program is the obstacle (about 250 obligations over 40 nodes and 22 terms): a
+search by loop nest (one linear program per outermost loop, joined at the edges between them)
+would be the next step.
