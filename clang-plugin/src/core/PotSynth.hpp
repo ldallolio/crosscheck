@@ -152,6 +152,14 @@ struct LoopConstsScope {
   LoopConstsScope(const LoopConstsScope&) = delete;
   LoopConstsScope& operator=(const LoopConstsScope&) = delete;
 };
+/// Graph certificates: while one lives, the variables of `vals` (each only ever holds one constant
+/// in the function) are those constants in the candidate terms of the searches.
+struct ConstVarsScope {
+  explicit ConstVarsScope(const std::vector<std::pair<std::size_t, std::int64_t>>& vals);
+  ~ConstVarsScope();
+  ConstVarsScope(const ConstVarsScope&) = delete;
+  ConstVarsScope& operator=(const ConstVarsScope&) = delete;
+};
 /// Graph certificates: the light attempts (copies by signs, refinement), when their search fails,
 /// try a linear search again with the open signs split as cases before any term is matched.
 /// While a scope lives: `Off`, not tried (a first pass over the tests to split on); `Only`, tried

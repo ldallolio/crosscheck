@@ -291,4 +291,13 @@ round, so the search found only a quadratic bound. A loop's test under a geometr
 (also `x = y` after `y = a x`) gives the term `a (n - x) + (a - 1) x` (`2n - lim`) among the first
 search's terms, only for loops with a loop inside (with a body of constant cost the gap is better:
 the term raised three TPDB bounds). Test `doublingNest` (linear bound). TACLeBench
-`fft_bit_reduct` is still uncertified: its comparisons open more than six signs.
+`fft_bit_reduct` is still uncertified (see below).
+
+Done (5, part): the comparisons of a function with logarithms were proved from the facts of the
+logarithms that only the search reads (`Ob::premN`), so the checker rejected the certificate of a
+halving loop inside a loop; they are now proved from the premises the checker has (test
+`halvingInLoop`). A variable that only ever holds one constant (`n = 2048`) is that constant in the
+candidate terms (`ConstVarsScope`): `ludcmp_init` lower. Each half of `fft_bit_reduct` is now
+certified alone; the whole function is not: the first search keeps 8 terms for the whole function
+and the bit reversal's terms (`i`, `j`, `m`) take most of them; with 12 HiGHS reaches its
+iteration limit. Next idea: terms chosen per loop nest (per region of the graph), not one list.

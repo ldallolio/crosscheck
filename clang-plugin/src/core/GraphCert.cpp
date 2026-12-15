@@ -1620,6 +1620,73 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     }
     elimTerms = elim;
   }
+  // a variable that only ever holds one constant (every write an assignment of it: `n = 2048`) is
+  // that constant in the terms: `n - 1 - i` and `2047 - i` are one term, `n - 1` none (each
+  // otherwise takes a place among the first search's terms and opens signs); here and in the
+  // terms the searches make (`ConstVarsScope`)
+  std::vector<std::pair<std::size_t, std::int64_t>> consts;
+  {
+    std::map<std::size_t, std::optional<std::int64_t>> val;  // none: another value written
+    bool all = true;
+    std::function<void(const Node&)> go = [&](const Node& c) {
+      switch (c.kind) {
+        case Node::Assign: {
+          const bool k = std::all_of(c.a.sv.begin(), c.a.sv.end(), [](std::int64_t v) { return v == 0; });
+          auto [it, fresh] = val.emplace(c.x, k ? std::optional<std::int64_t>(c.a.c) : std::nullopt);
+          if (!fresh && it->second && (!k || *it->second != c.a.c)) it->second.reset();
+          break;
+        }
+        case Node::Seq: case Node::Ite:
+          if (c.c1) go(*c.c1);
+          if (c.c2) go(*c.c2);
+          break;
+        default: {
+          const std::optional<std::set<std::size_t>> w = writesOf(c, contracts);
+          if (!w) all = false;
+          else
+            for (std::size_t x : *w) val[x].reset();
+        }
+      }
+    };
+    for (std::size_t i = 0; i < gb.es.size(); ++i)
+      if (reached[gb.es[i].src]) go(*gb.es[i].cmd);
+    for (const auto& [x, v] : val)
+      if (v) consts.emplace_back(x, *v);
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2') {
+      std::fprintf(stderr, "[inv] constants (all %d):", all ? 1 : 0);
+      for (const auto& [x, v] : val) std::fprintf(stderr, " x%zu=%s", x, v ? std::to_string(*v).c_str() : "?");
+      std::fprintf(stderr, "\n");
+    }
+    if (all && !consts.empty()) {
+      auto fold = [&](Lin t) {
+        for (const auto& [x, v] : consts)
+          if (x < t.sv.size() && t.sv[x] != 0) t.c += t.sv[x] * v, t.sv[x] = 0;
+        return t;
+      };
+      auto isConst = [](const Lin& t) {
+        return std::all_of(t.sv.begin(), t.sv.end(), [](std::int64_t v) { return v == 0; }) &&
+               std::all_of(t.lv.begin(), t.lv.end(), [](std::int64_t v) { return v == 0; });
+      };
+      auto foldAll = [&](std::vector<Lin>& ts, std::vector<int>* depths) {
+        std::vector<Lin> out, seen;
+        std::vector<int> dout;
+        for (std::size_t i = 0; i < ts.size(); ++i) {
+          const Lin t = fold(ts[i]);
+          if (isConst(t) || std::find(seen.begin(), seen.end(), t) != seen.end()) continue;
+          seen.push_back(t), out.push_back(t);
+          if (depths) dout.push_back(i < depths->size() ? (*depths)[i] : 0);
+        }
+        ts = std::move(out);
+        if (depths) *depths = std::move(dout);
+      };
+      foldAll(loopTerms, &loopDepths);
+      foldAll(testTerms, nullptr);
+      foldAll(constTerms, nullptr);
+      foldAll(elimTerms, nullptr);
+    }
+    if (!all) consts.clear();
+  }
+  const ConstVarsScope constScope(consts);
 
   // One attempt with the predicates `preds[v]` of each node: a copy per sign of each (Lean: the
   // case trees split on them after every edge into the node).
