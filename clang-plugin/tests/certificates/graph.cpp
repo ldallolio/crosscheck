@@ -78,3 +78,14 @@ void minimum(int x, int y) {
     }
   }
 }
+
+// a limit doubled while below n, an inner loop up to it each time: the costs add up to about 2n,
+// a linear bound from the term 2n - lim (the gap n - lim falls by too little in the last round)
+void doublingNest(int n) {
+  int lim = 1;
+  while (lim < n) {
+    for (int i = 0; i < lim; i++) {
+    }
+    lim *= 2;
+  }
+}

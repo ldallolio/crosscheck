@@ -284,3 +284,11 @@ matched (linear search only, up to 900 cases), and the copies by signs try every
 before any test this way (`SignSplitScope`), so a looser solution for one test does not hide a
 better one for a later test. Measured: TPDB TelAviv-Amir-Minimum and Piecewise gained, `direction`
 lower (798), nothing lost or higher, time +2 to 8%; test `minimum` in `graph.cpp`.
+
+Done (5, part): a limit doubled around an inner loop (`lim *= 2` while `lim < n`, an inner loop up
+to `lim`): the costs add up to about `2n`, but the gap `n - lim` falls by too little in the last
+round, so the search found only a quadratic bound. A loop's test under a geometric step `x = a x`
+(also `x = y` after `y = a x`) gives the term `a (n - x) + (a - 1) x` (`2n - lim`) among the first
+search's terms, only for loops with a loop inside (with a body of constant cost the gap is better:
+the term raised three TPDB bounds). Test `doublingNest` (linear bound). TACLeBench
+`fft_bit_reduct` is still uncertified: its comparisons open more than six signs.

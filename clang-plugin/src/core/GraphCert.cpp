@@ -971,6 +971,7 @@ constexpr std::size_t kCandidates = 64;
 constexpr std::size_t kPairCands = 6;     ///< pairs of variables of a loop set to constants before it
 constexpr std::size_t kStepTerms = 6;     ///< terms of a loop's tests before one of its steps
 constexpr std::size_t kEntryTerms = 4;    ///< terms of a loop's tests at its entry
+constexpr std::size_t kGeoTerms = 2;      ///< terms of a loop's tests under a geometric step
 constexpr std::size_t kElimTerms = 8;     ///< sums of tests and differences of assignments of loops
 constexpr int kJoinRounds = 2;            ///< rounds of joins (candidates from the facts after each edge)
 constexpr std::size_t kJoinFacts = 24;    ///< join candidates added to a copy per round
@@ -1465,6 +1466,62 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       }
     }
     constTerms.insert(constTerms.begin(), steps.begin(), steps.end());  // before the tests plus one
+  }
+  // and a loop's test under a geometric step `x = a x` (a >= 2; also `x = y` after
+  // `y = a x` in the loop): the costs of a loop whose body costs about `x` add up to at most
+  // `a / (a - 1)` times the limit, so the potential is `a n - x` (`2 n - max` for `max` doubled
+  // while `max < n`), not the gap `n - x`, which falls by too little in the last iteration
+  {
+    std::vector<Lin> geo;
+    std::vector<int> geoDepth;
+    // the factor of the step of `x` in the loop of component `c`, if it is geometric
+    auto factorOf = [&](std::size_t x, std::size_t c) -> std::int64_t {
+      for (const GEdgeC& e : gb.es) {
+        if (e.cmd->kind != Node::Assign || e.cmd->x != x || scc[e.src] != c || scc[e.dst] != c) continue;
+        const Vec& v = e.cmd->a.sv;
+        std::size_t nz = 0, y = 0;
+        for (std::size_t i = 0; i < v.size(); ++i)
+          if (v[i] != 0) ++nz, y = i;
+        if (nz != 1 || e.cmd->a.c < 0) continue;
+        if (y == x && v[y] >= 2) return v[y];
+        if (y != x && v[y] == 1)  // `x = y`, with `y = a x` in the loop
+          for (const GEdgeC& f : gb.es) {
+            if (f.cmd->kind != Node::Assign || f.cmd->x != y || scc[f.src] != c || scc[f.dst] != c) continue;
+            const Vec& w = f.cmd->a.sv;
+            bool only = coeff(w, x) >= 2 && f.cmd->a.c >= 0;
+            for (std::size_t i = 0; i < w.size() && only; ++i) only = i == x || w[i] == 0;
+            if (only) return coeff(w, x);
+          }
+      }
+      return 0;
+    };
+    for (std::size_t ti = 0; ti < gb.es.size(); ++ti) {
+      const GEdgeC& t = gb.es[ti];
+      if (t.cmd->kind != Node::Assume || !reached[t.src] || sccSize[scc[t.src]] < 2 || scc[t.src] != scc[t.dst]) continue;
+      // only for a loop with a loop inside (whose body costs about `x`): with a body of constant
+      // cost the gap is the better term, and `a n - x` gives higher bounds
+      bool nest = false;
+      for (std::size_t k = 0; k < gb.es.size() && !nest; ++k)
+        nest = scc[gb.es[k].src] == scc[t.src] && edgeDepth[k] > edgeDepth[ti];
+      if (!nest) continue;
+      for (const PExp& g : t.cmd->gs)
+        for (std::size_t x = 0; x < g.sv.size(); ++x) {
+          if (g.sv[x] != 1) continue;  // `x - n <= 0`: x below a limit
+          const std::int64_t a = factorOf(x, scc[t.src]);
+          if (a < 2 || a > 16) continue;
+          // a (1 - g) + (a - 1) x
+          Vec v = vsmul(-a, g.sv);
+          v[x] += a - 1;
+          const Lin u{v, {}, a * (1 - g.c)};
+          if (std::find(geo.begin(), geo.end(), u) == geo.end() && geo.size() < kGeoTerms)
+            geo.push_back(u), geoDepth.push_back(std::max(0, edgeDepth[ti] - 1));
+        }
+    }
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
+      for (const Lin& t : geo) std::fprintf(stderr, "[inv] geometric term %s\n", linString(t, {}).c_str());
+    // with the loop terms (rare: loops with a geometric step), so the first search has them
+    loopTerms.insert(loopTerms.end(), geo.begin(), geo.end());
+    loopDepths.insert(loopDepths.end(), geoDepth.begin(), geoDepth.end());
   }
   // and, first, what is left of each test of a loop at its entry, where a variable is set to a
   // constant on the edge into it (`run` from `k < run` after `k = 0`: what an enclosing loop
