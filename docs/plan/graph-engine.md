@@ -261,3 +261,16 @@ the 15 recursive functions with a source, with their summaries' bounds; `rangeSo
 but no graph potential below its quadratic summary is found) and `splitLoop` (no potential) not
 yet. An argument passed unchanged (`lo := lo`) keeps every fact (the elimination's cap had dropped
 `lo >= lo0`). Measured (TACLeBench, TPDB, tests): 12 gained, nothing else changed, time unchanged.
+
+Measured and set aside (5, 2026-12-15): TPDB Fig9a's shape, a triangular nest after a branch
+that sets its outer counter (`if (k >= 1) { i = 0; while (i < n) ... }`), fails in `refit` because
+the free slot before the branch does not offer the shapes of the nest's potential after `i := 0`
+(`[n - 1]`, `[n][n - 1]`, with constant factors). A last retry of `refit` with those shapes carried
+back to each free slot through the assignments, constant factors folded, and multipliers that
+leave out the variables the function writes, with its own work budget: TPDB 1 graph certificate
+gained (`AliasDarteFeautrierGonnord nestedLoop`), `direction` lower, but `Loopus2011_ex3` higher
+(the retry succeeds in an early attempt of the graph search with a looser potential, and the later
+attempt that found the better one is no longer made) and TPDB 14-23% slower (the retry runs on
+every large function that fails anyway); Fig9a itself still without a graph certificate, the
+small variant certified with a cubic bound. Not merged; better: understand why the regular search
+misses these shapes rather than add a retry.
