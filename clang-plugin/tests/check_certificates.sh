@@ -544,8 +544,9 @@ for m in no_term no_bound moved; do
   if "$checker" "$out/arr_$m.json" | grep -q '^ACCEPTED'; then echo "array mutation $m accepted"; exit 1; fi
 done
 # Certificates on the graph (option graph-certificates; Lean `MiniC.graphValidated_sound`): every
-# function of graph.cpp, jumps.cpp and loop_tests.cpp accepted; the subtractive gcd by copies split
-# on the sign of x - y; siftAll with a divisor (2). Must be rejected: the bound of `sum`
+# function of graph.cpp, jumps.cpp and loop_tests.cpp accepted; the subtractive gcd and the minimum
+# by copies split on the sign of x - y; siftAll with a divisor (2). Must be rejected: the bound of `sum`
+# or of `minimum`
 # lowered by one (as `GraphExamples.sum_low_rejected`), a split removed from a case tree, a copy's
 # source node changed, a case tree dropped, a fact added to a copy's invariant, the source changed,
 # the divisor of siftAll doubled or 0.
@@ -555,7 +556,7 @@ for f in graph jumps loop_tests; do
     >/dev/null 2>&1 || true
   "$checker" "$out/g_$f.json" >"$out/g_$f.chk" || { cat "$out/g_$f.chk"; echo "a graph certificate of $f rejected"; exit 1; }
 done
-for f in dirloop flagged sum seqLoops gcd siftAll; do
+for f in dirloop flagged sum seqLoops gcd siftAll minimum; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_graph.chk" || { cat "$out/g_graph.chk"; echo "$f: no graph certificate"; exit 1; }
 done
 for f in brk cont find both sw nested fallthrough cont_while clip; do
@@ -594,12 +595,12 @@ def scale0(c):
     c["scale"] = 0
 for fn, name, change in (("sum", "low", low), ("gcd", "unsplit", unsplit), ("dirloop", "src", src),
                          ("sum", "drop", drop), ("sum", "fact", fact), ("sum", "source", source),
-                         ("siftAll", "scale2", scale2), ("siftAll", "scale0", scale0)):
+                         ("siftAll", "scale2", scale2), ("siftAll", "scale0", scale0), ("minimum", "minlow", low)):
     c = json.loads(json.dumps(cert[fn]))
     change(c)
     json.dump({**d, "certificates": [c]}, open(f"{out}/gm_{name}.json", "w"))
 PY
-for m in low unsplit src drop fact source scale2 scale0; do
+for m in low unsplit src drop fact source scale2 scale0 minlow; do
   if "$checker" "$out/gm_$m.json" | grep -q '^ACCEPTED'; then echo "graph mutation $m accepted"; exit 1; fi
 done
 

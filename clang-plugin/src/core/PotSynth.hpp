@@ -152,6 +152,17 @@ struct LoopConstsScope {
   LoopConstsScope(const LoopConstsScope&) = delete;
   LoopConstsScope& operator=(const LoopConstsScope&) = delete;
 };
+/// Graph certificates: the light attempts (copies by signs, refinement), when their search fails,
+/// try a linear search again with the open signs split as cases before any term is matched.
+/// While a scope lives: `Off`, not tried (a first pass over the tests to split on); `Only`, tried
+/// alone, without the usual searches (the second pass, once every test failed in the first).
+enum class SignSplit { Retry, Off, Only };
+struct SignSplitScope {
+  explicit SignSplitScope(SignSplit mode);
+  ~SignSplitScope();
+  SignSplitScope(const SignSplitScope&) = delete;
+  SignSplitScope& operator=(const SignSplitScope&) = delete;
+};
 
 }  // namespace crosscheck::cert
 

@@ -666,9 +666,16 @@ constexpr std::uint64_t kLinearProductWork = 1950000;
 /// programs above these where Z3 5.1 did not answer, it obeyed no limit either.
 constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an emergency stop (successes: up to 5)
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
+constexpr std::size_t kPlainCasesLight = 900;  ///< with signs split before matching (`gOpenBeforeMatch`)
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
 constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
 constexpr std::size_t kOpenBeforeMatch = 0;      ///< graph: open signs split as cases before matching terms
+constexpr std::size_t kOpenBeforeMatchLight = 2; ///< the same in the light attempts (copies by signs, refinement)
+/// The one in force (`synthesizeSegments`): matching an open term with the term of the larger side
+/// that has its linear part saves cases but is a restriction: after an unknown value of `x`, the
+/// larger side may have no term in `x`, and `max(0, x) <= max(0, y)` under `x < y` needs the cases
+thread_local std::size_t gOpenBeforeMatch = kOpenBeforeMatch;
+thread_local SignSplit gSignSplit = SignSplit::Retry;  ///< `SignSplitScope`
 constexpr std::size_t kConstOverCap = 2;        ///< graph: extra terms of the retry beyond the cap
 constexpr std::int64_t kMatchGainMax = 8;        ///< graph: the largest gain credited to a matched term
 constexpr std::size_t kGraphTerms = 12;           ///< graph certificates: tried again with this many when `kTerms` were not enough
@@ -1851,7 +1858,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   unsigned fresh = 0;
   // CROSSCHECK_LIN_CORE=1: each obligation's constraints recorded, for an unsat core when there is
   // no solution (debugging only)
-  const bool coreDbg = [] { const char* d = std::getenv("CROSSCHECK_LIN_CORE"); return d && *d == '1'; }();
+  const char* coreLevel = std::getenv("CROSSCHECK_LIN_CORE");
+  const bool coreDbg = coreLevel && (*coreLevel == '1' || *coreLevel == '2');
   std::vector<std::vector<z3::expr>> obCons(b.obs.size());
   std::size_t curOb = 0;
   auto addG = [&](const z3::expr& e) {
@@ -1911,7 +1919,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         sign.push_back(sg);
         open += sg == 0;
       }
-      if (b.cutGuards && open > kOpenBeforeMatch)
+      if (b.cutGuards && open > gOpenBeforeMatch)
         for (std::size_t i = 0; i < Bc.cs.size(); ++i) {
           if (sign[i] != 0) continue;
           const Coef& q = Bc.cs[i];
@@ -1963,7 +1971,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         return linDebug("more than 6 open signs in one comparison"), std::nullopt;
       }
       for (unsigned mask = 0; mask < (1u << open); ++mask) {
-        if (++systems > (R == 0 ? kPlainCases : kProductCases)) return linDebug("too many cases"), std::nullopt;
+        if (++systems > (R == 0 ? (gOpenBeforeMatch > 0 ? kPlainCasesLight : kPlainCases) : kProductCases))
+          return linDebug("too many cases"), std::nullopt;
         Case cs{static_cast<int>(k), c, {}, {}, {}, {}};
         std::size_t bit = 0;
         for (int sg : sign) cs.in.push_back(sg == 1 || (sg == 0 && (mask >> bit++ & 1)));
@@ -2181,6 +2190,18 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         std::fprintf(stderr, "[lin] core:");
         for (unsigned i = 0; i < core.size(); ++i) std::fprintf(stderr, " %s", core[i].to_string().c_str());
         std::fprintf(stderr, "\n");
+        if (*coreLevel == '2')  // each obligation of the core: slots, weight, substitution, premises
+          for (unsigned i = 0; i < core.size(); ++i) {
+            const std::size_t k = std::stoul(core[i].to_string().substr(2));
+            const Ob& o = b.obs[k];
+            std::string pr;
+            for (const Lin& e : o.prem) pr += linString(e, {}) + " <= 0; ";
+            std::fprintf(stderr, "[lin]   ob%zu: w %llu + slot %d%s <= slot %d | %s\n", k, (unsigned long long)o.w, o.B.slot,
+                         o.B.sub ? (" [x" + std::to_string(o.B.x) + " := " + linString(Lin{o.B.a.sv, {}, o.B.a.c}, {}) + "]").c_str() : "",
+                         o.A.slot, pr.c_str());
+            if (coreLevel[1] == 'c')  // and its constraints
+              for (const z3::expr& e : obCons[k]) std::fprintf(stderr, "[lin]     %s\n", e.to_string().c_str());
+          }
       }
     }
     if (res != BigLp::Result::Optimal)
@@ -4044,6 +4065,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 }
 
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
+SignSplitScope::SignSplitScope(SignSplit mode) { gSignSplit = mode; }
+SignSplitScope::~SignSplitScope() { gSignSplit = SignSplit::Retry; }
 LoopConstsScope::~LoopConstsScope() { gLoopConsts = false; }
 LogTermsScope::LogTermsScope(const std::vector<Lin>& terms) { gLogTerms = &terms; }
 LogTermsScope::~LogTermsScope() { gLogTerms = nullptr; }
@@ -4062,7 +4085,8 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
   const ArraysC* arrays = currentArrays();
   if (arrays && arrays->empty()) arrays = nullptr;
   if (!light) gDeepWork = kDeepWork, gDeepTooLarge = 99;  // the first attempt of a function: a new budget
-  struct Reset { ~Reset() { gLoopDepths = nullptr; } } reset;
+  gOpenBeforeMatch = kOpenBeforeMatch;
+  struct Reset { ~Reset() { gLoopDepths = nullptr; gOpenBeforeMatch = kOpenBeforeMatch; } } reset;
   SegResult out;
   gTermCap = 0;
   gTermCapHit = false;
@@ -4084,8 +4108,19 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
     out.clockStopped = r->clockStopped;
     return out;
   }
-  std::optional<PotResult> r =
-      synthImpl(segs, nslots, pre, why, contracts, rec, arrays, &out.progs, &out.pots, loopTerms, testTerms, true, light);
+  std::optional<PotResult> r;
+  if (!light || gSignSplit != SignSplit::Only)
+    r = synthImpl(segs, nslots, pre, why, contracts, rec, arrays, &out.progs, &out.pots, loopTerms, testTerms, true, light);
+  // the light attempts (copies by signs, refinement), when that fails: a linear search again with
+  // the open signs split as cases before any is matched (`gOpenBeforeMatch`, `SignSplitScope`)
+  if (!r && light && gSignSplit != SignSplit::Off) {
+    out = SegResult{};
+    gOpenBeforeMatch = kOpenBeforeMatchLight;
+    gLinearOnly = true;
+    r = synthImpl(segs, nslots, pre, why, contracts, rec, arrays, &out.progs, &out.pots, loopTerms, testTerms, true, light);
+    gOpenBeforeMatch = kOpenBeforeMatch;
+    gLinearOnly = false;
+  }
   // the retry, only when the first search fails: up to 12 terms, and the extra terms (`constTerms`:
   // with their larger constants, the first search would find potentials as good by its objective
   // but higher, and more terms give more sign cases)
