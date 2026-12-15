@@ -676,6 +676,7 @@ constexpr std::size_t kOpenBeforeMatchLight = 2; ///< the same in the light atte
 /// larger side may have no term in `x`, and `max(0, x) <= max(0, y)` under `x < y` needs the cases
 thread_local std::size_t gOpenBeforeMatch = kOpenBeforeMatch;
 thread_local SignSplit gSignSplit = SignSplit::Retry;  ///< `SignSplitScope`
+thread_local const std::vector<std::pair<std::size_t, std::int64_t>>* gConstVars = nullptr;  ///< `ConstVarsScope`
 constexpr std::size_t kConstOverCap = 2;        ///< graph: extra terms of the retry beyond the cap
 constexpr std::int64_t kMatchGainMax = 8;        ///< graph: the largest gain credited to a matched term
 constexpr std::size_t kGraphTerms = 12;           ///< graph certificates: tried again with this many when `kTerms` were not enough
@@ -3100,7 +3101,11 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   // the program (`p = r`: the term of `r`), the other tests, the relations kept by loops. A
   // term with the linear part of an earlier one is left out.
   std::vector<Lin> base;
-  auto addTerm = [&](const Lin& t0, bool keepConst = false) {
+  auto addTerm = [&](const Lin& t1, bool keepConst = false) {
+    Lin t0 = t1;
+    if (gConstVars)  // a variable with one constant value is that value (`ConstVarsScope`)
+      for (const auto& [x, v] : *gConstVars)
+        if (x < t0.sv.size() && t0.sv[x] != 0) t0.c += t0.sv[x] * v, t0.sv[x] = 0;
     const Lin t = linOf(t0.sv, t0.lv, t0.c);
     // with arrays, room for the terms over cells too (only functions that read arrays)
     if (t.sv.empty() && t.lv.empty()) return;
@@ -3815,6 +3820,8 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   auto potCert = [&](int k) -> QCert {
     if (k < 0) return {};
     const Ob& o = b.obs[k];
+    // the premises the checker has: not the facts of the logarithms added for the search
+    const Assn prem(o.prem.begin(), o.prem.begin() + static_cast<std::ptrdiff_t>(std::min(o.premN, o.prem.size())));
     // flat first, then the substitution of an assignment on every factor (Lean `QPot.subst` of
     // the potential written in the certificate: the checker compares the factors as written)
     Pot Bv = flatten(mults, val[o.B.slot]);
@@ -3847,8 +3854,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         if (err.empty()) err = "a logarithm mixed with other terms";
         return {};
       }
-      const Assn P(o.prem.begin(), o.prem.begin() + static_cast<std::ptrdiff_t>(std::min(o.premN, o.prem.size())));
-      const std::optional<LgCmp> m = lgCompare(P, Bv.lg, Av.lg);
+      const std::optional<LgCmp> m = lgCompare(prem, Bv.lg, Av.lg);
       if (!m) {
         if (err.empty()) err = "a comparison of logarithms without a certificate";
         return {};
@@ -3870,7 +3876,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     // form (`potLe`) only if no tree is found
     if (Av.ex.empty() && Bv.ex.empty()) {
       std::string pwhy;
-      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(o.prem, o.w * scale, toPP({}, Bv), toPP({}, Av), &pwhy)) {
+      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(prem, o.w * scale, toPP({}, Bv), toPP({}, Av), &pwhy)) {
         if (test) std::fprintf(stderr, "POLYSTAT ok\n");
         QCert qc;
         qc.poly = t;
@@ -3894,7 +3900,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       Ab.ex.clear();
       QCert qc;
       ExCert xc;
-      const XMode md = xmode(o.prem, tA.e, tB.e);
+      const XMode md = xmode(prem, tA.e, tB.e);
       if (tB.pk == 0 && tB.pes.empty() && md != XMode::Flat && md != XMode::Drop) {
         // `B`'s term is 0 (for example the potential after the function, which has none): it is
         // not compared (Lean `split _ none`); `A`'s stays out of the base, as in the search.
@@ -3906,7 +3912,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         Ab.k += tA.pk;
         Ab.es.insert(Ab.es.end(), tA.pes.begin(), tA.pes.end());
         if (md == XMode::Flat) {
-          std::optional<Farkas> f = farkas(o.prem, tB.e);
+          std::optional<Farkas> f = farkas(prem, tB.e);
           if (!f && err.empty()) err = "an exponent without a Farkas certificate";
           xc.relB = std::make_pair(std::uint64_t{0}, f.value_or(Farkas{}));
           Bb.k += tB.pk;
@@ -3918,11 +3924,11 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         xc.step = md == XMode::Step;
         const std::int64_t s1 = xc.step ? 1 : 0;
         std::optional<Farkas> ce =
-            farkas(o.prem, Lin{vadd(tB.e.sv, vsmul(-1, tA.e.sv)), vadd(tB.e.lv, vsmul(-1, tA.e.lv)), tB.e.c - tA.e.c + s1});
+            farkas(prem, Lin{vadd(tB.e.sv, vsmul(-1, tA.e.sv)), vadd(tB.e.lv, vsmul(-1, tA.e.lv)), tB.e.c - tA.e.c + s1});
         if (!ce && err.empty()) err = "an exponent without a Farkas certificate";
         xc.ce = ce.value_or(Farkas{});
         if (xc.step) {
-          std::optional<Farkas> one = farkas(o.prem, Lin{vsmul(-1, tA.e.sv), vsmul(-1, tA.e.lv), 1 - tA.e.c});
+          std::optional<Farkas> one = farkas(prem, Lin{vsmul(-1, tA.e.sv), vsmul(-1, tA.e.lv), 1 - tA.e.c});
           if (!one && err.empty()) err = "an exponent without a Farkas certificate";
           xc.one = one.value_or(Farkas{});
         }
@@ -3932,10 +3938,10 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           pA.k *= tA.b;
           for (Lin& e : pA.es) e = Lin{vsmul(m, e.sv), vsmul(m, e.lv), m * e.c};
         }
-        xc.p = compare(o.prem, 0, pB, pA);
+        xc.p = compare(prem, 0, pB, pA);
       }
       qc.ex.push_back(std::move(xc));
-      qc.base = compare(o.prem, o.w * scale, Bb, Ab);
+      qc.base = compare(prem, o.w * scale, Bb, Ab);
       return withLg(qc);
     }
     return {};
@@ -4066,6 +4072,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
 SignSplitScope::SignSplitScope(SignSplit mode) { gSignSplit = mode; }
+ConstVarsScope::ConstVarsScope(const std::vector<std::pair<std::size_t, std::int64_t>>& vals) { gConstVars = &vals; }
+ConstVarsScope::~ConstVarsScope() { gConstVars = nullptr; }
 SignSplitScope::~SignSplitScope() { gSignSplit = SignSplit::Retry; }
 LoopConstsScope::~LoopConstsScope() { gLoopConsts = false; }
 LogTermsScope::LogTermsScope(const std::vector<Lin>& terms) { gLogTerms = &terms; }

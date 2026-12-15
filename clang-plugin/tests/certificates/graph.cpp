@@ -89,3 +89,14 @@ void doublingNest(int n) {
     lim *= 2;
   }
 }
+
+// a halving loop inside a loop (the bit reversal of TACLeBench fft): the comparisons are proved
+// from the assertions alone, not from the facts of the logarithms that only the search reads
+void halvingInLoop() {
+  int j = 0;
+  for (int i = 0; i < 100; i += 2) {
+    int m = 1024;
+    while (m >= 2) m >>= 1;
+    j += m;
+  }
+}
