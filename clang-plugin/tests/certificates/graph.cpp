@@ -63,3 +63,18 @@ void siftAll(int n) {
     }
   }
 }
+
+// the minimum of x and y falls and the other is set to any value (TPDB TelAviv-Amir-Minimum):
+// copies of the loop by the sign of x - y; after the unknown value the sign of x is open, so
+// max(0, x) <= max(0, y) under x < y needs its two cases, not the term of x on the larger side
+void minimum(int x, int y) {
+  while (x > 0 && y > 0) {
+    if (x < y) {
+      y = x - 1;
+      x = coin();
+    } else {
+      x = y - 1;
+      y = coin();
+    }
+  }
+}

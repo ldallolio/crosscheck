@@ -2006,16 +2006,21 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       seen = seen || (c == scc[e.src] && ((q.sv == g.sv && q.c == g.c) || (q.sv == ng.sv && q.c == ng.c)));
     if (!seen && splits.size() < kSplits) splits.push_back({scc[e.src], g});
   }
-  for (const auto& [c, g] : splits) {
-    std::vector<std::vector<PExp>> preds(N);
-    for (std::size_t v = 0; v < N; ++v)
-      if (scc[v] == c) preds[v] = {g};
-    std::string w;
-    // the copies are for loops whose direction or phase is fixed on entry: a potential per copy
-    // without products of multipliers, parameters times a potential, or exponential terms (whose
-    // searches may run up to the clock)
-    if (auto r = attempt(preds, w, true)) return r;
-  }
+  // every test with the usual searches first; then every test again with the open signs split as
+  // cases (`SignSplit`): a solution of the second kind for one test would hide a better one of the
+  // first kind for a later test
+  for (const SignSplit mode : {SignSplit::Off, SignSplit::Only})
+    for (const auto& [c, g] : splits) {
+      std::vector<std::vector<PExp>> preds(N);
+      for (std::size_t v = 0; v < N; ++v)
+        if (scc[v] == c) preds[v] = {g};
+      std::string w;
+      SignSplitScope signs(mode);
+      // the copies are for loops whose direction or phase is fixed on entry: a potential per copy
+      // without products of multipliers, parameters times a potential, or exponential terms (whose
+      // searches may run up to the clock)
+      if (auto r = attempt(preds, w, true)) return r;
+    }
   }
   // then with the logarithms of what is divided
   if (!logTerms.empty()) {

@@ -274,3 +274,13 @@ attempt that found the better one is no longer made) and TPDB 14-23% slower (the
 every large function that fails anyway); Fig9a itself still without a graph certificate, the
 small variant certified with a cubic bound. Not merged; better: understand why the regular search
 misses these shapes rather than add a retry.
+
+Done (5, part): an open sign after an unknown value. The linear search of graph certificates pays a
+term of unknown sign with the term of the larger side that has the same linear part (matching, a
+restriction that saves cases); after `x = any` the larger side has no term in `x`, so
+`max(0, x) <= max(0, y)` under `x < y` (copies by the sign of `x - y`) was out of reach. The light
+attempts now search again, when they fail, with up to two open signs split as cases before any is
+matched (linear search only, up to 900 cases), and the copies by signs try every test the usual way
+before any test this way (`SignSplitScope`), so a looser solution for one test does not hide a
+better one for a later test. Measured: TPDB TelAviv-Amir-Minimum and Piecewise gained, `direction`
+lower (798), nothing lost or higher, time +2 to 8%; test `minimum` in `graph.cpp`.
