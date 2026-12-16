@@ -1560,6 +1560,24 @@ class Analyzer {
   /// Programs lowered in the potential mode (`CertCtx::potMode`), for functions without an
   /// ordinary certificate: only for `pot-certificates`, never in the ordinary file.
   std::vector<cert::FunJson> potFuns_;
+  /// The functions of `potFuns_` outside recursive groups that callers lowered in the potential
+  /// mode call through a summary instead of copying their code (`memcpy(q, &a, n)` of a fixed
+  /// size): a placeholder number (`kPotPlaceholder + n`) in the callers' programs and sources,
+  /// renumbered once the callee's certificate with potentials gives a summary (`sbAbove`).
+  struct PotCallee {
+    std::size_t placeholder = 0;
+    std::string name;
+    CertFunInfo info;               ///< its parameters' variables
+    cert::Assn pre;                 ///< its precondition, over its parameters' logical variables
+    std::vector<std::size_t> mods;  ///< what it may write
+  };
+  std::map<const FunctionDecl*, PotCallee> potCallee_;
+  /// The functions of `potFuns_` (position, definition) whose program copies a callee's code:
+  /// lowered again at the end of the run when one of their callees became a `potCallee_` after
+  /// them (`relowerPotCallers`).
+  std::vector<std::pair<std::size_t, const FunctionDecl*>> potInlined_;
+  void relowerPotCallers();
+  static constexpr std::size_t kPotPlaceholder = std::size_t{1} << 41;
   /// The recursive functions among `potFuns_` (Lean `recGroupOk`): name, position in
   /// `potFuns_`, the placeholder number of their summary in their program and source, and
   /// their number of parameters (the logical variables of their summary).
@@ -8723,6 +8741,47 @@ std::optional<Analyzer::CertPiece> Analyzer::certCall(CertCtx& cc, const CallExp
     fr.c1 = acc.node;
     return seqPiece(*before, CertPiece{mk(fr), after, 0});
   }
+  // The potential mode: a call of a function with only a certificate with potentials, through the
+  // summary its certificate will give (a placeholder, `potCallee_`): the arguments stored into its
+  // parameters, its precondition proved, then any value for what it writes.
+  if (const FunctionDecl* d0 = nullptr; cc.potMode && fd->hasBody(d0) && d0 && !certFunOf_.count(d0->getCanonicalDecl()))
+    if (auto pit = potCallee_.find(d0->getCanonicalDecl()); pit != potCallee_.end()) {
+      const PotCallee& pc = pit->second;
+      std::optional<CertPiece> acc = argCalls(pre);
+      if (!acc) return std::nullopt;
+      for (std::size_t g = 0; g < pc.info.ghostVars.size(); ++g) {
+        const ParmVarDecl* p = pc.info.ghostParams[g];
+        const unsigned i = p->getFunctionScopeIndex();
+        if (i >= cargs.size()) return cc.failed("a call with fewer arguments than parameters"), std::nullopt;
+        const std::size_t x = pc.info.ghostVars[g];
+        std::optional<PExp> a = ctx_.hasSameUnqualifiedType(cargs[i]->getType(), p->getType()) ||
+                                        widens(cargs[i]->getType(), p->getType()) || cc.uwidth.count(x)
+                                    ? certValueFor(cc, x, cargs[i])
+                                    : std::nullopt;
+        if (!a && !cc.uwidth.count(x))
+          if (auto da = certDivArg(cc, cargs[i], p->getType(), acc->post)) {
+            acc = seqPiece(*acc, da->first);
+            a = PExp{cert::unitVec(da->second), 0};
+          }
+        std::optional<CertPiece> b = certStore(cc, 0, x, a, acc->post);
+        if (!b) return std::nullopt;
+        acc = seqPiece(*acc, *b);
+      }
+      std::vector<PExp> inst;
+      for (std::size_t x : pc.info.ghostVars) inst.push_back(PExp{cert::unitVec(x), 0});
+      Assn goals;
+      for (const Lin& e : pc.pre) goals.push_back(instLin(e, inst));
+      std::optional<std::vector<Farkas>> pcs = cert::farkasAll(acc->post, goals);
+      if (!pcs)
+        return cc.failed("call of '" + fd->getQualifiedNameAsString() + "': its precondition could not be shown"), std::nullopt;
+      Node n;
+      n.kind = Node::Call;
+      n.w = 0;  // the call's own cost is charged by the enclosing expression (costOf)
+      n.f = pc.placeholder;
+      n.inst = inst;
+      n.preCerts = *pcs;
+      return seqPiece(*acc, CertPiece{mk(n), frameOf(pc.mods, acc->post), 0});
+    }
   auto kit = cc.callKeys->find(call);
   if (kit == cc.callKeys->end())
     return cc.failed("call to a function without an analysed body"), std::nullopt;
@@ -9464,6 +9523,15 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
         ci = &it->second;
       else if (fd->hasBody(d) && d)
         if (auto it2 = certFunOf_.find(d->getCanonicalDecl()); it2 != certFunOf_.end()) ci = &it2->second;
+      if (!ci && potMode && d)  // a function with only a certificate with potentials: its placeholder
+        if (auto it3 = potCallee_.find(d->getCanonicalDecl()); it3 != potCallee_.end()) {
+          minic::CalleeInfo r;
+          r.index = it3->second.placeholder;
+          for (std::size_t g = 0; g < it3->second.info.ghostVars.size(); ++g)
+            r.params.push_back({it3->second.info.ghostParams[g], it3->second.info.ghostVars[g]});
+          r.plain = true;
+          return r;
+        }
       if (!ci) return std::nullopt;
       minic::CalleeInfo r;
       r.index = ci->index;
@@ -9517,6 +9585,40 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       lowering_->out = std::move(pj);
       return true;
     }
+    {
+      // callable through a summary by later callers in the potential mode: its precondition over
+      // its parameters' logical variables, what it writes (with what its own such callees write)
+      PotCallee pc;
+      pc.placeholder = kPotPlaceholder + potCallee_.size();
+      pc.name = pj.name;
+      pc.info = info;
+      for (const Lin& e : pj.pre) {
+        if (e.lv.size() > info.ghostVars.size() &&
+            std::any_of(e.lv.begin() + static_cast<std::ptrdiff_t>(info.ghostVars.size()), e.lv.end(),
+                        [](std::int64_t v) { return v != 0; }))
+          continue;  // a fact over an extra variable (`-x`): not in the summary
+        pc.pre.push_back(e);
+      }
+      std::vector<std::vector<std::size_t>> mods;
+      for (const cert::FunJson& f : certFuns_) mods.push_back(f.mods);
+      pc.mods = cert::writes(*top, mods);
+      std::set<const cert::Node*> seen;
+      std::function<void(const cert::Node&)> callees = [&](const cert::Node& m) {
+        if (!seen.insert(&m).second) return;
+        if (m.kind == Node::Call && m.f >= kPotPlaceholder)
+          for (const auto& [d, q] : potCallee_)
+            if (q.placeholder == m.f) pc.mods.insert(pc.mods.end(), q.mods.begin(), q.mods.end());
+        if (m.c1) callees(*m.c1);
+        if (m.c2) callees(*m.c2);
+        for (const cert::CaseBody& cb : m.cases)
+          if (cb.body) callees(*cb.body);
+      };
+      callees(*top);
+      std::sort(pc.mods.begin(), pc.mods.end());
+      pc.mods.erase(std::unique(pc.mods.begin(), pc.mods.end()), pc.mods.end());
+      if (!pj.inlines) potCallee_.emplace(def->getCanonicalDecl(), std::move(pc));
+    }
+    if (pj.inlines) potInlined_.push_back({potFuns_.size(), def});
     potFuns_.push_back(std::move(pj));
     for (const ParmVarDecl* q : info.ghostParams)
       potGhosts_[def->getQualifiedNameAsString()].push_back(q->getNameAsString());
@@ -9646,6 +9748,10 @@ void Analyzer::fillInContext(Report& report, const std::vector<const FunctionDec
 
 namespace {
 cert::Pot sbPotL(const cert::SB& b, const std::vector<std::pair<std::uint64_t, std::size_t>>& lgb);
+cert::Pot sbPotC(const cert::SB& b);
+std::optional<cert::SB> sbAbove(const cert::Pot& A, const std::vector<std::size_t>& vars);
+cert::NodeP renumberCalls(const cert::NodeP& n, const std::map<std::size_t, std::size_t>& to,
+                          std::map<const cert::Node*, cert::NodeP>& done);
 }  // namespace
 
 Report Analyzer::run() {
@@ -9716,6 +9822,7 @@ Report Analyzer::run() {
   }
   // recursive groups, now that all their functions are analysed
   for (const std::vector<const FunctionDecl*>& g : pendingGroups_) certifyGroup(g);
+  if (!opts_.potCertificatesPath.empty()) relowerPotCallers();
   fillInContext(report, order);
   std::vector<std::string> responses = responseTimes(report, defs);
   if (!certFuns_.empty())
@@ -9771,14 +9878,56 @@ Report Analyzer::run() {
       recWhy[g] = why;
     }
   }
+  // the summaries of the functions with only certificates with potentials (`potCallee_`), at the
+  // numbers after the others: placeholder -> number, number -> name
+  std::map<std::size_t, std::size_t> potNum;
+  std::map<std::size_t, std::string> potNumName;
+  auto contractName = [&](std::size_t k) {
+    if (k >= certFuns_.size()) return potNumName[k];
+    return certFuns_[k].name.rfind("contract ", 0) == 0 ? certFuns_[k].name.substr(9) : certFuns_[k].name;
+  };
   if (!opts_.potCertificatesPath.empty())
-    for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
-    for (const cert::FunJson& f : *fs) {
+    for (std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
+    for (cert::FunJson& f : *fs) {
       if (!f.body) continue;
       if (fs == &certFuns_ &&
           std::any_of(potFuns_.begin(), potFuns_.end(), [&](const cert::FunJson& q) { return q.name == f.name; }))
         continue;  // the other program, below
       std::string why;
+      // its calls of functions with only certificates with potentials, at their summaries' numbers
+      // (in its program and its source); a callee without one leaves it without a certificate
+      std::string unresolved;
+      if (fs == &potFuns_ && !potCallee_.empty()) {
+        std::map<std::size_t, std::size_t> to;
+        std::set<const cert::Node*> seen;
+        std::function<void(const cert::Node&)> walk = [&](const cert::Node& m) {
+          if (!seen.insert(&m).second) return;
+          if (m.kind == cert::Node::Call && m.f >= kPotPlaceholder) {
+            if (auto it = potNum.find(m.f); it != potNum.end()) to[m.f] = it->second;
+            else
+              for (const auto& [d, q] : potCallee_)
+                if (q.placeholder == m.f) unresolved = q.name;
+          }
+          if (m.c1) walk(*m.c1);
+          if (m.c2) walk(*m.c2);
+          for (const cert::CaseBody& cb : m.cases)
+            if (cb.body) walk(*cb.body);
+        };
+        walk(*f.body);
+        if (!to.empty()) {
+          std::map<const cert::Node*, cert::NodeP> done;
+          f.body = renumberCalls(f.body, to, done);
+          if (f.source) {
+            std::string src = *f.source;
+            for (const auto& [from0, to0] : to) {
+              const std::string from = "\"f\":" + std::to_string(from0), into = "\"f\":" + std::to_string(to0);
+              for (std::size_t at = src.find(from); at != std::string::npos; at = src.find(from, at + into.size()))
+                src.replace(at, from.size(), into);
+            }
+            f.source = src;
+          }
+        }
+      }
       std::optional<cert::PotResult> r;
       // a recursive function: its own summary, a rank and the bound searched (`recPotSearch`)
       const PotRec* pr = nullptr;
@@ -9795,7 +9944,9 @@ Report Analyzer::run() {
         } else {
           why = recWhy[pr->group];
         }
-      } else if (f.inlines)
+      } else if (!unresolved.empty())
+        why = "it calls '" + unresolved + "', which has no certificate with potentials";
+      else if (f.inlines)
         why = "a callee's code is copied into it (the checker compares the certificate with the source, "
               "which calls the callee)";
       else if (f.source) {
@@ -9804,6 +9955,27 @@ Report Analyzer::run() {
       }
       else
         why = "no source to compare it with" + (f.sourceRefused.empty() ? std::string() : " (" + f.sourceRefused + ")");
+      // a function that others call through its summary: the summary from its potential at the
+      // entry (`sbAbove`, divided by its divisor rounded up), checked to be at least it here
+      // (the checker assumes it in the callers, as any contract, and checks this certificate apart)
+      if (r && fs == &potFuns_ && !pr)
+        for (const auto& [d, pc] : potCallee_)
+          if (pc.name == f.name) {
+            std::optional<cert::SB> sb = sbAbove(r->potential, pc.info.ghostVars);
+            if (!sb) break;
+            const std::uint64_t dv = r->scale;
+            cert::SB sd = *sb;
+            auto up = [dv](std::uint64_t v) { return (v + dv - 1) / dv; };
+            sb->c = up(sb->c);
+            for (auto& c : sb->co) c = up(c);
+            sd.c = sb->c * dv;
+            for (std::size_t j = 0; j < sd.co.size(); ++j) sd.co[j] = sb->co[j] * dv;
+            if (!cert::potLeCert(f.pre, 0, r->potential, sbPotC(sd))) break;
+            potNum[pc.placeholder] = potContracts.size();
+            potNumName[potContracts.size()] = f.name;
+            potContracts.push_back(cert::CallSummary{pc.pre, *sb, pc.mods});
+            break;
+          }
       std::string text;
       if (r) {
         // The contracts it calls, at their numbers in the source's calls.
@@ -9816,7 +9988,7 @@ Report Analyzer::run() {
               used[k] = it->second;
               continue;
             }
-          const std::string cn = certFuns_[k].name.rfind("contract ", 0) == 0 ? certFuns_[k].name.substr(9) : certFuns_[k].name;
+          const std::string cn = contractName(k);
           used[k] = std::make_pair(cn, *potContracts[k]);
           names += " " + cn;
         }
@@ -9941,7 +10113,7 @@ Report Analyzer::run() {
                   used[k] = it->second;
                   continue;
                 }
-              const std::string cn = certFuns_[k].name.rfind("contract ", 0) == 0 ? certFuns_[k].name.substr(9) : certFuns_[k].name;
+              const std::string cn = contractName(k);
               used[k] = std::make_pair(cn, *potContracts[k]);
             }
             report.graphCertificates.push_back(cert::graphCertificateJson(
@@ -10214,6 +10386,65 @@ std::vector<const FunctionDecl*> Analyzer::recGroupOf(const FunctionDecl* def) {
 /// allowed to write the same variables, all those that any function of the group writes
 /// (lowered again until that set is stable). Kept in `potFuns_` and `potRec_`; their bounds
 /// are searched together at the end (`recGroupSearch`).
+/// The functions whose program in the potential mode copies a callee's code (which the checker
+/// refuses: the source calls the callee) and that call a function which, analysed after them, has
+/// only a certificate with potentials: lowered again, calling its summary (`potCallee_`). The new
+/// program goes after its callees' in `potFuns_` (searched in that order); the old one is emptied.
+void Analyzer::relowerPotCallers() {
+  if (potCallee_.empty()) return;
+  const std::vector<std::pair<std::size_t, const FunctionDecl*>> todo = potInlined_;
+  cert::CertStats& cs = cert::certStats();
+  for (const auto& [at, def] : todo) {
+    bool calls = false;
+    std::function<void(const Stmt*)> scan = [&](const Stmt* st) {
+      if (!st || calls) return;
+      if (const auto* ce = dyn_cast<CallExpr>(st))
+        if (const FunctionDecl* fd = ce->getDirectCallee(); fd)
+          if (const FunctionDecl* d = nullptr; fd->hasBody(d) && d && potCallee_.count(d->getCanonicalDecl())) calls = true;
+      for (const Stmt* c : st->children()) scan(c);
+    };
+    scan(def->getBody());
+    if (!calls) continue;
+    auto it = cache_.find(SummaryKey{def->getCanonicalDecl(), Context{}});
+    if (it == cache_.end()) continue;
+    const Summary& sm = it->second;
+    auto fc = std::make_unique<FnCtx>();
+    fc->fn = def;
+    if (sm.potentials) fc->potentials = *sm.potentials;
+    fc->callKeys = sm.callKeys;
+    fc->tracked = sm.tracked;
+    fc->summary.paramSyms = sm.paramSyms;
+    fc->summary.requires_ = sm.requires_;
+    fc->summary.assumedInputs = sm.assumedInputs;
+    fc->summary.fieldSyms = sm.fieldSyms;
+    stack_.push_back(std::move(fc));
+    const std::uint64_t outerLimit = cs.limit;
+    const bool outerSpent = cs.spent;
+    if (opts_.certBudget) cs.limit = outerLimit ? std::min(outerLimit, cs.work + opts_.certBudget) : cs.work + opts_.certBudget;
+    cs.spent = false;
+    std::string reason, summary;
+    cert::SB cb;
+    std::optional<std::uint64_t> numeric;
+    const std::string name = def->getQualifiedNameAsString();
+    const std::vector<std::string> ghosts = potGhosts_[name];
+    potGhosts_[name].clear();
+    const std::size_t before = potFuns_.size();
+    const bool ok = certificate(def, reason, cb, numeric, summary, true);
+    cs.limit = outerLimit;
+    cs.spent = outerSpent || cs.spent;
+    stack_.pop_back();
+    if (ok && potFuns_.size() == before + 1 && !potFuns_.back().inlines) {
+      potFuns_[at].body = nullptr;  // the new program replaces it
+      potFuns_[at].source.reset();
+    } else {
+      if (potFuns_.size() == before + 1) potFuns_.pop_back();
+      potCallee_.erase(def->getCanonicalDecl());
+      potGhosts_[name] = ghosts;
+    }
+  }
+  potInlined_.clear();
+}
+
 void Analyzer::certifyGroup(const std::vector<const FunctionDecl*>& group) {
   auto fail = [&](const std::string& why) {
     for (const FunctionDecl* d : group) potFail_[d->getQualifiedNameAsString()] = why;

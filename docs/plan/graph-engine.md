@@ -367,6 +367,10 @@ left), were merged with `j + 1` and `n - j` of the tests (one term per linear pa
 too many per round is more than the summary has. For a recursive function, the summary's terms
 before each assignment and the calls' arguments before their stores are now kept apart by
 constant: last in the first search (where there is room), right after the summary's terms in the
-retry with 12 terms. Paired timings: no change. Left: `isqrt_usqrt`, whose ordinary certificate
-copies `basicmath_memcpy` in (no ordinary certificate: its bound depends on `c`); it needs calls of
-summaries certified only with potentials (placeholders renumbered at the end, as for groups).
+retry with 12 terms. Paired timings: no change. Done (5, part, 2026-12-16): `isqrt_usqrt` (graph certificate 861, the analysis 854). Its program
+copied `basicmath_memcpy` in (which has only a certificate with potentials: its bound depends on
+`c`), and the checker refuses a copied callee against the source. A function with only a
+certificate with potentials is now called through the summary its certificate gives (a
+placeholder number, renumbered once the callee's potential gives a summary, `sbAbove`); a caller
+lowered before its callee is lowered again at the end of the run. Its certificate with potentials
+is still not found (the graph search finds one).
