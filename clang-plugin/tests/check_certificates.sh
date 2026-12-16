@@ -547,7 +547,8 @@ done
 # function of graph.cpp, jumps.cpp and loop_tests.cpp accepted; the subtractive gcd and the minimum
 # by copies split on the sign of x - y; siftAll with a divisor (2); doublingNest with a linear bound
 # (no product: the term 2n - lim of the doubled limit); halvingInLoop (a logarithm in a loop); twoNests
-# (two nests one after the other, searched by parts). Must be rejected: the bound of `sum`
+# (two nests one after the other, searched by parts); bsearch (a fact
+# rounded once); callShift (an unsigned parameter without a range in the precondition). Must be rejected: the bound of `sum`
 # or of `minimum`
 # lowered by one (as `GraphExamples.sum_low_rejected`), a split removed from a case tree, a copy's
 # source node changed, a case tree dropped, a fact added to a copy's invariant, the source changed,
@@ -558,7 +559,7 @@ for f in graph jumps loop_tests; do
     >/dev/null 2>&1 || true
   "$checker" "$out/g_$f.json" >"$out/g_$f.chk" || { cat "$out/g_$f.chk"; echo "a graph certificate of $f rejected"; exit 1; }
 done
-for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop twoNests; do
+for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop twoNests bsearch shiftOnly callShift; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_graph.chk" || { cat "$out/g_graph.chk"; echo "$f: no graph certificate"; exit 1; }
 done
 grep "^ACCEPTED doublingNest: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||

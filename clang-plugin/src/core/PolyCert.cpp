@@ -148,6 +148,7 @@ struct Ctx {
   std::vector<Lin> aFactors;  // the factors of `A`, in order (atom `j` is `max(0, aFactors[j])`)
   std::size_t leaves = 0;
   std::string why;
+  std::optional<Lin> rest;  // the last leaf's rest, when linear
 };
 
 /// A dead case: a Farkas certificate of `1 <= 0` from the premises gives `n (-1) = sum lambda (-p)`.
@@ -226,6 +227,7 @@ std::optional<Lin> polyLin(const Poly& p) {
 /// checker's Farkas certificates when it is linear, else by a linear program over products of
 /// facts, a polynomial in the program's and the logical variables.
 std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
+  cx.rest.reset();
   const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
   const std::size_t nP = cx.P.size(), nD = dec.size(), atom0 = nP + nD;
   // `B` in this case (Lean `bPoly`)
@@ -287,7 +289,8 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
     return t;
   };
   // a linear rest: the checker's Farkas certificates, exact over the integers
-  if (std::optional<Lin> lr = polyLin(rest))
+  cx.rest = polyLin(rest);
+  if (std::optional<Lin> lr = cx.rest)
     if (std::optional<LinCert> lc = linCert(cx, dec, *lr)) {
       auto t = std::make_shared<CaseTreeC>();
       t->kind = CaseTreeC::Leaf;
@@ -482,7 +485,23 @@ std::shared_ptr<const CaseTreeC> leafRounded(Ctx& cx, const Dec& dec) {
   if (cx.why != "a case without a certificate") return nullptr;
   std::vector<std::shared_ptr<CaseTreeC>> chain;
   Dec d2 = dec;
-  for (const Lin& e : rounded(cx, dec)) {
+  std::vector<Lin> cands = rounded(cx, dec);
+  // a linear rest `g e + c` with g > 1: `e + floor(c / g) >= 0` proved first, by a rounding of its own
+  // (`2 mid - 2 low >= 0` from `2 mid - low - up + 1 >= 0` and `up - low >= 0`: `mid - low >= 0`)
+  if (cx.rest) {
+    std::int64_t g = 0;
+    for (std::int64_t v : cx.rest->sv) g = std::gcd(g, v < 0 ? -v : v);
+    for (std::int64_t v : cx.rest->lv) g = std::gcd(g, v < 0 ? -v : v);
+    if (g > 1) {
+      Lin e{cx.rest->sv, cx.rest->lv, 0};
+      for (auto& v : e.sv) v /= g;
+      for (auto& v : e.lv) v /= g;
+      const std::int64_t c = cx.rest->c;
+      e.c = c >= 0 ? c / g : -((-c + g - 1) / g);  // floor(c / g)
+      cands.push_back(e);
+    }
+  }
+  for (const Lin& e : cands) {
     if (lookup(d2, e)) continue;
     std::shared_ptr<CaseTreeC> f = fixSign(cx, d2, e, true);
     if (!f) continue;
