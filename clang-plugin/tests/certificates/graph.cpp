@@ -118,3 +118,35 @@ void twoNests(int* ip) {
     max = level;
   }
 }
+
+// binary search (TACLeBench binarysearch): the comparison needs mid >= low, a sum of facts rounded
+// once (2 mid - 2 low + 1 >= 0), proved first as a fact of its own (PolyCert)
+int keys[15];
+int bsearch(int x) {
+  int low = 0, up = 14, found = -1;
+  while (low <= up) {
+    int mid = (low + up) >> 1;
+    if (keys[mid] == x) {
+      up = low - 1;
+      found = mid;
+    } else if (keys[mid] > x)
+      up = mid - 1;
+    else
+      low = mid + 1;
+  }
+  return found;
+}
+
+// an unsigned parameter only shifted: its range is not a precondition (the callers need not prove
+// it), so a call with a global of unknown value has a summary (TACLeBench isqrt_main)
+unsigned long shiftedSeed;
+int shiftOnly(unsigned long x) {
+  int c = 0;
+  for (int i = 0; i < 32; i++) {
+    x <<= 2;
+    c++;
+  }
+  return c;
+}
+int callShift() { return shiftOnly(shiftedSeed); }
+

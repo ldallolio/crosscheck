@@ -9330,6 +9330,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   }
   // Unsigned parameters lie in [0, 2^w - 1] (upper limit only for w <= 32, so that
   // the constant fits; leaving it out only weakens the precondition).
+  std::vector<Lin> big;  // the ranges of unsigned parameters (and `p <= 2^62` for 64 bits)
   for (unsigned i = 0; i < def->getNumParams(); ++i) {
     auto it = cc.var.find(def->getParamDecl(i));
     if (it == cc.var.end()) continue;
@@ -9338,11 +9339,13 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     Lin lo;
     lo.sv = cert::vsmul(-1, cert::unitVec(it->second));
     pre.push_back(lo);
+    big.push_back(lo);
     if (uw->second <= 32) {
       Lin up;
       up.sv = cert::unitVec(it->second);
       up.c = -((std::int64_t(1) << uw->second) - 1);
       pre.push_back(up);
+      big.push_back(up);
     } else {
       // A 64-bit unsigned parameter: at most 2^62, a condition of the certificate (not given by
       // its type), proved at every call; so that a counter up to it can be stored without
@@ -9351,6 +9354,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       up.sv = cert::unitVec(it->second);
       up.c = -(std::int64_t(1) << 62);
       pre.push_back(up);
+      big.push_back(up);
     }
   }
   pre = cert::normalize(pre);
@@ -9376,6 +9380,30 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     cc.preferSize = true;
     p = certList(cc, list, 0, pre);
     if (!p) cc.fail = why;
+  }
+  // The ranges of unsigned parameters left out when the function does not need them: callers
+  // then need not prove them (`isqrt_usqrt(isqrt_l, ...)`, a global of unknown value; `x` only
+  // shifted): the same constant bound without them
+  // (only for a constant bound: a bound in a parameter may need its range in the searches that
+  // follow, a counter up to a 64-bit size, `copyBytes`)
+  // (not for certificates with potentials, whose lowering computes no bound)
+  if (p && !potMode && !big.empty() && p->bound.constant() && searchBudgetLeft()) {
+    Assn pre2;
+    for (const Lin& e : pre)
+      if (std::find(big.begin(), big.end(), e) == big.end()) pre2.push_back(e);
+    CertCtx c2 = initial;
+    c2.gammaHi.clear();
+    for (const PExp& ge : ghostExprs) {
+      std::optional<std::int64_t> hi = cert::upperBound(pre2, ge);
+      c2.gammaHi.push_back(hi ? std::optional<std::uint64_t>(static_cast<std::uint64_t>(std::max<std::int64_t>(0, *hi)))
+                              : std::nullopt);
+    }
+    std::optional<CertPiece> p2 = certList(c2, list, 0, pre2);
+    if (p2 && p2->bound == p->bound) {
+      p = std::move(p2);
+      cc = std::move(c2);
+      pre = std::move(pre2);
+    }
   }
   // The variables created (also those of contracts) stay in the program's table.
   certNames_ = cc.names;

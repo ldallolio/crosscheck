@@ -1428,16 +1428,27 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // where `g <= 0` holds), and of the other tests
   std::vector<Lin> loopTerms, testTerms, constTerms, elimTerms;
   std::vector<int> loopDepths;  // the loops around the loop of each of `loopTerms`
-  for (std::size_t i = 0; i < gb.es.size(); ++i) {
-    const GEdgeC& e = gb.es[i];
-    if (e.cmd->kind == Node::Assume && reached[e.src])
-      for (const PExp& g : e.cmd->gs) {
-        const Lin gap{vsmul(-1, g.sv), {}, 1 - g.c};
-        if (sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst])
-          loopTerms.push_back(gap), loopDepths.push_back(std::max(0, edgeDepth[i] - 1));
-        else
-          testTerms.push_back(gap);
-      }
+  std::vector<Lin> exitTerms;   // those of tests that leave an inner loop (for the search by parts)
+  std::vector<Lin> guardTerms;  // those of loop guards: the test whose other branch leaves the loop
+  {
+    std::vector<int> outDepth(N, 0), minDepth(N, 1 << 30);
+    for (std::size_t i = 0; i < gb.es.size(); ++i) {
+      outDepth[gb.es[i].src] = std::max(outDepth[gb.es[i].src], edgeDepth[i]);
+      minDepth[gb.es[i].src] = std::min(minDepth[gb.es[i].src], edgeDepth[i]);
+    }
+    for (std::size_t i = 0; i < gb.es.size(); ++i) {
+      const GEdgeC& e = gb.es[i];
+      if (e.cmd->kind == Node::Assume && reached[e.src])
+        for (const PExp& g : e.cmd->gs) {
+          const Lin gap{vsmul(-1, g.sv), {}, 1 - g.c};
+          if (sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst]) {
+            loopTerms.push_back(gap), loopDepths.push_back(std::max(0, edgeDepth[i] - 1));
+            if (edgeDepth[i] < outDepth[e.src]) exitTerms.push_back(gap);
+            else if (minDepth[e.src] < edgeDepth[i]) guardTerms.push_back(gap);
+          } else
+            testTerms.push_back(gap);
+        }
+    }
   }
   // and, last, what is left of each test leaving or inside a loop plus one (`2 - x` after the exit
   // test `x <= 0`: a variable doubled from 1 gains on a gap that does not shrink at 1)
@@ -1983,6 +1994,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         std::size_t n;
       };
       std::vector<Cut> cuts;
+      auto shared = [&](std::size_t sl) { return copyOfSlot[sl] < C && srcOf[copyOfSlot[sl]] == 2; };
       for (std::size_t k = 0; k < C; ++k) {
         if (!live[k] || srcOf[k] == 1 || srcOf[k] == 2) continue;
         const int u = slotOf(k);
@@ -1991,7 +2003,9 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         bool ok = true;
         std::size_t n = 0;
         for (std::size_t sl = 2; sl < L + 2 && ok; ++sl) {
-          ok = !(s1[sl] && s2[sl] && static_cast<int>(sl) != u);
+          // (copies of the `return` node may be on both sides: shared, their potential found by
+          // the later part and given to the earlier one)
+          ok = !(s1[sl] && s2[sl] && static_cast<int>(sl) != u) || shared(sl);
           n += s2[sl];
         }
         if (ok) cuts.push_back(Cut{u, std::move(s2), n});
@@ -2019,6 +2033,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         // the parts, from the last: part p from cut p (slot 0 for p = 0) up to cut p + 1
         const std::size_t P = kept.size() + 1;
         std::vector<Pot> pots(L + 2);
+        std::vector<bool> assigned(L + 2, false);  // the slots a later part has found
         std::vector<PNodeP> progs(segs.size(), nullptr);
         std::set<std::size_t> calls;
         bool clock = false, okAll = true;
@@ -2141,9 +2156,54 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
             return o;
           };
           std::vector<int> dq;
-          const std::vector<Lin> lt = fits(loopTerms, &loopDepths, &dq);
+          std::vector<Lin> lt = fits(loopTerms, &loopDepths, &dq);
+          const std::vector<Lin> lt0 = lt;
+          const std::vector<int> dq0 = dq;
+          // when the search with these fails, again with them ordered: the loops' guards first (`k <=
+          // i` before `i != 0`), then the other tests inside loops, those that leave an inner loop
+          // last (what is left after a loop is rarely a potential, and the terms are capped)
+          if (dq.size() == lt.size()) {
+            std::vector<Lin> a[3];
+            std::vector<int> d[3];
+            for (std::size_t i = 0; i < lt.size(); ++i) {
+              const bool guard = std::find(guardTerms.begin(), guardTerms.end(), lt[i]) != guardTerms.end();
+              const bool stays = std::count(exitTerms.begin(), exitTerms.end(), lt[i]) <
+                                 std::count(loopTerms.begin(), loopTerms.end(), lt[i]);
+              const int c = guard ? 0 : stays ? 1 : 2;
+              a[c].push_back(lt[i]), d[c].push_back(dq[i]);
+            }
+            for (int c : {1, 2}) a[0].insert(a[0].end(), a[c].begin(), a[c].end()), d[0].insert(d[0].end(), d[c].begin(), d[c].end());
+            lt = std::move(a[0]), dq = std::move(d[0]);
+          }
           std::map<int, Pot> fixed;
           if (to >= 0) fixed[map[static_cast<std::size_t>(to)]] = pots[static_cast<std::size_t>(to)];
+          for (std::size_t sl = 2; sl < L + 2; ++sl)  // copies of `return` that a later part found
+            if (in[sl] && static_cast<int>(sl) != to && map[sl] >= 0 && assigned[sl]) fixed[map[sl]] = pots[sl];
+          // the terms of the potentials given, first: the slots before them carry them (`1992 n` at
+          // the cut: `n` among the terms, though no test of the part is `n`)
+          {
+            std::vector<Lin> given;
+            for (const auto& [fsl, fp] : fixed)
+              for (const Lin& e : fp.es) {
+                std::int64_t g = 0;
+                for (std::int64_t v : e.sv) g = std::gcd(g, std::llabs(v));
+                for (std::int64_t v : e.lv) g = std::gcd(g, std::llabs(v));
+                if (g == 0 || e.c % g != 0) continue;
+                Lin t = e;
+                for (std::int64_t& v : t.sv) v /= g;
+                for (std::int64_t& v : t.lv) v /= g;
+                t.c /= g;
+                while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+                while (!t.lv.empty() && t.lv.back() == 0) t.lv.pop_back();
+                if (std::find(given.begin(), given.end(), t) == given.end() &&
+                    std::find(lt.begin(), lt.end(), t) == lt.end())
+                  given.push_back(t);
+              }
+            if (!given.empty() && dq.size() == lt.size()) {
+              lt.insert(lt.begin(), given.begin(), given.end());
+              dq.insert(dq.begin(), given.size(), 0);
+            }
+          }
           // the variables of one value where runs enter the part (`x <= v` and `-x <= -v`)
           std::map<std::size_t, std::int64_t> values;
           {
@@ -2164,6 +2224,18 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           std::string why;
           std::optional<SegResult> rq;
           bool rqByConst = false;
+          // (a part with a part before it: its potential at its start must be linear, to be given)
+          auto linAt = [&](const SegResult& x) {
+            if (q == 0) return true;
+            const Pot& c = x.pots[static_cast<std::size_t>(map[static_cast<std::size_t>(from)])];
+            return c.hi.empty() && c.ex.empty() && c.mo.empty() && c.po.empty();
+          };
+          const std::vector<Lin> lt1 = std::move(lt);
+          const std::vector<int> dq1 = std::move(dq);
+          for (int order = 0; order < 2 && !(rq && linAt(*rq)); ++order) {
+          if (order == 1 && lt1 == lt0) break;
+          rq.reset();
+          lt = order == 0 ? lt0 : lt1, dq = order == 0 ? dq0 : dq1;
           // the part's search as the refinement for precision does it too (loop terms kept by
           // constant): the smaller number where runs enter the part
           for (const bool byConst : {false, true}) {
@@ -2181,12 +2253,15 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
             if (!rc) continue;
             if (!rq) { rq = std::move(rc), rqByConst = byConst; continue; }
             const auto a = rq->numeric, z = rc->numeric;
-            const bool lower = z && (!a || static_cast<long double>(z->first) < static_cast<long double>(a->first));
+            const bool lower = linAt(*rc) != linAt(*rq)
+                                   ? linAt(*rc)
+                                   : z && (!a || static_cast<long double>(z->first) < static_cast<long double>(a->first));
             if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
               std::fprintf(stderr, "[graph] by parts, part %zu with loop terms by constant: %s against %s%s\n", q,
                            z ? std::to_string(z->first).c_str() : "?", a ? std::to_string(a->first).c_str() : "?",
                            lower ? ", kept" : "");
             if (lower) rq = std::move(rc), rqByConst = byConst;
+          }
           }
           const Pot* cutPot = rq ? &rq->pots[static_cast<std::size_t>(q == 0 ? 0 : map[static_cast<std::size_t>(from)])] : nullptr;
           // a finer divisor than the later parts' (a multiple of it): the potential given at the cut,
@@ -2202,7 +2277,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           const bool plain = rq &&
                              (q == 0 || (cutPot->hi.empty() && cutPot->ex.empty() && cutPot->mo.empty() &&
                                          cutPot->po.empty()));
-          const bool kept1 = plain && (to < 0 || same(rq->pots[static_cast<std::size_t>(map[static_cast<std::size_t>(to)])], fixed.begin()->second));
+          bool kept1 = plain;
+          for (const auto& [fsl, fp] : fixed) kept1 = kept1 && same(rq->pots[static_cast<std::size_t>(fsl)], fp);
           trace += " part " + std::to_string(q) + " (" + std::to_string(ps.size()) + " segments): " +
                    (kept1 ? "found" : rq ? (plain ? "another potential at the cut" : "not linear") : why) +
                    (kept1 && q > 0 ? " [" + showPot(*cutPot) + "]" : std::string());
@@ -2215,8 +2291,9 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                 if (!x.po.empty() || !x.ex.empty() || !x.mo.empty() || !x.hi.empty()) t += " + ...";
                 return t;
               };
-              std::fprintf(stderr, "[graph] by parts: given %s, found %s\n", show(fixed.begin()->second).c_str(),
-                           show(rq->pots[static_cast<std::size_t>(map[static_cast<std::size_t>(to)])]).c_str());
+              for (const auto& [fsl, fp] : fixed)
+                std::fprintf(stderr, "[graph] by parts: given %s, found %s\n", show(fp).c_str(),
+                             show(rq->pots[static_cast<std::size_t>(fsl)]).c_str());
             }
           if (!kept1) { okAll = false; break; }
           if (f > 1) {
@@ -2245,6 +2322,9 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
               bool same2 = again && again->scale == rq->scale;
               for (const auto& [sl2, pt] : all) same2 = same2 && same(again->pots[static_cast<std::size_t>(sl2)], pt);
               for (const auto& [sl2, pt] : want) same2 = same2 && same(again->pots[static_cast<std::size_t>(sl2)], pt);
+              for (std::size_t sl = 2; sl < L + 2 && same2; ++sl)  // (and the copies of `return` given before)
+                if (dn.in[sl] && dn.map[sl] >= 0 && shared(sl) && static_cast<int>(sl) != dn.to)
+                  same2 = same(again->pots[static_cast<std::size_t>(dn.map[sl])], pots[sl]);
               if (same2)  // the part's own potentials, found again
                 for (std::size_t sl = 0; sl < L + 2; ++sl)
                   if (dn.in[sl] && dn.map[sl] >= 0 && dn.map[sl] != 1 && static_cast<int>(sl) != dn.to)
@@ -2259,7 +2339,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           }
           units = rq->scale;
           for (std::size_t sl = 0; sl < L + 2; ++sl)
-            if (in[sl] && static_cast<int>(sl) != to && map[sl] >= 0) pots[sl] = rq->pots[static_cast<std::size_t>(map[sl])];
+            if (in[sl] && static_cast<int>(sl) != to && map[sl] >= 0 && !assigned[sl])
+              pots[sl] = rq->pots[static_cast<std::size_t>(map[sl])], assigned[sl] = true;
           for (std::size_t i = 0; i < of.size(); ++i) progs[of[i]] = rq->progs[i];
           calls.insert(rq->calls.begin(), rq->calls.end());
           clock = clock || rq->clockStopped;

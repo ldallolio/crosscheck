@@ -330,3 +330,17 @@ over the rationals; before, the bound was multiplied by the denominator), and te
 folding of one-value variables makes alike kept apart (`2n - max` is not `n - max`, though both
 are `... - max` with n = 2048). `fft_bit_reduct`: certified, 402,530,240 (the rounds from the
 cut: 394 million; the bit reversal before it adds about 8 million). Test `twoNests`.
+
+Done (5, part, 2026-12-16): binary search, `isqrt_main`, `ludcmp_test`. Binary search: the
+comparison needs `mid >= low`, which follows from `2 mid >= low + up - 1` and `low <= up` only
+after a rounding over the integers; the producer of the comparisons (`PolyCert`) now also tries a
+linear rest `g e + c` (`g > 1`) as the fact `e + floor(c/g) >= 0` proved first (bound 202, the
+analyser's 384). `isqrt_main`: its callee's certificate stated the ranges of its unsigned
+parameter, which a call with a global of unknown value cannot prove; a function is now lowered
+again without these ranges and keeps that version when the bound is the same. `ludcmp_test`: three
+nests one after the other with an early `return` in the first; the copies of the `return` node
+are shared by the parts (found by the later part, given to the earlier), a part with a part before
+it keeps a linear potential at its start, and a part that fails is searched again with its terms
+ordered (loop guards first, exit tests of inner loops last; first with the usual order, which
+`fft_bit_reduct` needs). Left: TPDB Fig9a, `rangeSort`, `splitLoop`; and `isqrt_usqrt` itself
+(it inlines `basicmath_memcpy`, certified only with potentials: calls of such summaries).
