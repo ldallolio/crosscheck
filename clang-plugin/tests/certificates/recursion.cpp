@@ -147,6 +147,16 @@ CROSSCHECK_REALTIME void splitLoop(long n, long k) {
   }
 }
 
+// A loop whose one round leaves nothing (`n = n - j - 1` with `j = n - 1`): the graph certificate
+// needs `n = 0` after it, from the equality of `j = n - 1` carried through the assignment
+CROSSCHECK_REALTIME void lastRound(long n, long k) {
+  while (n > 1) {
+    long j = n - 1;
+    n = n - j - 1;
+    lastRound(j, k);
+  }
+}
+
 // A loop counted by a 64-bit unsigned size: the certificate states es <= 2^62 (proved at each
 // call), so that the counter is stored without wrap-around (quicksort's swap of two elements)
 CROSSCHECK_REALTIME void copyBytes(char *a, const char *b, unsigned long es) {

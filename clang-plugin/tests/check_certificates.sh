@@ -692,7 +692,7 @@ done
   --opt=graph-certificates="$out/g_rec.json" "$(dirname "$0")/certificates/recursion.cpp" -- -std=c++20 -I"$inc" "$@" \
   >/dev/null 2>&1 || true
 "$checker" "$out/g_rec.json" >"$out/g_rec.chk" || { cat "$out/g_rec.chk"; echo "a graph certificate of recursion.cpp rejected"; exit 1; }
-for f in fac sumto walk poll even odd ping pong split sorter rangeDown rangeSort bits; do
+for f in fac sumto walk poll even odd ping pong split sorter rangeDown rangeSort splitLoop lastRound bits; do
   grep -q "^ACCEPTED $f: graph certificate.*(recursive group of" "$out/g_rec.chk" || { cat "$out/g_rec.chk"; echo "$f: no recursive graph certificate"; exit 1; }
 done
 python3 - "$out" <<'PY'
