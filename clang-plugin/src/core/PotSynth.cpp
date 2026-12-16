@@ -3343,8 +3343,23 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     base.push_back(t);
     written.push_back(w);
   };
+  // graph certificates of a recursive function: the summary's terms before each assignment and the
+  // calls' arguments before their stores, kept apart from terms that differ by a constant
+  // (`n - j - 1` left to the loop after `n = n - j - 1`, and `j` of the call, not `n - j`, `j + 1`
+  // of the tests: a constant too many per round is more than the summary has); last, where there is
+  // room, and in the retry with more terms (`gTermCap`) right after the summary's own terms
+  auto recTerms = [&] {
+    if (!rec || !b.cutGuards) return;
+    for (const Lin& t : rec->terms)
+      for (const auto& [x, a] : b.assigns)
+        if (at(t.sv, x) != 0) addTerm(substT(t, x, a), true);
+    for (const Lin& t : b.callTerms)
+      for (const auto& [x, a] : b.assigns)
+        if (at(t.sv, x) != 0) addTerm(substT(t, x, a), true);
+  };
   if (rec)  // a recursive function: the terms of its summary's bound first
     for (const Lin& t : rec->terms) addTerm(t);
+  if (gTermCap) recTerms();
   for (std::size_t c : ownLogs) addTerm(Lin{unitVec(c), {}, 0});  // its own logarithms
   // The sizes of two calls added up, when a variable cancels: `(p - lo) + (hi - p - 1) = hi - lo - 1`,
   // the size of all the parts, known before the split point is chosen. A call's arguments are
@@ -3393,6 +3408,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   for (const Lin& t : b.testTerms) addTerm(t);
   if (gOnlyTerms) base.clear();  // the last stage of graph certificates: these terms alone
   for (const Lin& t : b.constTerms) addTerm(t, true);
+  if (!gTermCap) recTerms();
   // debugging: CROSSCHECK_LIN_ADD="x4:1,x5:-2,c:1;..." adds terms over program variables
   if (const char* add = std::getenv("CROSSCHECK_LIN_ADD"); add && *add) {
     std::string all = add;

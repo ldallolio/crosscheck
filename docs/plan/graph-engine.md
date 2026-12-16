@@ -356,6 +356,17 @@ many also tries products of fewer signs times one premise of an equality (`n^2 (
 recursive graph certificate needed divisor 1; the checker now compares the bound with the divisor
 times the summary (Lean `recGraphOk`, `FunCert.cost_scaleB`), and the producer of the comparisons
 pays a callee's bound times the divisor at a call, as the checker does (`FunCert.scaleB`; before,
-a certificate with a divisor and a call was rejected). Left: `splitLoop` (the linear search's
-conflict runs from the entry through the loop to the comparison with the summary `2 + 20 n`) and
-`isqrt_usqrt`.
+a certificate with a divisor and a call was rejected).
+
+Done (5, part, 2026-12-16): `splitLoop` (quicksort's loop, a call of itself inside a loop), at its
+summary's bound `2 + 20 n`. Two causes: (1) after `j = n - 1; n = n - j - 1` the graph's invariants
+did not know `n = 0` (the certificate with potentials substitutes); the equality of an assignment
+is now also carried through a later `x = x + e` as a candidate invariant (test `lastRound`);
+(2) the terms the potential needs, `j` (the call's argument) and `n - j - 1` (what the loop has
+left), were merged with `j + 1` and `n - j` of the tests (one term per linear part): a constant
+too many per round is more than the summary has. For a recursive function, the summary's terms
+before each assignment and the calls' arguments before their stores are now kept apart by
+constant: last in the first search (where there is room), right after the summary's terms in the
+retry with 12 terms. Paired timings: no change. Left: `isqrt_usqrt`, whose ordinary certificate
+copies `basicmath_memcpy` in (no ordinary certificate: its bound depends on `c`); it needs calls of
+summaries certified only with potentials (placeholders renumbered at the end, as for groups).

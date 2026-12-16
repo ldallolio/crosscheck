@@ -1285,6 +1285,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   }
   // the equality of each assignment `x = a` (kept where neither side changed since: `l = 2 i`
   // until the join after `max = l` or `max = i`, where `max >= i` is found)
+  std::vector<Lin> assignEqs;
   for (const GEdgeC& e : gb.es)
     if (e.cmd->kind == Node::Assign && coeff(e.cmd->a.sv, e.cmd->x) == 0 &&
         std::any_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v != 0; })) {
@@ -1293,7 +1294,25 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       const Lin d{vadd(x, vsmul(-1, e.cmd->a.sv)), {}, -e.cmd->a.c};  // x - a
       cands.push_back(d);
       cands.push_back(Lin{vsmul(-1, d.sv), {}, -d.c});
+      assignEqs.push_back(d);
     }
+  // such an equality carried through a later assignment `x = x + e` of one of its variables, as
+  // the precondition's facts are (`n = 0` after `j = n - 1; n = n - j - 1`: the loop's last round)
+  for (const GEdgeC& e : gb.es) {
+    if (e.cmd->kind != Node::Assign || coeff(e.cmd->a.sv, e.cmd->x) != 1) continue;
+    const std::size_t x = e.cmd->x;
+    Vec ev = e.cmd->a.sv;
+    ev[x] = 0;
+    if (std::all_of(ev.begin(), ev.end(), [](std::int64_t v) { return v == 0; })) continue;
+    for (const Lin& f : assignEqs) {
+      const std::int64_t cx = coeff(f.sv, x);
+      if (cx == 0) continue;
+      Vec v(std::max(f.sv.size(), ev.size()), 0);
+      for (std::size_t k = 0; k < v.size(); ++k) v[k] = coeff(f.sv, k) - cx * coeff(ev, k);
+      cands.push_back(Lin{v, {}, f.c - cx * e.cmd->a.c});
+      cands.push_back(Lin{vsmul(-1, v), {}, -(f.c - cx * e.cmd->a.c)});
+    }
+  }
   // two variables that a loop writes and that are set to constants `k`, `l` before it: their sum
   // and difference at `k + l` and `k - l`, give or take one (`y - z >= 99` after `y = 100`,
   // `z = 1`, when the loop exchanges what each one loses: `y -= z; z = -z`)
