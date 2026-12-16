@@ -37,3 +37,18 @@ CROSSCHECK_REALTIME int count_twice(CROSSCHECK_RANGE(0, 100) int m) {
   int b = count_up(m);
   return a + b;
 }
+
+// Calls of functions that have only a certificate with potentials (no numeric bound of their
+// own: `n` has no range), with a constant: through the summary their certificate gives
+// (`5 + 6·max(0, n)` for `zeros`), not by copying their code, which the checker would refuse
+// against the source. `zeros` comes before its caller; `ones` after it (its caller is lowered
+// again at the end of the run).
+CROSSCHECK_REALTIME void zeros(int* p, int n) {
+  for (int i = 0; i < n; i++) p[i] = 0;
+}
+CROSSCHECK_REALTIME void zeros4(int* p) { zeros(p, 4); }
+void ones(int* p, int n);
+CROSSCHECK_REALTIME void ones4(int* p) { ones(p, 4); }
+CROSSCHECK_REALTIME void ones(int* p, int n) {
+  for (int i = 0; i < n; i++) p[i] = 1;
+}

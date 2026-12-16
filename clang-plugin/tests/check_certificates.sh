@@ -37,6 +37,22 @@ grep -qF -e 'ACCEPTED nest: potential max(0, 12*nest::a + 4*nest::b + 4)' \
 "$checker" "$out/calls.pot.json" > "$out/calls.txt" || true
 grep -qF 'ACCEPTED count_twice: potential 16 + max(0, 12*count_twice::m)' "$out/calls.txt" &&
   grep -q '^VALIDATED count_twice' "$out/calls.txt" || { cat "$out/calls.txt"; echo "call by argument not certified"; exit 1; }
+# Calls of functions with only a certificate with potentials, through the summaries their
+# certificates give (the callee before its caller in the file, and after it); a lower potential
+# of the caller is refused.
+for f in zeros4 ones4; do
+  grep -qF "ACCEPTED $f: potential 30, at most 30" "$out/calls.txt" && grep -q "^VALIDATED $f" "$out/calls.txt" ||
+    { cat "$out/calls.txt"; echo "$f: a call through a summary not certified"; exit 1; }
+done
+python3 - "$out/calls.pot.json" "$out/w.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["certificates"] = [c for c in d["certificates"] if c["function"] == "zeros4"]
+assert len(d["certificates"]) == 1 and d["certificates"][0]["potential"]["k"] == 30
+d["certificates"][0]["potential"]["k"] = 29
+json.dump(d, open(sys.argv[2], "w"))
+PY
+if "$checker" "$out/w.json" | grep -q '^ACCEPTED zeros4'; then echo "zeros4 with a lower potential was accepted"; exit 1; fi
 # With `minic`, the checker compares it with its source (Lean `potValidated_sound`), and
 # refuses a source with another weight.
 for d in $(printf '%s' "$dirs" | tr ':' ' '); do
