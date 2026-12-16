@@ -100,3 +100,21 @@ void halvingInLoop() {
     j += m;
   }
 }
+
+// two loop nests one after the other (TACLeBench fft: a bit reversal, then rounds over a doubled
+// limit): each nest is searched apart, the later first, the earlier with the potential where the
+// later starts given (the search by parts)
+void twoNests(int* ip) {
+  int j = 0, m, n = 64, max = 2;
+  for (int i = 0; i < n - 1; i += 2) {
+    m = 32;
+    while (m >= 2 && j >= m) { j -= m; m >>= 1; }
+    j += m;
+  }
+  while (n > max) {
+    int level = max << 1;
+    for (m = 1; m < max; m += 2)
+      for (int i = m; i <= n; i += level) ip[i] += 1;
+    max = level;
+  }
+}

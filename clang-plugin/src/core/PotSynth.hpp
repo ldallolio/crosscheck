@@ -14,6 +14,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <map>
 #include <vector>
 
 #include "Cert.hpp"
@@ -159,6 +160,21 @@ struct ConstVarsScope {
   ~ConstVarsScope();
   ConstVarsScope(const ConstVarsScope&) = delete;
   ConstVarsScope& operator=(const ConstVarsScope&) = delete;
+};
+/// Graph certificates, the search by parts: while one lives, the linear search takes the potentials
+/// of the listed slots as given (those of the later part, found first), and its objective counts the
+/// entry's terms over variables of known values (`entry`) by their value there.
+/// A linear potential (constant, `max(0, e)` and logarithmic terms) multiplied by `f`, its numbers
+/// below 2^62; false (and `x` unchanged) for any other potential or a larger number.
+bool scalePotBy(Pot& x, std::uint64_t f);
+
+struct FixedSlotsScope {
+  /// `units`: the weights counted in units of 1/units (a divisor shared with the later part)
+  FixedSlotsScope(const std::map<int, Pot>& fixed, const std::map<std::size_t, std::int64_t>& entry,
+                  std::uint64_t units = 1);
+  ~FixedSlotsScope();
+  FixedSlotsScope(const FixedSlotsScope&) = delete;
+  FixedSlotsScope& operator=(const FixedSlotsScope&) = delete;
 };
 /// Graph certificates: the light attempts (copies by signs, refinement), when their search fails,
 /// try a linear search again with the open signs split as cases before any term is matched.

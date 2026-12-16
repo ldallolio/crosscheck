@@ -1,5 +1,8 @@
 // Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
 // Released under the MIT license as described in the file LICENSE.
+#include <cstdio>
+#include <string>
+#include <cstdlib>
 #include "BigLp.hpp"
 
 #include "Highs.h"
@@ -60,8 +63,43 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   h.setOptionValue("time_limit", seconds);
   if (h.passModel(lp) != HighsStatus::kOk) return Result::Unknown;
   if (h.run() == HighsStatus::kError) return Result::Unknown;
-  const HighsModelStatus st = h.getModelStatus();
-  if (used) *used = static_cast<long>(mip ? h.getInfo().mip_node_count : h.getInfo().simplex_iteration_count);
+  HighsModelStatus st = h.getModelStatus();
+  // a numerical failure of the simplex (status unknown well below the limits): again without
+  // presolve, then by the interior point method (with crossover, so a vertex)
+  long spent = static_cast<long>(h.getInfo().simplex_iteration_count);
+  if (!mip && st == HighsModelStatus::kUnknown)
+    for (const char* how : {"nopresolve", "ipm"}) {
+      Highs g;
+      g.setOptionValue("output_flag", false);
+      g.setOptionValue("threads", 1);
+      if (std::string(how) == "nopresolve") {
+        g.setOptionValue("solver", "simplex");
+        g.setOptionValue("presolve", "off");
+      } else {
+        g.setOptionValue("solver", "ipm");
+        g.setOptionValue("run_crossover", "on");
+        g.setOptionValue("ipm_iteration_limit", static_cast<HighsInt>(std::max<long>(1, iterations / 100)));
+      }
+      g.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(std::max<long>(1, iterations - spent)));
+      g.setOptionValue("time_limit", seconds);
+      if (g.passModel(lp) != HighsStatus::kOk || g.run() == HighsStatus::kError) continue;
+      spent += static_cast<long>(g.getInfo().simplex_iteration_count) + 100L * g.getInfo().ipm_iteration_count;
+      st = g.getModelStatus();
+      if (const char* d = std::getenv("CROSSCHECK_LP_STATUS"); d && *d == '1')
+        std::fprintf(stderr, "[lp] retried (%s): %s\n", how, g.modelStatusToString(st).c_str());
+      if (st == HighsModelStatus::kOptimal || st == HighsModelStatus::kInfeasible) {
+        if (used) *used = spent;
+        if (stopped) *stopped = false;
+        if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
+        if (x) *x = g.getSolution().col_value;
+        return Result::Optimal;
+      }
+      if (st != HighsModelStatus::kUnknown) break;
+    }
+  if (const char* d = std::getenv("CROSSCHECK_LP_STATUS"); d && *d == '1')
+    std::fprintf(stderr, "[lp] %zu columns, %zu rows: %s, %ld iterations\n", lo_.size(), static_cast<std::size_t>(lp.num_row_),
+                 h.modelStatusToString(st).c_str(), static_cast<long>(h.getInfo().simplex_iteration_count));
+  if (used) *used = mip ? static_cast<long>(h.getInfo().mip_node_count) : spent;
   if (stopped) *stopped = st == HighsModelStatus::kTimeLimit;
   if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
   // branch and bound stopped by its node limit: the best whole solution found, if any (the callers
