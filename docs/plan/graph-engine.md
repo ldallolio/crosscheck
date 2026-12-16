@@ -344,3 +344,18 @@ it keeps a linear potential at its start, and a part that fails is searched agai
 ordered (loop guards first, exit tests of inner loops last; first with the usual order, which
 `fft_bit_reduct` needs). Left: TPDB Fig9a, `rangeSort`, `splitLoop`; and `isqrt_usqrt` itself
 (it inlines `basicmath_memcpy`, certified only with potentials: calls of such summaries).
+
+Done (5, part, 2026-12-16): TPDB Fig9a and `rangeSort`. Fig9a: when the product search finds
+nothing, it is tried again with the parameters the function never writes first as multipliers
+(`n`, not `i` of `i = 0`), and from then on a comparison whose products of sign facts are too
+many also tries products of fewer signs times one premise of an equality (`n^2 (x - n) = 0` from
+`x = n` and two signs; `gEqProducts`). Both at once from the start changed four TPDB bounds
+(an earlier stage then succeeded with a looser potential); as a retry, none. Bound
+`6 + 9 n + 2 n^2 + 2 n^3`, cubic where the program certificate is quadratic (`6 + 7 n + 4 n^2`).
+`rangeSort`: the graph search found `(6 + 36 d + 28 d^2) / 2`, its summary exactly, but a
+recursive graph certificate needed divisor 1; the checker now compares the bound with the divisor
+times the summary (Lean `recGraphOk`, `FunCert.cost_scaleB`), and the producer of the comparisons
+pays a callee's bound times the divisor at a call, as the checker does (`FunCert.scaleB`; before,
+a certificate with a divisor and a call was rejected). Left: `splitLoop` (the linear search's
+conflict runs from the entry through the loop to the comparison with the summary `2 + 20 n`) and
+`isqrt_usqrt`.

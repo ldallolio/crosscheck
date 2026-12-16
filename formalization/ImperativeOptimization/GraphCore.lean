@@ -275,15 +275,15 @@ structure RecGraph where
   postCerts : List (Nat × List Nat)
 
 /-- One function of a recursive group: its summary in `Γ` (its precondition the certificate's),
-    the certificate checked with the group's ranks (divisor 1, no arrays), the bound at most the
-    summary's, the postcondition giving the summary's, the edges writing only the summary's
+    the certificate checked with the group's ranks (no arrays), the bound at most the summary's
+    times the certificate's divisor, the postcondition giving the summary's, the edges writing only the summary's
     variables; its rank over the logical variables only and the one of `grp`. -/
 def recGraphOk (Γ : List (Option FunCert)) (grp : List (Nat × Lin)) (rg : RecGraph) : Bool :=
   match Γ[rg.idx]? with
   | some (some F) =>
-      decide (rg.cert.scale = 1) && decide (rg.cert.arrays = ACtx.empty) &&
+      decide (rg.cert.arrays = ACtx.empty) &&
       decide (rg.cert.pre = F.pre) && checkGraphR (some (grp, rg.rank)) Γ rg.cert rg.source &&
-      qLe F.pre 0 rg.cert.bound (funPot F) rg.boundCert && entailsAll rg.cert.post F.post rg.postCerts &&
+      qLe F.pre 0 rg.cert.bound (funPot (F.scaleB rg.cert.scale)) rg.boundCert && entailsAll rg.cert.post F.post rg.postCerts &&
       (rg.cert.writesW Γ).all (fun x => decide (x ∈ F.mods)) && decide (rg.rank.sv = []) &&
       decide (grp.lookup rg.idx = some rg.rank)
   | _ => false

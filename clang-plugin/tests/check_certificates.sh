@@ -559,7 +559,7 @@ for f in graph jumps loop_tests; do
     >/dev/null 2>&1 || true
   "$checker" "$out/g_$f.json" >"$out/g_$f.chk" || { cat "$out/g_$f.chk"; echo "a graph certificate of $f rejected"; exit 1; }
 done
-for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop twoNests bsearch shiftOnly callShift; do
+for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop twoNests bsearch shiftOnly callShift stepNest; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_graph.chk" || { cat "$out/g_graph.chk"; echo "$f: no graph certificate"; exit 1; }
 done
 grep "^ACCEPTED doublingNest: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
@@ -685,13 +685,14 @@ done
 # Recursion in graph certificates (Lean `recGraphOk`, `recGraphGroupOk`, theorem
 # `MiniC.recGraph_sound`): each function of a group checked on its graph with the group's summaries
 # and ranks, its bound at most its summary's. Must be rejected: a rank that does not fall (a
-# constant), a lower summary bound, a group with a member missing (odd without even), and a graph
-# bound above the summary's.
+# constant), a lower summary bound, a group with a member missing (odd without even), a graph
+# bound above the summary's, and rangeSort's divisor (2: its bound is twice its summary's) changed
+# to 1 or 3.
 "$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/grec.pot.json" \
   --opt=graph-certificates="$out/g_rec.json" "$(dirname "$0")/certificates/recursion.cpp" -- -std=c++20 -I"$inc" "$@" \
   >/dev/null 2>&1 || true
 "$checker" "$out/g_rec.json" >"$out/g_rec.chk" || { cat "$out/g_rec.chk"; echo "a graph certificate of recursion.cpp rejected"; exit 1; }
-for f in fac sumto walk poll even odd ping pong split sorter rangeDown bits; do
+for f in fac sumto walk poll even odd ping pong split sorter rangeDown rangeSort bits; do
   grep -q "^ACCEPTED $f: graph certificate.*(recursive group of" "$out/g_rec.chk" || { cat "$out/g_rec.chk"; echo "$f: no recursive graph certificate"; exit 1; }
 done
 python3 - "$out" <<'PY'
@@ -709,12 +710,18 @@ def lower_c(cs):
     c["contracts"][c["recursive"]["index"]]["bound"]["c"] -= 1
 def high_bound(cs):
     cs[0]["bound"]["k"] = cs[0]["bound"]["k"] + 1000
+def scale_to(k):
+    def f(cs):
+        assert cs[0].get("scale", 1) == 2, cs[0].get("scale", 1)
+        cs[0]["scale"] = k
+    return f
 for name, fns, change in (("rank_const", ["fac"], const_rank), ("lower_c", ["poll"], lower_c),
-                          ("no_partner", ["odd"], lambda cs: None), ("high_bound", ["fac"], high_bound)):
+                          ("no_partner", ["odd"], lambda cs: None), ("high_bound", ["fac"], high_bound),
+                          ("scale_one", ["rangeSort"], scale_to(1)), ("scale_three", ["rangeSort"], scale_to(3))):
     cs = [json.loads(json.dumps(cert[f])) for f in fns]
     change(cs)
     json.dump({**d, "certificates": cs}, open(f"{out}/grm_{name}.json", "w"))
 PY
-for m in rank_const lower_c no_partner high_bound; do
+for m in rank_const lower_c no_partner high_bound scale_one scale_three; do
   if "$checker" "$out/grm_$m.json" | grep -q '^ACCEPTED'; then echo "graph recursion mutation $m accepted"; exit 1; fi
 done

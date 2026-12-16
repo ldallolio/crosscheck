@@ -9906,10 +9906,21 @@ Report Analyzer::run() {
           std::optional<cert::RecJson> rj;
           if (g && rf) {
             rj = rf->rec;
-            const cert::Pot cap = sbPotL(rf->bound, rf->lgb);
-            std::optional<cert::QCert> bc;
-            if (g->cert.scale == 1) bc = cert::potLeCert(rf->pre, 0, g->cert.bound, cap);
+            // the summary times the divisor (Lean `FunCert.scaleB`, `SB.smul`)
+            const std::uint64_t d = g->cert.scale;
+            cert::SB sb = rf->bound;
+            sb.c *= d;
+            for (auto& c : sb.co) c *= d;
+            for (auto& t : sb.q) t.a *= d;
+            std::vector<std::pair<std::uint64_t, std::size_t>> lgb = rf->lgb;
+            for (auto& t : lgb) t.first *= d;
+            const cert::Pot cap = sbPotL(sb, lgb);
+            std::optional<cert::QCert> bc = cert::potLeCert(rf->pre, 0, g->cert.bound, cap);
             if (!bc) {
+              if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+                llvm::errs() << "[graph] " << f.name << ": bound " << cert::potString(g->cert.bound, certNames_, potGhosts_[f.name])
+                             << " / " << g->cert.scale << " against the summary's "
+                             << cert::potString(cap, certNames_, potGhosts_[f.name]) << "\n";
               why = "recursive, and its graph's potential is not at most its summary's bound";
               g.reset();
             } else {

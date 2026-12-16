@@ -502,9 +502,9 @@ last created (`0`) to the first. Each certificate holds:
   the precondition, bound and postcondition are read with each cell holding its element; the
   checker prints the properties as `ASSUMED`), `recursive` (optional: a function of a recursive
   group, as in certificates with potentials: `group` (`[{index, rank}]`), `index`, `rank`,
-  `bound_cert` (a `QCert`: the graph's bound at most the summary's), `post_certs`; Lean
+  `bound_cert` (a `QCert`: the graph's bound at most the summary's times the divisor `scale`), `post_certs`; Lean
   `RecGraph`, `recGraphOk`, `recGraphGroupOk`, `MiniC.recGraph_sound`. The leaves are checked
-  with the group's ranks (`checkGraphR`); divisor 1 and no arrays; every variable a leaf writes
+  with the group's ranks (`checkGraphR`); no arrays; every variable a leaf writes
   among the summary's `mods`; the certificates of the file with the same group and contracts
   are checked together, and each member of the group must have one; `numeric` bounds the
   summary's bound);
