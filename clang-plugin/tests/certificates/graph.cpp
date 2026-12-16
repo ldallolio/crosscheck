@@ -150,3 +150,18 @@ int shiftOnly(unsigned long x) {
 }
 int callShift() { return shiftOnly(shiftedSeed); }
 
+
+// a triangular nest after a branch that sets its counters, which are parameters (TPDB Fig9a of
+// Brockschmidt, Cook and Fuhs): the product search with the parameter never written (`n`) as
+// multiplier, its comparisons with products of signs and the equality `j = i` of the inner exit
+int stepNest(int k, int i, int j, int n) {
+  if (k >= 1) {
+    i = 0;
+    while (i < n) {
+      j = 0;
+      while (j <= i) j = j + k;
+      i = i + 1;
+    }
+  }
+  return 0;
+}

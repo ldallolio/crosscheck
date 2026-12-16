@@ -22,6 +22,8 @@
 
 namespace crosscheck::cert {
 
+thread_local bool gEqProducts = false;
+
 namespace {
 
 // --- polynomials, as in Lean `PolyCore` (variable codes: program 3i, logical 3i+1, atom 3i+2) ---
@@ -327,6 +329,24 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
         gen(cur, nP, d, true);
         for (auto& p : prods)
           if (p.size() > 1) keep.push_back(p);
+        // and products of fewer signs with one premise of an equality (`n^2 (n - x) = 0` from
+        // `x = n` times two signs; both inequalities of the equality are premises)
+        auto inEquality = [&](std::size_t i) {
+          return std::any_of(cx.P.begin(), cx.P.end(), [&](const Lin& q) {
+            return sameLin(q, negLin(cx.P[i]));
+          });
+        };
+        std::vector<std::vector<std::size_t>> fewer{{}};
+        for (const auto& p : prods)
+          if (p.size() < d) fewer.push_back(p);
+        for (const auto& p : fewer)
+          if (!p.empty() && gEqProducts)
+            for (std::size_t i = 0; i < nP && keep.size() <= 2 * kMaxProducts; ++i) {
+              if (!inEquality(i)) continue;
+              std::vector<std::size_t> q = p;
+              q.insert(q.begin(), i);
+              keep.push_back(std::move(q));
+            }
         prods = std::move(keep);
       }
     }

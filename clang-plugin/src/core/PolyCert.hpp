@@ -27,6 +27,18 @@ PPotC toPP(const std::vector<Lin>& mults, const Pot& A);
 /// polynomial terms `po` (the form of Lean `QPot`): `k`, `es` and `ex` kept.
 Pot flatten(const std::vector<Lin>& mults, const Pot& A);
 
+/// Also products of fewer sign facts with one premise of an equality, when the products of
+/// signs are too many (`n^2 (x - n) = 0` from `x = n`): set by the graph search only from the
+/// retry that needs it on (more proved comparisons let an earlier stage keep a looser potential).
+extern thread_local bool gEqProducts;
+struct EqProductsScope {
+  bool old = gEqProducts;
+  EqProductsScope() { gEqProducts = true; }
+  ~EqProductsScope() { gEqProducts = old; }
+  EqProductsScope(const EqProductsScope&) = delete;
+  EqProductsScope& operator=(const EqProductsScope&) = delete;
+};
+
 /// A certificate of `w + B <= A` under `prem` as polynomials (Lean `polyCheck` with the empty list
 /// of signs): cases on the signs of the factors (a case that the premises refute is dead), the
 /// factors of `A` as atoms, and at each leaf a certificate found by a linear program, checked

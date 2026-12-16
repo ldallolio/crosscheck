@@ -3142,6 +3142,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
                                           const std::vector<Lin>& loopTermsIn = {},
                                           const std::vector<Lin>& testTermsIn = {}, bool cutGuards = false,
                                           bool light = false, const std::vector<Lin>& constTermsIn = {}) {
+  std::optional<EqProductsScope> eqProducts;  // see `gEqProducts`
   const std::uint64_t stopsBefore = clockStops();
   // Logarithms `log2 max(1, e)` as cells of a pretend array (`kLogArr`): the function's own terms,
   // the callees' at the arguments of each call, and what they become before each assignment.
@@ -3705,14 +3706,29 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       // graph certificates: first the parameters, as before the loops' nesting was known; the
       // ranges of the inner loops (`deepCands`, up to three) only when these give nothing (they
       // change the bounds found before, and three make the linear program much larger)
-      std::vector<Lin> deepCands;
+      std::vector<Lin> deepCands, altCands;
       if (b.cutGuards && gLoopDepths) {
         deepCands = std::move(cands);
         cands.clear();
         if (rec && rec->rankDef) single(rec->vars.size() + *rec->rankDef);
+        const std::vector<Lin> before = cands;
         for (std::size_t i = 0; i < m && cands.size() < kPolyMults; ++i)
           if (!b.ghosts.count(i)) single(i);
         if (deepCands == cands) deepCands.clear();
+        // when these give nothing, the parameters that the function never writes first (`n`, not
+        // `i` of `i = 0`: the value a written parameter had at the entry measures nothing after
+        // the write; first, they changed bounds found before)
+        std::set<std::size_t> written;
+        for (const auto& [x, g] : logOf)
+          for (const auto& asg : b.assigns)
+            if (asg.first == x) written.insert(g);
+        std::vector<Lin> usual = std::move(cands);
+        cands = before;
+        for (const bool w : {false, true})
+          for (std::size_t i = 0; i < m && cands.size() < kPolyMults; ++i)
+            if (!b.ghosts.count(i) && written.count(i) == static_cast<std::size_t>(w)) single(i);
+        if (cands != usual) altCands = std::move(cands);
+        cands = std::move(usual);
       }
       std::vector<Lin> pterms;
       auto addP = [&](const Lin& t0) {
@@ -3788,6 +3804,19 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
             first = !(n2 && *n2 < *n1 && provedAll(b, *w, wScale));
           }
           if (!first) v = std::move(w), vScale = wScale;
+        } else if (!v && !altCands.empty() && altCands.size() <= kPolyMults) {
+          const std::size_t degA = altCands.size() == 1 ? 3 : 2;
+          eqProducts.emplace();  // on for the rest of the search of this function
+          if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
+            std::string t;
+            for (const Lin& c : altCands) t += linString(c, {}) + "; ";
+            std::fprintf(stderr, "REFIT again with the parameters never written first: %s\n", t.c_str());
+          }
+          // without products of two terms first (smaller), then with them
+          if (std::optional<std::vector<Pot>> w2 = refit(b, A0, Bz, known, pterms0, altCands, degA, &rwhy, false, nullptr, &wScale))
+            v = std::move(w2), vScale = wScale;
+          else if (std::optional<std::vector<Pot>> w3 = refit(b, A0, Bz, known, pterms, altCands, degA, &rwhy, true, &P0, &wScale))
+            v = std::move(w3), vScale = wScale;
         }
         if (val.empty()) {
           // with nothing found before: the search without products of two terms as before (used
@@ -4051,9 +4080,10 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       for (auto& t : Bv.po)
         for (Lin& e : t.second) e = substT(e, o.B.x, o.B.a);
     }
-    // a call: the callee's bound at the arguments, as the checker adds it (Lean `QPot.addCall`)
-    for (const auto& [q, e] : o.extra) Bv.po.push_back({q, {e}});
-    for (const auto& [q, e1, e2] : o.extra2) Bv.po.push_back({q, {e1, e2}});
+    // a call: the callee's bound at the arguments, as the checker adds it (Lean `QPot.addCall`),
+    // times the divisor (the checker's contracts are `FunCert.scaleB`)
+    for (const auto& [q, e] : o.extra) Bv.po.push_back({q * scale, {e}});
+    for (const auto& [q, e1, e2] : o.extra2) Bv.po.push_back({q * scale, {e1, e2}});
     // a frame's entry: its body's potential plus the kept part (Lean `QPot.add`)
     if (o.keptFrom >= 0) {
       const Pot K = keptPart(o.keptFrom);

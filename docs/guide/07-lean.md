@@ -1,6 +1,6 @@
 # Part 7 — Lean 4: enough to read and change this repository
 
-`formalization/`: 51 modules, about 28,000 lines, 1,201 theorems (Paper I: 37 modules, about 19,300 lines and 842 theorems; Paper III: the 14 machine-code, `ElfCore`, interrupt and stack modules, about 8,700 lines and 359 theorems), plus `CheckerMain.lean` (the
+`formalization/`: 51 modules, about 28,000 lines, 1,213 theorems (Paper I: 37 modules, about 19,600 lines and 854 theorems; Paper III: the 14 machine-code, `ElfCore`, interrupt and stack modules, about 8,700 lines and 359 theorems), plus `CheckerMain.lean` (the
 checker program). Lean `v4.36.0`, mathlib `v4.36.0` (`v4.16.0` up to the release `v1.0`).
 
 ## 1. The mental model

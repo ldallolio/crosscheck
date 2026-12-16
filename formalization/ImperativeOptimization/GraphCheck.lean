@@ -335,6 +335,12 @@ theorem graphValidated_sound_plain {Γ : List (Option FunCert)} (hΓ : Contracts
     σ (fun _ _ => rfl) (by simpa [hC, ACtx.empty, view_nil] using hpre)
   simpa [hC, ACtx.empty, view_nil] using r
 
+/-- The bound of a summary scaled by `d` is `d` times its bound. -/
+theorem FunCert.cost_scaleB (d : ℕ) (F : FunCert) (ρ : Env) :
+    (F.scaleB d).cost ρ = d * F.cost ρ := by
+  simp only [FunCert.cost, FunCert.scaleB, SB.eval_smul, List.map_map, Function.comp_def,
+    Nat.mul_add, ← List.sum_map_mul_left, Nat.mul_assoc]
+
 /-- **Soundness of a recursive group of graph certificates** (`recGraphGroupOk`). Each function
     of the group runs as its mini-C source: an execution of its body (`Φ f`), stopped or
     completed, is one of the source, completed normally or by `return`. Given that the functions
@@ -384,7 +390,7 @@ theorem recGraph_sound {Γ : List (Option FunCert)} {grp : List (ℕ × Lin)} {r
     obtain ⟨rg, hrgm, rfl, rfl⟩ := hrc f rk hl
     have hc := hok rg hrgm
     simp only [recGraphOk, hF, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hc
-    obtain ⟨⟨⟨⟨⟨⟨⟨⟨hs1, harr⟩, hpreEq⟩, hg⟩, hb⟩, hp⟩, hw⟩, _⟩, _⟩ := hc
+    obtain ⟨⟨⟨⟨⟨⟨⟨harr, hpreEq⟩, hg⟩, hb⟩, hp⟩, hw⟩, _⟩, _⟩ := hc
     have hcalls : CallsOk Φ Γ (some (grp, rg.rank)) ρ := by
       intro g G hG ρ' s hr
       cases hgl : grp.lookup g with
@@ -408,8 +414,11 @@ theorem recGraph_sound {Γ : List (Option FunCert)} {grp : List (ℕ × Lin)} {r
     · obtain ⟨τ, hj⟩ := hpre rg hrgm s m hm
       have h1 := (key s hs).1 τ _ m hj
       have hq := qLe_sound hb hs
-      rw [qVal_funPot] at hq
-      simp only [harr, view_empty, hs1, Nat.div_one] at h1
+      rw [qVal_funPot, FunCert.cost_scaleB] at hq
+      simp only [harr, view_empty] at h1
+      -- the bound divided by the divisor `d`, at most `d` times the summary's divided by `d`
+      have := Nat.div_le_of_le_mul
+        (show qVal rg.cert.bound ρ s ≤ rg.cert.scale * F.cost ρ by omega)
       omega
     · obtain ⟨o, ho, hj⟩ := hexec rg hrgm s t m hm
       have h2 := ((key s hs).2 t o m hj ho).1
