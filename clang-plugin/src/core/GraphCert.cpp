@@ -1690,6 +1690,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
 
   // One attempt with the predicates `preds[v]` of each node: a copy per sign of each (Lean: the
   // case trees split on them after every edge into the node).
+  // the search by parts (in `attempt`), for functions with loops one after the other
+  const bool kByParts = std::getenv("CROSSCHECK_NO_PARTS") == nullptr;
   auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy,
                      bool light, bool relaxed = false) -> std::optional<GraphCertResult> {
     // copies: (node, signs), numbered in order
@@ -1915,6 +1917,369 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     const auto t0 = std::chrono::steady_clock::now();
     std::optional<SegResult> r =
         synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms, elimTerms, loopDepths, relaxed, rec);
+    // The search by parts, when that fails: a copy that every run passes and after which no run
+    // comes back before it (between two loops one after the other, or the head of a loop that the
+    // loop before it ends in) cuts the slots in two; cuts with a loop between them cut them into a
+    // chain of parts. The last part is searched first, alone, its cut copy as its entry; then each
+    // part before it, with the potential of the cut copy that ends it given (`FixedSlotsScope`).
+    // Each search is the size of its part, and sees only the terms of its part's tests.
+    if (!r && !light && !relaxed && !rec && kByParts) {
+      std::vector<std::vector<int>> next(L + 2);
+      for (const SegC& sg : segs)
+        if (sg.B >= 2) next[static_cast<std::size_t>(sg.A)].push_back(sg.B);
+      auto reach = [&](int from, int stop) {
+        std::vector<bool> seen(L + 2, false);
+        std::vector<int> st{from};
+        seen[static_cast<std::size_t>(from)] = true;
+        while (!st.empty()) {
+          const int x = st.back();
+          st.pop_back();
+          if (x == stop) continue;
+          for (int y : next[static_cast<std::size_t>(x)])
+            if (!seen[static_cast<std::size_t>(y)]) seen[static_cast<std::size_t>(y)] = true, st.push_back(y);
+        }
+        return seen;
+      };
+      auto within = [](const std::vector<Lin>& ts, const std::set<std::size_t>& tv, const std::vector<int>* dIn,
+                       std::vector<int>* dOut) {
+        std::vector<Lin> o;
+        for (std::size_t i = 0; i < ts.size(); ++i) {
+          bool in = true;
+          for (std::size_t x = 0; x < ts[i].sv.size(); ++x) in = in && (ts[i].sv[x] == 0 || tv.count(x));
+          if (!in) continue;
+          o.push_back(ts[i]);
+          if (dIn && dOut && i < dIn->size()) dOut->push_back((*dIn)[i]);
+        }
+        return o;
+      };
+      // the cut copy's potential in the part before it must be the one given (the linear search
+      // keeps it; the other searches do not know it)
+      auto same = [](const Pot& a, const Pot& b) {
+        if (a.k != b.k || !a.hi.empty() || !a.ex.empty() || !a.mo.empty() || !a.po.empty()) return false;
+        std::vector<Lin> x = a.es, y = b.es;
+        auto key = [](const Lin& e) { return std::make_tuple(e.sv, e.lv, e.c); };
+        std::sort(x.begin(), x.end(), [&](const Lin& p, const Lin& q) { return key(p) < key(q); });
+        std::sort(y.begin(), y.end(), [&](const Lin& p, const Lin& q) { return key(p) < key(q); });
+        std::vector<std::tuple<std::uint64_t, Vec, std::int64_t>> u, v;
+        auto trim = [](Vec w) {
+          while (!w.empty() && w.back() == 0) w.pop_back();
+          return w;
+        };
+        for (const auto& [q, e] : a.lg) u.emplace_back(q, trim(e.sv), e.c);
+        for (const auto& [q, e] : b.lg) v.emplace_back(q, trim(e.sv), e.c);
+        std::sort(u.begin(), u.end());
+        std::sort(v.begin(), v.end());
+        return x == y && u == v;
+      };
+      auto inLoop = [&](std::size_t k) { return sccSize[scc[srcOf[k]]] > 1; };
+      std::vector<std::size_t> copyOfSlot(L + 2, C);
+      for (std::size_t k = 0; k < C; ++k)
+        if (live[k]) copyOfSlot[static_cast<std::size_t>(slotOf(k))] = k;
+      // the cuts: copies after which no run comes back before them (a loop's head when the loop
+      // before it ends in it), ordered from the entry
+      struct Cut {
+        int u;
+        std::vector<bool> after;  // the slots reachable from it
+        std::size_t n;
+      };
+      std::vector<Cut> cuts;
+      for (std::size_t k = 0; k < C; ++k) {
+        if (!live[k] || srcOf[k] == 1 || srcOf[k] == 2) continue;
+        const int u = slotOf(k);
+        std::vector<bool> s1 = reach(0, u), s2 = reach(u, -1);
+        if (!s1[static_cast<std::size_t>(u)]) continue;
+        bool ok = true;
+        std::size_t n = 0;
+        for (std::size_t sl = 2; sl < L + 2 && ok; ++sl) {
+          ok = !(s1[sl] && s2[sl] && static_cast<int>(sl) != u);
+          n += s2[sl];
+        }
+        if (ok) cuts.push_back(Cut{u, std::move(s2), n});
+      }
+      std::sort(cuts.begin(), cuts.end(), [](const Cut& a, const Cut& b) { return a.n > b.n; });
+      // kept: each part between two kept cuts, and the last one, with a loop
+      auto loopIn = [&](const std::vector<bool>& from, const std::vector<bool>* stop) {
+        for (std::size_t sl = 2; sl < L + 2; ++sl)
+          if (from[sl] && (!stop || !(*stop)[sl]) && copyOfSlot[sl] < C && inLoop(copyOfSlot[sl])) return true;
+        return false;
+      };
+      std::vector<const Cut*> kept;
+      std::vector<bool> all(L + 2, true);
+      const std::vector<bool>* prev = &all;
+      for (const Cut& c : cuts) {
+        // the slots from the previous cut up to this one (the previous part) must hold a loop
+        std::vector<bool> part(L + 2, false);
+        for (std::size_t sl = 0; sl < L + 2; ++sl) part[sl] = (*prev)[sl] && !c.after[sl];
+        if (!loopIn(part, nullptr) || !loopIn(c.after, nullptr)) continue;
+        kept.push_back(&c);
+        prev = &c.after;
+      }
+      // the last part must hold a loop of its own beyond the next cut: checked by construction
+      if (!kept.empty()) {
+        // the parts, from the last: part p from cut p (slot 0 for p = 0) up to cut p + 1
+        const std::size_t P = kept.size() + 1;
+        std::vector<Pot> pots(L + 2);
+        std::vector<PNodeP> progs(segs.size(), nullptr);
+        std::set<std::size_t> calls;
+        bool clock = false, okAll = true;
+        std::optional<SegResult> first;
+        std::string trace;
+        // the divisor of the parts found so far: an earlier part that needs a finer one (a multiple)
+        // takes it, and the later parts' potentials are multiplied to it, their certificates made
+        // again from them (every slot given)
+        std::uint64_t units = 1;
+        struct Done {
+          std::vector<SegC> ps;
+          int n;
+          Assn entryP;
+          std::vector<int> map;
+          std::vector<std::size_t> of;
+          std::vector<bool> in;
+          int to;
+          std::vector<Lin> lt, tt, ct, et;
+          std::vector<int> dq;
+          bool byConst;
+          int from;
+          std::map<std::size_t, std::int64_t> values;
+        };
+        std::vector<Done> done;
+        auto showPot = [](const Pot& x) {
+          std::string t = std::to_string(x.k);
+          for (const Lin& e : x.es) t += " + max(0, " + linString(e, {}) + ")";
+          for (const auto& [q, e] : x.lg) t += " + " + std::to_string(q) + " log2(" + linString(e, {}) + ")";
+          if (!x.po.empty() || !x.ex.empty() || !x.mo.empty() || !x.hi.empty()) t += " + ...";
+          return t;
+        };
+        for (std::size_t q = P; q-- > 0 && okAll;) {
+          const int from = q == 0 ? 0 : kept[q - 1]->u;
+          const int to = q + 1 < P ? kept[q]->u : -1;
+          const std::vector<bool> in = reach(from, to);
+          // a cut entered by segments from one copy of the part before: those segments, from a
+          // slot of their own, are the part's entry (its potential is then minimized where runs
+          // enter it, not over the cut copy's invariant); they stay in the part before, whose
+          // search makes their certificates
+          std::vector<std::size_t> enter;
+          if (q > 0)
+            for (std::size_t i = 0; i < segs.size(); ++i)
+              if (segs[i].B == from && !in[static_cast<std::size_t>(segs[i].A)]) enter.push_back(i);
+          bool viaEdge = !enter.empty();
+          for (std::size_t i : enter) viaEdge = viaEdge && segs[i].A == segs[enter[0]].A && segs[i].P == segs[enter[0]].P;
+          std::vector<int> map(L + 2, -1);
+          map[1] = 1;
+          int n = 2;
+          if (!viaEdge) map[static_cast<std::size_t>(from)] = 0;
+          for (std::size_t sl = 2; sl < L + 2; ++sl)
+            if (in[sl] && map[sl] < 0) map[sl] = n++;
+          std::vector<SegC> ps;
+          std::vector<std::size_t> of;
+          std::set<std::size_t> tv;
+          for (std::size_t i = 0; i < segs.size(); ++i) {
+            const SegC& sg = segs[i];
+            if (!in[static_cast<std::size_t>(sg.A)] || sg.A == to) continue;
+            SegC c = sg;
+            c.A = map[static_cast<std::size_t>(sg.A)], c.B = map[static_cast<std::size_t>(sg.B)];
+            ps.push_back(std::move(c)), of.push_back(i);
+          }
+          if (viaEdge)
+            for (std::size_t i : enter) {
+              SegC c = segs[i];
+              c.A = 0, c.B = map[static_cast<std::size_t>(from)];
+              ps.push_back(std::move(c));  // not in `of`: its certificate is the part before's
+            }
+          const Assn& entryP = q == 0 ? pre : viaEdge ? segs[enter[0]].P : inv[copyOfSlot[static_cast<std::size_t>(from)]];
+          for (const CopyEdge& ce : ces) {
+            const int sl = slotOf(ce.copy);
+            if (!in[static_cast<std::size_t>(sl)] || sl == to) continue;
+            const Node& c = *gb.es[ce.edge].cmd;
+            if (c.kind != Node::Assume) continue;
+            for (const PExp& g : c.gs)
+              for (std::size_t x = 0; x < g.sv.size(); ++x)
+                if (g.sv[x] != 0) tv.insert(x);
+          }
+          // what is left of the part's tests and of the others', with the constants folded as the
+          // terms are: not a term of another part's test unless it is one of this part's too
+          // (`2049 - i` of `i <= n` here, not `2047 - i` of the loop before, `i < n - 1`, which
+          // would take its place: the terms are kept one per linear part); terms made from the
+          // tests (`4096 - max`, `2n - max` of a doubled limit) stay
+          std::vector<Lin> gin, gout;
+          for (std::size_t e = 0; e < gb.es.size(); ++e) {
+            const GEdgeC& ed = gb.es[e];
+            if (ed.cmd->kind != Node::Assume || !reached[ed.src]) continue;
+            bool inside = false;
+            for (const CopyEdge& ce : ces)
+              inside = inside || (ce.edge == e && in[static_cast<std::size_t>(slotOf(ce.copy))] && slotOf(ce.copy) != to);
+            for (const PExp& g : ed.cmd->gs) {
+              Lin t{vsmul(-1, g.sv), {}, 1 - g.c};
+              for (const auto& [x, v] : consts)
+                if (x < t.sv.size() && t.sv[x] != 0) t.c += t.sv[x] * v, t.sv[x] = 0;
+              (inside ? gin : gout).push_back(t);
+            }
+          }
+          auto lpEq = [](const Lin& x, const Lin& y) {
+            const std::size_t n1 = std::max(x.sv.size(), y.sv.size()), n2 = std::max(x.lv.size(), y.lv.size());
+            for (std::size_t i = 0; i < n1; ++i)
+              if ((i < x.sv.size() ? x.sv[i] : 0) != (i < y.sv.size() ? y.sv[i] : 0)) return false;
+            for (std::size_t i = 0; i < n2; ++i)
+              if ((i < x.lv.size() ? x.lv[i] : 0) != (i < y.lv.size() ? y.lv[i] : 0)) return false;
+            return true;
+          };
+          auto fits = [&](const std::vector<Lin>& ts, const std::vector<int>* dIn, std::vector<int>* dOut) {
+            std::vector<Lin> o;
+            std::vector<int> od;
+            const std::vector<Lin> w = within(ts, tv, nullptr, nullptr);
+            for (std::size_t i = 0; i < ts.size(); ++i) {
+              if (std::find(w.begin(), w.end(), ts[i]) == w.end()) continue;
+              // another part's test (give or take one), and none of this part's
+              bool mine = false, other = false;
+              for (const Lin& g : gin) mine = mine || (lpEq(g, ts[i]) && std::llabs(g.c - ts[i].c) <= 1);
+              for (const Lin& g : gout) other = other || (lpEq(g, ts[i]) && std::llabs(g.c - ts[i].c) <= 1);
+              if (other && !mine) continue;
+              o.push_back(ts[i]);
+              if (dIn && i < dIn->size()) od.push_back((*dIn)[i]);
+            }
+            if (dOut) *dOut = std::move(od);
+            return o;
+          };
+          std::vector<int> dq;
+          const std::vector<Lin> lt = fits(loopTerms, &loopDepths, &dq);
+          std::map<int, Pot> fixed;
+          if (to >= 0) fixed[map[static_cast<std::size_t>(to)]] = pots[static_cast<std::size_t>(to)];
+          // the variables of one value where runs enter the part (`x <= v` and `-x <= -v`)
+          std::map<std::size_t, std::int64_t> values;
+          {
+            std::map<std::size_t, std::int64_t> hi, lo;
+            for (const Lin& e : entryP) {
+              if (!std::all_of(e.lv.begin(), e.lv.end(), [](std::int64_t v) { return v == 0; })) continue;
+              std::size_t nz = 0, x = 0;
+              for (std::size_t i = 0; i < e.sv.size(); ++i)
+                if (e.sv[i] != 0) ++nz, x = i;
+              if (nz != 1 || std::llabs(e.sv[x]) != 1) continue;
+              if (e.sv[x] == 1) hi[x] = -e.c;
+              else lo[x] = e.c;
+            }
+            for (const auto& [x, v] : hi)
+              if (const auto it = lo.find(x); it != lo.end() && it->second == v) values[x] = v;
+            for (const auto& [x, v] : consts) values[x] = v;
+          }
+          std::string why;
+          std::optional<SegResult> rq;
+          bool rqByConst = false;
+          // the part's search as the refinement for precision does it too (loop terms kept by
+          // constant): the smaller number where runs enter the part
+          for (const bool byConst : {false, true}) {
+            const FixedSlotsScope fs(fixed, values, q + 1 < P ? units : 1);
+            std::optional<LoopConstsScope> lc;
+            if (byConst) lc.emplace();
+            std::string w2;
+            std::optional<SegResult> rc = synthesizeSegments(ps, n, entryP, byConst ? &w2 : &why, contracts, lt,
+                                                             fits(testTerms, nullptr, nullptr), false,
+                                                             fits(constTerms, nullptr, nullptr),
+                                                             fits(elimTerms, nullptr, nullptr), dq);
+            if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1' && (!rc || !rq))
+              std::fprintf(stderr, "[graph] by parts, part %zu%s: %s\n", q, byConst ? " with loop terms by constant" : "",
+                           rc ? (rc->numeric ? std::to_string(rc->numeric->first).c_str() : "found") : (byConst ? w2 : why).c_str());
+            if (!rc) continue;
+            if (!rq) { rq = std::move(rc), rqByConst = byConst; continue; }
+            const auto a = rq->numeric, z = rc->numeric;
+            const bool lower = z && (!a || static_cast<long double>(z->first) < static_cast<long double>(a->first));
+            if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+              std::fprintf(stderr, "[graph] by parts, part %zu with loop terms by constant: %s against %s%s\n", q,
+                           z ? std::to_string(z->first).c_str() : "?", a ? std::to_string(a->first).c_str() : "?",
+                           lower ? ", kept" : "");
+            if (lower) rq = std::move(rc), rqByConst = byConst;
+          }
+          const Pot* cutPot = rq ? &rq->pots[static_cast<std::size_t>(q == 0 ? 0 : map[static_cast<std::size_t>(from)])] : nullptr;
+          // a finer divisor than the later parts' (a multiple of it): the potential given at the cut,
+          // multiplied to it
+          std::uint64_t f = 1;
+          if (rq && q + 1 < P) {
+            if (rq->scale % units != 0) rq.reset();
+            else f = rq->scale / units;
+          }
+          if (f > 1)
+            for (auto& [fs, fp] : fixed)
+              if (!scalePotBy(fp, f)) rq.reset();  // (numbers beyond 64 bits)
+          const bool plain = rq &&
+                             (q == 0 || (cutPot->hi.empty() && cutPot->ex.empty() && cutPot->mo.empty() &&
+                                         cutPot->po.empty()));
+          const bool kept1 = plain && (to < 0 || same(rq->pots[static_cast<std::size_t>(map[static_cast<std::size_t>(to)])], fixed.begin()->second));
+          trace += " part " + std::to_string(q) + " (" + std::to_string(ps.size()) + " segments): " +
+                   (kept1 ? "found" : rq ? (plain ? "another potential at the cut" : "not linear") : why) +
+                   (kept1 && q > 0 ? " [" + showPot(*cutPot) + "]" : std::string());
+          if (!kept1 && plain && rq && to >= 0)
+            if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
+              auto show = [](const Pot& x) {
+                std::string t = std::to_string(x.k);
+                for (const Lin& e : x.es) t += " + max(0, " + linString(e, {}) + ")";
+                for (const auto& [q, e] : x.lg) t += " + " + std::to_string(q) + " log2(" + linString(e, {}) + ")";
+                if (!x.po.empty() || !x.ex.empty() || !x.mo.empty() || !x.hi.empty()) t += " + ...";
+                return t;
+              };
+              std::fprintf(stderr, "[graph] by parts: given %s, found %s\n", show(fixed.begin()->second).c_str(),
+                           show(rq->pots[static_cast<std::size_t>(map[static_cast<std::size_t>(to)])]).c_str());
+            }
+          if (!kept1) { okAll = false; break; }
+          if (f > 1) {
+            // the later parts again, every slot given, with the finer divisor
+            std::set<std::size_t> times;  // the slots multiplied (a cut is in two parts)
+            for (Done& dn : done) {
+              // the part's two cut copies given (where it starts, which the part before it was given,
+              // and where it ends); its other potentials found again (fixing them all would make a
+              // comparison of each slot that the search defines from the next one)
+              std::map<int, Pot> all, want;
+              for (std::size_t sl = 0; sl < L + 2; ++sl)
+                if (dn.in[sl] && dn.map[sl] >= 0 && dn.map[sl] != 1 && times.insert(sl).second && !scalePotBy(pots[sl], f)) okAll = false;
+              if (!okAll) break;
+              // (the search is deterministic: given only the cut that ends it, it finds again the
+              // potentials it found, now in the finer units; the one where it starts is checked)
+              if (dn.from >= 2) want[dn.map[static_cast<std::size_t>(dn.from)]] = pots[static_cast<std::size_t>(dn.from)];
+              if (dn.to >= 0) all[dn.map[static_cast<std::size_t>(dn.to)]] = pots[static_cast<std::size_t>(dn.to)];
+              std::string w3;
+              std::optional<SegResult> again;
+              {
+                const FixedSlotsScope fs(all, dn.values, rq->scale);
+                std::optional<LoopConstsScope> lc;
+                if (dn.byConst) lc.emplace();
+                again = synthesizeSegments(dn.ps, dn.n, dn.entryP, &w3, contracts, dn.lt, dn.tt, false, dn.ct, dn.et, dn.dq);
+              }
+              bool same2 = again && again->scale == rq->scale;
+              for (const auto& [sl2, pt] : all) same2 = same2 && same(again->pots[static_cast<std::size_t>(sl2)], pt);
+              for (const auto& [sl2, pt] : want) same2 = same2 && same(again->pots[static_cast<std::size_t>(sl2)], pt);
+              if (same2)  // the part's own potentials, found again
+                for (std::size_t sl = 0; sl < L + 2; ++sl)
+                  if (dn.in[sl] && dn.map[sl] >= 0 && dn.map[sl] != 1 && static_cast<int>(sl) != dn.to)
+                    pots[sl] = again->pots[static_cast<std::size_t>(dn.map[sl])];
+              if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+                std::fprintf(stderr, "[graph] by parts: a later part again with divisor %llu: %s\n",
+                             static_cast<unsigned long long>(rq->scale), same2 ? "made" : again ? "other potentials" : w3.c_str());
+              if (!same2) { okAll = false; break; }
+              for (std::size_t i = 0; i < dn.of.size(); ++i) progs[dn.of[i]] = again->progs[i];
+            }
+            if (!okAll) break;
+          }
+          units = rq->scale;
+          for (std::size_t sl = 0; sl < L + 2; ++sl)
+            if (in[sl] && static_cast<int>(sl) != to && map[sl] >= 0) pots[sl] = rq->pots[static_cast<std::size_t>(map[sl])];
+          for (std::size_t i = 0; i < of.size(); ++i) progs[of[i]] = rq->progs[i];
+          calls.insert(rq->calls.begin(), rq->calls.end());
+          clock = clock || rq->clockStopped;
+          done.push_back(Done{ps, n, entryP, map, of, in, to, lt, fits(testTerms, nullptr, nullptr),
+                              fits(constTerms, nullptr, nullptr), fits(elimTerms, nullptr, nullptr), dq, rqByConst, from, values});
+          if (q == 0) first = std::move(rq);
+        }
+        if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+          std::fprintf(stderr, "[graph] by parts, %zu cuts:%s\n", kept.size(), trace.c_str());
+        if (okAll && first) {
+          SegResult m = std::move(*first);
+          m.pots = std::move(pots);
+          m.progs = std::move(progs);
+          m.calls = std::move(calls);
+          m.clockStopped = clock;
+          m.scale = units;
+          r = std::move(m);
+        }
+      }
+    }
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;
       for (const auto& p : preds) np += p.size();

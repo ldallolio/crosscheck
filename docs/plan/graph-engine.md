@@ -316,3 +316,17 @@ first search's terms move many functions; such a change needs to be a retry. For
 of the linear program is the obstacle (about 250 obligations over 40 nodes and 22 terms): a
 search by loop nest (one linear program per outermost loop, joined at the edges between them)
 would be the next step.
+
+Done (5, part, 2026-12-16): the search by parts. When the whole search fails, the graph is cut at
+copies after which no run returns (loop heads included), kept when each side holds a loop; the
+last part is searched first, from its entering edge when one copy enters it, with as objective its
+potential where runs enter (variables of one value there given their value); each earlier part
+then with the potential at its cut given (`FixedSlotsScope`), in the units of the later parts. Each
+part is searched as is and with loop terms by constant, the smaller number kept, its terms those
+of its own tests. An earlier part that needs a finer divisor (a multiple) takes it, and the later
+parts are made again in it from the same terms (deterministic, so the same potentials, checked).
+Needed on the way: a fractional linear answer kept exact as the certificate's divisor (re-solved
+over the rationals; before, the bound was multiplied by the denominator), and terms that only the
+folding of one-value variables makes alike kept apart (`2n - max` is not `n - max`, though both
+are `... - max` with n = 2048). `fft_bit_reduct`: certified, 402,530,240 (the rounds from the
+cut: 394 million; the bit reversal before it adds about 8 million). Test `twoNests`.

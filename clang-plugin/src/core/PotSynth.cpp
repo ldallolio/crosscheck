@@ -42,6 +42,13 @@ Lin substT(const Lin& e, std::size_t x, const PExp& a) {
 /// Logarithms `log2 max(1, e)` are cells of a pretend array: a variable that follows `e` through
 /// assignments as an array element follows its index (`substT`).
 constexpr std::size_t kLogArr = static_cast<std::size_t>(-2);
+/// Whether the search has cells of arrays other than logarithms.
+bool realArrays() {
+  if (gArrays)
+    for (const CellC& c : gArrays->cells)
+      if (c.arr != kLogArr) return true;
+  return false;
+}
 /// The logarithm cell whose variable is `v`, if `v` is one.
 const CellC* logCellOf(std::size_t v) {
   if (gArrays)
@@ -676,6 +683,11 @@ constexpr std::size_t kOpenBeforeMatchLight = 2; ///< the same in the light atte
 /// larger side may have no term in `x`, and `max(0, x) <= max(0, y)` under `x < y` needs the cases
 thread_local std::size_t gOpenBeforeMatch = kOpenBeforeMatch;
 thread_local SignSplit gSignSplit = SignSplit::Retry;  ///< `SignSplitScope`
+thread_local const std::map<int, Pot>* gFixedSlots = nullptr;  ///< `FixedSlotsScope`
+thread_local const std::map<std::size_t, std::int64_t>* gEntryValues = nullptr;  ///< `FixedSlotsScope`
+constexpr std::int64_t kExactDivisorMax = std::int64_t(1) << 32;  ///< graph: the largest divisor of an exact solution
+constexpr long double kExactValueMax = 1e17L;  ///< graph: the largest number of a potential times its divisor
+thread_local std::uint64_t gWeightUnits = 1;  ///< `FixedSlotsScope`: the weights in units of 1/d
 thread_local const std::vector<std::pair<std::size_t, std::int64_t>>* gConstVars = nullptr;  ///< `ConstVarsScope`
 constexpr std::size_t kConstOverCap = 2;        ///< graph: extra terms of the retry beyond the cap
 constexpr std::int64_t kMatchGainMax = 8;        ///< graph: the largest gain credited to a matched term
@@ -1189,6 +1201,7 @@ std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n,
 /// follows from `A >= w + B`.
 struct LSolution {
   std::vector<Pot> val;
+  std::uint64_t scale = 1;  ///< the divisor of `val` (graph certificates: fractions kept exact)
   std::vector<std::vector<std::uint64_t>> d;
   /// Weights found: per obligation, component and set of terms of `B` (as a mask of its terms
   /// as listed in `val`), `(n, m_j)` over the terms of `A` (those given by `d` first).
@@ -1742,6 +1755,10 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   // derived from the one after the frame (`Builder::FrameC`)
   const bool dbg = [] { const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); return d && *d == '1'; }();
   if (!b.frames.empty() && C > 1) return dbg && std::fprintf(stderr, "[lin] frames\n"), std::nullopt;
+  // weights in units (`FixedSlotsScope`): not with the costs of callees
+  if (gWeightUnits > 1)
+    for (const Ob& o : b.obs)
+      if (!o.extra.empty()) return dbg && std::fprintf(stderr, "[lin] units with calls\n"), std::nullopt;
   // quadratic terms of a callee's bound: only `refit`
   for (const Ob& o : b.obs)
     if (!o.extra2.empty()) return dbg && std::fprintf(stderr, "[lin] quadratic call terms\n"), std::nullopt;
@@ -1773,6 +1790,9 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  if (gFixedSlots)
+    for (const auto& [fs, fp] : *gFixedSlots)
+      if (fs >= 0 && fs < b.slots) def[fs] = -1;
   // `CROSSCHECK_LIN_DEBUG=1`: why a linear search ends without a solution
   auto linDebug = [&](const char* why) {
     if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1') {
@@ -1801,7 +1821,40 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     for (std::size_t c = 0; c < C; ++c) {
       const std::string id = std::to_string(s) + "_" + std::to_string(c);
       Comp p{{}, R_(0)};
-      if (def[s] < 0 && s != Bz && !derivedOf.count(s)) {
+      const auto fx = gFixedSlots ? gFixedSlots->find(s) : std::map<int, Pot>::const_iterator{};
+      if (gFixedSlots && fx != gFixedSlots->end()) {
+        // a slot whose potential is given (`FixedSlotsScope`): its terms with whole coefficients
+        // (in units of 1/gWeightUnits: the search itself in whole units, exact rationals)
+        auto U_ = [&](std::int64_t v) {
+          return gWeightUnits > 1 ? ctx.real_val((std::to_string(v) + "/" + std::to_string(gWeightUnits)).c_str()) : R_(v);
+        };
+        if (c == 0) {
+          p.k = U_(static_cast<std::int64_t>(fx->second.k));
+          for (const Lin& e : fx->second.es) {
+            // the factor of its variables (the terms of the search have coefficients without one:
+            // `78 (2049 - i)`, not `6 (26637 - 13 i)`, so that comparisons pair it with `2049 - i`)
+            std::int64_t g = 0;
+            for (std::int64_t v : e.sv) g = std::gcd(g, std::llabs(v));
+            for (std::int64_t v : e.lv) g = std::gcd(g, std::llabs(v));
+            if (g == 0) g = std::llabs(e.c);  // a constant
+            if (g == 0) continue;
+            if (e.c % g != 0) g = 1;
+            Lin t = e;
+            t.c /= g;
+            for (std::int64_t& v : t.sv) v /= g;
+            for (std::int64_t& v : t.lv) v /= g;
+            p.cs.push_back(Coef{linOf(t.sv, t.lv, t.c), U_(g)});
+          }
+          // its logarithms, as their cells
+          for (const auto& [q, e] : fx->second.lg) {
+            const std::optional<std::size_t> cell = logCellFor(PExp{e.sv, e.c});
+            if (!cell) return linDebug("a logarithm given without its cell"), std::nullopt;
+            Vec v(*cell + 1, 0);
+            v[*cell] = 1;
+            p.cs.push_back(Coef{Lin{v, {}, 0}, U_(static_cast<std::int64_t>(q))});
+          }
+        }
+      } else if (def[s] < 0 && s != Bz && !derivedOf.count(s)) {
         p.k = rv("k" + id);
         opt.add(p.k >= 0);
         for (std::size_t j = 0; j < base.size(); ++j) {
@@ -2089,8 +2142,24 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     const std::int64_t wt = c == 0 ? 1 : 1000;  // products only where needed
     goal = goal + sl[A0][c].k * R_(wt);
     // a term's constant counts too in graph certificates (`y - x + 1` is worth more than `y - x`)
-    for (const Coef& q : sl[A0][c].cs)
+    for (const Coef& q : sl[A0][c].cs) {
+      // a term over variables of known values at the entry (`FixedSlotsScope`): its value there
+      if (gEntryValues && c == 0 && q.t.lv.empty()) {
+        std::int64_t v = q.t.c;
+        bool all = true;
+        for (std::size_t x = 0; x < q.t.sv.size() && all; ++x)
+          if (q.t.sv[x] != 0) {
+            const auto it = gEntryValues->find(x);
+            if (it == gEntryValues->end()) all = false;
+            else v += q.t.sv[x] * it->second;
+          }
+        if (all) {
+          goal = goal + q.q * R_(std::max<std::int64_t>(v, 0) + 1);
+          continue;
+        }
+      }
       goal = goal + q.q * R_((10 + (b.cutGuards ? std::max<std::int64_t>(0, std::min<std::int64_t>(q.t.c, 1000)) : 0)) * wt);
+    }
   }
   // First whether there is a solution at all, the equalities solved beforehand.
   bool ok = true;
@@ -2104,6 +2173,15 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   for (const Ob& o : b.obs)
     for (const Lin& e : o.prem) bigConstants = bigConstants || std::llabs(e.c) > kExactAbove;
   for (const Lin& t : base) bigConstants = bigConstants || std::llabs(t.c) > kExactAbove;
+  if (gFixedSlots)  // and the potentials given
+    for (const auto& [fs, fp] : *gFixedSlots) {
+      const std::int64_t u = static_cast<std::int64_t>(gWeightUnits);
+      bigConstants = bigConstants || fp.k / gWeightUnits > static_cast<std::uint64_t>(kExactAbove);
+      for (const Lin& e : fp.es) {
+        bigConstants = bigConstants || std::llabs(e.c) / u > kExactAbove;
+        for (std::int64_t v : e.sv) bigConstants = bigConstants || std::llabs(v) / u > kExactAbove;
+      }
+    }
   if (b.cutGuards && !bigConstants) {
     // graph certificates: HiGHS, limited in iterations
     for (const z3::expr& e : opt.assertions()) tl.assertion(e);
@@ -2113,7 +2191,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     for (const auto& [v, c] : g.c) tl.lp.setCost(v, c);
     long iters = 0;
     bool stopped = false;
-    BigLp::Result res = tl.lp.solve(kRefitIterations, kRefitSeconds, &xs, &iters, &stopped);
+    // (the parts of a search by parts are small: ten times the iterations)
+    BigLp::Result res = tl.lp.solve(gFixedSlots ? 10 * kRefitIterations : kRefitIterations, kRefitSeconds, &xs, &iters, &stopped);
     // fractions in the potentials: whole coefficients by branch and bound (a certificate's
     // potentials are integers; over a common denominator the bound would be multiplied by it)
     if (res == BigLp::Result::Optimal) {
@@ -2276,6 +2355,107 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       }
       return r;
     }
+    if (bigD && !xs.empty() && !b.rec && b.frames.empty() && !realArrays()) {
+      // large denominators (the floating point answer of HiGHS): the answer rounded up onto a grid
+      // of small denominators, kept if every comparison is proved again with that divisor (Lean
+      // `GraphCert.scale`)
+      // first the same program solved exactly (Z3's simplex over the rationals), within what is
+      // left of the work: its fractions, over their common denominator as the divisor
+      {
+        z3::optimize ex(ctx);
+        for (const z3::expr& e : opt.assertions()) ex.add(e);
+        ex.minimize(goal);
+        z3::params pe(ctx);
+        pe.set("rlimit", static_cast<unsigned>(std::max<std::uint64_t>(work, 1)));
+        pe.set("timeout", kClockMs);
+        ex.set(pe);
+        const std::uint64_t before3 = z3limits::used(ex);
+        const z3::check_result r3 = z3limits::check(ex);
+        work -= std::min(work, std::max<std::uint64_t>(z3limits::used(ex) - before3, 1));
+        if (r3 == z3::sat) {
+          const z3::model m3 = ex.get_model();
+          std::int64_t D3 = 1;
+          bool fine = true;
+          auto q3 = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
+            std::int64_t n = 0, d = 1;
+            if (!rationalValue(m3.eval(e, true), n, d)) fine = false;
+            return {n, d};
+          };
+          for (int s = 0; s < b.slots && fine; ++s) {
+            D3 = std::lcm(D3, q3(sl[s][0].k).second);
+            for (const Coef& q : sl[s][0].cs) D3 = std::lcm(D3, q3(q.q).second);
+            if (D3 > kExactDivisorMax) fine = false;
+          }
+          LSolution r;
+          // the potentials times the divisor stay well inside 64 bits (`kExactValueMax`)
+          for (int s = 0; s < b.slots && fine; ++s) {
+            auto big = [&](std::int64_t n, std::int64_t d) {
+              return static_cast<long double>(std::llabs(n)) * static_cast<long double>(D3 / d) > kExactValueMax;
+            };
+            const auto [kn0, kd0] = q3(sl[s][0].k);
+            fine = !big(kn0, kd0);
+            for (const Coef& q : sl[s][0].cs) {
+              const auto [n, d] = q3(q.q);
+              long double m = 1;
+              for (std::int64_t v : q.t.sv) m = std::max<long double>(m, std::llabs(v));
+              m = std::max<long double>(m, std::llabs(q.t.c));
+              fine = fine && static_cast<long double>(std::llabs(n)) * static_cast<long double>(D3 / d) * m <= kExactValueMax;
+            }
+          }
+          for (int s = 0; s < b.slots && fine; ++s) {
+            Pot out;
+            const auto [kn, kd] = q3(sl[s][0].k);
+            fine = kn >= 0;
+            out.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, kn * (D3 / kd)));
+            for (const Coef& q : sl[s][0].cs) {
+              const auto [n, d] = q3(q.q);
+              if (n <= 0) continue;
+              const std::int64_t w = n * (D3 / d);
+              out.es.push_back(linOf(vsmul(w, q.t.sv), vsmul(w, q.t.lv), w * q.t.c));
+            }
+            r.val.push_back(std::move(out));
+          }
+          const bool proved = fine && provedAll(b, r.val, static_cast<std::uint64_t>(D3));
+          if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1')
+            std::fprintf(stderr, "[lin] large denominators: exact solution over %lld%s\n", static_cast<long long>(D3),
+                         !fine ? ", not usable" : proved ? ", proved" : ", not proved");
+          if (proved) {
+            r.scale = static_cast<std::uint64_t>(D3);
+            return r;
+          }
+        } else if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1')
+          std::fprintf(stderr, "[lin] large denominators: no exact solution (%s)\n", r3 == z3::unsat ? "none" : "no answer");
+      }
+      for (const std::int64_t d : {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64}) {
+        if (gFixedSlots) break;  // (rounding would change the given)
+        LSolution r;
+        bool fine = true;
+        for (int s = 0; s < b.slots && fine; ++s) {
+          Pot out;
+          const double k = std::ceil(tl.value(sl[s][0].k, xs) * static_cast<double>(d) - 1e-6);
+          fine = k >= 0 && k < 9e15;
+          out.k = static_cast<std::uint64_t>(std::max(0.0, k));
+          for (const Coef& q : sl[s][0].cs) {
+            const double v = std::ceil(tl.value(q.q, xs) * static_cast<double>(d) - 1e-6);
+            if (v > 9e15) fine = false;
+            if (v >= 1) {
+              const std::int64_t w = static_cast<std::int64_t>(v);
+              out.es.push_back(linOf(vsmul(w, q.t.sv), vsmul(w, q.t.lv), w * q.t.c));
+            }
+          }
+          r.val.push_back(std::move(out));
+        }
+        const bool provedD = fine && provedAll(b, r.val, static_cast<std::uint64_t>(d));
+        if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1' && !provedD)
+          std::fprintf(stderr, "[lin] large denominators: rounded up onto 1/%lld, not proved\n", static_cast<long long>(d));
+        if (provedD) {
+          r.scale = static_cast<std::uint64_t>(d);
+          if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1')
+            std::fprintf(stderr, "[lin] large denominators: rounded up onto 1/%lld and proved\n", static_cast<long long>(d));
+          return r;
+        }
+      }
+    }
     if (bigD) {
       // whole coefficients, exactly: each coefficient equal to an integer unknown, solved again by
       // Z3 within what is left of the work; then every comparison proved again
@@ -2363,7 +2543,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   // HiGHS (graph certificates), fractions: each coefficient rounded up, kept if every comparison is
   // proved again as the certificate will prove it; else all over their common denominator `D`,
   // which multiplies the bound by `D`
-  if (b.cutGuards && !bigConstants && D > 1 && C == 1 && ok) {
+  bool rounded = false;
+  if (b.cutGuards && !bigConstants && D > 1 && C == 1 && ok && !gFixedSlots) {  // (rounding would change the given)
     std::vector<double> up = xs;
     for (double& v : up) v = std::ceil(v - 1e-6);
     std::vector<Pot> val2;
@@ -2392,7 +2573,15 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         for (std::size_t j = 0; j < sl[s][0].cs.size(); ++j)
           if (std::round(tl.value(sl[s][0].cs[j].q, up)) > 0) kept[s][0].push_back(j);
       }
+      rounded = true;
     }
+  }
+  // else the fractions exactly, over their common denominator as the certificate's divisor (Lean
+  // `GraphCert.scale`: the weights multiplied by it), not a bound multiplied by it
+  if (b.cutGuards && D > 1 && C == 1 && ok && !rounded && !b.rec && b.frames.empty() && !realArrays()) {
+    r.scale = static_cast<std::uint64_t>(D);
+    if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "[lin] denominator %lld: kept as the divisor\n", static_cast<long long>(D));
   }
   for (const auto& v : ds) {
     std::vector<std::uint64_t> o;
@@ -2801,7 +2990,7 @@ std::string pack(const LSolution& r) {
     o << std::get<0>(key) << ' ' << std::get<1>(key) << ' ' << std::get<2>(key) << ' ' << nm.first << ' ' << nm.second.size() << ' ';
     for (auto v : nm.second) o << v << ' ';
   }
-  o << "end";
+  o << r.scale << " end";
   return o.str();
 }
 
@@ -2860,9 +3049,10 @@ std::optional<LSolution> unpack(const std::string& text) {
     for (auto& v : m) in >> v;
     r.weights.emplace(std::make_tuple(k, c, mask), std::make_pair(n, std::move(m)));
   }
+  in >> r.scale;
   std::string end;
   in >> end;
-  if (end != "end") return std::nullopt;
+  if (end != "end" || r.scale == 0) return std::nullopt;
   return r;
 }
 
@@ -2998,6 +3188,10 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     if (gLogTerms)
       for (const Lin& t : *gLogTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}));
     for (const PExp& e : callArgs) cellFor(e);
+    // the logarithms of the potentials given (`FixedSlotsScope`)
+    if (gFixedSlots)
+      for (const auto& [fs, fp] : *gFixedSlots)
+        for (const auto& [q, e] : fp.lg) ownLogs.push_back(cellFor(PExp{e.sv, e.c}));
     // what each becomes before an assignment (once)
     const std::vector<CellC> first = logAc.cells;
     for (const auto& [x, a] : asg)
@@ -3093,6 +3287,19 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   // One term and a linear program first, then one term with choices, then two terms.
   std::vector<Pot> val;
   std::uint64_t scale = 1;  // the divisor of `val` (`refit`; Lean `MiniC.scaledValidated_sound`)
+  // a linear solution in the units asked (`FixedSlotsScope`): its divisor must divide them; its
+  // potentials multiplied to them
+  auto inUnits = [](LSolution& r) {
+    if (gWeightUnits <= 1) return true;
+    if (gWeightUnits % r.scale != 0) return false;
+    const std::uint64_t f = gWeightUnits / r.scale;
+    std::vector<Pot> v = r.val;
+    for (Pot& x : v)
+      if (!scalePotBy(x, f)) return false;
+    r.val = std::move(v);
+    r.scale = gWeightUnits;
+    return true;
+  };
   bool undecided = false;  // the linear search could not say that it has no solution
   std::vector<Lin> mults;
   std::map<std::tuple<int, std::size_t, unsigned>, std::pair<std::uint64_t, std::vector<std::uint64_t>>> lweights;
@@ -3101,8 +3308,10 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   // the program (`p = r`: the term of `r`), the other tests, the relations kept by loops. A
   // term with the linear part of an earlier one is left out.
   std::vector<Lin> base;
+  std::vector<Lin> written;  // each term of `base` as given, before one-value variables are folded
   auto addTerm = [&](const Lin& t1, bool keepConst = false) {
     Lin t0 = t1;
+    const Lin w = linOf(t1.sv, t1.lv, t1.c);
     if (gConstVars)  // a variable with one constant value is that value (`ConstVarsScope`)
       for (const auto& [x, v] : *gConstVars)
         if (x < t0.sv.size() && t0.sv[x] != 0) t0.c += t0.sv[x] * v, t0.sv[x] = 0;
@@ -3122,9 +3331,16 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
             std::fprintf(stderr, "[arr] term %s left out: no partner for x%zu\n", linString(t, {}).c_str(), x);
           return;
         }
-    for (const Lin& q : base)
-      if (q.sv == t.sv && q.lv == t.lv && (!keepConst || q.c == t.c)) return;
+    // (a term that only the folding made one of another's linear part is kept apart: `2n - max`
+    // of a doubled limit is not `n - max`, though with n = 2048 they are `4096 - max`, `2048 - max`)
+    for (std::size_t i = 0; i < base.size(); ++i) {
+      const Lin& q = base[i];
+      if (q.sv == t.sv && q.lv == t.lv && (!keepConst || q.c == t.c) &&
+          (q.c == t.c || (written[i].sv == w.sv && written[i].lv == w.lv)))
+        return;
+    }
     base.push_back(t);
+    written.push_back(w);
   };
   if (rec)  // a recursive function: the terms of its summary's bound first
     for (const Lin& t : rec->terms) addTerm(t);
@@ -3281,6 +3497,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         std::optional<LSolution> r = solveLBounded(b, A0, Bz, R, terms, known, workL, none);
         if (!r) return none;
         val = std::move(r->val);
+        scale = r->scale;
         lweights = std::move(r->weights);
         if (R > 0) {
           mults.assign(params.begin(), params.end());
@@ -3345,7 +3562,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       std::uint64_t workL = kLinearWork;
       bool none = false;
       if (std::optional<LSolution> r = solveLBounded(b, A0, Bz, R, base, known, workL, none, prods)) {
-        val = std::move(r->val);
+        val = std::move(r->val), scale = r->scale;
         lweights = std::move(r->weights);
         mults.assign(params.begin(), params.end());
       }
@@ -3369,7 +3586,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       return v;
     };
     auto retryLarge = [&] {
-      if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge)
+      if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge && !gLinearOnly)
         for (const bool fixed : {true, false})
           if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, 1, fixed, work, why)) {
             // smaller coefficients, but never a larger number (`scale`: the divisor of `val`)
@@ -3671,7 +3888,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     // with a number for both, the smaller (`mults` is empty here: the linear searches above)
     if (!val.empty() && polyFallback && mults.empty()) {
       const auto nP = numOf((*polyFallback)[A0], fallbackScale);
-      const auto nL = numOf(val[A0], 1);
+      const auto nL = numOf(val[A0], scale);
       if (nP && nL && *nP < *nL && provedAll(b, *polyFallback, fallbackScale)) val.clear();
     }
     if (val.empty() && polyFallback) {
@@ -4020,6 +4237,18 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   // With a divisor `d`, the number `N` is the bound `M` of the potential at the entry divided by
   // `d` and rounded up; the checker asks for `potential <= d N` (Lean `scaled_num_le`), so the
   // difference `d N - M` is added to the entry's constant, when no comparison ends there.
+  // in the units asked (`FixedSlotsScope`): the divisor must divide them, the potentials multiplied
+  if (gWeightUnits > 1 && !val.empty()) {
+    LSolution u;
+    u.val = std::move(val);
+    u.scale = scale;
+    if (!inUnits(u)) {
+      if (why) *why = "a divisor that does not divide the one asked";
+      return std::nullopt;
+    }
+    val = std::move(u.val);
+    scale = u.scale;
+  }
   bool scaledNumber = false;
   if (scale > 1) {
     bool entryIsTarget = false;
@@ -4072,6 +4301,39 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
 SignSplitScope::SignSplitScope(SignSplit mode) { gSignSplit = mode; }
+bool scalePotBy(Pot& x, std::uint64_t f) {
+  if (!x.hi.empty() || !x.mo.empty() || !x.ex.empty() || !x.po.empty()) return false;
+  constexpr std::uint64_t kMax = std::uint64_t{1} << 62;
+  if (f == 0 || f > kMax) return false;
+  auto ok = [&](std::uint64_t a) { return a <= kMax / f; };
+  Pot y = x;
+  if (!ok(y.k)) return false;
+  y.k *= f;
+  for (Lin& e : y.es) {
+    for (std::vector<std::int64_t>* vs : {&e.sv, &e.lv})
+      for (std::int64_t& v : *vs) {
+        if (!ok(static_cast<std::uint64_t>(std::llabs(v)))) return false;
+        v *= static_cast<std::int64_t>(f);
+      }
+    if (!ok(static_cast<std::uint64_t>(std::llabs(e.c)))) return false;
+    e.c *= static_cast<std::int64_t>(f);
+  }
+  for (auto& [q, e] : y.lg) {
+    if (!ok(q)) return false;
+    q *= f;
+  }
+  x = std::move(y);
+  return true;
+}
+
+FixedSlotsScope::FixedSlotsScope(const std::map<int, Pot>& fixed, const std::map<std::size_t, std::int64_t>& entry,
+                                 std::uint64_t units) {
+  gFixedSlots = fixed.empty() ? nullptr : &fixed;
+  gEntryValues = entry.empty() ? nullptr : &entry;
+  gWeightUnits = std::max<std::uint64_t>(units, 1);
+  gLinearOnly = gFixedSlots != nullptr;  // the other searches do not know the potentials given
+}
+FixedSlotsScope::~FixedSlotsScope() { gFixedSlots = nullptr, gEntryValues = nullptr, gWeightUnits = 1, gLinearOnly = false; }
 ConstVarsScope::ConstVarsScope(const std::vector<std::pair<std::size_t, std::int64_t>>& vals) { gConstVars = &vals; }
 ConstVarsScope::~ConstVarsScope() { gConstVars = nullptr; }
 SignSplitScope::~SignSplitScope() { gSignSplit = SignSplit::Retry; }
