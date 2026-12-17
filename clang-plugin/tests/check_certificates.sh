@@ -586,6 +586,8 @@ grep -q "^ACCEPTED ctxCallee@1: graph certificate" "$out/g_graph.chk" &&
   { grep ctx "$out/g_graph.chk"; echo "ctxCaller: not certified with its callee in context"; exit 1; }
 grep "^ACCEPTED twoWays: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
   { grep twoWays "$out/g_graph.chk"; echo "twoWays: no linear graph certificate"; exit 1; }
+grep "^ACCEPTED meet: graph certificate" "$out/g_graph.chk" | grep -q "at most [1-4][0-9][0-9][0-9]\$" ||
+  { grep meet "$out/g_graph.chk"; echo "meet: not below 5000"; exit 1; }
 grep "^ACCEPTED onePhase: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
   { grep onePhase "$out/g_graph.chk"; echo "onePhase: no linear graph certificate"; exit 1; }
 grep "^ACCEPTED rectNest: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max([^)]*) \* max' ||

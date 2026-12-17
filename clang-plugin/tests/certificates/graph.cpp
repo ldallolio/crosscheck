@@ -216,3 +216,14 @@ CROSSCHECK_REALTIME void twoWays(int x, int b) {
     else x = x - 1;
   }
 }
+
+// Two counters that meet (TPDB genady): `i - j` falls by 2 per iteration, so in the last one it goes
+// from 1 to -1 and `max(0, i - j)` falls by 1 only; the term `i - j + 1` falls by 2 (refinement for
+// precision, `fallTerms`).
+CROSSCHECK_REALTIME void meet() {
+  int i = 1000, j = 1;
+  while (i - j >= 1) {
+    j = j + 1;
+    i = i - 1;
+  }
+}
