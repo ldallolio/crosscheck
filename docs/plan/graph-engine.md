@@ -412,3 +412,8 @@ signs do not take) and `ludcmp_main` (next: certificates for calling contexts).
 Done (2026-12-17): certificates of callees in their calling contexts (`g@i`, a graph certificate
 under the arguments' intervals, used as the caller's contract when its number is lower):
 `ludcmp_main` from 11,713,853 to 4,199 (program certificate: 3,474, which inlines the callee).
+
+Open: `Loopus2011_ex3` (`while (0 < x && x < 255) if (b) x++; else x--;`): a linear bound
+`7 x + 7 (255 - x)` exists, but the copies by one atom of `b != 0` (`b <= 0` or `-b <= 0`) leave
+the branch open, and copies by both atoms at once (tried 2026-12-17, set aside) still found no
+linear potential: the linear search's core is in copies where the sign of `b` is not known yet.
