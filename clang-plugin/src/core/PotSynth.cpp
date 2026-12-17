@@ -696,6 +696,7 @@ thread_local std::size_t gTermCap = 0;            ///< the cap of the linear sea
 thread_local bool gNoMatch = false;               ///< graph, the last stage: matches only where they cost nothing, with credit
 thread_local bool gConstOver = false;             ///< graph, the last stage: the extra terms beyond the cap
 thread_local bool gLoopConsts = false;            ///< graph, the refinement for precision: loop terms kept by constant
+thread_local bool gDominance = false;             ///< graph, the second refinement: payment by larger terms (`DominanceScope`)
 thread_local const std::vector<Lin>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide (`LogTermsScope`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
@@ -1988,14 +1989,37 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           // (the last stage: only with a term of A whose constant is at least B's, the others by cases)
           if (gNoMatch)
             js.erase(std::remove_if(js.begin(), js.end(), [&](std::size_t j) { return Ac.cs[j].t.c < q.t.c; }), js.end());
+          // (the second refinement for precision, `DominanceScope`) also the terms of A at least it under
+          // the premises, `max(0, e) <= max(0, e')` for `e <= e'` (`x - y` below `x` with `y >= 1`:
+          // a loop stepped by a variable); else the term of A with its linear part is forced at the
+          // loop's head
+          const std::size_t sameLin = js.size();
+          if (gDominance && !gNoMatch)
+            for (std::size_t j = 0; j < Ac.cs.size(); ++j)
+              if (std::find(js.begin(), js.end(), j) == js.end() &&
+                  farkas(prem, Lin{vadd(q.t.sv, vsmul(-1, Ac.cs[j].t.sv)), vadd(q.t.lv, vsmul(-1, Ac.cs[j].t.lv)), q.t.c - Ac.cs[j].t.c}))
+                js.push_back(j);
           if (js.empty()) continue;
           match[i] = static_cast<int>(js[0]);
           z3::expr parts = R_(0);
-          for (std::size_t j : js) {
+          for (std::size_t ji = 0; ji < js.size(); ++ji) {
+            const std::size_t j = js[ji];
             const z3::expr r = rv("mp" + std::to_string(fresh++));
             addG(r >= 0);
             parts = parts + r;
             rho[j] = rho[j] + r;
+            if (ji >= sameLin) {
+              // a larger term of another linear part: credited with `m` where `e + m <= e'` and
+              // `e' >= m` (`max(0, e) + m <= max(0, e')`)
+              const Lin& ea = Ac.cs[j].t;
+              for (std::int64_t m = kMatchGainMax; m >= 1; --m)
+                if (farkas(prem, Lin{vadd(q.t.sv, vsmul(-1, ea.sv)), vadd(q.t.lv, vsmul(-1, ea.lv)), q.t.c - ea.c + m}) &&
+                    farkas(prem, Lin{vsmul(-1, ea.sv), vsmul(-1, ea.lv), m - ea.c})) {
+                  matchedK = matchedK - r * R_(m);
+                  break;
+                }
+              continue;
+            }
             const std::int64_t dj = Ac.cs[j].t.c;
             if (q.t.c > dj) matchedK = matchedK + r * R_(q.t.c - dj);
             // (the last stage) a smaller constant where A's term is at least m >= 1: `max(0, t + d) +
@@ -4346,6 +4370,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 }
 
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
+DominanceScope::DominanceScope() { gDominance = true; }
+DominanceScope::~DominanceScope() { gDominance = false; }
 SignSplitScope::SignSplitScope(SignSplit mode) { gSignSplit = mode; }
 bool scalePotBy(Pot& x, std::uint64_t f) {
   if (!x.hi.empty() || !x.mo.empty() || !x.ex.empty() || !x.po.empty()) return false;

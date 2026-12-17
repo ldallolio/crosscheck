@@ -153,6 +153,16 @@ struct LoopConstsScope {
   LoopConstsScope(const LoopConstsScope&) = delete;
   LoopConstsScope& operator=(const LoopConstsScope&) = delete;
 };
+/// Graph certificates, the refinement for precision tried again when the first gives nothing lower:
+/// while one lives, a term of unknown sign may be paid by any larger term of the larger potential,
+/// `max(0, e) <= max(0, e')` for `e <= e'` (`x - y` below `x` with `y >= 1`), not only by a term
+/// with its linear part (which forces that term at a loop's head).
+struct DominanceScope {
+  DominanceScope();
+  ~DominanceScope();
+  DominanceScope(const DominanceScope&) = delete;
+  DominanceScope& operator=(const DominanceScope&) = delete;
+};
 /// Graph certificates: while one lives, the variables of `vals` (each only ever holds one constant
 /// in the function) are those constants in the candidate terms of the searches.
 struct ConstVarsScope {

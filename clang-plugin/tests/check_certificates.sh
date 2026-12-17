@@ -578,6 +578,8 @@ done
 for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop twoNests bsearch shiftOnly callShift stepNest; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_graph.chk" || { cat "$out/g_graph.chk"; echo "$f: no graph certificate"; exit 1; }
 done
+grep -q "^ACCEPTED growingStep: graph certificate of [0-9]* node copies, bound [0-9]* + max(0, [0-9]*\*growingStep::x)\( (.*\)\?$" "$out/g_graph.chk" ||
+  { grep growingStep "$out/g_graph.chk"; echo "growingStep: not one term"; exit 1; }
 grep "^ACCEPTED doublingNest: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
   { grep doublingNest "$out/g_graph.chk"; echo "doublingNest: no linear graph certificate"; exit 1; }
 for f in brk cont find both sw nested fallthrough cont_while clip; do

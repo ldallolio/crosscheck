@@ -165,3 +165,14 @@ int stepNest(int k, int i, int j, int n) {
   }
   return 0;
 }
+
+// A loop stepped by a variable that only grows (BrockschmidtCookFuhs-CAV2013-Introduction): `x - y`
+// after the step has a sign that is not known, and is paid by the larger `x` (`y >= 1`); with only
+// terms of the same linear part, `x - y` is kept at the head too and the bound doubles.
+CROSSCHECK_REALTIME void growingStep(int x) {
+  int y = 1;
+  while (x > 0) {
+    x = x - y;
+    y = y + 1;
+  }
+}

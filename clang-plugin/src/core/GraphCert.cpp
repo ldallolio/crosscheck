@@ -2568,10 +2568,25 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     if (dbg && r && r0.numeric && r->numeric)
       std::fprintf(stderr, "[graph] refinement for precision: %llu against %llu\n", (unsigned long long)r->numeric->first,
                    (unsigned long long)r0.numeric->first);
-    if (!r) return r0;
-    const bool lower = betterThan(r0, *r);
-    if (dbg) std::fprintf(stderr, "[graph] refinement for precision: %s\n", lower ? "kept" : "not lower");
-    return lower ? std::move(*r) : r0;
+    bool lower = r && betterThan(r0, *r);
+    if (dbg && r) std::fprintf(stderr, "[graph] refinement for precision: %s\n", lower ? "kept" : "not lower");
+    // when that gives nothing lower: again with terms paid by larger terms (`DominanceScope`; tried
+    // with the usual search first, whose optimum it may move)
+    if (!lower && loopConsts) {
+      std::optional<GraphCertResult> rd;
+      {
+        LoopConstsScope scope;
+        DominanceScope dom;
+        std::string wd;
+        rd = attempt(preds, wd, true);
+      }
+      if (rd && betterThan(r0, *rd)) {
+        if (dbg) std::fprintf(stderr, "[graph] refinement for precision with larger terms: kept\n");
+        return std::move(*rd);
+      }
+    }
+    if (!lower) return r0;
+    return std::move(*r);
   };
 
   // First the graph as it is; then, for a loop, copies of its nodes by the sign of one of its
