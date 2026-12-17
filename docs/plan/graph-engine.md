@@ -408,3 +408,7 @@ now succeeds in 1 s where it took 35 s), and two bounds lower where the variable
 higher where they differ, now refused (`PodelskiRybalchenko-VMCAI2004-Ex1`, `wise`). Left of the
 class gaps: `Loopus2011_ex3` (its direction test `if (b)` is a disequality, which the copies by
 signs do not take) and `ludcmp_main` (next: certificates for calling contexts).
+
+Done (2026-12-17): certificates of callees in their calling contexts (`g@i`, a graph certificate
+under the arguments' intervals, used as the caller's contract when its number is lower):
+`ludcmp_main` from 11,713,853 to 4,199 (program certificate: 3,474, which inlines the callee).

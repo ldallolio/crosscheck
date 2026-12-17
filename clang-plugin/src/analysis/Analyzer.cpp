@@ -10034,6 +10034,106 @@ Report Analyzer::run() {
       rep.potCertificate = "no certificate with potentials: " + it->second;
   // Certificates on the graph (core/GraphCert; Lean `MiniC.graphValidated_sound`): every function
   // with a mini-C source, except those that call themselves (a summary would be assumed of itself)
+  //
+  // Calling contexts: a callee that a function calls in one context only (the intervals of its
+  // arguments, `contextFor`) gets a second graph certificate under its precondition plus those
+  // intervals, named `f@i`; the caller is certified again with it as the callee's contract (its
+  // precondition, the intervals, proved at the call like any contract's), and keeps that
+  // certificate when its number is lower. The checker checks `f@i` as any certificate; the
+  // contract's `mods` are those of the callee's own certificate (a frame does not depend on the
+  // precondition).
+  std::map<std::pair<std::size_t, Context>, std::optional<std::pair<std::string, cert::CallSummary>>> ctxDone;
+  std::map<std::string, std::string> ctxJson;  // name of a context certificate -> its JSON
+  std::map<std::string, unsigned> ctxCount;
+  auto hintsOf = [](const cert::FunJson& f) {
+    cert::Assn hints;
+    std::function<void(const cert::Node&)> walk = [&](const cert::Node& n) {
+      for (const cert::Lin& e : n.inv) hints.push_back(e);
+      if (n.c1) walk(*n.c1);
+      if (n.c2) walk(*n.c2);
+      for (const cert::CaseBody& cb : n.cases)
+        if (cb.body) walk(*cb.body);
+    };
+    if (f.body) walk(*f.body);
+    return hints;
+  };
+  auto usedOf = [&](const std::set<std::size_t>& calls,
+                    const std::map<std::size_t, std::pair<std::string, cert::CallSummary>>& over) {
+    std::vector<std::optional<std::pair<std::string, cert::CallSummary>>> used;
+    for (std::size_t k : calls) {
+      if (used.size() <= k) used.resize(k + 1);
+      if (auto it = over.find(k); it != over.end()) used[k] = it->second;
+      else used[k] = std::make_pair(contractName(k), *potContracts[k]);
+    }
+    return used;
+  };
+  // the context certificate of contract `k` in `ctx`, or none
+  auto ctxCert = [&](std::size_t k, const FunctionDecl* gd, const Context& ctx)
+      -> std::optional<std::pair<std::string, cert::CallSummary>> {
+    auto key = std::make_pair(k, ctx);
+    if (auto it = ctxDone.find(key); it != ctxDone.end()) return it->second;
+    std::optional<std::pair<std::string, cert::CallSummary>>& out = ctxDone[key];
+    if (k >= certFuns_.size() || k >= potContracts.size() || !potContracts[k]) return out;
+    const CertFunInfo* ci = nullptr;
+    if (auto it = certFunOf_.find(gd); it != certFunOf_.end() && it->second.index == k) ci = &it->second;
+    if (!ci) return out;
+    const cert::FunJson* gj = &certFuns_[k];
+    for (const cert::FunJson& q : potFuns_)
+      if (q.name == gj->name && q.body) gj = &q;
+    if (!gj->source || !gj->body || !gj->post.empty()) return out;
+    // the intervals as facts over the parameters' logical variables
+    std::size_t nsv = 0, nlv = 0, csv = 0, clv = 0;
+    for (const cert::Lin& e : gj->pre) nsv = std::max(nsv, e.sv.size()), nlv = std::max(nlv, e.lv.size());
+    for (const cert::Lin& e : potContracts[k]->pre) csv = std::max(csv, e.sv.size()), clv = std::max(clv, e.lv.size());
+    cert::Assn facts;
+    for (std::size_t j = 0; j < ci->ghostParams.size(); ++j) {
+      const unsigned i = ci->ghostParams[j]->getFunctionScopeIndex();
+      if (i >= ctx.size()) continue;
+      for (int side = 0; side < 2; ++side) {
+        const std::optional<std::int64_t> v = side ? ctx[i].hi : ctx[i].lo;
+        if (!v) continue;
+        cert::Lin e;
+        e.lv.assign(j + 1, 0);
+        e.lv[j] = side ? 1 : -1;  // gamma_j - hi <= 0, lo - gamma_j <= 0
+        e.c = side ? -*v : *v;
+        facts.push_back(e);
+      }
+    }
+    if (facts.empty()) return out;
+    cert::Assn gpre = gj->pre, spre = potContracts[k]->pre;
+    for (cert::Lin e : facts) {
+      cert::Lin a = e, b = e;
+      a.sv.assign(nsv, 0), a.lv.resize(std::max(nlv, e.lv.size()), 0);
+      b.sv.assign(csv, 0), b.lv.resize(std::max(clv, e.lv.size()), 0);
+      gpre.push_back(a);
+      spre.push_back(b);
+    }
+    std::string why;
+    std::optional<cert::GraphCertResult> g =
+        cert::graphCertificate(*gj->source, gpre, hintsOf(*gj), potContracts, &why, gj->arrays.get());
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+      llvm::errs() << "[graph] " << gj->name << " in a calling context: "
+                   << (g ? g->numeric ? std::to_string(g->numeric->first) : std::string("no number") : why) << "\n";
+    if (!g || !g->numeric) return out;
+    const std::string name = gj->name + "@" + std::to_string(++ctxCount[gj->name]);
+    ctxJson[name] = cert::graphCertificateJson(name, certNames_, g->cert, *gj->source, usedOf(g->calls, {}), g->numeric,
+                                               gj->arrays.get(), std::nullopt);
+    out = std::make_pair(name, cert::CallSummary{spre, cert::SB(g->numeric->first), potContracts[k]->mods});
+    return out;
+  };
+  // the callees that `name` calls in one context only, with that context
+  auto contextsOf = [&](const std::string& name) {
+    std::map<const FunctionDecl*, std::set<Context>> by;
+    for (const auto& [key, sm] : cache_)
+      if (key.second.empty() && sm.report.name == name)
+        for (const SummaryKey& c : sm.callees) by[c.first].insert(c.second);
+    std::vector<std::pair<const FunctionDecl*, Context>> out;
+    for (const auto& [d, cs] : by)
+      if (cs.size() == 1 && !cs.begin()->empty() &&
+          !std::all_of(cs.begin()->begin(), cs.begin()->end(), [](const Interval& i) { return i.unconstrained(); }))
+        out.push_back({d, *cs.begin()});
+    return out;
+  };
   if (!opts_.graphCertificatesPath.empty() && !opts_.potCertificatesPath.empty())
     for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
       for (const cert::FunJson& f : *fs) {
@@ -10061,15 +10161,7 @@ Report Analyzer::run() {
               gContracts[k] = sm.second;
             }
           // candidate invariants: the loop invariants of its certificate
-          cert::Assn hints;
-          std::function<void(const cert::Node&)> walk = [&](const cert::Node& n) {
-            for (const cert::Lin& e : n.inv) hints.push_back(e);
-            if (n.c1) walk(*n.c1);
-            if (n.c2) walk(*n.c2);
-            for (const cert::CaseBody& cb : n.cases)
-              if (cb.body) walk(*cb.body);
-          };
-          walk(*f.body);
+          const cert::Assn hints = hintsOf(f);
           std::string why;
           std::optional<cert::GraphCertResult> g =
               rf ? cert::graphCertificate(*rf->source, rf->pre, hints, gContracts, &why, nullptr, &rf->ctx)
@@ -10100,9 +10192,38 @@ Report Analyzer::run() {
               g->numeric = rf->r.numeric;  // the number of the summary's bound
             }
           }
+          // the callees' certificates in their calling contexts, kept when the number is lower
+          std::map<std::size_t, std::pair<std::string, cert::CallSummary>> over;
+          if (!rf && (!g || g->numeric)) {
+            std::map<std::size_t, std::pair<std::string, cert::CallSummary>> cand;
+            for (const auto& [d, ctx] : contextsOf(f.name))
+              if (auto ci = certFunOf_.find(d); ci != certFunOf_.end() && (!g || g->calls.count(ci->second.index)))
+                if (auto cs = ctxCert(ci->second.index, d, ctx)) cand[ci->second.index] = *cs;
+            if (!cand.empty()) {
+              std::vector<std::optional<cert::CallSummary>> cc = potContracts;
+              for (const auto& [k, cs] : cand) cc[k] = cs.second;
+              std::string why2;
+              std::optional<cert::GraphCertResult> g2 =
+                  cert::graphCertificate(*f.source, f.pre, hints, cc, &why2, f.arrays.get());
+              if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+                llvm::errs() << "[graph] " << f.name << " with its callees in their contexts: "
+                             << (g2 ? g2->numeric ? std::to_string(g2->numeric->first) : std::string("no number") : why2)
+                             << "\n";
+              if (g2 && g2->numeric && (!g || g2->numeric->first < g->numeric->first)) {
+                g = std::move(g2);
+                for (const auto& [k, cs] : cand)
+                  if (g->calls.count(k)) over[k] = cs;
+              }
+            }
+          }
           if (!g) {
             text = "no graph certificate: " + why;
           } else {
+            for (const auto& [k, cs] : over)
+              if (auto it = ctxJson.find(cs.first); it != ctxJson.end()) {
+                report.graphCertificates.push_back(it->second);
+                ctxJson.erase(it);  // once
+              }
             std::vector<std::optional<std::pair<std::string, cert::CallSummary>>> used;
             std::set<std::size_t> callsUsed = g->calls;
             if (rf) callsUsed.insert(rf->calls.begin(), rf->calls.end());
@@ -10113,6 +10234,10 @@ Report Analyzer::run() {
                   used[k] = it->second;
                   continue;
                 }
+              if (auto it = over.find(k); it != over.end()) {
+                used[k] = it->second;
+                continue;
+              }
               const std::string cn = contractName(k);
               used[k] = std::make_pair(cn, *potContracts[k]);
             }

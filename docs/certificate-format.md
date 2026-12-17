@@ -524,6 +524,15 @@ proves its path impossible (`post` = `[1 <= 0]`). `crosscheck-check --lean FILE`
 accepted certificate and its source as Lean terms (`GraphExamples`). The plugin writes them
 with `--opt=graph-certificates=FILE` (with `pot-certificates`), `core/GraphCert.cpp`.
 
+Calling contexts: a function `g` that a caller calls in one context only (intervals of its
+arguments) may have a second certificate `g@i`, with the same source and a precondition
+strengthened by those intervals over its parameters' logical variables, and a number. The
+caller's certificate then lists `g@i` among its `contracts` (that precondition, the number as
+bound, and the `mods` of `g`'s own certificate: what a function writes does not depend on its
+precondition) and proves the intervals at the call like any contract's precondition. The checker
+checks `g@i` as any certificate; as for every contract, a caller's result holds when the
+certificate of the same name is accepted.
+
 ## Cycle certificates (`"format": "crosscheck-cycles"`)
 
 Cycle bounds of machine code, in a file of their own (produced by
