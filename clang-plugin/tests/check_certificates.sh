@@ -584,6 +584,8 @@ grep -q "^ACCEPTED growingStep: graph certificate of [0-9]* node copies, bound [
 grep -q "^ACCEPTED ctxCallee@1: graph certificate" "$out/g_graph.chk" &&
   grep "^ACCEPTED ctxCaller: graph certificate" "$out/g_graph.chk" | grep -q "at most [0-9]\{1,3\} " ||
   { grep ctx "$out/g_graph.chk"; echo "ctxCaller: not certified with its callee in context"; exit 1; }
+grep "^ACCEPTED twoWays: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
+  { grep twoWays "$out/g_graph.chk"; echo "twoWays: no linear graph certificate"; exit 1; }
 grep "^ACCEPTED onePhase: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
   { grep onePhase "$out/g_graph.chk"; echo "onePhase: no linear graph certificate"; exit 1; }
 grep "^ACCEPTED rectNest: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max([^)]*) \* max' ||

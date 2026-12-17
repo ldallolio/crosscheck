@@ -2488,7 +2488,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         if (!a || !b) return false;
         const long double x = *a / static_cast<long double>(r0.cert.scale), y = *b / static_cast<long double>(r.cert.scale);
         if (y > x) return false;
-        lower = lower || (v >= 1000 && y < x);
+        lower = lower || y < x;  // (also at 100: a product that vanishes for large values, `b (3570 - 14 x)`)
       }
     return lower;
   };
@@ -2644,14 +2644,16 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // A bound with products: the relaxed linear search of the last attempt too, kept when lower (it
   // runs only after every other search fails, and a product found earlier hid a linear bound:
   // `xdr3dfcoord`)
-  auto withLinear = [&](GraphCertResult r0) -> GraphCertResult {
-    const bool products = std::any_of(r0.cert.bound.po.begin(), r0.cert.bound.po.end(), [](const auto& t) {
+  auto hasProducts = [](const GraphCertResult& r0) {
+    return std::any_of(r0.cert.bound.po.begin(), r0.cert.bound.po.end(), [](const auto& t) {
       return std::count_if(t.second.begin(), t.second.end(), [](const Lin& f) {
                return std::any_of(f.sv.begin(), f.sv.end(), [](std::int64_t v) { return v != 0; }) ||
                       std::any_of(f.lv.begin(), f.lv.end(), [](std::int64_t v) { return v != 0; });
              }) >= 2;
     });
-    if (!products || constTerms.empty()) return r0;
+  };
+  auto withLinear = [&](GraphCertResult r0) -> GraphCertResult {
+    if (!hasProducts(r0) || constTerms.empty()) return r0;
     const Assn keep = cands;
     const bool keepPairs = retryPairs;
     cands = cands0;
@@ -2695,7 +2697,30 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       // the copies are for loops whose direction or phase is fixed on entry: a potential per copy
       // without products of multipliers, parameters times a potential, or exponential terms (whose
       // searches may run up to the clock)
-      if (auto r = attempt(preds, w, true)) return r;
+      if (auto r = attempt(preds, w, true)) {
+        // a bound with products: copies by both atoms of an equality test at once (`if (b)`, whose
+        // two atoms `b <= 0`, `-b <= 0` each leave the branch open), kept when lower
+        if (hasProducts(*r))
+          for (std::size_t i = 0; i < splits.size(); ++i)
+            for (std::size_t j = i + 1; j < splits.size(); ++j) {
+              const auto& [c1, g1] = splits[i];
+              const auto& [c2, g2] = splits[j];
+              if (c1 != c2 || g1.sv.size() != g2.sv.size()) continue;
+              bool opposite = std::any_of(g1.sv.begin(), g1.sv.end(), [](std::int64_t v) { return v != 0; });
+              for (std::size_t k = 0; k < g1.sv.size() && opposite; ++k) opposite = g1.sv[k] == -g2.sv[k];
+              if (!opposite) continue;
+              std::vector<std::vector<PExp>> pp(N);
+              for (std::size_t v = 0; v < N; ++v)
+                if (scc[v] == c1) pp[v] = {g1, g2};
+              std::string w2;
+              std::optional<GraphCertResult> r2 = attempt(pp, w2, true);
+              if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+                std::fprintf(stderr, "[graph] copies by both atoms of an equality: %s\n",
+                             !r2 ? w2.c_str() : betterThan(*r, *r2) ? "kept" : ("not lower: " + potString(r2->cert.bound, {}, {}) + " / " + std::to_string(r2->cert.scale) + " against " + potString(r->cert.bound, {}, {})).c_str());
+              if (r2 && betterThan(*r, *r2)) r = std::move(r2);
+            }
+        return r;
+      }
     }
   }
   // then with the logarithms of what is divided
