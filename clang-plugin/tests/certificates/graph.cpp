@@ -197,3 +197,13 @@ CROSSCHECK_REALTIME void rectNest(int n, int m) {
     while (y < m) y++;
   }
 }
+
+// A callee called in one calling context (TACLeBench ludcmp_main): a graph certificate of it in
+// that context, `ctxCallee@1` (n = 5), is the caller's contract, not its bound for every n <= 1000.
+CROSSCHECK_REALTIME int ctxCallee(CROSSCHECK_RANGE(0, 1000) int n) {
+  int s = 0;
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < n; j++) s += j;
+  return s;
+}
+CROSSCHECK_REALTIME int ctxCaller() { return ctxCallee(5); }

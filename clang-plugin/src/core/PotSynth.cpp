@@ -1848,7 +1848,10 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             for (std::int64_t v : e.sv) g = std::gcd(g, std::llabs(v));
             for (std::int64_t v : e.lv) g = std::gcd(g, std::llabs(v));
             if (g == 0) g = std::llabs(e.c);  // a constant
-            if (g == 0) continue;
+            if (g == 0) {  // `max(0, 0)`: kept as it is given (the parts' potentials compared as written)
+              p.cs.push_back(Coef{linOf(e.sv, e.lv, 0), U_(1)});
+              continue;
+            }
             if (e.c % g != 0) g = 1;
             Lin t = e;
             t.c /= g;
