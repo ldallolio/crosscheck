@@ -413,7 +413,7 @@ Done (2026-12-17): certificates of callees in their calling contexts (`g@i`, a g
 under the arguments' intervals, used as the caller's contract when its number is lower):
 `ludcmp_main` from 11,713,853 to 4,199 (program certificate: 3,474, which inlines the callee).
 
-Open: `Loopus2011_ex3` (`while (0 < x && x < 255) if (b) x++; else x--;`): a linear bound
-`7 x + 7 (255 - x)` exists, but the copies by one atom of `b != 0` (`b <= 0` or `-b <= 0`) leave
-the branch open, and copies by both atoms at once (tried 2026-12-17, set aside) still found no
-linear potential: the linear search's core is in copies where the sign of `b` is not known yet.
+Done (2026-12-17): `Loopus2011_ex3` linear, by copies by both atoms of `b != 0` at once (when a
+split's bound has products, kept when lower); its linear bound was found before but judged not
+lower, because the comparison counted "lower" only at the large point, where the product with `b`
+vanishes.

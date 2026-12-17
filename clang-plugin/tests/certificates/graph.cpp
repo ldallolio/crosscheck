@@ -207,3 +207,12 @@ CROSSCHECK_REALTIME int ctxCallee(CROSSCHECK_RANGE(0, 1000) int n) {
   return s;
 }
 CROSSCHECK_REALTIME int ctxCaller() { return ctxCallee(5); }
+
+// A direction chosen by a disequality on entry (TPDB Loopus2011_ex3): copies by both atoms of
+// `b != 0` at once decide the branch; a linear bound, no product with `b`.
+CROSSCHECK_REALTIME void twoWays(int x, int b) {
+  while (0 < x && x < 255) {
+    if (b) x = x + 1;
+    else x = x - 1;
+  }
+}
