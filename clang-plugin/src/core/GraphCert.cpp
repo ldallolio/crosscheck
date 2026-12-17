@@ -1451,6 +1451,9 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // candidate terms of the potentials: what is left of each test inside a loop (`1 - g`, at least 1
   // where `g <= 0` holds), and of the other tests
   std::vector<Lin> loopTerms, testTerms, constTerms, elimTerms;
+  std::vector<Lin> fallTerms;     // loop terms tried by the refinement for precision only
+  std::vector<int> fallDepths;
+  bool withFall = false;          // (`attempt` adds them)
   std::vector<int> loopDepths;  // the loops around the loop of each of `loopTerms`
   std::vector<Lin> exitTerms;   // those of tests that leave an inner loop (for the search by parts)
   std::vector<Lin> guardTerms;  // those of loop guards: the test whose other branch leaves the loop
@@ -1497,6 +1500,38 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           // gap 1 - g, with x replaced by x + k: constant 1 - g.c - cx k
           const Lin u{vsmul(-1, g.sv), {}, 1 - g.c - cx * e.cmd->a.c};
           if (std::find(steps.begin(), steps.end(), u) == steps.end() && steps.size() < kStepTerms) steps.push_back(u);
+        }
+      }
+    }
+    // and, for the refinement for precision only (`fallTerms`), a test's gap plus what the loop's
+    // steps take from it in one iteration, less one, when that is 2 or more (`i - j + 1` of the test `i - j >= 1` under `j++; i--`: the gap itself loses only 1
+    // in `max(0, .)` from 1 to -1)
+    std::map<std::tuple<std::size_t, Vec, std::int64_t>, std::int64_t> fall;  // (component, gap) -> its change
+    for (const GEdgeC& t : gb.es) {
+      if (t.cmd->kind != Node::Assume || !reached[t.src] || sccSize[scc[t.src]] < 2 || scc[t.src] != scc[t.dst]) continue;
+      for (const PExp& g : t.cmd->gs) {
+        const Lin gap{vsmul(-1, g.sv), {}, 1 - g.c};
+        const auto key = std::make_tuple(scc[t.src], gap.sv, gap.c);
+        if (fall.count(key)) continue;
+        std::int64_t d = 0;
+        bool ok = true;
+        std::set<std::size_t> seenX;
+        for (const GEdgeC& e : gb.es) {
+          if (!reached[e.src] || scc[e.src] != scc[t.src] || scc[e.dst] != scc[t.src]) continue;
+          if (e.cmd->kind != Node::Assign) continue;
+          const std::int64_t cx = coeff(g.sv, e.cmd->x);
+          if (cx == 0) continue;
+          const Vec& a = e.cmd->a.sv;
+          bool shift = coeff(a, e.cmd->x) == 1;
+          for (std::size_t i = 0; i < a.size() && shift; ++i) shift = i == e.cmd->x || a[i] == 0;
+          if (!shift || !seenX.insert(e.cmd->x).second) { ok = false; break; }  // (one step per variable)
+          d -= cx * e.cmd->a.c;
+        }
+        fall[key] = ok ? d : 0;
+        if (ok && d <= -2 && fallTerms.size() < kStepTerms) {
+          const Lin u{gap.sv, {}, gap.c - d - 1};
+          if (std::find(fallTerms.begin(), fallTerms.end(), u) == fallTerms.end())
+            fallTerms.push_back(u), fallDepths.push_back(std::max(0, edgeDepth[static_cast<std::size_t>(&t - gb.es.data())] - 1));
         }
       }
     }
@@ -1950,8 +1985,14 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       }
 
     const auto t0 = std::chrono::steady_clock::now();
+    std::vector<Lin> lts = loopTerms;
+    std::vector<int> lds = loopDepths;
+    if (withFall) {
+      lts.insert(lts.end(), fallTerms.begin(), fallTerms.end());
+      lds.insert(lds.end(), fallDepths.begin(), fallDepths.end());
+    }
     std::optional<SegResult> r =
-        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, loopTerms, testTerms, light, constTerms, elimTerms, loopDepths, relaxed, rec);
+        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, lts, testTerms, light, constTerms, elimTerms, lds, relaxed, rec);
     // The search by parts, when that fails: a copy that every run passes and after which no run
     // comes back before it (between two loops one after the other, or the head of a loop that the
     // loop before it ends in) cuts the slots in two; cuts with a loop between them cut them into a
@@ -2595,7 +2636,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     if (dbg)
       std::fprintf(stderr, "[graph] refinement for precision: %zu predicates on %zu nodes%s\n", npreds, nnodes,
                    loopConsts ? ", loop terms by constant" : "");
-    if (npreds == 0 && !loopConsts && logTerms.empty()) return r0;
+    if (npreds == 0 && !loopConsts && logTerms.empty() && fallTerms.empty()) return r0;
     std::string w;
     std::optional<GraphCertResult> r;
     {
@@ -2617,6 +2658,22 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                    (unsigned long long)r0.numeric->first);
     bool lower = r && betterThan(r0, *r);
     if (dbg && r) std::fprintf(stderr, "[graph] refinement for precision: %s\n", lower ? "kept" : "not lower");
+    // when that gives nothing lower: again with the gaps plus what one iteration takes from them
+    // (`fallTerms`: `i - j + 1` when `i - j` falls by 2)
+    if (!lower && !fallTerms.empty()) {
+      std::optional<GraphCertResult> rf;
+      {
+        std::optional<LoopConstsScope> scope;
+        if (loopConsts) scope.emplace();
+        withFall = true;
+        std::string wf;
+        rf = attempt(preds, wf, true);
+        withFall = false;
+      }
+      if (dbg) std::fprintf(stderr, "[graph] refinement for precision with the falls of the gaps: %s\n",
+                            !rf ? "none" : betterThan(r0, *rf) ? "kept" : "not lower");
+      if (rf && betterThan(r0, *rf)) return std::move(*rf);
+    }
     // when that gives nothing lower: again with terms paid by larger terms (`DominanceScope`; tried
     // with the usual search first, whose optimum it may move)
     if (!lower && loopConsts) {

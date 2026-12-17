@@ -417,3 +417,6 @@ Done (2026-12-17): `Loopus2011_ex3` linear, by copies by both atoms of `b != 0` 
 split's bound has products, kept when lower); its linear bound was found before but judged not
 lower, because the comparison counted "lower" only at the large point, where the product with `b`
 vanishes.
+
+Done (2026-12-17): terms `gap + D - 1` for a loop test whose gap falls by `D >= 2` per iteration,
+in one more refinement attempt (`fallTerms`): TPDB genady 69,995 to 40,006, Sequence 471 to 441.
