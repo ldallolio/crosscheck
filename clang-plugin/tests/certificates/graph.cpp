@@ -176,3 +176,24 @@ CROSSCHECK_REALTIME void growingStep(int x) {
     y = y + 1;
   }
 }
+
+// A loop whose direction is fixed on entry (TPDB exclusive_phases): the copies by the sign of
+// `fwd`, which the loop does not change, give a linear bound; a bound with the product
+// `fwd (n - i)` is not lower where every variable has the same value, only where they differ.
+CROSSCHECK_REALTIME void onePhase(int i, int n, int fwd) {
+  while (0 < i && i < n) {
+    if (fwd > 0) ++i;
+    else --i;
+  }
+}
+
+// A nest whose inner loop runs up to a parameter (TPDB speedNestedMultipleDep): `n m`, not a
+// product of three factors.
+CROSSCHECK_REALTIME void rectNest(int n, int m) {
+  int x = 0;
+  while (x < n) {
+    int y = 0;
+    x++;
+    while (y < m) y++;
+  }
+}

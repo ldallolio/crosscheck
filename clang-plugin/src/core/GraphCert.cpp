@@ -981,12 +981,17 @@ constexpr std::size_t kRefineNodes = 64;  ///< nodes copied by the refinement fo
 
 /// The value of a potential with every variable at `v`; none for terms other than `max(0, e)`,
 /// polynomial and logarithmic ones (only to choose between two certificates)
-std::optional<long double> potAt(const Pot& p, long double v) {
+/// `p` with every variable at `v` times its weight (`wsv` for program variables, `wlv` for logical
+/// ones, 1 where none is given).
+std::optional<long double> potAt(const Pot& p, long double v, const std::vector<long double>& wsv = {},
+                                 const std::vector<long double>& wlv = {}) {
   if (!p.hi.empty() || !p.ex.empty() || !p.mo.empty()) return std::nullopt;
   auto lin = [&](const Lin& e) {
     long double r = static_cast<long double>(e.c);
-    for (std::int64_t a : e.sv) r += static_cast<long double>(a) * v;
-    for (std::int64_t a : e.lv) r += static_cast<long double>(a) * v;
+    for (std::size_t i = 0; i < e.sv.size(); ++i)
+      r += static_cast<long double>(e.sv[i]) * v * (i < wsv.size() ? wsv[i] : 1);
+    for (std::size_t i = 0; i < e.lv.size(); ++i)
+      r += static_cast<long double>(e.lv[i]) * v * (i < wlv.size() ? wlv[i] : 1);
     return r;
   };
   long double r = static_cast<long double>(p.k);
@@ -2433,6 +2438,39 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // bound is lower (the number, else with every variable at 100 and 1000)
   // whether `r`'s bound is lower than `r0`'s: the number, else with every variable at 100 and 1000
   // (a bound a few units higher on small inputs and lower in its growth is lower)
+  // Weights of the variables for comparing bounds at points where they differ: a parameter's
+  // program variable and its logical variable (`x = gamma` in the precondition) get the same one,
+  // the parameters 1, 2, 3, 1, ... in one point and 3, 2, 1, 3, ... in the other (at equal values
+  // `n - i` is 0, and a product `gamma (n - i)` costs nothing)
+  std::vector<std::pair<std::vector<long double>, std::vector<long double>>> weights;
+  {
+    std::size_t nsv = 0, nlv = 0;
+    for (const Lin& e : pre) nsv = std::max(nsv, e.sv.size()), nlv = std::max(nlv, e.lv.size());
+    std::vector<int> idSv(nsv, -1), idLv(nlv, -1);
+    int ids = 0;
+    for (const Lin& e : pre) {
+      int xs = -1, xl = -1, others = 0;
+      for (std::size_t i = 0; i < e.sv.size(); ++i)
+        if (e.sv[i] == 1 || e.sv[i] == -1) xs = xs < 0 ? static_cast<int>(i) : (++others, xs); else if (e.sv[i]) ++others;
+      for (std::size_t i = 0; i < e.lv.size(); ++i)
+        if (e.lv[i] == 1 || e.lv[i] == -1) xl = xl < 0 ? static_cast<int>(i) : (++others, xl); else if (e.lv[i]) ++others;
+      if (others || xs < 0 || xl < 0 || e.c != 0 || e.sv[static_cast<std::size_t>(xs)] != -e.lv[static_cast<std::size_t>(xl)]) continue;
+      int& a = idSv[static_cast<std::size_t>(xs)];
+      int& c = idLv[static_cast<std::size_t>(xl)];
+      if (a < 0 && c < 0) a = c = ids++;
+      else if (a < 0) a = c;
+      else if (c < 0) c = a;
+    }
+    for (int& a : idSv) if (a < 0) a = ids++;
+    for (int& c : idLv) if (c < 0) c = ids++;
+    for (const bool up : {true, false}) {
+      auto w = [&](int id) { return static_cast<long double>(up ? 1 + id % 3 : 3 - id % 3); };
+      std::vector<long double> ws, wl;
+      for (int a : idSv) ws.push_back(w(a));
+      for (int c : idLv) wl.push_back(w(c));
+      weights.push_back({ws, wl});
+    }
+  }
   auto betterThan = [&](const GraphCertResult& r0, const GraphCertResult& r) -> bool {
     if (r0.numeric && r.numeric) return r.numeric->first < r0.numeric->first;
     bool lower = false;
@@ -2443,6 +2481,15 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       if (y > x) return false;
       lower = lower || (v >= 1000 && y < x);
     }
+    // also where the variables differ (only no higher there, and lower somewhere)
+    for (const auto& [ws, wl] : weights)
+      for (const long double v : {100.0L, 1000.0L}) {
+        const std::optional<long double> a = potAt(r0.cert.bound, v, ws, wl), b = potAt(r.cert.bound, v, ws, wl);
+        if (!a || !b) return false;
+        const long double x = *a / static_cast<long double>(r0.cert.scale), y = *b / static_cast<long double>(r.cert.scale);
+        if (y > x) return false;
+        lower = lower || (v >= 1000 && y < x);
+      }
     return lower;
   };
   auto refine = [&](GraphCertResult r0) -> GraphCertResult {
@@ -2594,10 +2641,35 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   std::vector<std::vector<PExp>> none(N);
   std::string w0;
   const Assn cands0 = cands;
+  // A bound with products: the relaxed linear search of the last attempt too, kept when lower (it
+  // runs only after every other search fails, and a product found earlier hid a linear bound:
+  // `xdr3dfcoord`)
+  auto withLinear = [&](GraphCertResult r0) -> GraphCertResult {
+    const bool products = std::any_of(r0.cert.bound.po.begin(), r0.cert.bound.po.end(), [](const auto& t) {
+      return std::count_if(t.second.begin(), t.second.end(), [](const Lin& f) {
+               return std::any_of(f.sv.begin(), f.sv.end(), [](std::int64_t v) { return v != 0; }) ||
+                      std::any_of(f.lv.begin(), f.lv.end(), [](std::int64_t v) { return v != 0; });
+             }) >= 2;
+    });
+    if (!products || constTerms.empty()) return r0;
+    const Assn keep = cands;
+    const bool keepPairs = retryPairs;
+    cands = cands0;
+    retryPairs = false;
+    std::string w;
+    std::optional<GraphCertResult> rl = attempt(none, w, false, true);
+    cands = keep;
+    retryPairs = keepPairs;
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "[graph] linear search after a bound with products: %s\n",
+                   !rl ? w.c_str() : betterThan(r0, *rl) ? "kept" : "not lower");
+    if (rl && betterThan(r0, *rl)) return std::move(*rl);
+    return r0;
+  };
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)
-  if (auto r = attempt(none, w0, withPairs != 0)) return refine(std::move(*r));
+  if (auto r = attempt(none, w0, withPairs != 0)) return withLinear(refine(std::move(*r)));
   if (pairsUseless) break;
   std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
   for (const GEdgeC& e : gb.es) {

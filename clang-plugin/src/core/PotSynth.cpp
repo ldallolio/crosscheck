@@ -1524,7 +1524,17 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   for (std::size_t i = 0; i < sl[A0].ts.size(); ++i) {
     const SymTerm& t = sl[A0].ts[i];
     if (!pairs) {  // without products of two terms: products 100 times dearer than terms
-      lp.setCost(t.q.c.begin()->first, t.fs.size() <= 1 ? 10 : 1000);
+      double c = t.fs.size() <= 1 ? 10 : 1000;
+      // graph certificates: each further factor that is not a constant 100 times dearer again (else
+      // `n m` and `gamma_n gamma_m n` cost the same, and the solver may take the cubic one)
+      if (b.cutGuards) {
+        std::size_t vf = 0;
+        for (const Lin& f : t.fs)
+          vf += !std::all_of(f.sv.begin(), f.sv.end(), [](std::int64_t v) { return v == 0; }) ||
+                !std::all_of(f.lv.begin(), f.lv.end(), [](std::int64_t v) { return v == 0; });
+        for (std::size_t f = 2; f < vf; ++f) c *= 100;
+      }
+      lp.setCost(t.q.c.begin()->first, c);
       continue;
     }
     if (numeric) {

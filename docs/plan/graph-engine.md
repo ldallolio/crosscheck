@@ -394,3 +394,17 @@ ATVA2013-Fig1, Singapore, ...), none higher, none lost. Next: the nests with a t
 (`speedNestedMultipleDep`: the linear searches find nothing and the product search with the
 multipliers `n` and `m` keeps `gamma_0 gamma_1 (n - x)`), then `ludcmp_main` (summaries for a
 calling context, or a cubic potential for `ludcmp_test`).
+
+Done (2026-12-17, continued): the product search of graph certificates charges each further
+factor 100 times more also without products of two terms (two and three factors cost the same
+before, and the solver took `gamma_0 gamma_1 n` for `n m`); bounds compared also at points where
+the variables differ (parameters at 1, 2, 3 times the value, and the reverse: at equal values
+`n - i` is 0 and a product `fwd (n - i)` costs nothing); a bound with products also searched by the
+relaxed linear search, kept when lower (`xdr3dfcoord`, whose linear bound came from that last
+attempt, which a product found earlier now hid). TPDB classes: rsd, Fig9a, jama_ex7, textbook_ex4,
+exp_paper3, speedNestedMultipleDep, unperfect, textbook_ex3 from cubic to quadratic; ex_paper1,
+local_alloc linear. Same class but higher: `Configure` 12 + 18 ac (5 + 18 ac before: the first search
+now succeeds in 1 s where it took 35 s), and two bounds lower where the variables are equal but
+higher where they differ, now refused (`PodelskiRybalchenko-VMCAI2004-Ex1`, `wise`). Left of the
+class gaps: `Loopus2011_ex3` (its direction test `if (b)` is a disequality, which the copies by
+signs do not take) and `ludcmp_main` (next: certificates for calling contexts).
