@@ -374,3 +374,23 @@ certificate with potentials is now called through the summary its certificate gi
 placeholder number, renumbered once the callee's potential gives a summary, `sbAbove`); a caller
 lowered before its callee is lowered again at the end of the run. Its certificate with potentials
 is still not found (the graph search finds one).
+
+### Measured again before retiring (2026-12-17)
+
+Every function that a program certificate or a certificate with potentials certifies now has a
+graph certificate (tests, TACLeBench, TPDB); graph only: TPDB 26, TACLeBench 2. Bounds: by
+complexity class (TPDB, `symbolic`, what `tab:tpdb` reports) the same on 271 functions, lower on 3,
+higher on 9 (`rsd`, Fig9a, `jama_ex7`, `textbook_ex4`, `exp_paper3`, `speedNestedMultipleDep`: a
+third factor `gamma_0 gamma_1 n` where `n m` suffices; `Loopus2011_ex3`, `ex_paper1`,
+`local_alloc`: a product where the others are linear); about 36 TPDB bounds higher in the same
+class; TACLeBench `ludcmp_main` 11,713,853 against 3,474 (its program certificate copies
+`ludcmp_test` in at `n = 5`; the graph certificate pays the callee's summary, a number for
+`n <= 99`), `fft_bit_reduct` 402,530,240 against 271,351,275. So nothing is retired yet.
+
+Done: a term of unknown sign paid by a larger term of another linear part, in a second refinement
+for precision (`DominanceScope`; in the first refinement it moved `count_down`'s optimum, in the
+last attempt it lost Ex2.07): 12 bounds lower (Introduction, Bangalore, Benghazi, Ex2.10,
+ATVA2013-Fig1, Singapore, ...), none higher, none lost. Next: the nests with a third factor
+(`speedNestedMultipleDep`: the linear searches find nothing and the product search with the
+multipliers `n` and `m` keeps `gamma_0 gamma_1 (n - x)`), then `ludcmp_main` (summaries for a
+calling context, or a cubic potential for `ludcmp_test`).
