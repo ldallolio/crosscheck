@@ -10300,7 +10300,7 @@ cert::Pot sbPotC(const cert::SB& b) {
 /// `sbPotC(b)` with the logarithmic terms `a * log2 max(1, gamma_j)` of a summary (Lean `funPot`).
 cert::Pot sbPotL(const cert::SB& b, const std::vector<std::pair<std::uint64_t, std::size_t>>& lgb) {
   cert::Pot p = sbPotC(b);
-  for (const auto& [a, j] : lgb) p.lg.push_back({a, cert::Lin{{}, cert::unitVec(j), 0}});
+  for (const auto& [a, j] : lgb) p.lg.push_back(cert::LgTermC{a, cert::Lin{{}, cert::unitVec(j), 0}, cert::Lin{{}, {}, 1}});
   return p;
 }
 

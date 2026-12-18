@@ -98,6 +98,9 @@ struct CellC {
   std::size_t code = 0;
   std::size_t arr = 0;
   PExp idx;
+  /// The denominator of a logarithm cell of the search (`log2 (idx / den)`); `1` for the cells of
+  /// arrays, which therefore move as their index does.
+  PExp den{{}, 1};
 };
 /// A property assumed of the arrays for every index `j` (Lean `ArrPre`): slot 0 of the program
 /// variables of `guards` and `fact` is `j`, slot `i + 1` the element `j + elems[i].second` of the
@@ -404,14 +407,36 @@ struct CaseTreeC {
 /// Lean `QCert`: a comparison of potentials, as polynomials (`poly`), or, with exponential terms,
 /// one comparison per exponential term (`ex`) and the linear parts (`base`, a tree of cases).
 /// Lean `LgCert`: how one logarithmic term of the smaller potential compares with the one of the
-/// larger at the same position (`x` its argument, `y` the other's): `Up` (`x <= 2^k y`: costs `k`
-/// times its coefficient), `Down` (`2^k x <= y` and `2^k <= y`: frees `k` times its coefficient),
-/// `Bound` (`x <= 2^(k+1) - 1`: costs `k` times its coefficient).
+/// larger at the same position (`x / d` the smaller's quotient, `y / d'` the other's): `Up`
+/// (`x <= 2^k y`, and `d' <= d` by `d1` unless the same form: costs `k` times its coefficient),
+/// `Down` (`2^(k-b) x <= y` and `2^k <= y`; unless `b = 0` and the same form, `2^b d' <= d` and
+/// `2^b <= d` by `d1`, `d2`; unless `d' = 1`, `2^k d' <= y` by `cy`: frees `k` times its
+/// coefficient), `Bound` (`x <= 2^(k+1) - 1`: costs `k` times its coefficient).
 struct LgCertC {
   enum Kind { Up, Down, Bound } kind = Up;
   std::uint64_t k = 0;
   Farkas c1, c2;
+  std::uint64_t b = 0;
+  std::optional<Farkas> d1, d2, cy;
 };
+/// Lean `LgTerm`: `q * floor(log2 floor(max(0, e) / max(1, d)))`.
+struct LgTermC {
+  std::uint64_t q = 0;
+  Lin e;
+  Lin d{{}, {}, 1};
+  bool operator==(const LgTermC&) const = default;
+};
+/// `d` without trailing zero coefficients: the form the checker reads (it compares denominators
+/// syntactically).
+inline Lin trimLin(Lin d) {
+  while (!d.sv.empty() && d.sv.back() == 0) d.sv.pop_back();
+  while (!d.lv.empty() && d.lv.back() == 0) d.lv.pop_back();
+  return d;
+}
+/// Whether the denominator `d` is the constant 1 (written by leaving it out).
+inline bool isOne(const Lin& d) { const Lin t = trimLin(d); return t.sv.empty() && t.lv.empty() && t.c == 1; }
+/// Whether two denominators are the same form for the checker.
+inline bool sameDen(const Lin& a, const Lin& b) { return isOne(a) ? isOne(b) : trimLin(a) == trimLin(b); }
 
 struct QCert {
   std::shared_ptr<const CaseTreeC> base;
@@ -453,7 +478,7 @@ struct Pot {
   std::vector<ExpTerm> ex;
   std::vector<MonoPotC> mo;
   std::vector<std::pair<std::uint64_t, std::vector<Lin>>> po;  ///< polynomial terms (Lean `QPot.po`)
-  std::vector<std::pair<std::uint64_t, Lin>> lg;  ///< logarithmic terms `q * floor(log2 max(1, e))` (Lean `QPot.lg`)
+  std::vector<LgTermC> lg;  ///< logarithmic terms (Lean `QPot.lg`)
   Pot() = default;
   Pot(Lin l) : es{std::move(l)} {}  // NOLINT: a Lin is the potential max(0, l)
   Pot(std::uint64_t k0, std::vector<Lin> l) : k(k0), es(std::move(l)) {}

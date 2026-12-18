@@ -202,7 +202,7 @@ std::vector<PExp> instX(const CallSummary& F, const std::vector<PExp>& inst) {
 std::vector<CellC> depCells(const ArraysC& ac, std::size_t x) {
   std::vector<CellC> out;
   for (const CellC& c : ac.cells)
-    if (coeff(c.idx.sv, x) != 0) out.push_back(c);
+    if (coeff(c.idx.sv, x) != 0 || coeff(c.den.sv, x) != 0) out.push_back(c);
   return out;
 }
 
@@ -221,8 +221,9 @@ bool sameP(const PExp& a, const PExp& b) {
 
 std::optional<CellC> partnerCell(const ArraysC& ac, std::size_t x, const PExp& a, const CellC& c) {
   PExp moved = substP(c.idx, x, a);
+  PExp movedD = substP(c.den, x, a);
   for (const CellC& p : ac.cells)
-    if (p.arr == c.arr && sameP(moved, p.idx)) return p;
+    if (p.arr == c.arr && sameP(moved, p.idx) && sameP(movedD, p.den)) return p;
   return std::nullopt;
 }
 
@@ -1700,9 +1701,15 @@ std::string pc(const QCert& c) {
       const LgCertC& g = c.lg[i];
       lg += i ? "," : "";
       switch (g.kind) {
-        case LgCertC::Up: lg += "{\"up\":" + fk(g.c1) + ",\"k\":" + std::to_string(g.k) + "}"; break;
+        case LgCertC::Up:
+          lg += "{\"up\":" + fk(g.c1) + ",\"k\":" + std::to_string(g.k) + (g.d1 ? ",\"d\":" + fk(*g.d1) : "") + "}";
+          break;
         case LgCertC::Down:
-          lg += "{\"down\":[" + fk(g.c1) + "," + fk(g.c2) + "],\"k\":" + std::to_string(g.k) + "}";
+          lg += "{\"down\":[" + fk(g.c1) + "," + fk(g.c2) + "],\"k\":" + std::to_string(g.k);
+          if (g.b) lg += ",\"b\":" + std::to_string(g.b);
+          if (g.d1 && g.d2) lg += ",\"d\":[" + fk(*g.d1) + "," + fk(*g.d2) + "]";
+          if (g.cy) lg += ",\"y\":" + fk(*g.cy);
+          lg += "}";
           break;
         case LgCertC::Bound: lg += "{\"bound\":" + fk(g.c1) + ",\"m\":" + std::to_string(g.k) + "}"; break;
       }
@@ -1754,7 +1761,8 @@ static std::string potj(const Pot& p) {
   if (!p.lg.empty()) {
     s += ",\"lg\":[";
     for (std::size_t i = 0; i < p.lg.size(); ++i)
-      s += std::string(i ? "," : "") + "{\"q\":" + std::to_string(p.lg[i].first) + ",\"e\":" + lin(p.lg[i].second) + "}";
+      s += std::string(i ? "," : "") + "{\"q\":" + std::to_string(p.lg[i].q) + ",\"e\":" + lin(p.lg[i].e) +
+           (isOne(p.lg[i].d) ? std::string() : ",\"d\":" + lin(trimLin(p.lg[i].d))) + "}";
     s += "]";
   }
   return s + "}";
@@ -1791,8 +1799,9 @@ std::string potString(const Pot& p, const std::vector<std::string>& names,
     if (q != 1) s += std::to_string(q) + " * ";
     for (std::size_t j = 0; j < fs.size(); ++j) s += (j ? " * " : "") + std::string("max(0, ") + linString(fs[j], names, ghosts) + ")";
   }
-  for (const auto& [q, e] : p.lg)
-    s += " + " + (q != 1 ? std::to_string(q) + " * " : std::string()) + "log2(" + linString(e, names, ghosts) + ")";
+  for (const LgTermC& t : p.lg)
+    s += " + " + (t.q != 1 ? std::to_string(t.q) + " * " : std::string()) + "log2(" + linString(t.e, names, ghosts) +
+         (isOne(t.d) ? std::string() : " / " + linString(t.d, names, ghosts)) + ")";
   return s;
 }
 

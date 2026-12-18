@@ -75,9 +75,13 @@ def termVal (t : ExpTerm) (ρ s : Env) : ℕ := t.b ^ (t.e.eval ρ s).toNat * po
 /-- The value of a list of exponential terms. -/
 def exVal (ρ s : Env) (ts : List ExpTerm) : ℕ := (ts.map (fun t => termVal t ρ s)).sum
 
-/-- The value of logarithmic terms: `Σ q · ⌊log₂ max(1, e)⌋`. -/
-def lgVal (ts : List (ℕ × Lin)) (ρ s : Env) : ℕ :=
-  (ts.map (fun t => t.1 * Nat.log 2 (t.2.eval ρ s).toNat)).sum
+/-- The logarithm of a term's quotient, rounded down (`0` at most `1`). -/
+abbrev lgOf (t : LgTerm) (ρ s : Env) : ℕ :=
+  Nat.log 2 ((t.e.eval ρ s).toNat / max 1 (t.d.eval ρ s).toNat)
+
+/-- The value of logarithmic terms: `Σ q · ⌊log₂ ⌊max(0, e) / max(1, d)⌋⌋`. -/
+def lgVal (ts : List LgTerm) (ρ s : Env) : ℕ :=
+  (ts.map (fun t => t.q * lgOf t ρ s)).sum
 
 /-- The value of a potential with exponential, polynomial and logarithmic terms. -/
 def qVal (A : QPot) (ρ s : Env) : ℕ :=
@@ -118,7 +122,10 @@ theorem qVal_onlyIn {xs : List ℕ} {K : QPot} (h : K.onlyIn xs = true) {ρ s t 
   obtain ⟨⟨⟨hex, hb⟩, hpo⟩, hlg⟩ := h
   have hlg' : lgVal K.lg ρ t = lgVal K.lg ρ s := by
     unfold lgVal; congr 1
-    exact List.map_congr_left (fun p hp => by rw [eval_onlyIn (hlg p hp) ht])
+    refine List.map_congr_left (fun p hp => ?_)
+    have h2 := hlg p hp
+    simp only [LgTerm.allL, Bool.and_eq_true] at h2
+    simp only [lgOf, eval_onlyIn h2.1 ht, eval_onlyIn h2.2 ht]
   have hb' : posSum K.base.es ρ t = posSum K.base.es ρ s := by
     unfold posSum; congr 1
     exact List.map_congr_left (fun e he => by rw [eval_onlyIn (hb e he) ht])
@@ -305,9 +312,6 @@ theorem qLe0_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
     simp only [qVal] at this hle hle' ⊢
     omega
 
-/-- The logarithm of the value of a form, rounded down (`0` at most `1`). -/
-abbrev lgOf (e : Lin) (ρ s : Env) : ℕ := Nat.log 2 (e.eval ρ s).toNat
-
 /-- `⌊log₂ (n · 2^k)⌋ = ⌊log₂ n⌋ + k` for `n ≠ 0`. -/
 theorem log2_mul_pow {n : ℕ} (hn : n ≠ 0) (k : ℕ) : Nat.log 2 (n * 2 ^ k) = Nat.log 2 n + k := by
   induction k with
@@ -317,94 +321,185 @@ theorem log2_mul_pow {n : ℕ} (hn : n ≠ 0) (k : ℕ) : Nat.log 2 (n * 2 ^ k) 
     rw [pow_succ, ← Nat.mul_assoc, Nat.log_mul_base (by norm_num) h0, ih]
     omega
 
+/-- Two forms of the same value (`Lin.same`). -/
+theorem Lin.same_eval {a b : Lin} (h : Lin.same a b = true) (ρ s : Env) : a.eval ρ s = b.eval ρ s := by
+  simp only [Lin.same, Bool.and_eq_true] at h
+  have h0 : holds ([] : List Lin) ρ s := fun e he => by simp at he
+  have h1 := entails1_sound h.1 h0
+  have h2 := entails1_sound h.2 h0
+  rw [Lin.add_eval, Lin.smul_eval] at h1 h2
+  linarith
+
+/-- `x < (y + 1) 2^k` gives `⌊log₂ x⌋ ≤ ⌊log₂ y⌋ + k`. -/
+theorem log2_le_of_lt_succ_mul {x y : ℕ} (k : ℕ) (h : x < (y + 1) * 2 ^ k) :
+    Nat.log 2 x ≤ Nat.log 2 y + k := by
+  rcases Nat.eq_zero_or_pos x with hx | hx
+  · simp [hx]
+  have hy : y + 1 ≤ 2 ^ (Nat.log 2 y + 1) := Nat.lt_pow_succ_log_self (by norm_num) y
+  have : x < 2 ^ (Nat.log 2 y + 1 + k) := by
+    rw [pow_add]
+    exact lt_of_lt_of_le h (Nat.mul_le_mul_right _ hy)
+  have := Nat.log_lt_of_lt_pow hx.ne' this
+  omega
+
+/-- A form's value as a natural number: `x ≤ c y` between integers gives it between their
+    `toNat`s, for `c ≥ 0`. -/
+theorem toNat_le_mul {b a : ℤ} {c : ℕ} (h : b ≤ c * a) : b.toNat ≤ c * a.toNat := by
+  rcases le_or_gt a 0 with ha | ha
+  · have : b ≤ 0 := le_trans h (by nlinarith)
+    simp [Int.toNat_eq_zero.mpr this]
+  · have : ((c * a.toNat : ℕ) : ℤ) = c * a := by push_cast; rw [Int.toNat_of_nonneg ha.le]
+    omega
+
 /-- One comparison of logarithmic terms (Paper I `prop:pot-log`). -/
-theorem lgOne_sound {P : List Lin} {tB tA : ℕ × Lin} {c : LgCert}
+theorem lgOne_sound {P : List Lin} {tB tA : LgTerm} {c : LgCert}
     (h : (lgOne P tB tA c).1 = true) {ρ s : Env} (hP : holds P ρ s) :
-    tB.1 * lgOf tB.2 ρ s + (lgOne P tB tA c).2.1 ≤ tA.1 * lgOf tA.2 ρ s + (lgOne P tB tA c).2.2 := by
+    tB.q * lgOf tB ρ s + (lgOne P tB tA c).2.1 ≤ tA.q * lgOf tA ρ s + (lgOne P tB tA c).2.2 := by
   cases c with
-  | up k c =>
+  | up k c cd =>
     simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
-    have he := entails1_sound h.2 hP
+    obtain ⟨⟨hq, h₁⟩, hd⟩ := h
+    have he := entails1_sound h₁ hP
     rw [Lin.add_eval, Lin.smul_eval] at he
-    -- the logarithm of `x` is at most `k` above that of `y`
-    have hmono : lgOf tB.2 ρ s ≤ lgOf tA.2 ρ s + k := by
-      set a := tA.2.eval ρ s
-      set b := tB.2.eval ρ s
-      have hK : (0 : ℤ) < 2 ^ k := by positivity
-      by_cases hy : a.toNat = 0
-      · have ha : a ≤ 0 := by omega
-        have : b ≤ 0 := by nlinarith
-        have : b.toNat = 0 := by omega
-        simp [lgOf, b, this]
-      · have ha : 0 < a := by omega
-        have hle : b.toNat ≤ a.toNat * 2 ^ k := by
-          have hc : ((a.toNat * 2 ^ k : ℕ) : ℤ) = a * 2 ^ k := by
-            push_cast; rw [Int.toNat_of_nonneg ha.le]
-          have : b ≤ a * 2 ^ k := by linarith
-          omega
-        have := Nat.log_mono_right (b := 2) hle
-        rw [log2_mul_pow hy] at this
-        exact this
-    have := Nat.mul_le_mul h.1 hmono
+    -- the denominators: the smaller's at least the larger's
+    have hD : max 1 (tA.d.eval ρ s).toNat ≤ max 1 (tB.d.eval ρ s).toNat := by
+      cases cd with
+      | none => rw [Lin.same_eval hd ρ s]
+      | some c' =>
+        have := entails1_sound hd hP
+        rw [Lin.add_eval, Lin.smul_eval] at this
+        omega
+    -- the logarithm of `x / d` is at most `k` above that of `y / d'`
+    have hmono : lgOf tB ρ s ≤ lgOf tA ρ s + k := by
+      set a := (tA.e.eval ρ s).toNat
+      set b := (tB.e.eval ρ s).toNat
+      set DA := max 1 (tA.d.eval ρ s).toNat
+      set DB := max 1 (tB.d.eval ρ s).toNat
+      have hDA : 0 < DA := by omega
+      have hb : b ≤ 2 ^ k * a := by
+        have : tB.e.eval ρ s ≤ ((2 ^ k : ℕ) : ℤ) * tA.e.eval ρ s := by push_cast; linarith
+        exact toNat_le_mul this
+      have hx : b / DB * DA ≤ b := le_trans (Nat.mul_le_mul_left _ hD) (Nat.div_mul_le_self b DB)
+      have hy : a < (a / DA + 1) * DA := by
+        have := Nat.lt_div_mul_add (a := a) hDA
+        rw [Nat.add_mul, Nat.one_mul]; exact this
+      have hlt : b / DB < (a / DA + 1) * 2 ^ k := by
+        have : b / DB * DA < (a / DA + 1) * 2 ^ k * DA := by
+          calc b / DB * DA ≤ 2 ^ k * a := le_trans hx hb
+            _ < 2 ^ k * ((a / DA + 1) * DA) := Nat.mul_lt_mul_of_pos_left hy (by positivity)
+            _ = (a / DA + 1) * 2 ^ k * DA := by ring
+        exact Nat.lt_of_mul_lt_mul_right this
+      exact log2_le_of_lt_succ_mul k hlt
+    have := Nat.mul_le_mul hq hmono
     nlinarith
-  | down k c₁ c₂ =>
+  | down k c₁ c₂ b cd cy =>
     simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
-    obtain ⟨⟨hq, h₁⟩, h₂⟩ := h
+    obtain ⟨⟨⟨⟨⟨hq, hbk⟩, h₁⟩, h₂⟩, hd⟩, hy⟩ := h
     have e₁ := entails1_sound h₁ hP
     have e₂ := entails1_sound h₂ hP
     rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at e₁
     rw [Lin.add_eval, Lin.smul_eval, Lin.const_eval] at e₂
-    -- the logarithm of `x` is at least `k` below that of `y`, or `x ≤ 0` and `y ≥ 2^k`
-    have hmono : lgOf tB.2 ρ s + k ≤ lgOf tA.2 ρ s := by
-      set a := tA.2.eval ρ s
-      set b := tB.2.eval ρ s
-      have hK : (0 : ℤ) < 2 ^ k := by positivity
-      have hKa : ((2 ^ k : ℕ) : ℤ) ≤ a := by push_cast; linarith
-      by_cases hx : b.toNat = 0
-      · have : lgOf tB.2 ρ s = 0 := by simp [lgOf, b, hx]
-        rw [this, Nat.zero_add]
-        have h2 : 2 ^ k ≤ a.toNat := by omega
-        exact Nat.le_log_of_pow_le (by norm_num) h2
-      · have hb : 0 < b := by omega
-        have hle : b.toNat * 2 ^ k ≤ a.toNat := by
-          have hc : ((b.toNat * 2 ^ k : ℕ) : ℤ) = b * 2 ^ k := by
-            push_cast; rw [Int.toNat_of_nonneg hb.le]
-          have : b * 2 ^ k ≤ a := by linarith
-          omega
-        have := Nat.log_mono_right (b := 2) hle
-        rw [log2_mul_pow hx] at this
+    have hpk : (0 : ℤ) < 2 ^ k := by positivity
+    have hpb : (1 : ℤ) ≤ 2 ^ b := one_le_pow₀ (by norm_num)
+    -- the denominators: the smaller's at least `2^b` times the larger's
+    have hD : 2 ^ b * max 1 (tA.d.eval ρ s).toNat ≤ max 1 (tB.d.eval ρ s).toNat := by
+      cases cd with
+      | none =>
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hd
+        rw [hd.1, Lin.same_eval hd.2 ρ s]; simp
+      | some dd =>
+        obtain ⟨d₁, d₂⟩ := dd
+        simp only [Bool.and_eq_true] at hd
+        have f₁ := entails1_sound hd.1 hP
+        have f₂ := entails1_sound hd.2 hP
+        rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at f₁
+        rw [Lin.add_eval, Lin.smul_eval, Lin.const_eval] at f₂
+        have : (2 : ℤ) ^ b * max 1 (tA.d.eval ρ s) ≤ max 1 (tB.d.eval ρ s) := by
+          rcases le_total (tA.d.eval ρ s) 1 with h1 | h1
+          · rw [max_eq_left h1]; linarith [le_max_right 1 (tB.d.eval ρ s)]
+          · rw [max_eq_right h1]; linarith [le_max_right 1 (tB.d.eval ρ s)]
+        have hc : (((2 ^ b * max 1 (tA.d.eval ρ s).toNat : ℕ)) : ℤ) = (2 : ℤ) ^ b * max 1 (tA.d.eval ρ s) := by
+          push_cast; congr 1; omega
+        omega
+    -- the larger's numerator: at least `2^k` times its denominator
+    have hyk : 2 ^ k * max 1 (tA.d.eval ρ s).toNat ≤ (tA.e.eval ρ s).toNat := by
+      have : (2 : ℤ) ^ k * max 1 (tA.d.eval ρ s) ≤ tA.e.eval ρ s := by
+        cases cy with
+        | none =>
+          rw [Lin.same_eval hy ρ s, Lin.const_eval]; simp; linarith
+        | some c' =>
+          have f := entails1_sound hy hP
+          rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at f
+          rcases le_total (tA.d.eval ρ s) 1 with h1 | h1
+          · rw [max_eq_left h1]; linarith
+          · rw [max_eq_right h1]; linarith
+      have hc : (((2 ^ k * max 1 (tA.d.eval ρ s).toNat : ℕ)) : ℤ) = (2 : ℤ) ^ k * max 1 (tA.d.eval ρ s) := by
+        push_cast; congr 1; omega
+      omega
+    -- the smaller's numerator times `2^(k-b)` at most the larger's
+    have hx : 2 ^ (k - b) * (tB.e.eval ρ s).toNat ≤ (tA.e.eval ρ s).toNat := by
+      rcases le_or_gt (tB.e.eval ρ s) 0 with h0 | h0
+      · simp [Int.toNat_eq_zero.mpr h0]
+      · have hc : ((2 ^ (k - b) * (tB.e.eval ρ s).toNat : ℕ) : ℤ) = (2 : ℤ) ^ (k - b) * tB.e.eval ρ s := by
+          push_cast; rw [Int.toNat_of_nonneg h0.le]
+        have : (0 : ℤ) < 2 ^ (k - b) * tB.e.eval ρ s := by positivity
+        omega
+    set a := (tA.e.eval ρ s).toNat
+    set x := (tB.e.eval ρ s).toNat
+    set DA := max 1 (tA.d.eval ρ s).toNat
+    set DB := max 1 (tB.d.eval ρ s).toNat
+    have hDA : 0 < DA := by omega
+    have hsplit : 2 ^ k = 2 ^ b * 2 ^ (k - b) := by rw [← pow_add]; congr 1; omega
+    -- the smaller's quotient times `2^k` is at most the larger's
+    have hq2 : x / DB * 2 ^ k ≤ a / DA := by
+      rw [Nat.le_div_iff_mul_le hDA]
+      have h1 : x / DB * DB ≤ x := Nat.div_mul_le_self x DB
+      calc x / DB * 2 ^ k * DA = x / DB * (2 ^ b * DA) * 2 ^ (k - b) := by rw [hsplit]; ring
+        _ ≤ x / DB * DB * 2 ^ (k - b) := Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hD)
+        _ ≤ x * 2 ^ (k - b) := Nat.mul_le_mul_right _ h1
+        _ ≤ a := by rw [Nat.mul_comm]; exact hx
+    have hyk' : 2 ^ k ≤ a / DA := (Nat.le_div_iff_mul_le hDA).mpr hyk
+    -- so its logarithm is at least `k` less
+    have hmono : lgOf tB ρ s + k ≤ lgOf tA ρ s := by
+      show Nat.log 2 (x / DB) + k ≤ Nat.log 2 (a / DA)
+      by_cases hx0 : x / DB = 0
+      · rw [hx0, Nat.log_zero_right, Nat.zero_add]
+        exact Nat.le_log_of_pow_le (by norm_num) hyk'
+      · have := Nat.log_mono_right (b := 2) hq2
+        rw [log2_mul_pow hx0] at this
         exact this
-    have := Nat.mul_le_mul_left tB.1 hmono
-    have := Nat.mul_le_mul_right (lgOf tA.2 ρ s) hq
+    have := Nat.mul_le_mul_left tB.q hmono
+    have := Nat.mul_le_mul_right (lgOf tA ρ s) hq
     nlinarith
   | bound m c =>
     simp only [lgOne] at h ⊢
     have he := entails1_sound h hP
     rw [Lin.add_eval, Lin.const_eval] at he
-    -- the logarithm of `x` is at most `m`
-    have hm : lgOf tB.2 ρ s ≤ m := by
-      have hlt : (tB.2.eval ρ s).toNat < 2 ^ (m + 1) := by
+    -- the logarithm of `x / d` is at most `m`
+    have hm : lgOf tB ρ s ≤ m := by
+      have hlt : (tB.e.eval ρ s).toNat < 2 ^ (m + 1) := by
         have h1 : (((2 : ℕ) ^ (m + 1) : ℕ) : ℤ) = (2 : ℤ) ^ (m + 1) := by push_cast; ring
         rw [← Int.ofNat_lt, h1]
-        rcases le_or_gt 0 (tB.2.eval ρ s) with h0 | h0
+        rcases le_or_gt 0 (tB.e.eval ρ s) with h0 | h0
         · rw [Int.toNat_of_nonneg h0]; linarith
         · rw [Int.toNat_eq_zero.mpr h0.le]; positivity
-      by_cases h0 : (tB.2.eval ρ s).toNat = 0
+      have hlt' := lt_of_le_of_lt (Nat.div_le_self _ (max 1 (tB.d.eval ρ s).toNat)) hlt
+      by_cases h0 : (tB.e.eval ρ s).toNat / max 1 (tB.d.eval ρ s).toNat = 0
       · simp [lgOf, h0]
-      · have := Nat.log_lt_of_lt_pow h0 hlt
+      · have := Nat.log_lt_of_lt_pow h0 hlt'
         simp only [lgOf]; omega
-    have := Nat.mul_le_mul_left tB.1 hm
+    have := Nat.mul_le_mul_left tB.q hm
     omega
 
-theorem lgVal_head (ρ s : Env) (ts : List (ℕ × Lin)) :
-    lgVal ts ρ s = (ts.headD lgZero).1 * lgOf (ts.headD lgZero).2 ρ s + lgVal ts.tail ρ s := by
+theorem lgVal_head (ρ s : Env) (ts : List LgTerm) :
+    lgVal ts ρ s = (ts.headD lgZero).q * lgOf (ts.headD lgZero) ρ s + lgVal ts.tail ρ s := by
   cases ts with
   | nil => simp [lgVal, lgZero]
   | cons t ts => simp [lgVal, lgOf]
 
 /-- The logarithmic terms of `B` and what they free are at most those of `A`. -/
 theorem lgLe_sound {P : List Lin} {ρ s : Env} (hP : holds P ρ s) :
-    ∀ (Bs As : List (ℕ × Lin)) (cs : List LgCert), (lgLe P Bs As cs).1 = true →
+    ∀ (Bs As : List LgTerm) (cs : List LgCert), (lgLe P Bs As cs).1 = true →
       lgVal Bs ρ s + (lgLe P Bs As cs).2.1 ≤ lgVal As ρ s + (lgLe P Bs As cs).2.2
   | [], As, _, _ => by simp [lgLe, lgVal]
   | _ :: _, _, [], h => by simp [lgLe] at h
@@ -413,7 +508,7 @@ theorem lgLe_sound {P : List Lin} {ρ s : Env} (hP : holds P ρ s) :
     have h1 := lgOne_sound h.1 hP
     have h2 := lgLe_sound hP Bs As.tail cs h.2
     have hA := lgVal_head ρ s As
-    have hB : lgVal (tB :: Bs) ρ s = tB.1 * lgOf tB.2 ρ s + lgVal Bs ρ s := by simp [lgVal, lgOf]
+    have hB : lgVal (tB :: Bs) ρ s = tB.q * lgOf tB ρ s + lgVal Bs ρ s := by simp [lgVal]
     rw [hB]
     omega
 
@@ -426,7 +521,7 @@ theorem qLe_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
   simp only [Bool.and_eq_true] at h
   have hl := lgLe_sound hP B.lg A.lg c.lg h.1
   have h0 := qLe0_sound h.2 rfl rfl hP
-  have hn : lgVal ([] : List (ℕ × Lin)) ρ s = 0 := by simp [lgVal]
+  have hn : lgVal ([] : List LgTerm) ρ s = 0 := by simp [lgVal]
   simp only [qVal, potVal, hn] at h0
   simp only [qVal, potVal]
   omega
@@ -440,9 +535,9 @@ theorem tsVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List (ℕ × List Li
       tsVal ts ρ (Function.update s x (a.eval s)) := by
   simp [tsVal, Lin.subst_eval, Function.comp_def]
 
-theorem lgVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List (ℕ × Lin)) :
-    lgVal (ts.map (fun t => (t.1, t.2.subst x a))) ρ s = lgVal ts ρ (Function.update s x (a.eval s)) := by
-  simp [lgVal, Lin.subst_eval, Function.comp_def]
+theorem lgVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List LgTerm) :
+    lgVal (ts.map (fun t => t.subst x a)) ρ s = lgVal ts ρ (Function.update s x (a.eval s)) := by
+  simp [lgVal, lgOf, LgTerm.subst, Lin.subst_eval, Function.comp_def]
 
 theorem qVal_subst (B : QPot) (x : ℕ) (a : PExp) (ρ s : Env) :
     qVal (B.subst x a) ρ s = qVal B ρ (Function.update s x (a.eval s)) := by
@@ -469,14 +564,14 @@ theorem tsVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List (ℕ × List Li
   refine congrArg List.prod (List.map_congr_left (fun e he => ?_))
   rw [Lin.eval_update, h t ht e he]; simp
 
-theorem lgVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List (ℕ × Lin))
-    (h : ts.all (fun t => decide (coeff t.2.sv x = 0)) = true) :
+theorem lgVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List LgTerm)
+    (h : ts.all (fun t => t.allL (fun e => decide (coeff e.sv x = 0))) = true) :
     lgVal ts ρ (Function.update s x v) = lgVal ts ρ s := by
-  simp only [List.all_eq_true, decide_eq_true_eq] at h
+  simp only [List.all_eq_true, LgTerm.allL, Bool.and_eq_true, decide_eq_true_eq] at h
   simp only [lgVal]
   congr 1
   refine List.map_congr_left (fun t ht => ?_)
-  rw [Lin.eval_update, h t ht]; simp
+  simp only [lgOf, Lin.eval_update, (h t ht).1, (h t ht).2]; simp
 
 theorem qVal_update {B : QPot} {x : ℕ} (h : B.free x = true) (v : ℤ)
     (ρ s : Env) : qVal B ρ (Function.update s x v) = qVal B ρ s := by
@@ -607,9 +702,9 @@ theorem qVal_addLg (B : QPot) (lgb : List (ℕ × ℕ)) (inst : List PExp) (ρ s
     qVal (B.addLg lgb inst) ρ s =
       qVal B ρ s + (lgb.map (fun t => t.1 * Nat.log 2 (instEnv inst s t.2).toNat)).sum := by
   simp only [qVal, QPot.addLg, lgVal, List.map_append, List.sum_append, List.map_map]
-  have : (lgb.map ((fun t => t.1 * Nat.log 2 (t.2.eval ρ s).toNat) ∘ fun t => (t.1, argLin inst t.2))) =
+  have : (lgb.map ((fun t => t.q * lgOf t ρ s) ∘ fun t => (⟨t.1, argLin inst t.2, Lin.const 1⟩ : LgTerm))) =
       lgb.map (fun t => t.1 * Nat.log 2 (instEnv inst s t.2).toNat) :=
-    List.map_congr_left (fun t _ => by simp [argLin_eval])
+    List.map_congr_left (fun t _ => by simp [lgOf, argLin_eval, Lin.const_eval])
   rw [this]
   omega
 
@@ -909,10 +1004,13 @@ theorem qVal_mapL {f : Lin → Lin} {p : Lin → Bool} {A : QPot} (hA : A.allL p
     qVal (A.mapL f) ρ σ = qVal A ρ τ := by
   simp only [QPot.allL, Bool.and_eq_true, List.all_eq_true] at hA
   obtain ⟨⟨⟨hb, hx⟩, hp⟩, hl⟩ := hA
-  have h4 : lgVal (A.lg.map (fun t => (t.1, f t.2))) ρ σ = lgVal A.lg ρ τ := by
+  have h4 : lgVal (A.lg.map (fun t => t.mapL f)) ρ σ = lgVal A.lg ρ τ := by
     simp only [lgVal, List.map_map]
     congr 1
-    exact List.map_congr_left (fun t ht => by simp [Function.comp, hf t.2 (hl t ht)])
+    refine List.map_congr_left (fun t ht => ?_)
+    have h2 := hl t ht
+    simp only [LgTerm.allL, Bool.and_eq_true] at h2
+    simp [Function.comp, lgOf, LgTerm.mapL, hf _ h2.1, hf _ h2.2]
   have h1 : potVal ⟨A.base.k, A.base.es.map f⟩ ρ σ = potVal A.base ρ τ := by
     simp only [potVal]
     rw [posSum_mapL (List.all_eq_true.mpr hb) hf]
@@ -941,7 +1039,7 @@ theorem qVal_congrL {p : Lin → Bool} {A : QPot} (hA : A.allL p = true) {ρ σ 
   have := qVal_mapL (f := id) hA hf
   rw [← this]
   rcases A with ⟨⟨k, es⟩, ex, po, lg⟩
-  simp [QPot.mapL]
+  simp [QPot.mapL, LgTerm.mapL]
 
 /-- Forms free of every variable of `xs`, valuations that agree outside `xs`. -/
 theorem eval_view_frame {ac : ACtx} {xs : List ℕ} {e : Lin}
@@ -991,10 +1089,11 @@ theorem qVal_frameA {ac : ACtx} {xs : List ℕ} {B : QPot} {M : ℕ → ℤ → 
     qVal B ρ (view M ac.cells t) = qVal B ρ (view M ac.cells s) := by
   have hall : B.allL (fun e => xs.all (fun x => e.freeA ac x)) = true := by
     have h' : ∀ x ∈ xs, _ := hB
-    simp only [QPot.allL, Bool.and_eq_true, List.all_eq_true] at h' ⊢
+    simp only [QPot.allL, LgTerm.allL, Bool.and_eq_true, List.all_eq_true] at h' ⊢
     exact ⟨⟨⟨fun e he x hx => (h' x hx).1.1.1 e he,
       fun u hu => ⟨fun x hx => ((h' x hx).1.1.2 u hu).1, fun e he x hx => ((h' x hx).1.1.2 u hu).2 e he⟩⟩,
-      fun u hu e he x hx => (h' x hx).1.2 u hu e he⟩, fun u hu x hx => (h' x hx).2 u hu⟩
+      fun u hu e he x hx => (h' x hx).1.2 u hu e he⟩,
+      fun u hu => ⟨fun x hx => ((h' x hx).2 u hu).1, fun x hx => ((h' x hx).2 u hu).2⟩⟩
   exact qVal_congrL hall (fun e he => eval_view_frame (by simpa [List.all_eq_true] using he) M ρ ht)
 
 theorem instEnv_view {ac : ACtx} {inst : List PExp} (h : ∀ a ∈ inst, ac.noCell a.sv = true)
@@ -1568,6 +1667,32 @@ theorem dbl_unguarded_rejected : qLe [] 0 (dblB 2) dblA dblCert = false := by de
 
 /-- The value: the two potentials of `dbl_checks` at `i = 3`, `x = 5`. -/
 example : qVal dblA (fun _ => 0) (fun j => if j = 0 then 3 else 5) = 40 := by decide
+
+/-! ### The logarithm of a quotient
+
+`len := 2 * len` under `1 ≤ len ≤ n - 1` (variables `n = s 0`, `len = s 1`): the term
+`⌊log₂ ⌊(2n - 2) / len⌋⌋` is one less after the step. Written before the assignment, the term after
+it is `⌊log₂ ⌊(2n - 2) / (2 len)⌋⌋`: a `down` by `1` on the denominator (`2 len ≥ 2 · len`,
+`2 len ≥ 2`), with `2n - 2 ≥ 2` and `2n - 2 ≥ 2 · len`. -/
+
+/-- `1 ≤ len ≤ n - 1`. -/
+def dblP : List Lin := [⟨[0, -1], [], 1⟩, ⟨[-1, 1], [], 1⟩]
+
+/-- `⌊log₂ ⌊(2n - 2) / (m · len)⌋⌋`. -/
+def dblT (m : Int) : LgTerm := ⟨1, ⟨[2, 0], [], -2⟩, ⟨[0, m], [], 0⟩⟩
+
+def dblLg (k : Nat) : LgCert := .down k (1, [0, 0]) (1, [2, 2]) 1 (some ((1, [0, 0]), (1, [2, 0]))) (some (1, [0, 2]))
+
+theorem dblLg_checks : lgOne dblP (dblT 2) (dblT 1) (dblLg 1) = (true, 1, 0) := by decide
+
+/-- Refused: two less after one doubling. -/
+theorem dblLg_two_rejected : (lgOne dblP (dblT 2) (dblT 1) (dblLg 2)).1 = false := by decide
+
+/-- Refused: the same rule when `len` is not doubled. -/
+theorem dblLg_same_rejected : (lgOne dblP (dblT 1) (dblT 1) (dblLg 1)).1 = false := by decide
+
+/-- The value at `n = 1000`, `len = 1`: `⌊log₂ 1998⌋ = 10`, the number of doublings. -/
+example : lgOf (dblT 1) (fun _ => 0) (fun j => if j = 0 then 1000 else 1) = 10 := by decide
 
 /-! ### An equality test -/
 
