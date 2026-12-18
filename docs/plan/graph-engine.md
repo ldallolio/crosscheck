@@ -473,3 +473,14 @@ that multiplies `x` by `m >= 2` under `x <= U` (Lean `LgTerm.d`, Paper I `prop:p
 terms to graphs of at most 40 nodes (with the cell, `cosf` took 125 s instead of 73 s). The bound
 of `twoNests` depends on a template search stopped by its work (45,097 to 65,265 with small changes
 of the encoding). Left in the group: the amortisation of `fft_bit_reduct` and `twoNests`.
+
+Done (2026-12-18, run gcov47 against gcov45): in the linear search without multipliers, an open
+term over a variable that nothing constrains in a comparison (not yet assigned) gets coefficient 0
+instead of a case per sign, so the search with `64 - i` and the logarithm stays within its cases:
+the bit reversal alone (test `bitReverse`) 3,841 to 1,926 (the older engine 1,926); each part of
+the search by parts also tried with the logarithms' terms and the falls of the gaps: `twoNests`
+33,292 to 29,121 (24,111), `fft_bit_reduct` 402,530,240 to 394,194,920 (271,351,275); also
+`ludcmp_main` 4,199 to 3,651 (3,474). Nothing lost or higher; times within 1%. With multipliers the
+rule made TPDB `textbook_ex3` find a product that the comparisons' certificates could not prove,
+so it is not used there. Left: the second nest of `twoNests` as a part (56,441, alone 24,191 by
+the template search; as a part the template search gives 1,777,279), and `fft_bit_reduct`.

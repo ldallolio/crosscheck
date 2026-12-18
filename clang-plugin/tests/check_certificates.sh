@@ -575,7 +575,7 @@ for f in graph jumps loop_tests; do
     >/dev/null 2>&1 || true
   "$checker" "$out/g_$f.json" >"$out/g_$f.chk" || { cat "$out/g_$f.chk"; echo "a graph certificate of $f rejected"; exit 1; }
 done
-for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop twoNests bsearch shiftOnly callShift stepNest; do
+for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop bitReverse twoNests bsearch shiftOnly callShift stepNest; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_graph.chk" || { cat "$out/g_graph.chk"; echo "$f: no graph certificate"; exit 1; }
 done
 grep -q "^ACCEPTED growingStep: graph certificate of [0-9]* node copies, bound [0-9]* + max(0, [0-9]*\*growingStep::x)\( (.*\)\?$" "$out/g_graph.chk" ||
@@ -588,6 +588,8 @@ grep "^ACCEPTED twoWays: graph certificate" "$out/g_graph.chk" | grep -qv ') \* 
   { grep twoWays "$out/g_graph.chk"; echo "twoWays: no linear graph certificate"; exit 1; }
 grep "^ACCEPTED meet: graph certificate" "$out/g_graph.chk" | grep -q "at most [1-4][0-9][0-9][0-9]\$" ||
   { grep meet "$out/g_graph.chk"; echo "meet: not below 5000"; exit 1; }
+grep -q "^ACCEPTED bitReverse: graph certificate.*at most 1926\$" "$out/g_graph.chk" ||
+  { grep bitReverse "$out/g_graph.chk"; echo "bitReverse: i += 2 paid twice"; exit 1; }
 grep -q "^ACCEPTED twoCounts: graph certificate.*at most 430\$" "$out/g_graph.chk" ||
   { grep twoCounts "$out/g_graph.chk"; echo "twoCounts: the fractions not kept"; exit 1; }
 grep -q "^ACCEPTED mixGrow: graph certificate.*at most 786501\$" "$out/g_graph.chk" ||
