@@ -265,6 +265,21 @@ for certificates with potentials (15 only by the graph), TACLeBench 157 against 
 times slower; no special case retired yet. Next steps in `graph-engine.md` (the `t07` gap,
 straight-line chains as one segment).
 
+Open after the precision work (2026-12-18; the author asked to keep them on the roadmap):
+- **Amortised costs.** Potentials that carry what earlier iterations saved across a whole
+  nest, so that a loop whose inner work is shared over the outer iterations is not bounded by
+  the product of the two bounds. TACLeBench `fft_bit_reduct` (402,530,240, about 1.5 times its
+  amortised cost) needs it; neither engine has it (only `triOk`/`whileUp` for triangular nests).
+- **The minimum of two inputs.** TPDB `Amir-Minimum` has `15 min(x, y)` in the program
+  certificate (through a logical variable) and `15 (x + y)` in the graph certificate: an entry
+  potential `c + sum max(0, e)` has no minimum. Needs either a minimum in potentials (checker
+  and Lean) or the logical variable carried into the graph certificate's bound.
+- **heapsort.** TPDB `heapsort` has `42 + 42 size` as a graph certificate, where the older
+  engines gave about `6 size`. Understand why: the invariant `i <= size` holds only in the copy
+  with `size > 0`, and that refinement is found (with 12 terms in the light attempts) but its
+  bound is no lower; find what the older engines' certificate uses that the graph search
+  cannot express or does not try.
+
 ## The TPDB gap on 2026-12-11 (36 programs)
 
 Rebuilt from a full run: 38 programs bounded by KoAT2 or CoFloCo and not certified, by the
