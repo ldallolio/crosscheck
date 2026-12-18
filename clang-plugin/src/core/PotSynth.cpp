@@ -2896,6 +2896,10 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
     return n * (D / d);
   };
   LSolution r;
+  // the common denominator as the certificate's divisor where it can be one, as in `solveL`
+  // (else the potentials times it stand, a bound `D` times higher)
+  if (b.cutGuards && D > 1 && !b.rec && b.frames.empty() && !realArrays() && gWeightUnits <= 1)
+    r.scale = static_cast<std::uint64_t>(D);
   // the terms kept in each slot, in the order of its potential: base terms, then the exponential
   // term's, as (component, index of the term in its list)
   std::vector<std::vector<std::pair<int, std::size_t>>> kept(b.slots);
@@ -4057,6 +4061,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           std::optional<LSolution> r = solveEBounded(b, A0, Bz, terms, known, ExpShape{bs, exps[i], pts}, workE, none);
           if (r) {
             val = std::move(r->val);
+            scale = r->scale;
             lweights = std::move(r->weights);
             break;
           }

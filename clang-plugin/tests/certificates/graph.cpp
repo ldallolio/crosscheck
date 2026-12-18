@@ -237,3 +237,16 @@ CROSSCHECK_REALTIME void twoPhases(int x, int y) {
     else y = y - 1;
   }
 }
+
+// An exponential potential (TPDB non_linear18): the search's answer has a denominator, kept as the
+// certificate's divisor (bound `... / 4`) rather than multiplied into a bound four times higher.
+void mixGrow(CROSSCHECK_RANGE(0, 4) int x1, CROSSCHECK_RANGE(0, 4) int x2, CROSSCHECK_RANGE(0, 5) int x3) {
+  while (x3 > 0) {
+    int y1 = x1;
+    int y2 = x2;
+    x1 = y1 + 2 * y2;
+    x2 = 3 * y1 + 4 * y2;
+    x3 = x3 - 1;
+  }
+  while (x1 > 0) x1 = x1 - 1;
+}

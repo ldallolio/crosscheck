@@ -428,3 +428,12 @@ at the first attempt that does (the copies only make the programs larger). TPDB:
 (`Parallel` `8(x + 1) + 8(y + 1)` where it was `16(x + 1) + 8(y + 1)`, `svcomp_b.12`, `b.14`, `b.18`,
 `Ex2.13`, `Ex2.16`, `rsd`, `PastaB14`, `Continue1`, `speed_pldi10_ex4`, `hc_compute`, `XNU`, ...),
 4 mixed (lower asymptotically: `Fig2a`, `Fig2b`, `Log`, `rank3`); test `twoPhases`.
+
+Done (2026-12-18): the exponential search (`solveE`) multiplied its answer by the common
+denominator without keeping it as the divisor, so TPDB `non_linear18` had a bound four times the
+other engines'; the denominator is now the certificate's divisor, as in the linear search (test
+`mixGrow`). Of the other TPDB graph bounds above the old engines' (all variables at 1000), most
+are within one iteration's cost or compare bounds over different logical variables; open:
+`Amir-Minimum` (`15 (x + y)` where the program certificate has `15 min(x, y)` through a logical
+variable: an entry potential `sum max(0, e)` has no minimum), and the products `gamma x3` of `amir9`
+and `rsd` against `x3^2` (lower or higher depending on the logical variable's value).
