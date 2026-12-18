@@ -2368,17 +2368,33 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           lt = order == 0 ? lt0 : lt1, dq = order == 0 ? dq0 : dq1;
           // the part's search as the refinement for precision does it too (loop terms kept by
           // constant): the smaller number where runs enter the part
-          for (const bool byConst : {false, true}) {
+          // (and, with loop terms by constant, with the logarithms' terms and the falls of the gaps,
+          // as the refinement for precision tries them: a halving loop inside `i += 2`)
+          std::vector<int> dqf;
+          const std::vector<Lin> ltf = fits(fallTerms, &fallDepths, &dqf);
+          const bool withLogs = !logTerms.empty() || !ltf.empty();
+          for (int variant = 0; variant < (withLogs ? 3 : 2); ++variant) {
+            const bool byConst = variant > 0;
             const FixedSlotsScope fs(fixed, values, q + 1 < P ? units : 1, &seenAt);
             std::optional<LoopConstsScope> lc;
             if (byConst) lc.emplace();
+            std::optional<LogTermsScope> logs;
+            std::vector<Lin> ltv = lt;
+            std::vector<int> dqv = dq;
+            if (variant == 2) {
+              if (!logTerms.empty()) logs.emplace(logTerms);
+              if (dqf.size() == ltf.size() && dqv.size() == ltv.size())
+                for (std::size_t i = 0; i < ltf.size(); ++i)
+                  if (std::find(ltv.begin(), ltv.end(), ltf[i]) == ltv.end()) ltv.push_back(ltf[i]), dqv.push_back(dqf[i]);
+            }
             std::string w2;
-            std::optional<SegResult> rc = synthesizeSegments(ps, n, entryP, byConst ? &w2 : &why, contracts, lt,
+            std::optional<SegResult> rc = synthesizeSegments(ps, n, entryP, byConst ? &w2 : &why, contracts, ltv,
                                                              fits(testTerms, nullptr, nullptr), false,
                                                              fits(constTerms, nullptr, nullptr),
-                                                             fits(elimTerms, nullptr, nullptr), dq);
+                                                             fits(elimTerms, nullptr, nullptr), dqv);
+            const char* how = variant == 2 ? " with logarithms and falls" : byConst ? " with loop terms by constant" : "";
             if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1' && (!rc || !rq))
-              std::fprintf(stderr, "[graph] by parts, part %zu%s: %s\n", q, byConst ? " with loop terms by constant" : "",
+              std::fprintf(stderr, "[graph] by parts, part %zu%s: %s\n", q, how,
                            rc ? (rc->numeric ? std::to_string(rc->numeric->first).c_str() : "found") : (byConst ? w2 : why).c_str());
             if (!rc) continue;
             if (!rq) { rq = std::move(rc), rqByConst = byConst; continue; }
@@ -2396,7 +2412,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
             const std::optional<long double> a = partNum(*rq), z = partNum(*rc);
             const bool lower = linAt(*rc) != linAt(*rq) ? linAt(*rc) : z && (!a || *z < *a);
             if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
-              std::fprintf(stderr, "[graph] by parts, part %zu with loop terms by constant: %s against %s%s\n", q,
+              std::fprintf(stderr, "[graph] by parts, part %zu%s: %s against %s%s\n", q, how,
                            z ? std::to_string(static_cast<double>(*z)).c_str() : "?",
                            a ? std::to_string(static_cast<double>(*a)).c_str() : "?", lower ? ", kept" : "");
             if (lower) rq = std::move(rc), rqByConst = byConst;

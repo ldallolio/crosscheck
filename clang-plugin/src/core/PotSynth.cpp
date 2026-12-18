@@ -2067,6 +2067,29 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           --open;
         }
       for (std::size_t j = 0; j < Ac.cs.size(); ++j) addG(rho[j] <= Ac.cs[j].q);
+      // an open term over a program variable that neither a premise nor a term of A mentions (a
+      // variable not yet assigned there) is unbounded with the comparison's other sides fixed: its
+      // coefficient is 0, without a case per sign (the Farkas rows of its cases would force it)
+      // (without multipliers only: with them, a search that would have stopped at its cases may
+      // find a potential with products that the comparisons' certificates then fail to prove, and
+      // the polynomial search after it no longer runs; TPDB textbook_ex3)
+      if (open > 0 && R == 0) {
+        auto mentions = [](const Lin& e, std::size_t x) { return x < e.sv.size() && e.sv[x] != 0; };
+        for (std::size_t i = 0; i < Bc.cs.size(); ++i) {
+          if (sign[i] != 0) continue;
+          const Lin& t = Bc.cs[i].t;
+          bool free = false;
+          for (std::size_t x = 0; x < t.sv.size() && !free; ++x) {
+            if (t.sv[x] == 0) continue;
+            free = std::none_of(prem.begin(), prem.end(), [&](const Lin& e) { return mentions(e, x); }) &&
+                   std::none_of(Ac.cs.begin(), Ac.cs.end(), [&](const Coef& a) { return mentions(a.t, x); });
+          }
+          if (!free) continue;
+          addG(Bc.cs[i].q == 0);
+          sign[i] = 3;  // (in no case)
+          --open;
+        }
+      }
       if (open > 6) {
         if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '2') {
           std::string t;

@@ -102,6 +102,19 @@ void halvingInLoop() {
   }
 }
 
+// the bit reversal of TACLeBench fft alone: where the function starts, m has no value, and the
+// comparison there has terms over m whose signs nothing decides; their coefficients are 0 without
+// a case per sign, so the search with `64 - i` (the gap of `i < 63` plus what `i += 2` takes from
+// it, less one) and the logarithm of m stays within its cases (1926, the older engine's too)
+void bitReverse() {
+  int j = 0, m, n = 64;
+  for (int i = 0; i < n - 1; i += 2) {
+    m = 32;
+    while (m >= 2 && j >= m) { j -= m; m >>= 1; }
+    j += m;
+  }
+}
+
 // two loop nests one after the other (TACLeBench fft: a bit reversal, then rounds over a doubled
 // limit): each nest is searched apart, the later first, the earlier with the potential where the
 // later starts given (the search by parts)
