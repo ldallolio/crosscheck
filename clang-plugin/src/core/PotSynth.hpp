@@ -159,6 +159,18 @@ struct LinearOnlyScope {
 /// How many searches of this thread so far were stopped by a clock (the emergency stops, far above
 /// the work limits): the refinement for precision skips its costlier attempts where they occur.
 std::uint64_t searchClockStops();
+/// Graph certificates: while one lives, the linear search takes whole coefficients only when they
+/// cost no more than its fractions, which otherwise become the certificate's divisor.
+struct FractionsScope {
+  FractionsScope();
+  ~FractionsScope();
+  FractionsScope(const FractionsScope&) = delete;
+  FractionsScope& operator=(const FractionsScope&) = delete;
+  bool was;
+};
+/// Whether a linear search of this thread took whole coefficients that cost more than its
+/// fractions since the flag was last cleared (`clear`: and clears it).
+bool wholeLost(bool clear);
 struct LoopConstsScope {
   LoopConstsScope();
   ~LoopConstsScope();

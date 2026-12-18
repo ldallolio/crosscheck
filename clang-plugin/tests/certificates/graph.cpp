@@ -250,3 +250,13 @@ void mixGrow(CROSSCHECK_RANGE(0, 4) int x1, CROSSCHECK_RANGE(0, 4) int x2, CROSS
   }
   while (x1 > 0) x1 = x1 - 1;
 }
+
+// Two counting loops (TPDB Sequence): the linear program's answer has thirds (`j` rises by 3);
+// whole coefficients cost more, so the same attempt is made again with the fractions over their
+// common denominator as the divisor, kept when lower (430, not 440).
+void twoCounts() {
+  int i = 0;
+  int j = 5;
+  while (i < 100) i = i + 1;
+  while (j < 21) j = j + 3;
+}
