@@ -437,3 +437,12 @@ are within one iteration's cost or compare bounds over different logical variabl
 `Amir-Minimum` (`15 (x + y)` where the program certificate has `15 min(x, y)` through a logical
 variable: an entry potential `sum max(0, e)` has no minimum), and the products `gamma x3` of `amir9`
 and `rsd` against `x3^2` (lower or higher depending on the logical variable's value).
+
+Done (2026-12-18): the linear search takes whole coefficients when they cost at most twice the
+fractional answer plus 10; when an attempt found a potential that way (whole coefficients above the
+fractional optimum), the same attempt runs again keeping the fractions as the divisor
+(`FractionsScope`, `wholeLost`), kept when lower. TPDB: `Sequence` 441 to 431, `sipma91`, `Fig2b`,
+`Ex1.04` lower; tests `reset` 1821 to 1788, `gcd` 2398 to 1200, `twoCounts` (`j += 3`
+with a fractional potential, 430). Measured and dropped: the 12-term retry also in the light attempts
+(heapsort's refinement by `size > 0` is then found, but no lower, and its run took half again as
+long).

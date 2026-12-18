@@ -1763,8 +1763,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // case trees split on them after every edge into the node).
   // the search by parts (in `attempt`), for functions with loops one after the other
   const bool kByParts = std::getenv("CROSSCHECK_NO_PARTS") == nullptr;
-  auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy,
-                     bool light, bool relaxed = false) -> std::optional<GraphCertResult> {
+  auto attemptRaw = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy,
+                        bool light, bool relaxed = false) -> std::optional<GraphCertResult> {
     // copies: (node, signs), numbered in order
     std::vector<std::size_t> srcOf;
     std::vector<std::vector<PExp>> atomsOf;  // the atoms of the copy's signs, in the order of `preds`
@@ -2533,6 +2533,28 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         lower = lower || y < x;  // (also at 100: a product that vanishes for large values, `b (3570 - 14 x)`)
       }
     return lower;
+  };
+  // an attempt; when its linear searches took whole coefficients that cost more than their
+  // fractions, again with the fractions over their common denominator (the certificate's divisor),
+  // kept when lower (`i - j >= 1` under `j++; i--`: 7/2 per unit of the gap, not 4)
+  auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy,
+                     bool light, bool relaxed = false) -> std::optional<GraphCertResult> {
+    wholeLost(true);
+    std::optional<GraphCertResult> r = attemptRaw(preds, awhy, light, relaxed);
+    if (r && wholeLost(true)) {
+      std::string wf;
+      std::optional<GraphCertResult> rf;
+      {
+        FractionsScope fr;
+        rf = attemptRaw(preds, wf, light, relaxed);
+      }
+      if (std::getenv("CROSSCHECK_GRAPH_DEBUG"))
+        std::fprintf(stderr, "[graph] the same attempt with fractions: %s\n",
+                            !rf ? "none" : betterThan(*r, *rf) ? "kept" : "not lower");
+      if (rf && betterThan(*r, *rf)) r = std::move(rf);
+    }
+    wholeLost(true);  // (the flag is per attempt)
+    return r;
   };
   auto refine = [&](GraphCertResult r0) -> GraphCertResult {
     std::vector<std::optional<std::set<std::size_t>>> wr(E);

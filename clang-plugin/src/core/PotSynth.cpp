@@ -701,6 +701,8 @@ thread_local const std::vector<Lin>* gLogTerms = nullptr;  ///< graph: logarithm
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
+thread_local bool gPreferFractions = false;      ///< `FractionsScope`
+thread_local bool gWholeLost = false;             ///< `wholeLost`
 thread_local bool gLinearScope = false;           ///< `LinearOnlyScope`
 thread_local const std::vector<int>* gLoopDepths = nullptr;  ///< graph: the loops around each loop term
 thread_local bool gDeepTried = false;             ///< graph: the inner loops' ranges tried in this attempt
@@ -1204,6 +1206,7 @@ std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n,
 struct LSolution {
   std::vector<Pot> val;
   std::uint64_t scale = 1;  ///< the divisor of `val` (graph certificates: fractions kept exact)
+  bool wholeLost = false;   ///< whole coefficients taken that cost more than the fractions (`wholeLost`)
   std::vector<std::vector<std::uint64_t>> d;
   /// Weights found: per obligation, component and set of terms of `B` (as a mask of its terms
   /// as listed in `val`), `(n, m_j)` over the terms of `A` (those given by `d` first).
@@ -2276,7 +2279,12 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         };
         if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1' && ri == BigLp::Result::Optimal)
           std::fprintf(stderr, "[lin] fractions: cost %.3f, whole %.3f\n", cost(xs), cost(xi)), linDebug("solved");
-        if (ri == BigLp::Result::Optimal && cost(xi) <= cost(xs) * 2 + 10) xs = std::move(xi);
+        // (`FractionsScope`: only when they cost no more; else a loss noted, `wholeLost`)
+        const bool tie = ri == BigLp::Result::Optimal && cost(xi) <= cost(xs) + 1e-6 * (1 + std::fabs(cost(xs)));
+        if (ri == BigLp::Result::Optimal && (gPreferFractions ? tie : cost(xi) <= cost(xs) * 2 + 10)) {
+          gWholeLost = gWholeLost || !tie;
+          xs = std::move(xi);
+        }
         else if (ri == BigLp::Result::Optimal) {
           if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
             std::fprintf(stderr, "[lin] whole coefficients cost %.0f against %.0f: fractions rounded instead\n",
@@ -3032,7 +3040,7 @@ std::string pack(const LSolution& r) {
     o << std::get<0>(key) << ' ' << std::get<1>(key) << ' ' << std::get<2>(key) << ' ' << nm.first << ' ' << nm.second.size() << ' ';
     for (auto v : nm.second) o << v << ' ';
   }
-  o << r.scale << " end";
+  o << r.scale << ' ' << (r.wholeLost ? 1 : 0) << " end";
   return o.str();
 }
 
@@ -3092,6 +3100,9 @@ std::optional<LSolution> unpack(const std::string& text) {
     r.weights.emplace(std::make_tuple(k, c, mask), std::make_pair(n, std::move(m)));
   }
   in >> r.scale;
+  int lost = 0;
+  in >> lost;
+  r.wholeLost = lost != 0;
   std::string end;
   in >> end;
   if (end != "end" || r.scale == 0) return std::nullopt;
@@ -3117,7 +3128,7 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
     std::string out;
     try {
       bool shown = false;
-      if (std::optional<LSolution> r = search(shown)) out = pack(*r);
+      if (std::optional<LSolution> r = search(shown)) r->wholeLost = gWholeLost, out = pack(*r);
       else if (shown) out = "none";
     } catch (const z3::exception& e) {
       if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
@@ -3156,7 +3167,9 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
   none = text == "none";
   if (none) return std::nullopt;
-  return unpack(text);
+  std::optional<LSolution> r = unpack(text);
+  if (r && r->wholeLost) gWholeLost = true;  // (noted in the search process)
+  return r;
 }
 
 std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
@@ -4392,6 +4405,13 @@ LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
 LinearOnlyScope::LinearOnlyScope() : was(gLinearScope) { gLinearScope = true; }
 LinearOnlyScope::~LinearOnlyScope() { gLinearScope = was; }
 std::uint64_t searchClockStops() { return clockStops(); }
+FractionsScope::FractionsScope() : was(gPreferFractions) { gPreferFractions = true; }
+FractionsScope::~FractionsScope() { gPreferFractions = was; }
+bool wholeLost(bool clear) {
+  const bool w = gWholeLost;
+  if (clear) gWholeLost = false;
+  return w;
+}
 DominanceScope::DominanceScope() { gDominance = true; }
 DominanceScope::~DominanceScope() { gDominance = false; }
 SignSplitScope::SignSplitScope(SignSplit mode) { gSignSplit = mode; }
