@@ -95,9 +95,9 @@ statements:
     module: ImperativeOptimization.PotChecker
     lean: [ExpTerm, exOne, exLe, termVal, exOne_sound, exLe_sound, dbl_checks, dbl_triple_rejected, dbl_unguarded_rejected]
   - paper_labels: [prop:pot-log]
-    note: "logarithmic terms q * floor(log2 max(1, e)) of potentials, compared one by one by four rules (same, half: frees q, small: 0, dbl: costs q); summaries with logarithmic terms of their logical variables, paid at the arguments at a call; the cost a summary promises includes them"
+    note: "logarithmic terms q * floor(log2 floor(max(0, e) / max(1, d))) of potentials (d = 1: the logarithm of e; a denominator: a value doubled up to a limit), compared one by one by three rules (up: costs k q, down: frees k q, bound: costs m q), denominators compared by Farkas certificates or shown equal (Lin.same); summaries with logarithmic terms of their logical variables, paid at the arguments at a call; the cost a summary promises includes them"
     module: ImperativeOptimization.PotChecker
-    lean: [lgOf, lgVal, LgCert, lgOne, lgLe, log2_mul_pow, lgOne_sound, lgLe_sound, qLe0, qLe0_sound, qLe_sound, lgVal_subst, QPot.addLg, qVal_addLg, funPot, qVal_funPot, FunCert.lgb, FunCert.cost]
+    lean: [LgTerm, lgOf, lgVal, LgCert, lgOne, lgLe, Lin.same, Lin.same_eval, log2_mul_pow, log2_le_of_lt_succ_mul, lgOne_sound, lgLe_sound, dblLg_checks, dblLg_two_rejected, dblLg_same_rejected, qLe0, qLe0_sound, qLe_sound, lgVal_subst, QPot.addLg, qVal_addLg, funPot, qVal_funPot, FunCert.lgb, FunCert.cost]
   - paper_labels: [thm:pot-checker]
     note: "certificates with potentials (linear instance of the triples with potentials); the example nest certified with 5a + 2b + 1"
     module: ImperativeOptimization.PotChecker

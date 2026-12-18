@@ -42,6 +42,10 @@ Lin substT(const Lin& e, std::size_t x, const PExp& a) {
 /// Logarithms `log2 max(1, e)` are cells of a pretend array: a variable that follows `e` through
 /// assignments as an array element follows its index (`substT`).
 constexpr std::size_t kLogArr = static_cast<std::size_t>(-2);
+constexpr std::int64_t kLgDenShift = 3;  ///< the largest power of two tried on denominators
+std::optional<LgCertC> lgDown(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
+                              std::int64_t b);
+std::optional<LgCertC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k);
 /// Whether the search has cells of arrays other than logarithms.
 bool realArrays() {
   if (gArrays)
@@ -56,15 +60,18 @@ const CellC* logCellOf(std::size_t v) {
       if (c.arr == kLogArr && c.code == v) return &c;
   return nullptr;
 }
-/// The logarithm cell of the expression `e`, if there is one.
-std::optional<std::size_t> logCellFor(const PExp& e) {
+/// `e` without trailing zero coefficients.
+PExp trimP(PExp e) {
+  while (!e.sv.empty() && e.sv.back() == 0) e.sv.pop_back();
+  return e;
+}
+/// The logarithm cell of the quotient `e / d`, if there is one.
+std::optional<std::size_t> logCellFor(const PExp& e, const PExp& d = PExp{{}, 1}) {
   if (gArrays) {
-    PExp t = e;
-    while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+    const PExp t = trimP(e), td = trimP(d);
     for (const CellC& c : gArrays->cells) {
-      PExp u = c.idx;
-      while (!u.sv.empty() && u.sv.back() == 0) u.sv.pop_back();
-      if (c.arr == kLogArr && u.sv == t.sv && u.c == t.c) return c.code;
+      const PExp u = trimP(c.idx), ud = trimP(c.den);
+      if (c.arr == kLogArr && u.sv == t.sv && u.c == t.c && ud.sv == td.sv && ud.c == td.c) return c.code;
     }
   }
   return std::nullopt;
@@ -90,7 +97,7 @@ bool splitLg(Pot& p) {
   for (const Lin& e : p.es) {
     std::uint64_t k = 0;
     const CellC* c = nullptr;
-    if (pure(e, k, c)) p.lg.push_back({k, Lin{c->idx.sv, {}, c->idx.c}});
+    if (pure(e, k, c)) p.lg.push_back(LgTermC{k, Lin{c->idx.sv, {}, c->idx.c}, Lin{c->den.sv, {}, c->den.c}});
     else es.push_back(e);
   }
   p.es = es;
@@ -98,7 +105,8 @@ bool splitLg(Pot& p) {
   for (const auto& t : p.po) {
     std::uint64_t k = 0;
     const CellC* c = nullptr;
-    if (t.second.size() == 1 && pure(t.second[0], k, c)) p.lg.push_back({t.first * k, Lin{c->idx.sv, {}, c->idx.c}});
+    if (t.second.size() == 1 && pure(t.second[0], k, c))
+      p.lg.push_back(LgTermC{t.first * k, Lin{c->idx.sv, {}, c->idx.c}, Lin{c->den.sv, {}, c->den.c}});
     else po.push_back(t);
   }
   p.po = po;
@@ -685,6 +693,7 @@ thread_local std::size_t gOpenBeforeMatch = kOpenBeforeMatch;
 thread_local SignSplit gSignSplit = SignSplit::Retry;  ///< `SignSplitScope`
 thread_local const std::map<int, Pot>* gFixedSlots = nullptr;  ///< `FixedSlotsScope`
 thread_local const std::map<std::size_t, std::int64_t>* gEntryValues = nullptr;  ///< `FixedSlotsScope`
+thread_local const std::set<std::size_t>* gEntrySeen = nullptr;  ///< `FixedSlotsScope`: constrained at the entry
 constexpr std::int64_t kExactDivisorMax = std::int64_t(1) << 32;  ///< graph: the largest divisor of an exact solution
 constexpr long double kExactValueMax = 1e17L;  ///< graph: the largest number of a potential times its divisor
 thread_local std::uint64_t gWeightUnits = 1;  ///< `FixedSlotsScope`: the weights in units of 1/d
@@ -697,7 +706,7 @@ thread_local bool gNoMatch = false;               ///< graph, the last stage: ma
 thread_local bool gConstOver = false;             ///< graph, the last stage: the extra terms beyond the cap
 thread_local bool gLoopConsts = false;            ///< graph, the refinement for precision: loop terms kept by constant
 thread_local bool gDominance = false;             ///< graph, the second refinement: payment by larger terms (`DominanceScope`)
-thread_local const std::vector<Lin>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide (`LogTermsScope`)
+thread_local const std::vector<std::pair<Lin, Lin>>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
@@ -892,6 +901,9 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
     const TermV& t = sl[A0].t[q];
     for (std::size_t i = 0; i < n + m; ++i) {
       const z3::expr& v = i < n ? t.sv[i] : t.lv[i - n];
+      // a part's entry: no term over a variable not yet assigned there (no number, and the part
+      // before it cannot pay for it)
+      if (i < n && gEntrySeen && gEntrySeen->count(i) == 0) opt.add(v == 0);
       z3::expr a = iv("abs" + std::to_string(q) + "_" + std::to_string(i));
       opt.add(a >= v && a >= -v);
       size = size + a;
@@ -1864,8 +1876,9 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             p.cs.push_back(Coef{linOf(t.sv, t.lv, t.c), U_(g)});
           }
           // its logarithms, as their cells
-          for (const auto& [q, e] : fx->second.lg) {
-            const std::optional<std::size_t> cell = logCellFor(PExp{e.sv, e.c});
+          for (const LgTermC& t : fx->second.lg) {
+            const std::uint64_t q = t.q;
+            const std::optional<std::size_t> cell = logCellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c});
             if (!cell) return linDebug("a logarithm given without its cell"), std::nullopt;
             Vec v(*cell + 1, 0);
             v[*cell] = 1;
@@ -2196,6 +2209,15 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           }
         if (all) {
           goal = goal + q.q * R_(std::max<std::int64_t>(v, 0) + 1);
+          continue;
+        }
+      }
+      // a term over a variable not yet assigned where runs enter: no number there (any value)
+      if (gEntrySeen && c == 0) {
+        bool free = false;
+        for (std::size_t x = 0; x < q.t.sv.size() && !free; ++x) free = q.t.sv[x] != 0 && gEntrySeen->count(x) == 0;
+        if (free) {
+          goal = goal + q.q * R_(100000);
           continue;
         }
       }
@@ -2853,7 +2875,14 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
   }
   if (tooMany) return std::nullopt;
   z3::expr goal = sl[A0][0].k;
-  for (const Coef& q : sl[A0][0].cs) goal = goal + q.q * R_(10);
+  // (a term over a variable not yet assigned where runs enter has no number there: dear)
+  auto entryFree = [&](const Lin& t) {
+    if (!gEntrySeen) return false;
+    for (std::size_t x = 0; x < t.sv.size(); ++x)
+      if (t.sv[x] != 0 && gEntrySeen->count(x) == 0) return true;
+    return false;
+  };
+  for (const Coef& q : sl[A0][0].cs) goal = goal + q.q * R_(entryFree(q.t) ? 100000 : 10);
   for (const Coef& q : sl[A0][1].cs) goal = goal + q.q * R_(10);
   {
     z3::tactic pre = z3::tactic(ctx, "simplify") & z3::tactic(ctx, "propagate-values") & z3::tactic(ctx, "solve-eqs") &
@@ -3232,32 +3261,41 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     }
     seeA(pre);
     for (const CellC& c : logAc.cells) top = std::max(top, c.code + 1);
-    auto cellFor = [&](PExp e) {
-      while (!e.sv.empty() && e.sv.back() == 0) e.sv.pop_back();
+    auto cellFor = [&](PExp e, PExp d = PExp{{}, 1}) {
+      e = trimP(e), d = trimP(d);
       for (const CellC& c : logAc.cells)
-        if (c.arr == kLogArr && c.idx.sv == e.sv && c.idx.c == e.c) return c.code;
-      logAc.cells.push_back(CellC{top, kLogArr, e});
+        if (c.arr == kLogArr && c.idx.sv == e.sv && c.idx.c == e.c && trimP(c.den).sv == d.sv && c.den.c == d.c) return c.code;
+      logAc.cells.push_back(CellC{top, kLogArr, e, d});
       return top++;
     };
     if (rec)
       for (const Lin& t : rec->logTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}));
     if (gLogTerms)
-      for (const Lin& t : *gLogTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}));
+      for (const auto& [t, d] : *gLogTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}, PExp{d.sv, d.c}));
     for (const PExp& e : callArgs) cellFor(e);
     // the logarithms of the potentials given (`FixedSlotsScope`)
     if (gFixedSlots)
       for (const auto& [fs, fp] : *gFixedSlots)
-        for (const auto& [q, e] : fp.lg) ownLogs.push_back(cellFor(PExp{e.sv, e.c}));
-    // what each becomes before an assignment (once)
+        for (const LgTermC& t : fp.lg) ownLogs.push_back(cellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c}));
+    // what each becomes before an assignment, and for quotients before a second one (a value doubled
+    // through a copy: `level = 2 max; max = level`; only those: more cells, more comparisons)
+    std::size_t from = 0;
+    for (int round = 0; round < 2; ++round) {
     const std::vector<CellC> first = logAc.cells;
     for (const auto& [x, a] : asg)
-      for (const CellC& c : first)
-        if (c.arr == kLogArr && coeff(c.idx.sv, x) != 0) {
+      for (std::size_t ci = from; ci < first.size(); ++ci)
+        if (const CellC& c = first[ci]; c.arr == kLogArr && (round == 0 || !isOne(Lin{c.den.sv, {}, c.den.c})) &&
+                                        (coeff(c.idx.sv, x) != 0 || coeff(c.den.sv, x) != 0)) {
           const Lin moved = subst(Lin{c.idx.sv, {}, c.idx.c}, x, a);
+          const Lin movedD = subst(Lin{c.den.sv, {}, c.den.c}, x, a);
           bool noCell = true;
-          for (const CellC& d : logAc.cells) noCell = noCell && coeff(moved.sv, d.code) == 0;
-          if (noCell) cellFor(PExp{moved.sv, moved.c});
+          for (const CellC& d : logAc.cells)
+            noCell = noCell && coeff(moved.sv, d.code) == 0 && coeff(movedD.sv, d.code) == 0;
+          if (noCell) cellFor(PExp{moved.sv, moved.c}, PExp{movedD.sv, movedD.c});
         }
+      if (logAc.cells.size() == first.size()) break;
+      from = first.size();
+    }
   }
   struct ArraysGuard {
     explicit ArraysGuard(const ArraysC* a) { gArrays = a && !a->empty() ? a : nullptr; }
@@ -3299,9 +3337,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       if (logs.empty()) continue;
       const Assn P(o.prem.begin(), o.prem.end());
       auto el = [](const CellC& c) { return Lin{c.idx.sv, {}, c.idx.c}; };
-      auto comb = [](const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k) {
-        return Lin{vadd(vsmul(ka, a.sv), vsmul(kc, c.sv)), vadd(vsmul(ka, a.lv), vsmul(kc, c.lv)), ka * a.c + kc * c.c + k};
-      };
+      auto dl = [](const CellC& c) { return Lin{c.den.sv, {}, c.den.c}; };
       for (const CellC& ci : logs) {
         o.prem.push_back(Lin{vsmul(-1, unitVec(ci.code)), {}, 0});
         // at most `k` where the argument is below `2^(k+1)`
@@ -3312,17 +3348,23 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         }
         for (const CellC& cj : logs) {
           if (ci.code == cj.code) continue;
+          // quotients of different values by different denominators: not compared (the pairs that
+          // matter are those of one division or one doubling; each pair costs proofs in every
+          // obligation and premises in every later proof)
+          const bool sameD = sameDen(dl(ci), dl(cj)), sameE = trimLin(el(ci)) == trimLin(el(cj));
+          if (!sameD && !sameE) continue;
           const Lin d{vadd(unitVec(ci.code), vsmul(-1, unitVec(cj.code))), {}, 0};
           // `k` below where `2^k x <= y` and `2^k <= y` (the largest `k` up to a few), else at
           // most `k` above where `x <= 2^k y` (the smallest)
+          // (with denominators: Lean `lgOne`, `lgDown`, `lgUp`)
           bool down = false;
-          for (std::int64_t k = 6; k >= 1 && !down; --k) {
-            const std::int64_t p = std::int64_t(1) << k;
-            if (farkas(P, comb(el(cj), -1, Lin{}, 0, p)) && farkas(P, comb(el(ci), p, el(cj), -1, 0)))
-              o.prem.push_back(Lin{d.sv, {}, k}), down = true;
-          }
+          // (a shift on the denominators between quotients of the same value: the step `x = 2 x`)
+          const std::int64_t bmax = sameD ? 0 : kLgDenShift;
+          for (std::int64_t k = 6; k >= 1 && !down; --k)
+            for (std::int64_t bb = 0; bb <= std::min(k, bmax) && !down; ++bb)
+              if (lgDown(P, el(ci), dl(ci), el(cj), dl(cj), k, bb)) o.prem.push_back(Lin{d.sv, {}, k}), down = true;
           for (std::int64_t k = 0; k <= 2 && !down; ++k)
-            if (farkas(P, comb(el(ci), 1, el(cj), -(std::int64_t(1) << k), 0))) {
+            if (lgUp(P, el(ci), dl(ci), el(cj), dl(cj), k)) {
               o.prem.push_back(Lin{d.sv, {}, -k});
               break;
             }
@@ -4432,27 +4474,30 @@ bool scalePotBy(Pot& x, std::uint64_t f) {
     if (!ok(static_cast<std::uint64_t>(std::llabs(e.c)))) return false;
     e.c *= static_cast<std::int64_t>(f);
   }
-  for (auto& [q, e] : y.lg) {
-    if (!ok(q)) return false;
-    q *= f;
+  for (LgTermC& t : y.lg) {
+    if (!ok(t.q)) return false;
+    t.q *= f;
   }
   x = std::move(y);
   return true;
 }
 
 FixedSlotsScope::FixedSlotsScope(const std::map<int, Pot>& fixed, const std::map<std::size_t, std::int64_t>& entry,
-                                 std::uint64_t units) {
+                                 std::uint64_t units, const std::set<std::size_t>* seen) {
   gFixedSlots = fixed.empty() ? nullptr : &fixed;
   gEntryValues = entry.empty() ? nullptr : &entry;
+  gEntrySeen = seen;
   gWeightUnits = std::max<std::uint64_t>(units, 1);
   gLinearOnly = gFixedSlots != nullptr;  // the other searches do not know the potentials given
 }
-FixedSlotsScope::~FixedSlotsScope() { gFixedSlots = nullptr, gEntryValues = nullptr, gWeightUnits = 1, gLinearOnly = false; }
+FixedSlotsScope::~FixedSlotsScope() {
+  gFixedSlots = nullptr, gEntryValues = nullptr, gEntrySeen = nullptr, gWeightUnits = 1, gLinearOnly = false;
+}
 ConstVarsScope::ConstVarsScope(const std::vector<std::pair<std::size_t, std::int64_t>>& vals) { gConstVars = &vals; }
 ConstVarsScope::~ConstVarsScope() { gConstVars = nullptr; }
 SignSplitScope::~SignSplitScope() { gSignSplit = SignSplit::Retry; }
 LoopConstsScope::~LoopConstsScope() { gLoopConsts = false; }
-LogTermsScope::LogTermsScope(const std::vector<Lin>& terms) { gLogTerms = &terms; }
+LogTermsScope::LogTermsScope(const std::vector<std::pair<Lin, Lin>>& terms) { gLogTerms = &terms; }
 LogTermsScope::~LogTermsScope() { gLogTerms = nullptr; }
 
 std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
@@ -4594,36 +4639,81 @@ bool potReadable(const Node& n) {
 
 constexpr std::uint64_t kLgShift = 30;  ///< the largest power of two tried in comparisons of logarithms
 
-std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<std::pair<std::uint64_t, Lin>>& B,
-                               const std::vector<std::pair<std::uint64_t, Lin>>& A) {
-  auto lc = [](const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k) {
-    return Lin{vadd(vsmul(ka, a.sv), vsmul(kc, c.sv)), vadd(vsmul(ka, a.lv), vsmul(kc, c.lv)), ka * a.c + kc * c.c + k};
-  };
+namespace {
+Lin lgComb(const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k) {
+  return Lin{vadd(vsmul(ka, a.sv), vsmul(kc, c.sv)), vadd(vsmul(ka, a.lv), vsmul(kc, c.lv)), ka * a.c + kc * c.c + k};
+}
+
+/// Lean `lgOne`'s `down k _ _ b`: `x / dx` has a logarithm at least `k` below that of `y / dy`,
+/// by `2^(k-b) x <= y`, `2^k <= y`, the denominators (`2^b dy <= dx`, `2^b <= dx`, unless `b = 0` and
+/// they are the same) and `2^k dy <= y` (unless `dy` is 1).
+std::optional<LgCertC> lgDown(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
+                              std::int64_t b) {
+  if (b < 0 || b > k || k >= 62) return std::nullopt;
+  const std::int64_t pk = std::int64_t(1) << k, pb = std::int64_t(1) << b, pa = std::int64_t(1) << (k - b);
+  const bool same = sameDen(dx, dy);
+  if (b > 0 && same) return std::nullopt;
+  LgCertC g;
+  g.kind = LgCertC::Down, g.k = static_cast<std::uint64_t>(k), g.b = static_cast<std::uint64_t>(b);
+  std::optional<Farkas> f2 = farkas(P, lgComb(y, -1, Lin{}, 0, pk));
+  if (!f2) return std::nullopt;
+  std::optional<Farkas> f1 = farkas(P, lgComb(x, pa, y, -1, 0));
+  if (!f1) return std::nullopt;
+  g.c1 = *f1, g.c2 = *f2;
+  if (!(b == 0 && same)) {
+    g.d1 = farkas(P, lgComb(dy, pb, dx, -1, 0));
+    g.d2 = farkas(P, lgComb(dx, -1, Lin{}, 0, pb));
+    if (!g.d1 || !g.d2) return std::nullopt;
+  }
+  if (!isOne(dy)) {
+    g.cy = farkas(P, lgComb(dy, pk, y, -1, 0));
+    if (!g.cy) return std::nullopt;
+  }
+  return g;
+}
+
+/// Lean `lgOne`'s `up k`: `x / dx` has a logarithm at most `k` above that of `y / dy`, by
+/// `x <= 2^k y` and `dy <= dx` (unless they are the same).
+std::optional<LgCertC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k) {
+  if (k >= 62) return std::nullopt;
+  LgCertC g;
+  g.kind = LgCertC::Up, g.k = static_cast<std::uint64_t>(k);
+  std::optional<Farkas> f1 = farkas(P, lgComb(x, 1, y, -(std::int64_t(1) << k), 0));
+  if (!f1) return std::nullopt;
+  g.c1 = *f1;
+  if (!sameDen(dx, dy)) {
+    g.d1 = farkas(P, lgComb(dy, 1, dx, -1, 0));
+    if (!g.d1) return std::nullopt;
+  }
+  return g;
+}
+}  // namespace
+
+std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<LgTermC>& B, const std::vector<LgTermC>& A) {
   LgCmp m;
   for (std::size_t i = 0; i < B.size(); ++i) {
-    const auto& [qB, x] = B[i];
-    const std::pair<std::uint64_t, Lin> tA = i < A.size() ? A[i] : std::pair<std::uint64_t, Lin>{0, Lin{}};
-    const auto& [qA, y] = tA;
-    LgCertC g;
-    std::optional<Farkas> f1, f2;
+    const LgTermC& tB = B[i];
+    const LgTermC tA = i < A.size() ? A[i] : LgTermC{0, Lin{}, Lin{{}, {}, 1}};
     // preferred: `down` with the largest shift (frees the most), then what costs least of `up`
     // (`x <= 2^k y`) and `bound` (`x < 2^(k+1)`), `k` the smallest
-    bool found = false;
-    if (qB <= qA)
-      for (std::uint64_t k = kLgShift; k >= 1 && !found; --k) {
-        const std::int64_t p = std::int64_t(1) << k;
-        if ((f2 = farkas(P, lc(y, -1, Lin{}, 0, p))) && (f1 = farkas(P, lc(x, p, y, -1, 0))))
-          g.kind = LgCertC::Down, g.k = k, g.c1 = *f1, g.c2 = *f2, m.gain += qB * k, found = true;
-      }
-    for (std::uint64_t k = 0; k <= kLgShift && !found; ++k) {
-      const std::int64_t p = std::int64_t(1) << k;
-      if ((f1 = farkas(P, lc(x, 1, Lin{}, 0, 1 - 2 * p))))
-        g.kind = LgCertC::Bound, g.k = k, g.c1 = *f1, m.cost += qB * k, found = true;
-      else if (qB <= qA && (f1 = farkas(P, lc(x, 1, y, -p, 0))))
-        g.kind = LgCertC::Up, g.k = k, g.c1 = *f1, m.cost += qB * k, found = true;
+    std::optional<LgCertC> g;
+    if (tB.q <= tA.q) {
+      const std::int64_t bmax = sameDen(tB.d, tA.d) ? 0 : kLgDenShift;
+      for (std::int64_t k = static_cast<std::int64_t>(kLgShift); k >= 1 && !g; --k)
+        for (std::int64_t b = 0; b <= std::min(k, bmax) && !g; ++b) g = lgDown(P, tB.e, tB.d, tA.e, tA.d, k, b);
+      if (g) m.gain += tB.q * g->k;
     }
-    if (!found) return std::nullopt;
-    m.certs.push_back(g);
+    for (std::uint64_t k = 0; k <= kLgShift && !g; ++k) {
+      const std::int64_t p = std::int64_t(1) << k;
+      if (std::optional<Farkas> f1 = farkas(P, lgComb(tB.e, 1, Lin{}, 0, 1 - 2 * p))) {
+        g = LgCertC{};
+        g->kind = LgCertC::Bound, g->k = k, g->c1 = *f1;
+      } else if (tB.q <= tA.q)
+        g = lgUp(P, tB.e, tB.d, tA.e, tA.d, static_cast<std::int64_t>(k));
+      if (g) m.cost += tB.q * k;
+    }
+    if (!g) return std::nullopt;
+    m.certs.push_back(*g);
   }
   return m;
 }

@@ -88,8 +88,7 @@ struct LgCmp {
   std::vector<LgCertC> certs;
   std::uint64_t gain = 0, cost = 0;
 };
-std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<std::pair<std::uint64_t, Lin>>& B,
-                               const std::vector<std::pair<std::uint64_t, Lin>>& A);
+std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<LgTermC>& B, const std::vector<LgTermC>& A);
 /// A certificate of `w + B <= A` for potentials without exponential terms (Lean `qLe`): the
 /// logarithmic terms by `lgCompare`, the rest as polynomials.
 std::optional<QCert> potLeCert(const Assn& P, std::uint64_t w, Pot B, Pot A);
@@ -142,7 +141,8 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
 /// Graph certificates: while one lives, the logarithms `log2 max(1, e)` of `terms` are candidate
 /// terms of the potentials (what loops divide by a constant, and its value before the division).
 struct LogTermsScope {
-  explicit LogTermsScope(const std::vector<Lin>& terms);
+  /// `terms`: numerators and denominators (`1` for the logarithm of a form)
+  explicit LogTermsScope(const std::vector<std::pair<Lin, Lin>>& terms);
   ~LogTermsScope();
   LogTermsScope(const LogTermsScope&) = delete;
   LogTermsScope& operator=(const LogTermsScope&) = delete;
@@ -204,8 +204,10 @@ bool scalePotBy(Pot& x, std::uint64_t f);
 
 struct FixedSlotsScope {
   /// `units`: the weights counted in units of 1/units (a divisor shared with the later part)
+  /// `seen`: the variables some fact constrains where runs enter; a term over another one (not yet
+  /// assigned there) has no value there, and the objective counts it as dear
   FixedSlotsScope(const std::map<int, Pot>& fixed, const std::map<std::size_t, std::int64_t>& entry,
-                  std::uint64_t units = 1);
+                  std::uint64_t units = 1, const std::set<std::size_t>* seen = nullptr);
   ~FixedSlotsScope();
   FixedSlotsScope(const FixedSlotsScope&) = delete;
   FixedSlotsScope& operator=(const FixedSlotsScope&) = delete;

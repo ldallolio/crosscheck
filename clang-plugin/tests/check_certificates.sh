@@ -600,6 +600,8 @@ grep "^ACCEPTED rectNest: graph certificate" "$out/g_graph.chk" | grep -qv ') \*
   { grep rectNest "$out/g_graph.chk"; echo "rectNest: not a product of two"; exit 1; }
 grep "^ACCEPTED doublingNest: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
   { grep doublingNest "$out/g_graph.chk"; echo "doublingNest: no linear graph certificate"; exit 1; }
+grep -q "^ACCEPTED halvingInLoop: graph certificate.*at most 2681$" "$out/g_graph.chk" ||
+  { grep halvingInLoop "$out/g_graph.chk"; echo "halvingInLoop: i += 2 paid twice"; exit 1; }
 for f in brk cont find both sw nested fallthrough cont_while clip; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_jumps.chk" || { cat "$out/g_jumps.chk"; echo "$f: no graph certificate"; exit 1; }
 done
@@ -646,9 +648,10 @@ for m in low unsplit src drop fact source scale2 scale0 minlow; do
 done
 
 # Logarithmic terms in graph certificates (Lean `LgCert`: `up`, `down`, `bound`): halvings, digits
-# and stages of logarithmic.cpp accepted with a logarithm (stages: a number below 100). Must be rejected: a shift `down k` one
-# larger (frees more than the division gives), a `bound m` one smaller (the number below the
-# logarithm's largest value).
+# and stages of logarithmic.cpp accepted with a logarithm (stages: a number below 100), doubling with
+# the logarithm of a quotient. Must be rejected: a shift `down k` one larger (frees more than the
+# division gives), a `bound m` one smaller (the number below the logarithm's largest value), the
+# shift of a `down` over denominators one larger, the denominators removed.
 "$tool" --all --opt=minic --opt=pot-certificates="$out/glog.pot.json" \
   --opt=graph-certificates="$out/g_log.json" "$(dirname "$0")/certificates/logarithmic.cpp" -- -std=c++20 -I"$inc" "$@" \
   >/dev/null 2>&1 || true
@@ -656,6 +659,10 @@ done
 for f in halvings digits; do
   grep -q "^ACCEPTED $f: graph certificate.*log2" "$out/g_log.chk" || { cat "$out/g_log.chk"; echo "$f: no logarithmic graph certificate"; exit 1; }
 done
+# doubling: `len <<= 1` up to n - 1, a logarithm of a quotient, log2((2n - 2) / len) (Lean `LgTerm.d`):
+# a number below 100 (a linear potential gives 11993)
+grep -Eq "^ACCEPTED doubling: graph certificate of [0-9]+ node copies, bound [0-9]{1,2}," "$out/g_log.chk" ||
+  { cat "$out/g_log.chk"; echo "doubling: no logarithmic graph certificate"; exit 1; }
 # stages: `len >>= 2` from 1024, a number below 100 (a linear potential gives 6144)
 grep -Eq "^ACCEPTED stages: graph certificate of [0-9]+ node copies, bound [0-9]{1,2}," "$out/g_log.chk" ||
   { cat "$out/g_log.chk"; echo "stages: no logarithmic graph certificate"; exit 1; }
@@ -678,12 +685,37 @@ def bump(key, field, by):
         walk(c)
         if not found: raise SystemExit(f"no rule {key}")
     return change
-for fn, name, change in (("halvings", "down", bump("down", "k", 1)), ("digits", "bound", bump("bound", "m", -1))):
+def bumpQuot(c):  # the shift of a `down` rule over denominators, one larger
+    found = []
+    def walk(x):
+        if isinstance(x, dict):
+            if "down" in x and "d" in x and not found:
+                x["k"] += 1
+                found.append(1)
+            for v in x.values(): walk(v)
+        elif isinstance(x, list):
+            for v in x: walk(v)
+    walk(c)
+    if not found: raise SystemExit("no down rule over denominators")
+def dropDen(c):  # the logarithms of the numerators alone (`len` no longer divides)
+    found = []
+    def walk(x):
+        if isinstance(x, dict):
+            if "q" in x and "e" in x and "d" in x:
+                del x["d"]
+                found.append(1)
+            for v in x.values(): walk(v)
+        elif isinstance(x, list):
+            for v in x: walk(v)
+    walk(c)
+    if not found: raise SystemExit("no logarithm of a quotient")
+for fn, name, change in (("halvings", "down", bump("down", "k", 1)), ("digits", "bound", bump("bound", "m", -1)),
+                         ("doubling", "quot", bumpQuot), ("doubling", "noden", dropDen)):
     c = json.loads(json.dumps(cert[fn]))
     change(c)
     json.dump({**d, "certificates": [c]}, open(f"{out}/glm_{name}.json", "w"))
 PY
-for m in down bound; do
+for m in down bound quot noden; do
   if "$checker" "$out/glm_$m.json" | grep -q '^ACCEPTED'; then echo "logarithm mutation $m accepted"; exit 1; fi
 done
 

@@ -285,16 +285,16 @@ theorem tsVal_q (q : List (ℕ × ℕ × ℕ)) (ρ s : Env) :
 theorem qVal_sbPot (b : SB) (ρ s : Env) : qVal (sbPot b) ρ s = b.eval ρ := by
   have h1 := tsVal_coT b.co 0 ρ s
   simp only [Nat.add_zero] at h1
-  have hn : lgVal ([] : List (ℕ × Lin)) ρ s = 0 := by simp [lgVal]
+  have hn : lgVal ([] : List LgTerm) ρ s = 0 := by simp [lgVal]
   simp only [qVal, sbPot, potVal, posSum, exVal, SB.eval, tsVal_append, h1, tsVal_q, hn]
   simp only [List.map_nil, List.sum_nil, Nat.add_zero, Nat.add_assoc]
 
 /-- The potential of a summary's bound has the summary's cost. -/
 theorem qVal_funPot (F : FunCert) (ρ s : Env) : qVal (funPot F) ρ s = F.cost ρ := by
   have h := qVal_sbPot F.bound ρ s
-  have hl : lgVal (F.lgb.map (fun t => (t.1, (⟨[], unit t.2, 0⟩ : Lin)))) ρ s =
+  have hl : lgVal (F.lgb.map (fun t => (⟨t.1, ⟨[], unit t.2, 0⟩, Lin.const 1⟩ : LgTerm))) ρ s =
       (F.lgb.map (fun t => t.1 * Nat.log 2 (ρ t.2).toNat)).sum := by
-    simp [lgVal, Lin.eval, dot, dot_unit, Function.comp_def]
+    simp [lgVal, lgOf, Lin.eval, Lin.const, dot, dot_unit, Function.comp_def]
   simp only [qVal, funPot] at h ⊢
   have hn : lgVal (sbPot F.bound).lg ρ s = 0 := by simp [sbPot, lgVal]
   rw [hl, FunCert.cost]

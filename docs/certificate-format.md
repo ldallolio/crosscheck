@@ -279,9 +279,12 @@ provides, where the product of the iteration counts is a looser bound.
   `max(0, γ0) * max(0, i)` for an outer loop over `i` whose turns each pay `γ0`.
 - `"ex": [{"b": base, "e": Lin, "p": {"k", "es"}}, ...]`: terms `b^max(0, e) * p` (Lean
   `ExpTerm`, Paper I `prop:pot-exp`).
-- `"lg": [{"q": n, "e": Lin}, ...]`: terms `q * floor(log2 max(1, e))` (Lean `QPot.lg`, Paper I
-  `prop:pot-log`). The plugin writes them for a function that calls itself on half of its
-  argument (`bits` in `clang-plugin/tests/certificates/recursion.cpp`: `3 + 6 log2(2 n)`).
+- `"lg": [{"q": n, "e": Lin, "d": Lin}, ...]`: terms `q * floor(log2 floor(max(0, e) / max(1, d)))`
+  (Lean `LgTerm`, `QPot.lg`, Paper I `prop:pot-log`; `d` optional, `1` by default: the logarithm of
+  `e`). The plugin writes them for a function that calls itself on half of its argument (`bits`
+  in `clang-plugin/tests/certificates/recursion.cpp`: `3 + 6 log2(2 n)`), for loops that divide a
+  variable by a constant, and, with a denominator, for loops that multiply one up to a limit
+  (`doubling` in `clang-plugin/tests/certificates/logarithmic.cpp`: `log2((2n - 2) / len)`).
 
 **Comparisons.** Each node proves `w + B <= A` under the current assertion (Lean `qLe`) in one
 of two ways (since 2026-12-06; before, potentials without products had a third form, one
@@ -313,12 +316,15 @@ Farkas certificate per sublist of the terms, Lean `potLe`):
    potentials `k + sum max(0, e)` (Lean `potLeT`).
 
 With logarithmic terms, either form has a field `"lg": [...]` (Lean `QCert.lg`, `lgLe`): one entry
-per logarithmic term `q' log2(x)` of `B`, compared with the term `q log2(y)` of `A` at the same
-position (a missing term is `0`), each inequality a Farkas certificate `f` under the assertion:
-`{"up": f, "k": k}` (`x <= 2^k y`, `q' <= q`; costs `k q'`, added to `B`'s constant),
-`{"down": [f1, f2], "k": k}` (`2^k x <= y` and `2^k <= y`, `q' <= q`; frees `k q'`, added to `A`'s
-constant) or `{"bound": f, "m": m}` (`x <= 2^(m+1) - 1`: the logarithm is at most `m`; costs
-`m q'`, added to `B`'s constant), with `k`, `m` at most 256. The rest of the potentials is then
+per logarithmic term `q' log2(x / d)` of `B`, compared with the term `q log2(y / d')` of `A` at the
+same position (a missing term is `0`), each inequality a Farkas certificate `f` under the
+assertion: `{"up": f, "k": k}` (`x <= 2^k y`, `q' <= q`, and `d' <= d` by an optional `"d": f`,
+without which `d` and `d'` must have the same value everywhere; costs `k q'`, added to `B`'s
+constant), `{"down": [f1, f2], "k": k}` (`2^(k-b) x <= y` and `2^k <= y`, `q' <= q`; optional
+`"b"` (default `0`, at most `k`) with `"d": [f3, f4]`, `2^b d' <= d` and `2^b <= d`, without which
+`b` must be `0` and `d`, `d'` have the same value; `"y": f5`, `2^k d' <= y`, needed unless `d'` is
+`1`; frees `k q'`, added to `A`'s constant) or `{"bound": f, "m": m}` (`x <= 2^(m+1) - 1`: the
+logarithm is at most `m`; costs `m q'`, added to `B`'s constant), with `k`, `m`, `b` at most 256. The rest of the potentials is then
 compared as above, without their logarithmic terms (Lean `qLe`, `qLe0`).
 
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |

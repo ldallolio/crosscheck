@@ -1001,7 +1001,10 @@ std::optional<long double> potAt(const Pot& p, long double v, const std::vector<
     for (const Lin& e : ls) t *= std::max<long double>(0, lin(e));
     r += t;
   }
-  for (const auto& [q, e] : p.lg) r += static_cast<long double>(q) * std::floor(std::log2(std::max<long double>(1, lin(e))));
+  for (const LgTermC& t : p.lg)
+    r += static_cast<long double>(t.q) *
+         std::floor(std::log2(std::max<long double>(1, std::floor(std::max<long double>(0, lin(t.e)) /
+                                                                      std::max<long double>(1, lin(t.d))))));
   return r;
 }
 
@@ -1050,6 +1053,8 @@ std::optional<std::int64_t> supLin(const Assn& p, const Lin& e) {
 
 }  // namespace
 
+constexpr std::size_t kQuotNodes = 40;  ///< the largest graph given logarithms of quotients
+
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays,
@@ -1075,10 +1080,10 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // logarithmic terms: twice what is divided by a constant, before and after (`n = n / 10`: `t = n`,
   // then `10 n <= t`; twice, so that the last division, of 1 to 0, frees a unit: `log2(2 t) >= 1`),
   // a few (the checker compares logarithmic terms by position: one per variable)
-  std::vector<Lin> logTerms;
+  std::vector<std::pair<Lin, Lin>> logTerms;  // numerators and denominators
   for (const auto& [x, t] : gDivs)
     for (std::size_t v : {x, t}) {
-      const Lin l{vsmul(2, unitVec(v)), {}, 0};
+      const std::pair<Lin, Lin> l{Lin{vsmul(2, unitVec(v)), {}, 0}, Lin{{}, {}, 1}};
       if (logTerms.size() < 4 && std::find(logTerms.begin(), logTerms.end(), l) == logTerms.end()) logTerms.push_back(l);
     }
   const std::size_t E = gb.es.size(), N = gb.next;
@@ -1537,6 +1542,53 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       }
     }
     constTerms.insert(constTerms.begin(), steps.begin(), steps.end());  // before the tests plus one
+    // logarithms of quotients: a loop that multiplies `x` by `m >= 2` (`x = m x + c`, `c >= 0`) under a
+    // test `x <= U` gets `log2 (2^b U / x)`, `2^b <= m` the largest (`len <<= 1` up to `n - 1`:
+    // `log2 ((2n - 2) / len)`, one less per iteration while `len <= n - 1`; Lean `LgTerm`)
+    // (`x = m y + c` with `y = x` elsewhere in the loop: `level = max << 1; ...; max = level`)
+    // the factor `m >= 2` of an assignment `= m y + c`, `c >= 0`, else 0
+    auto timesOf = [&](const GEdgeC& e, std::size_t y) -> std::int64_t {
+      const std::int64_t m = coeff(e.cmd->a.sv, y);
+      bool only = m >= 2 && e.cmd->a.c >= 0;
+      for (std::size_t i = 0; i < e.cmd->a.sv.size() && only; ++i) only = i == y || e.cmd->a.sv[i] == 0;
+      return only ? m : 0;
+    };
+    // (graphs of at most `kQuotNodes` nodes: in a larger one the cell adds proofs to every
+    // obligation of attempts that cost tens of seconds; TACLeBench `cosf` 73 s -> 125 s)
+    for (const GEdgeC& e : gb.es) {
+      if (N > kQuotNodes) break;
+      if (e.cmd->kind != Node::Assign || !reached[e.src] || sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
+      std::size_t x = e.cmd->x;
+      std::int64_t m = timesOf(e, x);
+      if (m == 0) {
+        // `y = m x + c`, then `x = y` in the same loop
+        for (const GEdgeC& f : gb.es) {
+          if (m != 0 || f.cmd->kind != Node::Assign || !reached[f.src] || scc[f.src] != scc[e.src] || f.cmd->x == e.cmd->x) continue;
+          if (f.cmd->a.c != 0 || coeff(f.cmd->a.sv, e.cmd->x) != 1) continue;
+          bool copy = true;
+          for (std::size_t i = 0; i < f.cmd->a.sv.size() && copy; ++i) copy = i == e.cmd->x || f.cmd->a.sv[i] == 0;
+          if (copy && timesOf(e, f.cmd->x) >= 2) x = f.cmd->x, m = timesOf(e, x);
+        }
+      }
+      if (m == 0) continue;
+      std::int64_t pb = 1;
+      while (pb * 2 <= m && pb < (std::int64_t(1) << 20)) pb *= 2;
+      for (const GEdgeC& t : gb.es) {
+        if (t.cmd->kind != Node::Assume || !reached[t.src] || scc[t.src] != scc[e.src]) continue;
+        for (const PExp& g : t.cmd->gs) {
+          if (coeff(g.sv, x) != 1) continue;
+          // `g <= 0` is `x <= U`, `U = x - g`
+          const Lin U{vadd(unitVec(x), vsmul(-1, g.sv)), {}, -g.c};
+          const std::pair<Lin, Lin> l{Lin{vsmul(pb, U.sv), {}, pb * U.c}, Lin{unitVec(x), {}, 0}};
+          if (logTerms.size() < 6 && std::find(logTerms.begin(), logTerms.end(), l) == logTerms.end()) {
+            logTerms.push_back(l);
+            if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+              std::fprintf(stderr, "[graph] logarithm of a quotient: %s / %s\n", linString(l.first, {}).c_str(),
+                           linString(l.second, {}).c_str());
+          }
+        }
+      }
+    }
   }
   // and a loop's test under a geometric step `x = a x` (a >= 2; also `x = y` after
   // `y = a x` in the loop): the costs of a loop whose body costs about `x` add up to at most
@@ -2037,13 +2089,13 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         auto key = [](const Lin& e) { return std::make_tuple(e.sv, e.lv, e.c); };
         std::sort(x.begin(), x.end(), [&](const Lin& p, const Lin& q) { return key(p) < key(q); });
         std::sort(y.begin(), y.end(), [&](const Lin& p, const Lin& q) { return key(p) < key(q); });
-        std::vector<std::tuple<std::uint64_t, Vec, std::int64_t>> u, v;
+        std::vector<std::tuple<std::uint64_t, Vec, std::int64_t, Vec, std::int64_t>> u, v;
         auto trim = [](Vec w) {
           while (!w.empty() && w.back() == 0) w.pop_back();
           return w;
         };
-        for (const auto& [q, e] : a.lg) u.emplace_back(q, trim(e.sv), e.c);
-        for (const auto& [q, e] : b.lg) v.emplace_back(q, trim(e.sv), e.c);
+        for (const LgTermC& t : a.lg) u.emplace_back(t.q, trim(t.e.sv), t.e.c, trim(t.d.sv), t.d.c);
+        for (const LgTermC& t : b.lg) v.emplace_back(t.q, trim(t.e.sv), t.e.c, trim(t.d.sv), t.d.c);
         std::sort(u.begin(), u.end());
         std::sort(v.begin(), v.end());
         return x == y && u == v;
@@ -2127,7 +2179,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         auto showPot = [](const Pot& x) {
           std::string t = std::to_string(x.k);
           for (const Lin& e : x.es) t += " + max(0, " + linString(e, {}) + ")";
-          for (const auto& [q, e] : x.lg) t += " + " + std::to_string(q) + " log2(" + linString(e, {}) + ")";
+          for (const LgTermC& g : x.lg) t += " + " + std::to_string(g.q) + " log2(" + linString(g.e, {}) + (isOne(g.d) ? "" : " / " + linString(g.d, {})) + ")";
           if (!x.po.empty() || !x.ex.empty() || !x.mo.empty() || !x.hi.empty()) t += " + ...";
           return t;
         };
@@ -2287,6 +2339,18 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
               if (const auto it = lo.find(x); it != lo.end() && it->second == v) values[x] = v;
             for (const auto& [x, v] : consts) values[x] = v;
           }
+          // the variables some fact constrains where runs enter (the others are assigned only inside
+          // the part)
+          std::set<std::size_t> seenAt;
+          for (const Lin& e : entryP)
+            for (std::size_t i = 0; i < e.sv.size(); ++i)
+              if (e.sv[i] != 0) seenAt.insert(i);
+          for (const auto& [x, v] : values) seenAt.insert(x);
+          if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2') {
+            std::string t;
+            for (std::size_t x : seenAt) t += " x" + std::to_string(x);
+            std::fprintf(stderr, "[graph] by parts, part %zu: constrained where runs enter:%s\n", q, t.c_str());
+          }
           std::string why;
           std::optional<SegResult> rq;
           bool rqByConst = false;
@@ -2305,7 +2369,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           // the part's search as the refinement for precision does it too (loop terms kept by
           // constant): the smaller number where runs enter the part
           for (const bool byConst : {false, true}) {
-            const FixedSlotsScope fs(fixed, values, q + 1 < P ? units : 1);
+            const FixedSlotsScope fs(fixed, values, q + 1 < P ? units : 1, &seenAt);
             std::optional<LoopConstsScope> lc;
             if (byConst) lc.emplace();
             std::string w2;
@@ -2318,14 +2382,23 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                            rc ? (rc->numeric ? std::to_string(rc->numeric->first).c_str() : "found") : (byConst ? w2 : why).c_str());
             if (!rc) continue;
             if (!rq) { rq = std::move(rc), rqByConst = byConst; continue; }
-            const auto a = rq->numeric, z = rc->numeric;
-            const bool lower = linAt(*rc) != linAt(*rq)
-                                   ? linAt(*rc)
-                                   : z && (!a || static_cast<long double>(z->first) < static_cast<long double>(a->first));
+            // the number where runs enter the part, for the comparison only: also when the divisor
+            // could not go into the entry's constant (the entry a loop's head: no `numeric`)
+            auto partNum = [&](const SegResult& x) -> std::optional<long double> {
+              if (x.numeric) return static_cast<long double>(x.numeric->first);
+              if (const auto nb = numericBound(entryP, x.potential))
+                return static_cast<long double>(nb->first) / static_cast<long double>(std::max<std::uint64_t>(1, x.scale));
+              if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+                std::fprintf(stderr, "[graph] by parts, no number for %s / %llu\n", potString(x.potential, {}).c_str(),
+                             static_cast<unsigned long long>(x.scale));
+              return std::nullopt;
+            };
+            const std::optional<long double> a = partNum(*rq), z = partNum(*rc);
+            const bool lower = linAt(*rc) != linAt(*rq) ? linAt(*rc) : z && (!a || *z < *a);
             if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
               std::fprintf(stderr, "[graph] by parts, part %zu with loop terms by constant: %s against %s%s\n", q,
-                           z ? std::to_string(z->first).c_str() : "?", a ? std::to_string(a->first).c_str() : "?",
-                           lower ? ", kept" : "");
+                           z ? std::to_string(static_cast<double>(*z)).c_str() : "?",
+                           a ? std::to_string(static_cast<double>(*a)).c_str() : "?", lower ? ", kept" : "");
             if (lower) rq = std::move(rc), rqByConst = byConst;
           }
           }
@@ -2353,7 +2426,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
               auto show = [](const Pot& x) {
                 std::string t = std::to_string(x.k);
                 for (const Lin& e : x.es) t += " + max(0, " + linString(e, {}) + ")";
-                for (const auto& [q, e] : x.lg) t += " + " + std::to_string(q) + " log2(" + linString(e, {}) + ")";
+                for (const LgTermC& g : x.lg) t += " + " + std::to_string(g.q) + " log2(" + linString(g.e, {}) + (isOne(g.d) ? "" : " / " + linString(g.d, {})) + ")";
                 if (!x.po.empty() || !x.ex.empty() || !x.mo.empty() || !x.hi.empty()) t += " + ...";
                 return t;
               };
@@ -2662,6 +2735,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     if (npreds == 0 && !loopConsts && logTerms.empty() && fallTerms.empty()) return r0;
     std::string w;
     std::optional<GraphCertResult> r;
+    const std::vector<std::pair<Lin, Lin>>* fromLogs = nullptr;  // (the logarithms' terms that gave the lower bound)
     {
       std::optional<LoopConstsScope> scope;
       if (loopConsts) scope.emplace();
@@ -2671,7 +2745,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         std::string wl;
         std::optional<GraphCertResult> rl = attempt(preds, wl, true);
         if (dbg) std::fprintf(stderr, "[graph] refinement for precision with logarithms: %s\n", rl ? "found" : wl.c_str());
-        if (rl && (!r || betterThan(*r, *rl))) r = std::move(rl);
+        if (rl && (!r || betterThan(*r, *rl))) r = std::move(rl), fromLogs = &logTerms;
       }
     }
     if (!r && loopConsts && npreds > 0) r = attempt(preds, w, true);
@@ -2681,21 +2755,27 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                    (unsigned long long)r0.numeric->first);
     bool lower = r && betterThan(r0, *r);
     if (dbg && r) std::fprintf(stderr, "[graph] refinement for precision: %s\n", lower ? "kept" : "not lower");
-    // when that gives nothing lower: again with the gaps plus what one iteration takes from them
-    // (`fallTerms`: `i - j + 1` when `i - j` falls by 2)
-    if (!lower && !fallTerms.empty()) {
+    // again with the gaps plus what one iteration takes from them (`fallTerms`: `i - j + 1` when
+    // `i - j` falls by 2), with the logarithms' terms when they gave the lower bound (a halving
+    // loop inside `i += 2`: `101 - i`, as `i <= 99` is all the invariant knows), kept when lower
+    if (!fallTerms.empty()) {
       std::optional<GraphCertResult> rf;
       {
         std::optional<LoopConstsScope> scope;
         if (loopConsts) scope.emplace();
+        std::optional<LogTermsScope> logs;
+        if (lower && fromLogs) logs.emplace(*fromLogs);
         withFall = true;
         std::string wf;
         rf = attempt(preds, wf, true);
         withFall = false;
       }
+      const GraphCertResult& best = lower ? *r : r0;
+      const bool better = rf && betterThan(best, *rf);
       if (dbg) std::fprintf(stderr, "[graph] refinement for precision with the falls of the gaps: %s\n",
-                            !rf ? "none" : betterThan(r0, *rf) ? "kept" : "not lower");
-      if (rf && betterThan(r0, *rf)) return std::move(*rf);
+                            !rf ? "none" : better ? "kept" : "not lower");
+      if (better && !lower) return std::move(*rf);
+      if (better) r = std::move(rf);
     }
     // when that gives nothing lower: again with terms paid by larger terms (`DominanceScope`; tried
     // with the usual search first, whose optimum it may move)
@@ -2835,7 +2915,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       }
     }
   }
-  // then with the logarithms of what is divided
+  // then with the logarithms of what is divided, and of the quotients of loops that multiply
   if (!logTerms.empty()) {
     cands = cands0;
     retryPairs = false;

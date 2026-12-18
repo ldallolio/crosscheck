@@ -90,7 +90,8 @@ void doublingNest(int n) {
   }
 }
 
-// a halving loop inside a loop (the bit reversal of TACLeBench fft): the comparisons are proved
+// a halving loop inside a loop (the bit reversal of TACLeBench fft; `101 - i` with a divisor 2, as
+// the invariant has `i <= 99`, not that i is even): the comparisons are proved
 // from the assertions alone, not from the facts of the logarithms that only the search reads
 void halvingInLoop() {
   int j = 0;
