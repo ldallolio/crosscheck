@@ -446,3 +446,21 @@ fractional optimum), the same attempt runs again keeping the fractions as the di
 with a fractional potential, 430). Measured and dropped: the 12-term retry also in the light attempts
 (heapsort's refinement by `size > 0` is then found, but no lower, and its run took half again as
 long).
+
+### Measured again before retiring (2026-12-18, run gcov42)
+
+Every function that a program certificate or a certificate with potentials certifies has a graph
+certificate (tests, TACLeBench, TPDB); graph only: tests 14 + 17 examples, TACLeBench 3, TPDB 26.
+Graph bounds higher than another engine's (the number when both have one, else every variable at
+1, 10, 100 and 1000; logical variables at those values too, so some of these are not comparable),
+by the loop nodes the other engine's certificate uses, which therefore cannot be retired yet:
+- `whileGeo` (4): `fft_bit_reduct` (402,530,240 against 271,351,275), tests `halvingInLoop`
+  (5,304 against 2,654), `twoNests` (40,576 against 24,111), `doubling` (`12n` against `6n`);
+- `whileUp` (2): `ludcmp_main` (4,199 against 3,474), test `insertion`;
+- `whileSz` (1): test `nested`; `whileP` (1): TPDB `Amir-Minimum`;
+- `whileAnd` (5): `ludcmp_main`, `insertion`, TPDB `heapsort`, `twn16`, `Amir-Minimum`;
+- `while` (17): the above plus `ludcmp_init` (1,117 against 1,109), TPDB `jama_ex2`, `jama_ex7`,
+  `realselect`, `sipmabubble`, `speed_pldi10_ex1`, `textbook_ex2`, `textbook_ex4`, tests `meet`,
+  `ctxCallee`, `rectangle`, `bubble`.
+So nothing is retired yet. The `whileGeo` group is the smallest: amortisation over a nest whose
+inner loop halves or doubles (`fft_bit_reduct`, `twoNests`) and the constant of `doubling`.
