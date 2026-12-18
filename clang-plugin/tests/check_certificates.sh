@@ -588,6 +588,8 @@ grep "^ACCEPTED twoWays: graph certificate" "$out/g_graph.chk" | grep -qv ') \* 
   { grep twoWays "$out/g_graph.chk"; echo "twoWays: no linear graph certificate"; exit 1; }
 grep "^ACCEPTED meet: graph certificate" "$out/g_graph.chk" | grep -q "at most [1-4][0-9][0-9][0-9]\$" ||
   { grep meet "$out/g_graph.chk"; echo "meet: not below 5000"; exit 1; }
+grep -q "^ACCEPTED mixGrow: graph certificate.*at most 786501\$" "$out/g_graph.chk" ||
+  { grep mixGrow "$out/g_graph.chk"; echo "mixGrow: the denominator not kept as the divisor"; exit 1; }
 grep -q "^ACCEPTED twoPhases: graph certificate.*max(0, 8\*twoPhases::x + 8)" "$out/g_graph.chk" ||
   { grep twoPhases "$out/g_graph.chk"; echo "twoPhases: x not paid once"; exit 1; }
 grep "^ACCEPTED onePhase: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
