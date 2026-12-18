@@ -1055,6 +1055,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
   if (arrays && arrays->empty()) arrays = nullptr;
+  const std::uint64_t stops0 = searchClockStops();  // (the refinement's costlier attempts need none)
   // while it runs, substitutions and eliminations follow the cells (`cert::ArraysScope`), and the
   // potentials' search reads the arrays (`synthesizeSegments`)
   ArraysScope arraysScope(arrays);
@@ -2688,6 +2689,38 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         if (dbg) std::fprintf(stderr, "[graph] refinement for precision with larger terms: kept\n");
         return std::move(*rd);
       }
+    }
+    // when that gives nothing lower: copies of a loop's nodes by the sign of one of its tests, as
+    // when every search fails (a loop test `x >= 0 || y >= 0`: its two ways into the body join, and
+    // the join keeps neither fact; `Parallel`), the lowest kept when lower
+    // (skipped where a search of this function already ran into its clock: the copies only make
+    // the programs larger; and stopped at the first attempt that does)
+    if (!lower && searchClockStops() == stops0) {
+      std::vector<std::pair<std::size_t, PExp>> sp;
+      for (const GEdgeC& e : gb.es) {
+        if (e.cmd->kind != Node::Assume || e.cmd->gs.size() != 1 || !reached[e.src]) continue;
+        if (sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
+        const PExp& g = e.cmd->gs[0];
+        bool seen = false;
+        for (const auto& [c, q] : sp) seen = seen || (c == scc[e.src] && sameTest(q, g));
+        if (!seen && sp.size() < kSplits) sp.push_back({scc[e.src], g});
+      }
+      std::optional<GraphCertResult> best;
+      for (const auto& [c, g] : sp) {
+        if (searchClockStops() != stops0) break;
+        std::vector<std::vector<PExp>> pp(N);
+        for (std::size_t v = 0; v < N; ++v)
+          if (scc[v] == c) pp[v] = {g};
+        std::string ws;
+        std::optional<GraphCertResult> rs;
+        {
+          LinearOnlyScope lin;  // (the other searches ran already on the copies' failures; here they cost too much)
+          rs = attempt(pp, ws, true);
+        }
+        if (rs && betterThan(best ? *best : r0, *rs)) best = std::move(rs);
+      }
+      if (dbg) std::fprintf(stderr, "[graph] refinement for precision by the signs of loop tests: %s\n", best ? "kept" : "not lower");
+      if (best) return std::move(*best);
     }
     if (!lower) return r0;
     return std::move(*r);

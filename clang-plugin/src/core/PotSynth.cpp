@@ -701,6 +701,7 @@ thread_local const std::vector<Lin>* gLogTerms = nullptr;  ///< graph: logarithm
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
+thread_local bool gLinearScope = false;           ///< `LinearOnlyScope`
 thread_local const std::vector<int>* gLoopDepths = nullptr;  ///< graph: the loops around each loop term
 thread_local bool gDeepTried = false;             ///< graph: the inner loops' ranges tried in this attempt
 constexpr std::size_t kArrayTerms = 4;            ///< more of them for a function that reads arrays
@@ -3599,7 +3600,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     }
     // Products of multipliers (Lean `MonoPot`): with one or two parameters, every product of two
     // or three of them, each giving to its parent; the base and the multipliers as above.
-    if (val.empty() && !light && !gLinearOnly && !base.empty() && !params.empty() && params.size() <= 2) {
+    if (val.empty() && !light && !(gLinearOnly || gLinearScope) && !base.empty() && !params.empty() && params.size() <= 2) {
       std::vector<std::vector<std::size_t>> prods;
       const std::size_t R = params.size();
       for (std::size_t deg = 2; deg <= 3; ++deg) {
@@ -3640,7 +3641,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       return v;
     };
     auto retryLarge = [&] {
-      if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge && !gLinearOnly)
+      if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge && !(gLinearOnly || gLinearScope))
         for (const bool fixed : {true, false})
           if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, 1, fixed, work, why)) {
             // smaller coefficients, but never a larger number (`scale`: the divisor of `val`)
@@ -3667,7 +3668,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       return p.k >= static_cast<std::uint64_t>(kLarge) ||
              std::any_of(p.es.begin(), p.es.end(), [](const Lin& e) { return std::abs(e.c) >= kLarge; });
     };
-    if (!gLinearOnly && (val.empty() || !mults.empty() ||
+    if (!(gLinearOnly || gLinearScope) && (val.empty() || !mults.empty() ||
          (largest(val[A0]) >= kLarge || largeConst(val[A0])) && numericBound(P0, val[A0])) && !base.empty()) {
       std::map<std::size_t, std::size_t> logOf;  // program variable -> its logical variable
       for (const Lin& e : P0) {
@@ -3949,7 +3950,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       }
     }
     if (fromRefit) retryLarge();
-    if (val.empty() && !gLinearOnly)
+    if (val.empty() && !(gLinearOnly || gLinearScope))
     for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}}) {
       // No potentials over the program's terms: seldom others, and those soon.
       // (graph certificates: the full work, their linear search has more cases and fails more often)
@@ -3980,7 +3981,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       scale = fallbackScale;
     }
     // A logical variable (a parameter's value) times a potential.
-    if (val.empty() && !light && !gLinearOnly) {
+    if (val.empty() && !light && !(gLinearOnly || gLinearScope)) {
       for (std::size_t i = 0; i < m && mults.size() < 3; ++i)
         if (!b.ghosts.count(i)) {
           Lin e;
@@ -4007,7 +4008,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     // An exponential term (Lean `ExpTerm`), when an assignment may multiply a value: a loop's
     // counter as the exponent, `p` over the variables of such assignments (at most three, both
     // signs), bases 2, 4, 8 in that order.
-    if (val.empty() && !light && !gLinearOnly) {
+    if (val.empty() && !light && !(gLinearOnly || gLinearScope)) {
       std::vector<std::size_t> vars;
       auto add = [&](std::size_t y) {
         if (vars.size() < 4 && !b.ghosts.count(y) && std::find(vars.begin(), vars.end(), y) == vars.end())
@@ -4383,6 +4384,9 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 }
 
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
+LinearOnlyScope::LinearOnlyScope() : was(gLinearScope) { gLinearScope = true; }
+LinearOnlyScope::~LinearOnlyScope() { gLinearScope = was; }
+std::uint64_t searchClockStops() { return clockStops(); }
 DominanceScope::DominanceScope() { gDominance = true; }
 DominanceScope::~DominanceScope() { gDominance = false; }
 SignSplitScope::SignSplitScope(SignSplit mode) { gSignSplit = mode; }
