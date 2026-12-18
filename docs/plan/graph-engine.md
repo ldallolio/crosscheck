@@ -464,3 +464,12 @@ by the loop nodes the other engine's certificate uses, which therefore cannot be
   `ctxCallee`, `rectangle`, `bubble`.
 So nothing is retired yet. The `whileGeo` group is the smallest: amortisation over a nest whose
 inner loop halves or doubles (`fft_bit_reduct`, `twoNests`) and the constant of `doubling`.
+
+Done (2026-12-18, run gcov45 against gcov43): logarithms of quotients, `log2(2^b U / x)` for a loop
+that multiplies `x` by `m >= 2` under `x <= U` (Lean `LgTerm.d`, Paper I `prop:pot-log` restated):
+`doubling` 66 (the older engine 65); the gaps' falls again after a refinement that was lower:
+`halvingInLoop` 2,681 (2,654); a part's entry potential uses no variable unassigned there:
+`twoNests` 33,292 (24,111). Nothing lost or higher; times within 2% after limiting the quotient
+terms to graphs of at most 40 nodes (with the cell, `cosf` took 125 s instead of 73 s). The bound
+of `twoNests` depends on a template search stopped by its work (45,097 to 65,265 with small changes
+of the encoding). Left in the group: the amortisation of `fft_bit_reduct` and `twoNests`.
