@@ -227,3 +227,13 @@ CROSSCHECK_REALTIME void meet() {
     i = i - 1;
   }
 }
+
+// Two phases under a disjunctive test (TPDB Parallel): the two ways into the body join, and the
+// join keeps neither `x >= 0` nor `y >= 0`; the copies by the sign of `x >= 0` keep them apart
+// (refinement for precision), so `x` costs once, not twice.
+CROSSCHECK_REALTIME void twoPhases(int x, int y) {
+  while (x >= 0 || y >= 0) {
+    if (x >= 0) x = x - 1;
+    else y = y - 1;
+  }
+}

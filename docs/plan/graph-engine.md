@@ -420,3 +420,11 @@ vanishes.
 
 Done (2026-12-17): terms `gap + D - 1` for a loop test whose gap falls by `D >= 2` per iteration,
 in one more refinement attempt (`fallTerms`): TPDB genady 69,995 to 40,006, Sequence 471 to 441.
+
+Done (2026-12-18): when no refinement is lower, copies of a loop's nodes by the sign of each of its
+tests, in linear searches only (`LinearOnlyScope`; with every search the run took up to three times
+longer), kept when lower; skipped once a search of the function has reached its clock, and stopped
+at the first attempt that does (the copies only make the programs larger). TPDB: 19 bounds lower
+(`Parallel` `8(x + 1) + 8(y + 1)` where it was `16(x + 1) + 8(y + 1)`, `svcomp_b.12`, `b.14`, `b.18`,
+`Ex2.13`, `Ex2.16`, `rsd`, `PastaB14`, `Continue1`, `speed_pldi10_ex4`, `hc_compute`, `XNU`, ...),
+4 mixed (lower asymptotically: `Fig2a`, `Fig2b`, `Log`, `rank3`); test `twoPhases`.

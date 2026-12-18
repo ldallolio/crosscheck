@@ -147,6 +147,18 @@ struct LogTermsScope {
   LogTermsScope(const LogTermsScope&) = delete;
   LogTermsScope& operator=(const LogTermsScope&) = delete;
 };
+/// Graph certificates: while one lives, the searches are the linear ones only (the refinement's
+/// copies by the signs of loop tests, tried for precision after a certificate is found).
+struct LinearOnlyScope {
+  LinearOnlyScope();
+  ~LinearOnlyScope();
+  LinearOnlyScope(const LinearOnlyScope&) = delete;
+  LinearOnlyScope& operator=(const LinearOnlyScope&) = delete;
+  bool was;
+};
+/// How many searches of this thread so far were stopped by a clock (the emergency stops, far above
+/// the work limits): the refinement for precision skips its costlier attempts where they occur.
+std::uint64_t searchClockStops();
 struct LoopConstsScope {
   LoopConstsScope();
   ~LoopConstsScope();
