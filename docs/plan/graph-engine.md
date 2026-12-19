@@ -484,3 +484,14 @@ the search by parts also tried with the logarithms' terms and the falls of the g
 rule made TPDB `textbook_ex3` find a product that the comparisons' certificates could not prove,
 so it is not used there. Left: the second nest of `twoNests` as a part (56,441, alone 24,191 by
 the template search; as a part the template search gives 1,777,279), and `fft_bit_reduct`.
+
+Done (2026-12-19, run gcov49 against gcov45): the template search at a part's entry minimised the
+size of the coefficients before the value, also for variables of one known value there (`max = 2`
+after the first nest of `twoNests`); these now count by their term's value. A part is also given only
+the logarithms without a variable of another part's tests that none of its own mentions
+(`log2(2m / max)` of the second nest, which reuses `m`, gave the first nest's search facts between
+cells that the checker's comparisons did not reproduce, and its potential was refused). `twoNests`
+33,292 to 26,357 with Z3 5.1 (the older engine 24,111; the first nest's part 1,924, as alone), alone
+in a file 60,925 to 26,503; with Ubuntu's Z3 4.8.12 in the full test file 28,553 to 32,037 (its
+template search stops at 30,113 for the second nest, 24,253 when the function is alone in a file).
+Nothing else changed; nothing lost. Left: `fft_bit_reduct` (394,194,920 against 271,351,275).
