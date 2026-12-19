@@ -1604,16 +1604,17 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   }
   // the coefficients as fractions (the solver works in floating point; the certificates prove
   // the result again, exactly), then all over a common denominator
-  auto frac = [](double v) -> std::pair<std::int64_t, std::int64_t> {
+  std::int64_t maxDen = 1000;
+  auto frac = [&maxDen](double v) -> std::pair<std::int64_t, std::int64_t> {
     if (std::abs(v) < 1e-7) return {0, 1};
-    // continued fractions, denominators up to 1000
+    // continued fractions, denominators up to `maxDen` (1000, then 100,000: below)
     std::int64_t h0 = 0, h1 = 1, k0 = 1, k1 = 0;
     double r = v;
     for (int it = 0; it < 30; ++it) {
       const double a = std::floor(r);
       const std::int64_t ai = static_cast<std::int64_t>(a);
       const std::int64_t h2 = ai * h1 + h0, k2 = ai * k1 + k0;
-      if (k2 > 1000) break;
+      if (k2 > maxDen) break;
       h0 = h1, h1 = h2, k0 = k1, k1 = k2;
       if (std::abs(v - static_cast<double>(h1) / static_cast<double>(k1)) < 1e-7 || r - a < 1e-12) break;
       r = 1 / (r - a);
@@ -1625,15 +1626,21 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     for (const auto& [c, m] : e.c) v += m * x[static_cast<std::size_t>(c)];
     return v;
   };
-  std::int64_t D = 1;
-  for (int s = 0; s < b.slots; ++s) {
-    D = std::lcm(D, frac(valueOf(sl[s].k)).second);
-    for (const SymTerm& t : sl[s].ts) D = std::lcm(D, frac(valueOf(t.q)).second);
-    if (D > 1000000) {
-      if (why) *why = "a coefficient out of range";
-      return std::nullopt;
+  auto denominator = [&]() -> std::optional<std::int64_t> {
+    std::int64_t D = 1;
+    for (int s = 0; s < b.slots; ++s) {
+      D = std::lcm(D, frac(valueOf(sl[s].k)).second);
+      for (const SymTerm& t : sl[s].ts) D = std::lcm(D, frac(valueOf(t.q)).second);
+      if (D > 1000000) return std::nullopt;
     }
+    return D;
+  };
+  const std::optional<std::int64_t> D0 = denominator();
+  if (!D0) {
+    if (why) *why = "a coefficient out of range";
+    return std::nullopt;
   }
+  std::int64_t D = *D0;
   auto scaledOf = [&](const LinX& e) {
     const auto [n, d] = frac(valueOf(e));
     return n * (D / d);
@@ -1666,6 +1673,38 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   }
   // over the common denominator, as a certificate with that divisor (Lean
   // `MiniC.scaledValidated_sound`; the checker multiplies the contracts' bounds too)
+  // the coefficients snapped to denominators up to 1000 may miss a comparison with no slack (the
+  // linear program's answer needs a finer one): with denominators up to 100,000 when they differ,
+  // kept if every comparison is proved and the coarser are not (test `insertion`: 177,609 by the
+  // linear search instead of the triangle's 90,296)
+  if (pairs) {
+    bool finer = false;
+    maxDen = 100000;
+    for (int s = 0; s < b.slots && !finer; ++s) {
+      std::int64_t keep = maxDen;
+      auto differ = [&](const LinX& e) {
+        maxDen = 1000;
+        const auto a = frac(valueOf(e));
+        maxDen = keep;
+        return frac(valueOf(e)) != a;
+      };
+      finer = differ(sl[s].k);
+      for (const SymTerm& t : sl[s].ts) finer = finer || differ(t.q);
+    }
+    const std::optional<std::int64_t> D1 = finer ? denominator() : std::nullopt;
+    maxDen = 1000;
+    if (D1 && *D1 != D && !provedAll(b, build(false), static_cast<std::uint64_t>(D))) {
+      maxDen = 100000;
+      D = *D1;
+      std::vector<Pot> fine = build(false);
+      if (provedAll(b, fine, static_cast<std::uint64_t>(D))) {
+        if (scaleOut && D > 1) *scaleOut = static_cast<std::uint64_t>(D);
+        return fine;
+      }
+      maxDen = 1000;
+      D = *D0;
+    }
+  }
   if (scaleOut && D > 1) *scaleOut = static_cast<std::uint64_t>(D);
   return build(false);
 }
