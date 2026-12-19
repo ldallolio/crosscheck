@@ -895,21 +895,30 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
       }
       opt.add(z3::mk_or(any));
     }
-  // The coefficients of the entry potential first, then its constants `k + max(0, c)`.
+  // The coefficients of the entry potential first, then its constants `k + max(0, c)`. A variable
+  // of one known value where runs enter (a part's entry, `FixedSlotsScope`) is not a coefficient to
+  // keep small: its term's value there counts with the constants (else a part entered at `max = 2`
+  // gets the smallest coefficients, not the smallest value: `twoNests`)
   z3::expr size = I(0), cons = sl[A0].k;
   for (std::size_t q = 0; q < T; ++q) {
     const TermV& t = sl[A0].t[q];
+    z3::expr at = t.c;
     for (std::size_t i = 0; i < n + m; ++i) {
       const z3::expr& v = i < n ? t.sv[i] : t.lv[i - n];
       // a part's entry: no term over a variable not yet assigned there (no number, and the part
       // before it cannot pay for it)
       if (i < n && gEntrySeen && gEntrySeen->count(i) == 0) opt.add(v == 0);
+      if (i < n && gEntryValues)
+        if (const auto it = gEntryValues->find(i); it != gEntryValues->end()) {
+          at = at + v * I(it->second);
+          continue;
+        }
       z3::expr a = iv("abs" + std::to_string(q) + "_" + std::to_string(i));
       opt.add(a >= v && a >= -v);
       size = size + a;
     }
     z3::expr cp = iv("cpos" + std::to_string(q));
-    opt.add(cp >= 0 && cp >= t.c);
+    opt.add(cp >= 0 && cp >= at);
     cons = cons + cp;
   }
   auto num = [](const z3::model& md, const z3::expr& e) -> std::optional<std::int64_t> {

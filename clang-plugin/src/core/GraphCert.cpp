@@ -2372,7 +2372,27 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           // as the refinement for precision tries them: a halving loop inside `i += 2`)
           std::vector<int> dqf;
           const std::vector<Lin> ltf = fits(fallTerms, &fallDepths, &dqf);
-          const bool withLogs = !logTerms.empty() || !ltf.empty();
+          // the logarithms without a variable of another part's tests that none of this part's
+          // mentions: another part's (`log2(2m / max)` of a later loop that reuses `m`) gives the
+          // search facts between cells that the checker's comparisons of logarithms, by position,
+          // do not reproduce, and its potential is then refused (`twoNests`: the first nest 4,485
+          // instead of 1,926)
+          std::set<std::size_t> otherVars;
+          for (std::size_t e = 0; e < gb.es.size(); ++e) {
+            const GEdgeC& ed = gb.es[e];
+            if (ed.cmd->kind != Node::Assume || !reached[ed.src]) continue;
+            for (const PExp& g : ed.cmd->gs)
+              for (std::size_t x = 0; x < g.sv.size(); ++x)
+                if (g.sv[x] != 0 && !tv.count(x)) otherVars.insert(x);
+          }
+          std::vector<std::pair<Lin, Lin>> partLogs;
+          for (const auto& l : logTerms) {
+            bool in = true;
+            for (const Lin* e : {&l.first, &l.second})
+              for (std::size_t x = 0; x < e->sv.size(); ++x) in = in && (e->sv[x] == 0 || !otherVars.count(x));
+            if (in) partLogs.push_back(l);
+          }
+          const bool withLogs = !partLogs.empty() || !ltf.empty();
           for (int variant = 0; variant < (withLogs ? 3 : 2); ++variant) {
             const bool byConst = variant > 0;
             const FixedSlotsScope fs(fixed, values, q + 1 < P ? units : 1, &seenAt);
@@ -2382,7 +2402,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
             std::vector<Lin> ltv = lt;
             std::vector<int> dqv = dq;
             if (variant == 2) {
-              if (!logTerms.empty()) logs.emplace(logTerms);
+              if (!partLogs.empty()) logs.emplace(partLogs);
               if (dqf.size() == ltf.size() && dqv.size() == ltv.size())
                 for (std::size_t i = 0; i < ltf.size(); ++i)
                   if (std::find(ltv.begin(), ltv.end(), ltf[i]) == ltv.end()) ltv.push_back(ltf[i]), dqv.push_back(dqf[i]);
