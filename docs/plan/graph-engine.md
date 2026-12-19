@@ -505,4 +505,16 @@ nothing else changed. `fft_bit_reduct` itself is unchanged: its second nest alon
 certificate (the simplified variants with its pointers, table reads and products each get one, e.g.
 788,744,015), and a linear potential pays the nest as a rectangle, about `n^2 / 4` inner steps over all
 rounds where there are `n / 4` per round: the precise bound needs `n / level` as a term, a quotient
-that the potentials (and the checker) do not have.
+that the potentials (and the checker) do not have. That nest's certificate also depends on the clock: as the
+source writes its reduction loop (`f < 2 * N_FFT`, a test of cost 3), the last stage of the linear
+search (whole coefficients by Z3, the answer's denominators being too large) is stopped by the
+processor-time limit of the search process; with `f < 2048` it ends in time.
+
+Done (2026-12-19, run gcov51 against gcov50), `whileUp`: the search with products of two terms
+snapped the linear program's answer to fractions of denominators up to 1000; on a comparison with no
+slack the error left it unproved (by `i / 20`) and the triangle was dropped for the linear search's
+rectangle. Now, when finer fractions (up to 100,000) differ and prove every comparison, these are
+kept: test `insertion` 177,609 to 90,296 (the certificate with potentials 90,296), checked in
+`check_certificates.sh`. Nothing else changed; times the same (a program slowed twice in the run
+took 24.6 s alone, 27 s before: another project's jobs). Left in `whileUp`: `ludcmp_main` (3,651
+against 3,474); also `bubble` (99,805 against 94,845).

@@ -569,7 +569,7 @@ done
 # lowered by one (as `GraphExamples.sum_low_rejected`), a split removed from a case tree, a copy's
 # source node changed, a case tree dropped, a fact added to a copy's invariant, the source changed,
 # the divisor of siftAll doubled or 0.
-for f in graph jumps loop_tests; do
+for f in graph jumps loop_tests triangular; do
   "$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/g_$f.pot.json" \
     --opt=graph-certificates="$out/g_$f.json" "$(dirname "$0")/certificates/$f.cpp" -- -std=c++20 -I"$inc" "$@" \
     >/dev/null 2>&1 || true
@@ -590,6 +590,10 @@ grep "^ACCEPTED meet: graph certificate" "$out/g_graph.chk" | grep -q "at most [
   { grep meet "$out/g_graph.chk"; echo "meet: not below 5000"; exit 1; }
 grep -q "^ACCEPTED bitReverse: graph certificate.*at most 1926\$" "$out/g_graph.chk" ||
   { grep bitReverse "$out/g_graph.chk"; echo "bitReverse: i += 2 paid twice"; exit 1; }
+# insertion sort (triangular.cpp): the triangle of products of two terms, its coefficients snapped
+# to fractions fine enough for a comparison with no slack (the linear search pays a rectangle)
+grep -q "^ACCEPTED insertion: graph certificate.*at most 90296\$" "$out/g_triangular.chk" ||
+  { grep insertion "$out/g_triangular.chk"; echo "insertion: not the triangle"; exit 1; }
 grep -q "^ACCEPTED twoCounts: graph certificate.*at most 430\$" "$out/g_graph.chk" ||
   { grep twoCounts "$out/g_graph.chk"; echo "twoCounts: the fractions not kept"; exit 1; }
 grep -q "^ACCEPTED mixGrow: graph certificate.*at most 786501\$" "$out/g_graph.chk" ||
