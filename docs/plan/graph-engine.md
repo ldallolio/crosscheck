@@ -589,3 +589,17 @@ proposed (prior work to be read before anything goes into a paper):
    TACAS 2014, TOPLAS; KoAT).
 Each replaces special searches only once the regression shows nothing lost. Started with 1.
 
+
+**Step 1, first part done (2026-12-20, run gcov62).** The shapes that summation gives, handed to
+the existing polynomial search rather than a separate one: for each loop of a nest of at least
+three loops, its own terms (and each less one) to the powers 1 .. D times the entry counts of a
+chain of loops nested in it, at most D factors, D = min(its depth, 3) (`nestShapes` in
+`GraphCert.cpp`, `NestShapesScope`; at most `kNestShapes` = 60; `CROSSCHECK_NO_NEST` disables
+them). A search they make larger than `kPairWeights` unknowns runs without them. Results: test
+`three` 16,076 to 12,393 (cubic); a copy of the three-loop triangle `i < n`, `j = i+1..n`,
+`k = 0..i` 2,946,641 to 1,035,347; nothing else changed. Measured and left: shapes in two-loop
+nests too (gcov55: seven TPDB gains but `stepNest` and Fig9a lost, `insertion`, `bubble` and five
+TPDB programs higher); five factors in TPDB `NO_04` (five loops deep, no bound: three solves at the
+solver's 300 s limit). Still open: `ludcmp_test`'s two nests (its stand-alone copy stays at 11.8M
+with the shapes: not the shapes); the solver's 300 s wall-clock limit, to be replaced by work.
+The regression records each program's CPU time from now on.
