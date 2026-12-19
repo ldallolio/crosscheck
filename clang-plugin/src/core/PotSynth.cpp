@@ -706,6 +706,7 @@ thread_local bool gNoMatch = false;               ///< graph, the last stage: ma
 thread_local bool gConstOver = false;             ///< graph, the last stage: the extra terms beyond the cap
 thread_local bool gLoopConsts = false;            ///< graph, the refinement for precision: loop terms kept by constant
 thread_local bool gDominance = false;             ///< graph, the second refinement: payment by larger terms (`DominanceScope`)
+thread_local const std::vector<std::vector<Lin>>* gNestShapes = nullptr;  ///< graph: products of summed loop counts (`NestShapesScope`)
 thread_local const std::vector<std::pair<Lin, Lin>>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
@@ -1417,6 +1418,11 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       for (std::size_t i = 0; i < terms.size(); ++i)
         for (std::size_t j = i; j < terms.size(); ++j)
           if (meaningful(s, {terms[i], terms[j]})) note({terms[i], terms[j]});
+    // graph certificates: the products of summed loop counts (`NestShapesScope`); a search that
+    // they make larger than `kPairWeights` unknowns runs without them (below)
+    if (gNestShapes)
+      for (const std::vector<Lin>& fs : *gNestShapes)
+        if (meaningful(s, fs)) note(fs);
   }
   if (shapes.empty()) return std::nullopt;
   BigLp lp;
@@ -1518,12 +1524,16 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       continue;
     }
     if (!polyConstraints(lp, o.prem, o.w, B, A, why)) return std::nullopt;
-    if (lp.vars() > (pairs ? kPairWeights : kRefitWeights)) {
-      if (why) *why = "too large";
-      return std::nullopt;
-    }
+    if (lp.vars() > (pairs ? kPairWeights : kRefitWeights) || (gNestShapes && lp.vars() > kPairWeights)) break;
   }
-  if (lp.vars() > (pairs ? kPairWeights : kRefitWeights)) {  // the comparisons term by term too
+  if (lp.vars() > (pairs ? kPairWeights : kRefitWeights) || (gNestShapes && lp.vars() > kPairWeights)) {
+    if (gNestShapes) {  // again without the products of summed loop counts
+      const std::vector<std::vector<Lin>>* saved = gNestShapes;
+      gNestShapes = nullptr;
+      auto r = refit(b, A0, Bz, known, terms, mults, deg, why, pairs, pre, scaleOut);
+      gNestShapes = saved;
+      return r;
+    }
     if (why) *why = "too large";
     return std::nullopt;
   }
@@ -4581,6 +4591,8 @@ ConstVarsScope::ConstVarsScope(const std::vector<std::pair<std::size_t, std::int
 ConstVarsScope::~ConstVarsScope() { gConstVars = nullptr; }
 SignSplitScope::~SignSplitScope() { gSignSplit = SignSplit::Retry; }
 LoopConstsScope::~LoopConstsScope() { gLoopConsts = false; }
+NestShapesScope::NestShapesScope(const std::vector<std::vector<Lin>>& shapes) { gNestShapes = &shapes; }
+NestShapesScope::~NestShapesScope() { gNestShapes = nullptr; }
 LogTermsScope::LogTermsScope(const std::vector<std::pair<Lin, Lin>>& terms) { gLogTerms = &terms; }
 LogTermsScope::~LogTermsScope() { gLogTerms = nullptr; }
 

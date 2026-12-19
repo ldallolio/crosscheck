@@ -147,6 +147,15 @@ struct LogTermsScope {
   LogTermsScope(const LogTermsScope&) = delete;
   LogTermsScope& operator=(const LogTermsScope&) = delete;
 };
+/// Graph certificates: while one lives, the search with products also has these products (each a
+/// list of factors) wherever their variables have values: the shapes that summing the inner loops'
+/// counts over the enclosing loops gives (`nestShapes` in `GraphCert.cpp`).
+struct NestShapesScope {
+  explicit NestShapesScope(const std::vector<std::vector<Lin>>& shapes);
+  ~NestShapesScope();
+  NestShapesScope(const NestShapesScope&) = delete;
+  NestShapesScope& operator=(const NestShapesScope&) = delete;
+};
 /// Graph certificates: while one lives, the searches are the linear ones only (the refinement's
 /// copies by the signs of loop tests, tried for precision after a certificate is found).
 struct LinearOnlyScope {

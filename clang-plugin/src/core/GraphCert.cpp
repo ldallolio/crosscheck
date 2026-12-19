@@ -968,6 +968,7 @@ struct Annotator {
 // --- The certificate --------------------------------------------------------------------------
 
 constexpr std::size_t kCandidates = 64;
+constexpr std::size_t kNestShapes = 60;   ///< products of summed loop counts (`nestShapes`)
 constexpr std::size_t kPairCands = 6;     ///< pairs of variables of a loop set to constants before it
 constexpr std::size_t kStepTerms = 6;     ///< terms of a loop's tests before one of its steps
 constexpr std::size_t kEntryTerms = 4;    ///< terms of a loop's tests at its entry
@@ -1482,6 +1483,139 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
             testTerms.push_back(gap);
         }
     }
+  }
+  // Products of summed loop counts (`NestShapesScope`): summing an inner loop's count over the
+  // remaining values of an enclosing loop's counter gives a polynomial in that loop's term `t`
+  // and the inner loops' counts at their entries, of degree the number of nested loops (`i < n`
+  // around `j = i + 1 .. n` around `k = 0 .. i`: `t = n - i` and the counts `n - i`, `i + 1`, so
+  // `t^3`, `t^2 (i + 1)`, ...). For each loop, its own terms (and each less one) to the powers
+  // 1 .. D times the entry counts of a chain of loops nested in it, at most D factors in all, D the
+  // depth of the nest it heads, at most 3; only in nests of at least three loops (Wegbreit 1975;
+  // ABC, Blanc, Henzinger, Hottelier and Kovacs, LPAR 2010).
+  std::vector<std::vector<Lin>> nestShapes;
+  {
+    const std::size_t NL = loopNodes.size();
+    std::vector<bool> isLoop(NL, false);
+    for (std::size_t i = 0; i < gb.es.size(); ++i)
+      if (edgeLoop[i] >= 0) isLoop[static_cast<std::size_t>(edgeLoop[i])] = true;
+    auto insideL = [&](std::size_t M, std::size_t L) {  // loop M strictly inside loop L
+      if (M == L) return false;
+      for (std::size_t u = 0; u < N; ++u)
+        if (loopNodes[M][u] && !loopNodes[L][u]) return false;
+      return true;
+    };
+    // a loop's own terms: the tests on its edges that no loop inside it holds (not the exit tests
+    // of its inner loops)
+    std::vector<std::vector<Lin>> own(NL);
+    for (std::size_t i = 0; i < gb.es.size(); ++i) {
+      const GEdgeC& e = gb.es[i];
+      if (edgeLoop[i] < 0 || e.cmd->kind != Node::Assume || !reached[e.src]) continue;
+      const std::size_t L0 = static_cast<std::size_t>(edgeLoop[i]);
+      bool deeper = false;
+      for (std::size_t M = 0; M < NL && !deeper; ++M) deeper = isLoop[M] && insideL(M, L0) && loopNodes[M][e.src];
+      if (deeper) continue;
+      for (const PExp& g : e.cmd->gs) {
+        const Lin gap{vsmul(-1, g.sv), {}, 1 - g.c};
+        auto& o = own[static_cast<std::size_t>(edgeLoop[i])];
+        if (std::find(o.begin(), o.end(), gap) == o.end()) o.push_back(gap);
+      }
+    }
+    // the assignments of an edge's command, in order
+    std::function<void(const NodeP&, std::vector<const Node*>&)> assignsOf = [&](const NodeP& n, std::vector<const Node*>& out) {
+      if (!n) return;
+      if (n->kind == Node::Assign) out.push_back(n.get());
+      else if (n->kind == Node::Seq) assignsOf(n->c1, out), assignsOf(n->c2, out);
+    };
+    std::vector<std::vector<std::size_t>> into(N);
+    for (std::size_t i = 0; i < gb.es.size(); ++i) into[gb.es[i].dst].push_back(i);
+    // a loop's counts at its entry: its own terms before the assignments that lead into it (back
+    // along edges from outside it while a node has one edge in, a few steps)
+    std::vector<std::vector<Lin>> entry(NL);
+    for (std::size_t L = 0; L < NL; ++L) {
+      if (!isLoop[L]) continue;
+      for (const Lin& t0 : own[L])
+        for (std::size_t i = 0; i < gb.es.size(); ++i) {
+          if (loopNodes[L][gb.es[i].src] || !loopNodes[L][gb.es[i].dst] || !reached[gb.es[i].src]) continue;
+          Lin t = t0;
+          std::size_t ei = i;
+          for (int step = 0; step < 6; ++step) {
+            std::vector<const Node*> as;
+            assignsOf(gb.es[ei].cmd, as);
+            for (auto it = as.rbegin(); it != as.rend(); ++it) t = subst(t, (*it)->x, (*it)->a);
+            const std::size_t u = gb.es[ei].src;
+            if (into[u].size() != 1) break;
+            ei = into[u][0];
+          }
+          if (t.sv != t0.sv && std::find(entry[L].begin(), entry[L].end(), t) == entry[L].end()) entry[L].push_back(t);
+        }
+    }
+    const auto& inside = insideL;
+    std::function<int(std::size_t)> depthBelow = [&](std::size_t L) {
+      int d = 1;
+      for (std::size_t M = 0; M < NL; ++M)
+        if (isLoop[M] && inside(M, L)) d = std::max(d, 1 + depthBelow(M));
+      return d;
+    };
+    auto addShape = [&](std::vector<Lin> fs) {
+      for (Lin& f : fs) {  // trailing zero coefficients dropped (as the searches write terms)
+        while (!f.sv.empty() && f.sv.back() == 0) f.sv.pop_back();
+        while (!f.lv.empty() && f.lv.back() == 0) f.lv.pop_back();
+      }
+      std::sort(fs.begin(), fs.end(), [](const Lin& a, const Lin& b) {
+        return std::tie(a.sv, a.lv, a.c) < std::tie(b.sv, b.lv, b.c);
+      });
+      if (fs.size() >= 2 && std::find(nestShapes.begin(), nestShapes.end(), fs) == nestShapes.end() &&
+          nestShapes.size() < kNestShapes)
+        nestShapes.push_back(std::move(fs));
+    };
+    const bool nestOff = std::getenv("CROSSCHECK_NO_NEST") != nullptr;
+    for (std::size_t L = 0; L < NL && !nestOff; ++L) {
+      if (!isLoop[L] || own[L].empty()) continue;
+      // nests of two loops: the products of two terms of the search cover them
+      int whole = depthBelow(L);
+      for (std::size_t M = 0; M < NL; ++M)
+        if (isLoop[M] && inside(L, M)) whole = std::max(whole, depthBelow(M));
+      if (whole < 3) continue;
+      // at most three factors: deeper products make linear programs too large to solve
+      const int D = std::min(depthBelow(L), 3);
+      if (D < 2) continue;
+      // the entry counts along chains of loops nested in L, at most D - 1 of them
+      std::vector<std::vector<Lin>> chains{{}};
+      std::function<void(std::size_t, std::vector<Lin>&)> walk = [&](std::size_t P, std::vector<Lin>& cur) {
+        for (std::size_t M = 0; M < NL; ++M) {
+          if (!isLoop[M] || !inside(M, P)) continue;
+          bool direct = true;  // no loop between P and M
+          for (std::size_t Q = 0; Q < NL && direct; ++Q) direct = !(isLoop[Q] && inside(M, Q) && inside(Q, P));
+          if (!direct) continue;
+          for (const Lin& e : entry[M]) {
+            if (static_cast<int>(cur.size()) + 1 >= D) break;
+            cur.push_back(e);
+            chains.push_back(cur);
+            walk(M, cur);
+            cur.pop_back();
+          }
+          walk(M, cur);  // M's count left out
+        }
+      };
+      std::vector<Lin> cur;
+      walk(L, cur);
+      for (const Lin& t0 : own[L])
+        for (const std::int64_t sh : {0, -1}) {
+          const Lin t{t0.sv, t0.lv, t0.c + sh};
+          for (const std::vector<Lin>& ch : chains)
+            for (int p = 1; p + static_cast<int>(ch.size()) <= D; ++p) {
+              std::vector<Lin> fs(static_cast<std::size_t>(p), t);
+              fs.insert(fs.end(), ch.begin(), ch.end());
+              addShape(fs);
+            }
+        }
+    }
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
+      for (const auto& fs : nestShapes) {
+        std::string t;
+        for (const Lin& f : fs) t += "(" + linString(f, {}) + ")";
+        std::fprintf(stderr, "[nest] shape %s\n", t.c_str());
+      }
   }
   // and, last, what is left of each test leaving or inside a loop plus one (`2 - x` after the exit
   // test `x <= 0`: a variable doubled from 1 gains on a gap that does not shrink at 1)
@@ -2934,6 +3068,9 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     if (rl && betterThan(r0, *rl)) return std::move(*rl);
     return r0;
   };
+  // the products of summed loop counts (`nestShapes`) in every search with products: the cost of
+  // a nest whose inner counts depend on the outer counters, a triangle or more
+  NestShapesScope nestScope(nestShapes);
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)

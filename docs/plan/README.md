@@ -524,6 +524,23 @@ certify the network with exact numbers, not its floating-point computation; this
   request to make).
 - **Hardware**: `benchmarks/hardware/hw.py` on an STM32F0 board when it arrives (timing of the
   emulator and certified bounds against the board).
+- **Non-polyhedral certificates** (noted 2026-12-19 at the author's request): if polynomial
+  potentials are ever certified by sums of squares (semidefinite cones) instead of Handelman
+  products and linear programs, the image of the cone may not be closed, and the classical Farkas
+  alternative then fails (a certificate may exist only in the limit). Pouchol, Trélat and Zhang,
+  "Generalisation of Farkas' lemma beyond closedness: a constructive approach via
+  Fenchel-Rockafellar duality" (arXiv 2603.11859, 2026) give necessary and sufficient conditions
+  without closedness and build the solution from an unconstrained dual problem. Not needed today:
+  every cone of the current certificates is finitely generated, hence closed, and the checker's
+  multipliers are exact.
+- **Neural networks, after the graph checker replaces the old checker nodes** (author's decision,
+  2026-12-19: only once the old loop nodes are retired): Reluplex (Katz, Barrett, Dill, Julian,
+  Kochenderfer, CAV 2017) verifies ReLU networks with the simplex method, splitting a ReLU
+  `max(0, x)` only when needed. Potentials are sums of `max(0, e)` and the graph engine splits
+  their signs as cases, so two uses: (a) cost and other bounds of code that evaluates ReLU
+  networks; (b) lazy splitting of signs in the generator's linear search, which now splits every
+  open sign up front up to a limit (`kPlainCases`; TPDB `heapsort`'s refinement was refused at 251
+  cases for 250).
 
 ## Packaging (deferred by the author on 2026-11-28)
 
