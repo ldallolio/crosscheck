@@ -560,3 +560,32 @@ deep (`i`, then `j > i`, then `k < i`), a cubic cost; the graph certificate pays
 iteration the largest inner work (linear potentials with constants from `n <= 99`). Products of two
 terms do not express it (allowed up to 400,000 unknowns they give nothing lower); it needs products
 of three terms, or the older engine's amortised rule (`whileUp`).
+
+## Generic bounding instead of special searches (proposed 2026-12-19, author: "proceed")
+
+The author asked for fewer, more generic rules in the graph engine's search (the checker is already
+general: polynomial potentials, Handelman products, copies of nodes). Candidates, in the order
+proposed (prior work to be read before anything goes into a paper):
+1. **Potentials by summation, loop by loop.** Innermost loop first: a ranking function of the loop
+   alone and its cost as a polynomial of the variables at its entry; the enclosing loop's potential
+   is the sum of that cost over its counter's remaining values (Faulhaber's formulas for a counter
+   stepped by a constant), then the next loop out. The result is a polynomial potential at every
+   node, checked by the existing comparison rule (only the certificate weights are searched, no
+   coefficients), so no large linear program. Covers nests of any depth with dependent bounds
+   (triangles, `ludcmp_test`'s cubic nest). Wegbreit 1975; ABC, Blanc, Henzinger, Hottelier and
+   Kovacs, LPAR 2010 (exact bounds for 87 of 90 JAMA nests by symbolic summation).
+2. **Invariants by analysis, not by candidates.** Karr's affine equalities (Acta Informatica 6,
+   1976: the strongest affine equalities of affine programs, `x = 2 i`) plus intervals or octagons
+   instead of the lists of candidates (pairs, assignment equalities, template joins, ...).
+3. **One polynomial template, degree by nesting depth** (products of the terms of the enclosing
+   loops), the global linear program kept for what summation cannot do (amortisation across
+   loops); it would replace the products of two terms and the multipliers.
+4. **Signs split lazily** (counterexample-guided, as Reluplex splits ReLUs) instead of every open
+   sign up front with case limits.
+5. Later: multiphase ranking functions (Ben-Amram and Genaim, CAV 2017: linear bounds for phase
+   loops) instead of copies by signs for phases; difference constraints for resets and increments
+   (Sinn, Zuleger and Veith, JAR 59(1), 2017; Loopus); compositional cost structures
+   (Flores-Montoya, FM 2016; CoFloCo); alternating size and runtime bounds (Brockschmidt et al.,
+   TACAS 2014, TOPLAS; KoAT).
+Each replaces special searches only once the regression shows nothing lost. Started with 1.
+
