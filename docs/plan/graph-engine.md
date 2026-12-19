@@ -550,3 +550,13 @@ size`): with the term `size - i` (left out by the cap of 8 terms) a refinement g
 for `size >= 1` and higher for `size <= 0`; the 12-term retry in the light attempts costs half again
 (measured on 2026-12-18). `jama_ex7`, `textbook_ex4` (`+ 4 m` beside `4 m n`): the product's factor is
 `i`, not `i - 1`, inside the body, so one inner loop is paid ahead.
+
+Checked (2026-12-19): test `nested` is not a triangle paid as a rectangle. Its inner loop costs
+about 6 per iteration and runs `2 (i + 1)` times, so the cost is about `6 n^2`; with `n <= 50` the
+linear bounds `327 n` (graph) and `315 n` (with potentials) are within a linear term of it, and the
+product search with the invariant `x = 2 i` finds `1370 + 6 n^2`, the same number. What remains in
+the triangle family is `ludcmp_test` (22,507,599 against 11,713,849): its first nest is three loops
+deep (`i`, then `j > i`, then `k < i`), a cubic cost; the graph certificate pays each outer
+iteration the largest inner work (linear potentials with constants from `n <= 99`). Products of two
+terms do not express it (allowed up to 400,000 unknowns they give nothing lower); it needs products
+of three terms, or the older engine's amortised rule (`whileUp`).
