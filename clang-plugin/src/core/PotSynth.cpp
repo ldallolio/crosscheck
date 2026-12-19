@@ -1669,7 +1669,20 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // Only with products of two terms (small programs, `kPairWeights`).
   if (D > 1 && pairs) {
     std::vector<Pot> up = build(true);
-    if (provedAll(b, up)) return up;
+    if (provedAll(b, up)) {
+      // unless the exact coefficients over `D` give a lower number (test `bubble`: 9.5 per square
+      // rounded up to 10, 99,805 instead of 94,845)
+      if (pre && scaleOut) {
+        const std::vector<Pot> ex = build(false);
+        const auto nu = numericBound(*pre, up[A0]), ne = numericBound(*pre, ex[A0]);
+        if (nu && ne && (ne->first + static_cast<std::uint64_t>(D) - 1) / static_cast<std::uint64_t>(D) < nu->first &&
+            provedAll(b, ex, static_cast<std::uint64_t>(D))) {
+          *scaleOut = static_cast<std::uint64_t>(D);
+          return ex;
+        }
+      }
+      return up;
+    }
   }
   // over the common denominator, as a certificate with that divisor (Lean
   // `MiniC.scaledValidated_sound`; the checker multiplies the contracts' bounds too)

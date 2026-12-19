@@ -594,6 +594,9 @@ grep -q "^ACCEPTED bitReverse: graph certificate.*at most 1926\$" "$out/g_graph.
 # to fractions fine enough for a comparison with no slack (the linear search pays a rectangle)
 grep -q "^ACCEPTED insertion: graph certificate.*at most 90296\$" "$out/g_triangular.chk" ||
   { grep insertion "$out/g_triangular.chk"; echo "insertion: not the triangle"; exit 1; }
+# bubble (triangular.cpp): 9.5 per square kept with its divisor, not rounded up to 10 (99,805)
+grep -q "^ACCEPTED bubble: graph certificate.*at most 94855\$" "$out/g_triangular.chk" ||
+  { grep bubble "$out/g_triangular.chk"; echo "bubble: the coefficients rounded up"; exit 1; }
 grep -q "^ACCEPTED twoCounts: graph certificate.*at most 430\$" "$out/g_graph.chk" ||
   { grep twoCounts "$out/g_graph.chk"; echo "twoCounts: the fractions not kept"; exit 1; }
 grep -q "^ACCEPTED mixGrow: graph certificate.*at most 786501\$" "$out/g_graph.chk" ||

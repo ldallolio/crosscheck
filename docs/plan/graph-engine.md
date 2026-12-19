@@ -517,4 +517,13 @@ rectangle. Now, when finer fractions (up to 100,000) differ and prove every comp
 kept: test `insertion` 177,609 to 90,296 (the certificate with potentials 90,296), checked in
 `check_certificates.sh`. Nothing else changed; times the same (a program slowed twice in the run
 took 24.6 s alone, 27 s before: another project's jobs). Left in `whileUp`: `ludcmp_main` (3,651
-against 3,474); also `bubble` (99,805 against 94,845).
+against 3,474).
+
+Done (2026-12-19, run gcov52 against gcov51): the search with products of two terms rounded its
+coefficients up whenever every comparison stayed proved, also when the exact coefficients over
+their common denominator gave a lower number; now the lower is kept: test `bubble` 99,805 to 94,855
+(the certificate with potentials 94,845), `meet` 4,004 to 3,505, TPDB `genady` 40,006 to 35,006,
+`ludcmp_test` 22,507,693 to 22,507,599; nothing higher or lost; times the same. `ludcmp_main` stays
+at 3,651: its potentials are linear in `i`, `j`, `k` (a chord over each triangle with `n = 5`); the
+products of two terms there exceed `kPairWeights` (20,000 unknowns) and, allowed up to 400,000, give
+nothing lower (and the run 26% slower).
