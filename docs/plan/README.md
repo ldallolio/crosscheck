@@ -270,10 +270,9 @@ Open after the precision work (2026-12-18; the author asked to keep them on the 
   nest, so that a loop whose inner work is shared over the outer iterations is not bounded by
   the product of the two bounds. TACLeBench `fft_bit_reduct` (402,530,240, about 1.5 times its
   amortised cost) needs it; neither engine has it (only `triOk`/`whileUp` for triangular nests).
-- **The minimum of two inputs.** TPDB `Amir-Minimum` has `15 min(x, y)` in the program
-  certificate (through a logical variable) and `15 (x + y)` in the graph certificate: an entry
-  potential `c + sum max(0, e)` has no minimum. Needs either a minimum in potentials (checker
-  and Lean) or the logical variable carried into the graph certificate's bound.
+- **The minimum of two inputs** (closed 2026-12-19): TPDB `Amir-Minimum`'s program certificate
+  has `5 + 15 y`, not a minimum; the graph certificate added up its two entry cases' potentials
+  (`15 x + 15 y`) and now pays one with the other (`10 + 15 x`; `graph-engine.md`).
 - **heapsort.** TPDB `heapsort` has `42 + 42 size` as a graph certificate, where the older
   engines gave about `6 size`. Understand why: the invariant `i <= size` holds only in the copy
   with `size > 0`, and that refinement is found (with 12 terms in the light attempts) but its

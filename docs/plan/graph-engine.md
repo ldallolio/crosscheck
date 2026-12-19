@@ -538,3 +538,15 @@ tests `minStep` 3,007 to 1,507, `gcd` 1,200 to 597, `minimum`; nothing higher or
 measured and dropped, the candidate invariant `b x - a y = b k - a l` for two counters stepped by
 constants `a`, `b` (`x = 2 i`): with it the search finds `1370 + 6 n^2`, the same number at `n = 50`
 (each inner loop paid at `x <= 2 n`); the triangle (`3 n^2`) needs products it does not try there.
+
+Done (2026-12-19, run gcov54 against gcov53), `whileAnd`/`while`: bounds were compared at every
+variable 100 and 1000 only, where a term that falls as a variable grows (`258 - 6 y` under
+`y <= 42`) is 0, so a lower bound of that kind was never kept; two bounds the same there are now also
+compared at 1 and 10: TPDB `twn16` `5 + (258 - 6 y) + (258 - 12 y)` to `5 + 6 log2(84 / y)` (at most
+41; the other engines `5 + (258 - 6 y)`), `HeizmannHoenickeLeikePodelski Fig8` to `12 + 6 x` (as the
+program certificate); nothing else changed; times the same (five programs slower in the run were
+faster than in both runs alone). Measured and left: TPDB `heapsort` (`42 + 42 size` against `6 + 42
+size`): with the term `size - i` (left out by the cap of 8 terms) a refinement gives `42 size`, lower
+for `size >= 1` and higher for `size <= 0`; the 12-term retry in the light attempts costs half again
+(measured on 2026-12-18). `jama_ex7`, `textbook_ex4` (`+ 4 m` beside `4 m n`): the product's factor is
+`i`, not `i - 1`, inside the body, so one inner loop is paid ahead.

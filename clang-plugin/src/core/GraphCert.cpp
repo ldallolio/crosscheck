@@ -2643,6 +2643,23 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         if (y > x) return false;
         lower = lower || y < x;  // (also at 100: a product that vanishes for large values, `b (3570 - 14 x)`)
       }
+    if (lower) return true;
+    // the same everywhere there: at small values (1 and 10, and their weighted points), where terms
+    // that fall as a variable grows still count (`258 - 6 y` under `y <= 42`: 0 from 43 on; TPDB twn16)
+    for (const long double v : {1.0L, 10.0L}) {
+      const std::optional<long double> a = potAt(r0.cert.bound, v), b = potAt(r.cert.bound, v);
+      if (!a || !b) return false;
+      const long double x = *a / static_cast<long double>(r0.cert.scale), y = *b / static_cast<long double>(r.cert.scale);
+      if (y > x) return false;
+      lower = lower || y < x;
+      for (const auto& [ws, wl] : weights) {
+        const std::optional<long double> c = potAt(r0.cert.bound, v, ws, wl), d = potAt(r.cert.bound, v, ws, wl);
+        if (!c || !d) return false;
+        const long double xx = *c / static_cast<long double>(r0.cert.scale), yy = *d / static_cast<long double>(r.cert.scale);
+        if (yy > xx) return false;
+        lower = lower || yy < xx;
+      }
+    }
     return lower;
   };
   // an attempt; when its linear searches took whole coefficients that cost more than their
