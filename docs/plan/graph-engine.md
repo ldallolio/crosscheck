@@ -495,3 +495,14 @@ cells that the checker's comparisons did not reproduce, and its potential was re
 in a file 60,925 to 26,503; with Ubuntu's Z3 4.8.12 in the full test file 28,553 to 32,037 (its
 template search stops at 30,113 for the second nest, 24,253 when the function is alone in a file).
 Nothing else changed; nothing lost. Left: `fft_bit_reduct` (394,194,920 against 271,351,275).
+
+Done (2026-12-19, run gcov50 against gcov49): the terms `a n - x` of a loop under a geometric step
+come first among the loop terms (after the others, the cap of terms left them out in a nest with
+several loops, and the logarithm then paid the nest's largest round on every round): the second nest
+of `fft_bit_reduct` with a reduction loop, simplified, 452,890,588 to 56,747,247 (the older engine
+52,090,416); test `doublingNest` 2 lower; TPDB `loops` mixed (the same bound within a fraction);
+nothing else changed. `fft_bit_reduct` itself is unchanged: its second nest alone gets no
+certificate (the simplified variants with its pointers, table reads and products each get one, e.g.
+788,744,015), and a linear potential pays the nest as a rectangle, about `n^2 / 4` inner steps over all
+rounds where there are `n / 4` per round: the precise bound needs `n / level` as a term, a quotient
+that the potentials (and the checker) do not have.

@@ -1642,9 +1642,11 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     }
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
       for (const Lin& t : geo) std::fprintf(stderr, "[inv] geometric term %s\n", linString(t, {}).c_str());
-    // with the loop terms (rare: loops with a geometric step), so the first search has them
-    loopTerms.insert(loopTerms.end(), geo.begin(), geo.end());
-    loopDepths.insert(loopDepths.end(), geoDepth.begin(), geoDepth.end());
+    // with the loop terms (rare: loops with a geometric step), so the first search has them, and
+    // first: after the others the cap of terms leaves them out when the loops are many (`fft`'s
+    // nest with its reduction loop: the logarithm then pays the nest's largest round on every round)
+    loopTerms.insert(loopTerms.begin(), geo.begin(), geo.end());
+    loopDepths.insert(loopDepths.begin(), geoDepth.begin(), geoDepth.end());
   }
   // and, first, what is left of each test of a loop at its entry, where a variable is set to a
   // constant on the edge into it (`run` from `k < run` after `k = 0`: what an enclosing loop
