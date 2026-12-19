@@ -527,3 +527,14 @@ their common denominator gave a lower number; now the lower is kept: test `bubbl
 at 3,651: its potentials are linear in `i`, `j`, `k` (a chord over each triangle with `n = 5`); the
 products of two terms there exceed `kPairWeights` (20,000 unknowns) and, allowed up to 400,000, give
 nothing lower (and the run 26% slower).
+
+Done (2026-12-19, run gcov53 against gcov52), `whileP`: a certificate found with copies by the signs
+of a loop test (`SignSplitScope`) added up its entry copies' potentials in the bound (`15 x` under
+`x < y` and `15 y` under `x >= y` gave `15 x + 15 y`); it is searched again with terms paid by larger
+terms (`DominanceScope`), kept when lower: TPDB `TelAviv-Amir-Minimum` `10 + 15 x` (the program
+certificate `5 + 15 y`, the same by symmetry; not a minimum, as written above), `Piecewise`, `min_rf`,
+tests `minStep` 3,007 to 1,507, `gcd` 1,200 to 597, `minimum`; nothing higher or lost; times the same
+(fft 141 s alone, where the retry does not run). `whileSz`, test `nested` (16,370 against 15,756):
+measured and dropped, the candidate invariant `b x - a y = b k - a l` for two counters stepped by
+constants `a`, `b` (`x = 2 i`): with it the search finds `1370 + 6 n^2`, the same number at `n = 50`
+(each inner loop paid at `x <= 2 n`); the triangle (`3 n^2`) needs products it does not try there.

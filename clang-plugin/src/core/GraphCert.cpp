@@ -2968,6 +2968,21 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                              !r2 ? w2.c_str() : betterThan(*r, *r2) ? "kept" : ("not lower: " + potString(r2->cert.bound, {}, {}) + " / " + std::to_string(r2->cert.scale) + " against " + potString(r->cert.bound, {}, {})).c_str());
               if (r2 && betterThan(*r, *r2)) r = std::move(r2);
             }
+        // the copies' entry potentials are added up in the bound (`15 x` under `x < y`, `15 y`
+        // under `x >= y`); again with terms paid by larger terms (`DominanceScope`: `15 y` pays
+        // `15 x` where `x < y`), kept when lower (TPDB TelAviv-Amir-Minimum)
+        {
+          std::optional<GraphCertResult> rd;
+          {
+            DominanceScope dom;
+            std::string wd;
+            rd = attempt(preds, wd, true);
+          }
+          if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+            std::fprintf(stderr, "[graph] copies by signs with larger terms: %s\n",
+                         !rd ? "none" : betterThan(*r, *rd) ? "kept" : "not lower");
+          if (rd && betterThan(*r, *rd)) r = std::move(rd);
+        }
         return r;
       }
     }
