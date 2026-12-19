@@ -2752,6 +2752,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     std::string w;
     std::optional<GraphCertResult> r;
     const std::vector<std::pair<Lin, Lin>>* fromLogs = nullptr;  // (the logarithms' terms that gave the lower bound)
+    bool logsFound = false;  // (the logarithms' terms gave a certificate, lower or not)
     {
       std::optional<LoopConstsScope> scope;
       if (loopConsts) scope.emplace();
@@ -2761,6 +2762,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         std::string wl;
         std::optional<GraphCertResult> rl = attempt(preds, wl, true);
         if (dbg) std::fprintf(stderr, "[graph] refinement for precision with logarithms: %s\n", rl ? "found" : wl.c_str());
+        logsFound = rl.has_value();
         if (rl && (!r || betterThan(*r, *rl))) r = std::move(rl), fromLogs = &logTerms;
       }
     }
@@ -2785,6 +2787,23 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         std::string wf;
         rf = attempt(preds, wf, true);
         withFall = false;
+      }
+      // (and with the logarithms' terms when they gave a certificate that was not lower: which of
+      // the first searches is lower depends on the solvers' choices, Z3 4.8 or 5.1)
+      if (logsFound && !(lower && fromLogs)) {
+        std::optional<GraphCertResult> rfl;
+        {
+          std::optional<LoopConstsScope> scope;
+          if (loopConsts) scope.emplace();
+          LogTermsScope logs(logTerms);
+          withFall = true;
+          std::string wf;
+          rfl = attempt(preds, wf, true);
+          withFall = false;
+        }
+        if (dbg) std::fprintf(stderr, "[graph] refinement for precision with the falls of the gaps and the logarithms: %s\n",
+                              rfl ? "found" : "none");
+        if (rfl && (!rf || betterThan(*rf, *rfl))) rf = std::move(rfl);
       }
       const GraphCertResult& best = lower ? *r : r0;
       const bool better = rf && betterThan(best, *rf);
