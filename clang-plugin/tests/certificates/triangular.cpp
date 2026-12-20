@@ -25,6 +25,20 @@ CROSSCHECK_REALTIME void three(void) {
     for (int j = i; j < 20; j++)
       for (int k = j; k < 20; k++) a[k] += 1;
 }
+// A nest of three loops whose innermost loop runs under a test of the outer counter: only the
+// loops' exit tests count as loop counters in the products of summed counts, not `i != 0`
+// (with it, 2,913,190).
+CROSSCHECK_REALTIME int guarded(CROSSCHECK_RANGE(0, 99) int n) {
+  int w = 0;
+  for (int i = 0; i < n; i++)
+    for (int j = i + 1; j <= n; j++) {
+      w = j;
+      if (i != 0)
+        for (int k = 0; k < i; k++) w -= k;
+      w++;
+    }
+  return w;
+}
 // An inner loop from 0 to the outer counter: its entry bound grows while the outer
 // potential falls; certified with the node `whileUp` (Lean `upOk`, `uploop_sound`), in
 // whose body the logical variable is what the outer potential has lost (`k - pot`).
