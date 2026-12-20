@@ -603,3 +603,20 @@ TPDB programs higher); five factors in TPDB `NO_04` (five loops deep, no bound: 
 solver's 300 s limit). Still open: `ludcmp_test`'s two nests (its stand-alone copy stays at 11.8M
 with the shapes: not the shapes); the solver's 300 s wall-clock limit, to be replaced by work.
 The regression records each program's CPU time from now on.
+
+**Step 1, second part (2026-12-20, runs gcov64-66).** Kept (gcov64: nothing lost or higher, CPU
+time slightly lower): a loop's own terms are its guards only (tests at a node with an edge
+leaving the loop), so `if (i != 0)` around an inner loop is no longer taken as a counter (test
+`guarded` 2,913,190 to 1,030,991); the powers 0 .. D (a whole inner nest still to run); an
+innermost loop's terms alone. Measured and left: the cause of `ludcmp_test`'s two nests inside
+one loop (copies `lu`, `lu6`, `lu10`) is the size limit, not the shapes. With the shapes
+rewritten through the assignments before the nest (`(n - i)^3` is `n^3` before `i = 0`, offered
+only where the counter has no value yet) and up to 60,000 unknowns in a search that receives
+shapes, `lu` went from 11.8M to 2.08M, `lu6` from 5.89M to 2.07M and `lu10` from 11.66M to 5.90M,
+with nothing higher (gcov66). But TACLeBench `minver` went from 395 s to 1,261 s CPU, TPDB `NO_04`
+from 176 s to 708 s and `textbook_ex3` from 23 s to 231 s, while the benchmark gains were small
+(`ludcmp` 0.2%, two TPDB programs). In `minver` two linear programs of 32,000 unknowns run to
+HiGHS's 300 s clock (15,000 iterations, 20 ms each) and three spend 31 s in the fallbacks. With
+the 20,000 limit, the rewritten shapes only crowd out others (`guarded` back to 2.9M). Next: make
+such solves cheap or stop them by work (iterations are not enough: their cost per iteration
+varies a hundredfold), then the 60,000 limit again.

@@ -601,6 +601,9 @@ grep -q "^ACCEPTED bubble: graph certificate.*at most 94855\$" "$out/g_triangula
 # the products of summed loop counts give its cubic cost (16,076 with products of two terms)
 grep -q "^ACCEPTED three: graph certificate.*at most 12393\$" "$out/g_triangular.chk" ||
   { grep three "$out/g_triangular.chk"; echo "three: not the cubic sum"; exit 1; }
+# guarded (triangular.cpp): the same with `if (i != 0)` around the innermost loop, not a counter
+grep -q "^ACCEPTED guarded: graph certificate.*at most 1030991\$" "$out/g_triangular.chk" ||
+  { grep guarded "$out/g_triangular.chk"; echo "guarded: a test in the body taken as a counter"; exit 1; }
 grep -q "^ACCEPTED twoCounts: graph certificate.*at most 430\$" "$out/g_graph.chk" ||
   { grep twoCounts "$out/g_graph.chk"; echo "twoCounts: the fractions not kept"; exit 1; }
 grep -q "^ACCEPTED mixGrow: graph certificate.*at most 786501\$" "$out/g_graph.chk" ||

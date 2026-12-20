@@ -1489,7 +1489,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // and the inner loops' counts at their entries, of degree the number of nested loops (`i < n`
   // around `j = i + 1 .. n` around `k = 0 .. i`: `t = n - i` and the counts `n - i`, `i + 1`, so
   // `t^3`, `t^2 (i + 1)`, ...). For each loop, its own terms (and each less one) to the powers
-  // 1 .. D times the entry counts of a chain of loops nested in it, at most D factors in all, D the
+  // 0 .. D times the entry counts of a chain of loops nested in it, at most D factors in all, D the
   // depth of the nest it heads, at most 3; only in nests of at least three loops (Wegbreit 1975;
   // ABC, Blanc, Henzinger, Hottelier and Kovacs, LPAR 2010).
   std::vector<std::vector<Lin>> nestShapes;
@@ -1504,8 +1504,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
         if (loopNodes[M][u] && !loopNodes[L][u]) return false;
       return true;
     };
-    // a loop's own terms: the tests on its edges that no loop inside it holds (not the exit tests
-    // of its inner loops)
+    // a loop's own terms: its guards, the tests at a node with an edge that leaves the loop (not
+    // the exit tests of its inner loops, nor other tests in its body: `if (i != 0)`)
     std::vector<std::vector<Lin>> own(NL);
     for (std::size_t i = 0; i < gb.es.size(); ++i) {
       const GEdgeC& e = gb.es[i];
@@ -1514,6 +1514,10 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       bool deeper = false;
       for (std::size_t M = 0; M < NL && !deeper; ++M) deeper = isLoop[M] && insideL(M, L0) && loopNodes[M][e.src];
       if (deeper) continue;
+      bool leaves = false;
+      for (std::size_t k = 0; k < gb.es.size() && !leaves; ++k)
+        leaves = gb.es[k].src == e.src && !loopNodes[L0][gb.es[k].dst];
+      if (!leaves) continue;
       for (const PExp& g : e.cmd->gs) {
         const Lin gap{vsmul(-1, g.sv), {}, 1 - g.c};
         auto& o = own[static_cast<std::size_t>(edgeLoop[i])];
@@ -1564,7 +1568,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       std::sort(fs.begin(), fs.end(), [](const Lin& a, const Lin& b) {
         return std::tie(a.sv, a.lv, a.c) < std::tie(b.sv, b.lv, b.c);
       });
-      if (fs.size() >= 2 && std::find(nestShapes.begin(), nestShapes.end(), fs) == nestShapes.end() &&
+      if (!fs.empty() && std::find(nestShapes.begin(), nestShapes.end(), fs) == nestShapes.end() &&
           nestShapes.size() < kNestShapes)
         nestShapes.push_back(std::move(fs));
     };
@@ -1578,7 +1582,10 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       if (whole < 3) continue;
       // at most three factors: deeper products make linear programs too large to solve
       const int D = std::min(depthBelow(L), 3);
-      if (D < 2) continue;
+      if (D < 2) {  // an innermost loop: its count alone (the searches keep only a few terms)
+        for (const Lin& t : own[L]) addShape({t});
+        continue;
+      }
       // the entry counts along chains of loops nested in L, at most D - 1 of them
       std::vector<std::vector<Lin>> chains{{}};
       std::function<void(std::size_t, std::vector<Lin>&)> walk = [&](std::size_t P, std::vector<Lin>& cur) {
@@ -1602,8 +1609,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       for (const Lin& t0 : own[L])
         for (const std::int64_t sh : {0, -1}) {
           const Lin t{t0.sv, t0.lv, t0.c + sh};
-          for (const std::vector<Lin>& ch : chains)
-            for (int p = 1; p + static_cast<int>(ch.size()) <= D; ++p) {
+          for (const std::vector<Lin>& ch : chains)  // p = 0: a whole inner nest still to run
+            for (int p = 0; p + static_cast<int>(ch.size()) <= D; ++p) {
               std::vector<Lin> fs(static_cast<std::size_t>(p), t);
               fs.insert(fs.end(), ch.begin(), ch.end());
               addShape(fs);
