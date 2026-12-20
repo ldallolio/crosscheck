@@ -15,20 +15,21 @@ on:
 
 jobs:
   build-and-test:
-    # Pinned: Ubuntu 24.04 ships LLVM/Clang 18, Z3 4.8 and GoogleTest 1.14 as packages.
+    # Pinned: Ubuntu 24.04 ships LLVM/Clang 18 and GoogleTest 1.14 as packages; Z3 5.1.0 is
+    # downloaded by the build (`CROSSCHECK_FETCH_Z3`: Ubuntu's 4.8 is too old).
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install LLVM/Clang 18, Z3, GoogleTest
+      - name: Install LLVM/Clang 18, GoogleTest
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build g++ \
             llvm-18-dev libclang-18-dev clang-18 lld-18 \
-            libz3-dev libgtest-dev python3-jsonschema python3-scipy binutils-arm-none-eabi gdb \
+            libgtest-dev python3-jsonschema python3-scipy binutils-arm-none-eabi gdb \
             libzstd-dev zlib1g-dev libedit-dev libcurl4-openssl-dev libxml2-dev libffi-dev
           # the scipy of the certificates' runs (HiGHS through its own module, scipy >= 1.15;
           # Ubuntu 24.04 has 1.11, on which binloops.py falls back to linprog)
@@ -38,7 +39,7 @@ jobs:
       - name: SARIF schema
         run: curl -sSfL -o sarif-schema-2.1.0.json https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json
 
-      # The checker, for the tests that compare certificates with their source (with Ubuntu's Z3).
+      # The checker, for the tests that compare certificates with their source.
       - name: Build the checker
         run: |
           curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y
@@ -47,24 +48,18 @@ jobs:
       - name: Configure
         run: |
           cmake -S clang-plugin -B clang-plugin/build -G Ninja -DCMAKE_PREFIX_PATH=/usr/lib/llvm-18 \
+            -DCROSSCHECK_FETCH_Z3=ON \
             -DCROSSCHECK_SARIF_SCHEMA=$PWD/sarif-schema-2.1.0.json \
             -DCROSSCHECK_CHECKER=$PWD/.lake/build/bin/crosscheck-check
 
       - name: Build
-        run: ninja -C clang-plugin/build
+        run: |
+          ninja -C clang-plugin/build
+          ldd clang-plugin/build/crosscheck-tool | grep "z3-5.1.0/z3/lib/libz3.so.5.1"
 
       # Unit tests (core, analyser), benchmark checks, and the plugin loaded into clang++.
       - name: Test
         run: ctest --test-dir clang-plugin/build --output-on-failure -j4
-
-      # The option that downloads Z3: built, tested and installed with it.
-      - name: Build option CROSSCHECK_FETCH_Z3
-        run: |
-          cmake -S clang-plugin -B build-z3 -G Ninja -DCMAKE_PREFIX_PATH=/usr/lib/llvm-18 -DCROSSCHECK_FETCH_Z3=ON
-          ninja -C build-z3
-          ldd build-z3/crosscheck-tool | grep "z3-5.1.0/z3/lib/libz3.so.5.1"
-          ctest --test-dir build-z3 --output-on-failure -j4
-          rm -rf build-z3
 
       - name: Benchmark summary
         run: |

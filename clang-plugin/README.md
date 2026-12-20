@@ -46,9 +46,11 @@ More examples, taken from typical embedded code, are in
 
 ## Building
 
-On Ubuntu 24.04, add `-DCROSSCHECK_FETCH_Z3=ON` to the `cmake` command: it downloads Z3 5.1.0 (checked by
-its SHA-256) into the build folder instead of using Ubuntu's 4.8.12, which is several times slower. Off
-by default: nothing is downloaded unless asked.
+Z3 5.1 or newer is required (the tests' expected bounds are those of 5.1.0; CMake warns for
+another version). Older versions, such as Ubuntu 24.04's 4.8.12, are refused: they are several
+times slower and some of their answers differ. On such a system, add `-DCROSSCHECK_FETCH_Z3=ON` to
+the `cmake` command: it downloads Z3 5.1.0 (checked by its SHA-256) into the build folder. Off by
+default: nothing is downloaded unless asked.
 
 HiGHS (MIT), a linear-programming solver, is required. It finds bounds that are products of
 inputs (for example `(m+1)^4` for four nested loops) by solving linear programs with tens of
@@ -80,7 +82,7 @@ This produces `build/libCrossCheckPlugin.so` (the compiler plugin) and
 If the dependencies are not installed system-wide, a conda environment works:
 
 ```bash
-conda create -n crosscheck -c conda-forge clangdev=18 llvmdev=18 clangxx=18 cmake ninja libz3 gtest
+conda create -n crosscheck -c conda-forge clangdev=18 llvmdev=18 clangxx=18 cmake ninja libz3=5.1.0 gtest
 E=$CONDA_PREFIX/../envs/crosscheck     # or the path printed by conda
 cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=$E \
       -DCMAKE_EXE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \

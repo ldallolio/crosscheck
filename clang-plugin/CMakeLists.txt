@@ -13,8 +13,9 @@ endif()
 
 find_package(LLVM REQUIRED CONFIG)
 find_package(Clang REQUIRED CONFIG)
-# Z3: the system's, or, only if asked for, a tested version downloaded into the build folder
-# (Ubuntu 24.04's 4.8.12 works but is several times slower).
+# Z3 5.1 or newer: the system's, or, only if asked for, the tested version downloaded into the
+# build folder. Older versions (Ubuntu 24.04's 4.8.12) are refused: several times slower, and some
+# of their answers differ, so the tests' expected bounds do not hold with them.
 option(CROSSCHECK_FETCH_Z3 "Download Z3 5.1.0 (Linux, 64-bit) instead of using an installed one" OFF)
 if(CROSSCHECK_FETCH_Z3)
   if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
@@ -56,7 +57,29 @@ if(NOT Z3_FOUND)
   set_target_properties(z3::libz3 PROPERTIES
     IMPORTED_LOCATION "${Z3_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${Z3_CXX_INCLUDE_DIRS}")
-  set(Z3_VERSION_STRING "(found without CMake package: ${Z3_LIBRARY})")
+  set(Z3_VERSION_STRING "")
+endif()
+if(NOT CROSSCHECK_FETCH_Z3)
+  # the version from the header (a CMake package file is not always installed)
+  find_file(_z3_version_h z3_version.h PATHS ${Z3_CXX_INCLUDE_DIRS} NO_DEFAULT_PATH)
+  if(_z3_version_h)
+    file(STRINGS "${_z3_version_h}" _z3_v REGEX "#define Z3_(MAJOR_VERSION|MINOR_VERSION|BUILD_NUMBER)")
+    string(REGEX REPLACE ".*Z3_MAJOR_VERSION +([0-9]+).*" "\\1" _z3_major "${_z3_v}")
+    string(REGEX REPLACE ".*Z3_MINOR_VERSION +([0-9]+).*" "\\1" _z3_minor "${_z3_v}")
+    string(REGEX REPLACE ".*Z3_BUILD_NUMBER +([0-9]+).*" "\\1" _z3_build "${_z3_v}")
+    set(Z3_VERSION_STRING "${_z3_major}.${_z3_minor}.${_z3_build}")
+  endif()
+  if(NOT Z3_VERSION_STRING MATCHES "^[0-9]+\\.[0-9]+")
+    message(FATAL_ERROR "Z3: the version of the installed Z3 is unknown; CrossCheck needs Z3 5.1 or newer "
+                        "(-DCROSSCHECK_FETCH_Z3=ON downloads Z3 5.1.0)")
+  endif()
+  if(Z3_VERSION_STRING VERSION_LESS 5.1)
+    message(FATAL_ERROR "Z3 ${Z3_VERSION_STRING} is too old: CrossCheck needs Z3 5.1 or newer "
+                        "(-DCROSSCHECK_FETCH_Z3=ON downloads Z3 5.1.0)")
+  endif()
+  if(NOT Z3_VERSION_STRING VERSION_EQUAL 5.1.0)
+    message(WARNING "Z3 ${Z3_VERSION_STRING}: the tests' bounds are those of Z3 5.1.0; a few may differ")
+  endif()
 endif()
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION}, Z3 ${Z3_VERSION_STRING}")
 if(LLVM_VERSION_MAJOR LESS 18)

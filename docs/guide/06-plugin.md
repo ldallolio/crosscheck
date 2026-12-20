@@ -146,7 +146,10 @@ asked for the largest or smallest value of an expression with a variable that no
 mentions, which has none. `boundsOf` now answers these without the optimiser (no end on
 either side, if the premises are satisfiable): no query reaches the backstop with either
 version, both give the same bounds on the kernels, and those four kernels take 10 to 17 s
-instead of about 90 s with 4.8.12.
+instead of about 90 s with 4.8.12. Since 2026-12-20 versions older than 5.1 are refused by
+the build (CI downloads 5.1.0): besides the speed, some of their answers differed, and with
+them a few tests' bounds (a search that found a cubic bound with 5.1.0 found a linear one, three
+times higher, with 4.8.12).
 
 | Construct | How the analysis reads it |
 |---|---|
