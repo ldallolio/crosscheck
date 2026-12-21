@@ -1342,6 +1342,13 @@ constexpr double kSampleWork = 1e9;
 constexpr double kSampleSeconds = 2;
 constexpr std::size_t kSampleMinVars = 2000;  ///< `refit` programs below this many unknowns are solved directly
 thread_local std::map<std::string, std::vector<std::vector<double>>> gSamplePoints;
+/// Programs of `refit` found without a solution, by `BigLp::matrixKey`: how many times, and the
+/// proof (multipliers of the rows) once it came twice.
+struct RaySeen {
+  int infeasible = 0;
+  std::vector<double> ray;
+};
+thread_local std::map<std::uint64_t, RaySeen> gRays;
 
 BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const std::vector<SymPot>& Bs,
                           std::string* info) {
@@ -1728,6 +1735,18 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     if (why) *why = "too large";
     return std::nullopt;
   }
+  // a program seen before with other numbers on the right (the guesses of a recursive function's
+  // bound, `RecCtxC::cap`): the proof that it had no solution, if it still holds (`refutedBy`)
+  static const bool noRays = std::getenv("CROSSCHECK_NO_RAYS") != nullptr;
+  if (gRays.size() > 2000) gRays.clear();
+  const std::uint64_t mkey = noRays ? 0 : lp.matrixKey();
+  if (!noRays)
+    if (auto it = gRays.find(mkey); it != gRays.end() && !it->second.ray.empty() && lp.refutedBy(it->second.ray)) {
+      if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "RAY %zu unknowns, %zu rows: no solution by an earlier proof\n", lp.vars(), lp.rows());
+      if (why) *why = "no polynomial potentials of these shapes";
+      return std::nullopt;
+    }
   // a large program: first the comparisons at sample points (`sampleCheck`); no solution there, none here
   static const bool noSample = std::getenv("CROSSCHECK_NO_SAMPLE") != nullptr;
   if (!noSample && lp.vars() >= kSampleMinVars) {
@@ -1817,6 +1836,12 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
                  shapes.size(), b.slots, b.obs.size(), lp.vars(), lp.rows(), buildS,
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count(), iters,
                  res == BigLp::Result::Optimal ? "optimal" : res == BigLp::Result::Infeasible ? "no solution" : "unknown");
+  // the second time a program has no solution, the proof of it kept (by a solve without presolve,
+  // which gives HiGHS's dual ray) for the next time it comes with other numbers
+  if (res == BigLp::Result::Infeasible && !noRays) {
+    RaySeen& r = gRays[mkey];
+    if (++r.infeasible == 2 && !lp.farkasRay(iterLimit, kRefitSeconds, r.ray)) r.ray.clear();
+  }
   if (res != BigLp::Result::Optimal) {
     if (why) *why = res == BigLp::Result::Infeasible ? "no polynomial potentials of these shapes" : "the search gave up";
     return std::nullopt;

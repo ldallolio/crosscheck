@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
 // Released under the MIT license as described in the file LICENSE.
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <cstdlib>
 #include "BigLp.hpp"
@@ -25,6 +27,85 @@ void BigLp::row(const LinX& e, double lo, double hi) {
   start_.push_back(static_cast<int>(index_.size()));
   rowLo_.push_back(lo - e.k);
   rowHi_.push_back(hi - e.k);
+}
+
+std::uint64_t BigLp::matrixKey() const {
+  std::uint64_t h = 1469598103934665603ULL;  // FNV-1a
+  auto mix = [&h](std::uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+      h ^= (v >> (8 * i)) & 0xff;
+      h *= 1099511628211ULL;
+    }
+  };
+  mix(lo_.size());
+  mix(rowLo_.size());
+  for (int s : start_) mix(static_cast<std::uint64_t>(s));
+  for (int i : index_) mix(static_cast<std::uint64_t>(i));
+  for (double v : value_) {
+    std::uint64_t b;
+    std::memcpy(&b, &v, sizeof b);
+    mix(b);
+  }
+  return h;
+}
+
+bool BigLp::refutedBy(const std::vector<double>& y0) const {
+  if (y0.size() != rowLo_.size()) return false;
+  for (double sign : {1.0, -1.0}) {
+    // d = A^T y; L = sum of y_i times the row's lower (y_i > 0) or upper (y_i < 0) bound
+    std::vector<double> d(lo_.size(), 0.0);
+    double L = 0, scale = 0;
+    bool ok = true;
+    for (std::size_t i = 0; i < rowLo_.size() && ok; ++i) {
+      const double y = sign * y0[i];
+      if (y == 0) continue;
+      for (int k = start_[i]; k < start_[i + 1]; ++k) d[static_cast<std::size_t>(index_[static_cast<std::size_t>(k)])] += y * value_[static_cast<std::size_t>(k)];
+      const double b = y > 0 ? rowLo_[i] : rowHi_[i];
+      if (!std::isfinite(b)) ok = false;
+      else L += y * b, scale += std::abs(y * b);
+    }
+    if (!ok) continue;
+    // M = the largest value of d x over the variables' bounds
+    double M = 0;
+    for (std::size_t j = 0; j < d.size() && ok; ++j) {
+      if (std::abs(d[j]) < 1e-12) continue;
+      const double b = d[j] > 0 ? hi_[j] : lo_[j];
+      if (!std::isfinite(b)) ok = false;
+      else M += d[j] * b, scale += std::abs(d[j] * b);
+    }
+    if (ok && L - M > 1e-6 * (1 + scale)) return true;
+  }
+  return false;
+}
+
+bool BigLp::farkasRay(long iterations, double seconds, std::vector<double>& y) const {
+  HighsLp lp;
+  lp.num_col_ = static_cast<HighsInt>(lo_.size());
+  lp.num_row_ = static_cast<HighsInt>(rowLo_.size());
+  lp.col_cost_ = cost_;
+  lp.col_lower_ = lo_;
+  lp.col_upper_ = hi_;
+  lp.row_lower_ = rowLo_;
+  lp.row_upper_ = rowHi_;
+  lp.a_matrix_.format_ = MatrixFormat::kRowwise;
+  lp.a_matrix_.num_col_ = lp.num_col_;
+  lp.a_matrix_.num_row_ = lp.num_row_;
+  lp.a_matrix_.start_.assign(start_.begin(), start_.end());
+  lp.a_matrix_.index_.assign(index_.begin(), index_.end());
+  lp.a_matrix_.value_ = value_;
+  Highs h;
+  h.setOptionValue("output_flag", false);
+  h.setOptionValue("threads", 1);
+  h.setOptionValue("solver", "simplex");
+  h.setOptionValue("presolve", "off");
+  h.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(iterations));
+  h.setOptionValue("time_limit", seconds);
+  if (h.passModel(lp) != HighsStatus::kOk || h.run() == HighsStatus::kError) return false;
+  if (h.getModelStatus() != HighsModelStatus::kInfeasible) return false;
+  bool has = false;
+  y.assign(rowLo_.size(), 0.0);
+  if (h.getDualRay(has, y.data()) != HighsStatus::kOk || !has) return false;
+  return refutedBy(y);
 }
 
 BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>* x, long* used,

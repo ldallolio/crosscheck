@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <utility>
@@ -57,6 +58,15 @@ class BigLp {
   /// set when it stopped the solver); the values of the variables in `x` when Optimal, the
   /// iterations used in `used`. With integer variables, by branch and bound within `kMipNodes`
   /// nodes (also a limit that decides); stopped there, the best whole solution found, if any.
+  /// A key of the matrix (sizes, positions and values of the nonzeros), not of the bounds or costs:
+  /// programs that differ only in their numbers on the right have the same key.
+  std::uint64_t matrixKey() const;
+  /// Infeasible by the multipliers `y` of the rows (a Farkas certificate, checked here in floating
+  /// point with a margin): `y A x` is at least `L` by the rows and at most `M` over the variables'
+  /// bounds, and `L > M`. Tried with `y` and `-y`.
+  bool refutedBy(const std::vector<double>& y) const;
+  /// Solves without presolve and, when infeasible, gives HiGHS's dual ray in `y` (true).
+  bool farkasRay(long iterations, double seconds, std::vector<double>& y) const;
   /// Without `retry`, a numerical failure is not solved again (`Unknown`).
   Result solve(long iterations, double seconds, std::vector<double>* x, long* used = nullptr,
                bool* stopped = nullptr, bool retry = true) const;
