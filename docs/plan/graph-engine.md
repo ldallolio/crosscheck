@@ -647,3 +647,13 @@ left the rows of the guessed bound out of the proof found the same ones. gcov70 
 every bound the same, CPU the tests 2,039 s to 1,881 s, TACLeBench 1,500 s to 1,415 s, TPDB
 10,514 s to 10,042 s (partly the machine's load). `CROSSCHECK_NO_RAYS` disables it. Rays for
 diagnosis (which comparison lacks a term) stay a research item.
+
+The 60,000 limit again (2026-12-21, runs gcov71-72). Searches with the products of summed loop
+counts may now reach 60,000 unknowns (`kNestWeights`); above 20,000 they are limited by work
+(iterations times nonzeros at most 2e9, `kNestWork`; each such solve took at most 1.3 s on
+`minver`, which had run to the 300 s clock) and made again without the shapes when stopped.
+gcov72 against gcov70: nothing higher; lower `ludcmp_main` 3,651 to 3,552, `ludcmp_test` 22.51M
+to 22.46M, `ludcmp_test@1` 3,647 to 3,548, TPDB counterex1b; CPU the tests and TPDB the same,
+TACLeBench 1,415 s to 1,503 s (`ludcmp` +46 s, `minver` +34 s). The shapes rewritten back
+through the assignments before a nest (gcov66) were measured again with it (gcov71): no further
+gain, the tests 10% more CPU (`triangular` 52 s to 143 s); left out.
