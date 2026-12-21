@@ -620,3 +620,19 @@ HiGHS's 300 s clock (15,000 iterations, 20 ms each) and three spend 31 s in the 
 the 20,000 limit, the rewritten shapes only crowd out others (`guarded` back to 2.9M). Next: make
 such solves cheap or stop them by work (iterations are not enough: their cost per iteration
 varies a hundredfold), then the 60,000 limit again.
+
+**Sample points before large polynomial searches (2026-12-21, runs gcov67-69).** A necessary
+condition tested before `refit` solves a program of at least 2,000 unknowns (`sampleCheck`): each
+comparison required only at up to 30 whole points of its premises (within 20 of 0, found by
+interval propagation, no solver), a program over the potentials' coefficients alone. A certificate
+proves its comparison at every whole point of its premises, so no solution there means none in the
+full program. On `minver` it refutes 55 of 84 large programs, mostly in under a second each, among
+them programs the full solver had given up on. Its limits change the time only: stopped, the full
+program is solved as before. Without work limits it was costly: a dense sample program in TPDB
+`Pure3Phase` ran at 25 ms an iteration (12 s to 136 s), and a numerical failure in `size12` spent a
+minute in `BigLp`'s retries; with iterations times nonzeros at most 1e9, no retry and a 2 s
+backstop, gcov69 against gcov64: every bound the same, `minver` 395 s to 309 s CPU, TACLeBench
+1,539 s to 1,500 s, TPDB 10,485 s to 10,514 s, the tests 1,890 s to 2,039 s (`graph`, `recursion`
+about 10% higher, near the machine's noise). It misses infeasibilities that come from the form of
+the certificates rather than from the points (TPDB `nestedLoop`: 2 of 11). Next: whether the
+solver's proofs of infeasibility (Farkas rays) carry over from one search to the next.

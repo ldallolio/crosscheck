@@ -1320,6 +1320,191 @@ bool provedAll(const Builder& b, const std::vector<Pot>& v, std::uint64_t scale 
 /// of every comparison's certificate (`polyConstraints`), the potential at the entry as small as
 /// possible. The slots are those of `solveL`: a slot defined by one comparison is the next one's
 /// potential plus its cost. The answer is rounded to fractions; the certificates prove it again.
+/// A test of `refit`'s linear program before it is solved (a necessary condition): the comparisons
+/// `w + B <= A` required only at whole points that satisfy each one's premises, a linear program
+/// over the potentials' coefficients alone, with no certificate weights. A certificate proves its
+/// comparison at every whole point of its premises, so if this program has no solution, neither
+/// has `refit`'s (the coefficients of both are at least 0). On large programs whose templates do
+/// not fit, it answers in a fraction of the time (TACLeBench `minver`: 46 of 64 such programs).
+/// The points: interval bounds propagated through the premises, then the variables fixed one by
+/// one (at the least, largest or middle value of their interval, by a direction: none, each
+/// variable up and down, then pseudo-random), within `kSampleBox` of 0 (larger values make the
+/// program numerically hard: products of three factors). Points are cached by premises.
+constexpr int kSamplePoints = 30;
+constexpr double kSampleBox = 20;
+/// The sample program's limits; stopped there, it gives no answer and the full program is solved,
+/// so they change the time only, never the result. Iterations: at most `kSampleIterations` and
+/// `kSampleWork` iterations times nonzeros (its refutations took at most 2,007 iterations and
+/// 5.4e8 work). Seconds: a backstop for programs where HiGHS is slow per iteration (TPDB
+/// `Pure3Phase`: 25 ms an iteration on 58,000 nonzeros). No retry of a numerical failure.
+constexpr long kSampleIterations = 3000;
+constexpr double kSampleWork = 1e9;
+constexpr double kSampleSeconds = 2;
+constexpr std::size_t kSampleMinVars = 2000;  ///< `refit` programs below this many unknowns are solved directly
+thread_local std::map<std::string, std::vector<std::vector<double>>> gSamplePoints;
+
+BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const std::vector<SymPot>& Bs,
+                          std::string* info) {
+  constexpr double kBox = kSampleBox;
+  constexpr int kPoints = kSamplePoints;
+  if (gSamplePoints.size() > 20000) gSamplePoints.clear();
+  BigLp slp;
+  std::map<int, int> vmap;  // refit's coefficient -> slp's
+  auto mapX = [&](const LinX& e, double m, LinX& out) {
+    for (const auto& [v, x] : e.c) {
+      auto it = vmap.find(v);
+      if (it == vmap.end()) it = vmap.emplace(v, slp.var()).first;
+      out.c[it->second] += m * x;
+    }
+    out.k += m * e.k;
+  };
+  auto evalF = [](const Lin& f, const std::vector<double>& xs, const std::vector<double>& gs) {
+    double v = static_cast<double>(f.c);
+    for (std::size_t i = 0; i < f.sv.size(); ++i) v += static_cast<double>(f.sv[i]) * (i < xs.size() ? xs[i] : 0.0);
+    for (std::size_t j = 0; j < f.lv.size(); ++j) v += static_cast<double>(f.lv[j]) * (j < gs.size() ? gs[j] : 0.0);
+    return std::max(0.0, v);
+  };
+  auto potAt = [&](const SymPot& p, double m, const std::vector<double>& xs, const std::vector<double>& gs, LinX& out) {
+    mapX(p.k, m, out);
+    for (const SymTerm& t : p.ts) {
+      double v = 1;
+      for (const Lin& f : t.fs) v *= evalF(f, xs, gs);
+      if (v != 0) mapX(t.q, m * v, out);
+    }
+  };
+  long pts = 0;
+  auto& cache = gSamplePoints;
+  auto pointsOf = [&](const Assn& prem, std::size_t nx, std::size_t ng) -> const std::vector<std::vector<double>>& {
+    std::string key = std::to_string(nx) + "/" + std::to_string(ng);
+    for (const Lin& f : prem) {
+      key += "|";
+      for (std::int64_t v : f.sv) key += std::to_string(v) + ",";
+      key += ";";
+      for (std::int64_t v : f.lv) key += std::to_string(v) + ",";
+      key += ";" + std::to_string(f.c);
+    }
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    std::vector<std::vector<double>> out;
+    std::vector<char> used(nx + ng, 0);
+    for (const Lin& f : prem) {
+      for (std::size_t i = 0; i < f.sv.size(); ++i) used[i] = used[i] || f.sv[i] != 0;
+      for (std::size_t j = 0; j < f.lv.size(); ++j) used[nx + j] = used[nx + j] || f.lv[j] != 0;
+    }
+    std::vector<std::vector<double>> dirs{std::vector<double>(nx + ng, 0.0)};
+    for (std::size_t i = 0; i < nx + ng; ++i)
+      if (used[i])
+        for (double sg : {1.0, -1.0}) {
+          std::vector<double> d(nx + ng, 0.0);
+          d[i] = sg;
+          dirs.push_back(d);
+        }
+    std::uint64_t seed = 0x9E3779B97F4A7C15ULL * (prem.size() + 1);
+    while (static_cast<int>(dirs.size()) < kPoints) {
+      std::vector<double> d(nx + ng, 0.0);
+      for (std::size_t i = 0; i < nx + ng; ++i) {
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        d[i] = static_cast<double>(static_cast<std::int64_t>((seed >> 33) % 5) - 2);
+      }
+      dirs.push_back(d);
+    }
+    if (static_cast<int>(dirs.size()) > std::max(kPoints, 1)) dirs.resize(static_cast<std::size_t>(std::max(kPoints, 1)));
+    // without a solver: interval bounds propagated through the premises (`sum a x + c <= 0`),
+    // then the variables fixed one by one at a value of their interval (least, largest or middle
+    // by the direction's sign), propagating again; a point kept if every premise holds
+    const std::size_t nv = nx + ng;
+    auto coef = [&](const Lin& f, std::size_t v) -> double {
+      if (v < nx) return v < f.sv.size() ? static_cast<double>(f.sv[v]) : 0.0;
+      return v - nx < f.lv.size() ? static_cast<double>(f.lv[v - nx]) : 0.0;
+    };
+    auto propagate = [&](std::vector<double>& lo, std::vector<double>& hi) {
+      for (int round = 0; round < 8; ++round) {
+        bool changed = false;
+        for (const Lin& f : prem) {
+          // sum a x <= -c: each variable's bound from the others' least contributions
+          double rest = -static_cast<double>(f.c), minSum = 0;
+          int inf = 0;
+          for (std::size_t v = 0; v < nv; ++v) {
+            const double a = coef(f, v);
+            if (a == 0) continue;
+            const double m = a > 0 ? a * lo[v] : a * hi[v];
+            if (std::isinf(m)) ++inf; else minSum += m;
+          }
+          if (inf > 1) continue;
+          for (std::size_t v = 0; v < nv; ++v) {
+            const double a = coef(f, v);
+            if (a == 0) continue;
+            const double mv = a > 0 ? a * lo[v] : a * hi[v];
+            if (std::isinf(mv) ? inf != 1 : inf != 0) continue;
+            const double others = std::isinf(mv) ? minSum : minSum - mv;
+            const double bnd = (rest - others) / a;
+            if (a > 0) {
+              const double nb = std::floor(bnd + 1e-9);
+              if (nb < hi[v]) hi[v] = nb, changed = true;
+            } else {
+              const double nb = std::ceil(bnd - 1e-9);
+              if (nb > lo[v]) lo[v] = nb, changed = true;
+            }
+          }
+        }
+        if (!changed) break;
+      }
+      for (std::size_t v = 0; v < nv; ++v)
+        if (lo[v] > hi[v]) return false;
+      return true;
+    };
+    std::vector<double> lo0(nv, -kBox), hi0(nv, kBox);
+    if (propagate(lo0, hi0))
+      for (const std::vector<double>& d : dirs) {
+        std::vector<double> lo = lo0, hi = hi0;
+        bool ok = true;
+        for (std::size_t v = 0; v < nv && ok; ++v) {
+          const double x = d[v] > 0 ? hi[v] : d[v] < 0 ? lo[v] : std::floor((lo[v] + hi[v]) / 2);
+          lo[v] = hi[v] = x;
+          ok = propagate(lo, hi);
+        }
+        if (!ok) continue;
+        bool holds = true;
+        for (const Lin& f : prem) {
+          double e = static_cast<double>(f.c);
+          for (std::size_t v = 0; v < nv; ++v) e += coef(f, v) * lo[v];
+          holds = holds && e <= 1e-9;
+        }
+        if (holds && std::find(out.begin(), out.end(), lo) == out.end()) out.push_back(lo);
+      }
+    return cache.emplace(key, std::move(out)).first->second;
+  };
+  for (std::size_t k = 0; k < Bs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    const SymPot& B = Bs[k];
+    const SymPot& A = sl[o.A.slot];
+    std::size_t nx = 0, ng = 0;
+    auto see = [&](const Lin& f) { nx = std::max(nx, f.sv.size()); ng = std::max(ng, f.lv.size()); };
+    for (const Lin& f : o.prem) see(f);
+    for (const SymPot* p : {&A, &B})
+      for (const SymTerm& t : p->ts)
+        for (const Lin& f : t.fs) see(f);
+    for (const std::vector<double>& x : pointsOf(o.prem, nx, ng)) {
+      std::vector<double> xs(x.begin(), x.begin() + static_cast<long>(nx)), gs(x.begin() + static_cast<long>(nx), x.end());
+      LinX row(-static_cast<double>(o.w));
+      potAt(A, 1, xs, gs, row);
+      potAt(B, -1, xs, gs, row);
+      slp.geq(row);
+      ++pts;
+    }
+  }
+  long iters = 0;
+  const long limit = std::min<long>(kSampleIterations,
+                                    static_cast<long>(kSampleWork / static_cast<double>(std::max<std::size_t>(slp.nonzeros(), 1))));
+  const BigLp::Result r = slp.solve(std::max<long>(limit, 1), kSampleSeconds, nullptr, &iters, nullptr, false);
+  if (info) {
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "%zu coefficients, %ld points, %zu nonzeros, %ld iterations", vmap.size(), pts,
+                  slp.nonzeros(), iters);
+    *info = buf;
+  }
+  return r;
+}
 std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
                                       const std::vector<Lin>& terms, const std::vector<Lin>& mults,
                                       std::size_t deg, std::string* why, bool pairs = false,
@@ -1486,7 +1671,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
              return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
            });
   };
-  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+  // the smaller potential of comparison `k`, with what its step adds
+  auto smallerOf = [&](std::size_t k) {
     const Ob& o = b.obs[k];
     SymPot B = sl[o.B.slot];
     if (o.B.sub)
@@ -1503,6 +1689,11 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
             if (termTouches(t.fs, f.xs)) B.ts.push_back(t);
       B.k.add(sl[o.keptFrom].k);
     }
+    return B;
+  };
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    const SymPot B = smallerOf(k);
     const SymPot& A = sl[o.A.slot];
     // the same factors on both sides (a potential carried over): term by term, every term being
     // at least 0 (a sufficient condition, with no case and no product of facts)
@@ -1536,6 +1727,24 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     }
     if (why) *why = "too large";
     return std::nullopt;
+  }
+  // a large program: first the comparisons at sample points (`sampleCheck`); no solution there, none here
+  static const bool noSample = std::getenv("CROSSCHECK_NO_SAMPLE") != nullptr;
+  if (!noSample && lp.vars() >= kSampleMinVars) {
+    std::vector<SymPot> Bs;
+    Bs.reserve(b.obs.size());
+    for (std::size_t k = 0; k < b.obs.size(); ++k) Bs.push_back(smallerOf(k));
+    std::string info;
+    const auto ts = std::chrono::steady_clock::now();
+    const BigLp::Result sr = sampleCheck(b, sl, Bs, &info);
+    if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "SAMPLE %zu unknowns: %s (%s, %.2f s)\n", lp.vars(),
+                   sr == BigLp::Result::Optimal ? "feasible" : sr == BigLp::Result::Infeasible ? "no solution" : "unknown",
+                   info.c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count());
+    if (sr == BigLp::Result::Infeasible) {
+      if (why) *why = "no polynomial potentials of these shapes";
+      return std::nullopt;
+    }
   }
   // the potential at the entry as small as possible, products only where needed, and of as few
   // factors as possible (each factor that is not a constant 100 times dearer: `2 x x x` is not
