@@ -1261,6 +1261,13 @@ constexpr std::size_t kPolyMultsGraph = 3;  ///< graph certificates: a value a l
 /// The largest linear program of the search with products of two terms (`refit`'s `pairs`): they
 /// matter on small nests, and larger programs took minutes (TPDB).
 constexpr std::size_t kPairWeights = 20000;
+/// The largest linear program of a search with the products of summed loop counts
+/// (`NestShapesScope`); larger ones run without them. Nests of two nests inside a loop (LU
+/// decomposition) need up to 60,000 unknowns; such programs above `kPairWeights` are first
+/// tested at sample points (`sampleCheck`), solved within `kNestWork` iterations times nonzeros
+/// (their iterations cost up to 20 ms each) and, when stopped, made again without the shapes.
+constexpr std::size_t kNestWeights = 60000;
+constexpr double kNestWork = 2e9;
 
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
@@ -1564,6 +1571,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   };
   // the shapes of each free slot (indices into `shapes`)
   std::vector<std::vector<std::size_t>> slotShapes(b.slots);
+  bool nestUsed = false;  // a product of summed loop counts offered somewhere
   // the products of `p` multipliers (multisets of their indices)
   auto multisets = [&](std::size_t p) {
     std::vector<std::vector<Lin>> out;
@@ -1614,7 +1622,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     // they make larger than `kPairWeights` unknowns runs without them (below)
     if (gNestShapes)
       for (const std::vector<Lin>& fs : *gNestShapes)
-        if (meaningful(s, fs)) note(fs);
+        if (meaningful(s, fs)) note(fs), nestUsed = true;
   }
   if (shapes.empty()) return std::nullopt;
   BigLp lp;
@@ -1722,10 +1730,10 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       continue;
     }
     if (!polyConstraints(lp, o.prem, o.w, B, A, why)) return std::nullopt;
-    if (lp.vars() > (pairs ? kPairWeights : kRefitWeights) || (gNestShapes && lp.vars() > kPairWeights)) break;
+    if (lp.vars() > (nestUsed ? kNestWeights : pairs ? kPairWeights : kRefitWeights)) break;
   }
-  if (lp.vars() > (pairs ? kPairWeights : kRefitWeights) || (gNestShapes && lp.vars() > kPairWeights)) {
-    if (gNestShapes) {  // again without the products of summed loop counts
+  if (lp.vars() > (nestUsed ? kNestWeights : pairs ? kPairWeights : kRefitWeights)) {
+    if (nestUsed) {  // again without the products of summed loop counts
       const std::vector<std::vector<Lin>>* saved = gNestShapes;
       gNestShapes = nullptr;
       auto r = refit(b, A0, Bz, known, terms, mults, deg, why, pairs, pre, scaleOut);
@@ -1823,11 +1831,14 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
                   : kRefitIterations;
   if (gRefitWorkLeft >= 0)
     iterLimit = std::min<long>(iterLimit, static_cast<long>(gRefitWorkLeft / std::max<std::size_t>(lp.vars(), 1)));
+  const bool bigNest = nestUsed && lp.vars() > kPairWeights;  // limited by work (`kNestWork`)
+  if (bigNest)
+    iterLimit = std::min<long>(iterLimit, static_cast<long>(kNestWork / std::max<std::size_t>(lp.nonzeros(), 1)));
   if (iterLimit <= 0) {
     if (why) *why = "the search gave up";
     return std::nullopt;
   }
-  const BigLp::Result res = lp.solve(iterLimit, kRefitSeconds, &x, &iters, &stopped);
+  const BigLp::Result res = lp.solve(iterLimit, kRefitSeconds, &x, &iters, &stopped, !bigNest);
   if (gRefitWorkLeft >= 0)
     gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.vars()));
   if (stopped) clockStops() += 1;
@@ -1841,6 +1852,13 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   if (res == BigLp::Result::Infeasible && !noRays) {
     RaySeen& r = gRays[mkey];
     if (++r.infeasible == 2 && !lp.farkasRay(iterLimit, kRefitSeconds, r.ray)) r.ray.clear();
+  }
+  if (res == BigLp::Result::Unknown && bigNest) {  // again without the products of summed loop counts
+    const std::vector<std::vector<Lin>>* saved = gNestShapes;
+    gNestShapes = nullptr;
+    auto r = refit(b, A0, Bz, known, terms, mults, deg, why, pairs, pre, scaleOut);
+    gNestShapes = saved;
+    return r;
   }
   if (res != BigLp::Result::Optimal) {
     if (why) *why = res == BigLp::Result::Infeasible ? "no polynomial potentials of these shapes" : "the search gave up";
