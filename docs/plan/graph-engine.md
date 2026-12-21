@@ -634,5 +634,16 @@ minute in `BigLp`'s retries; with iterations times nonzeros at most 1e9, no retr
 backstop, gcov69 against gcov64: every bound the same, `minver` 395 s to 309 s CPU, TACLeBench
 1,539 s to 1,500 s, TPDB 10,485 s to 10,514 s, the tests 1,890 s to 2,039 s (`graph`, `recursion`
 about 10% higher, near the machine's noise). It misses infeasibilities that come from the form of
-the certificates rather than from the points (TPDB `nestedLoop`: 2 of 11). Next: whether the
-solver's proofs of infeasibility (Farkas rays) carry over from one search to the next.
+the certificates rather than from the points (TPDB `nestedLoop`: 2 of 11).
+
+Proofs of infeasibility reused (2026-12-21, run gcov70). The recursive bound search solves the
+same programs again and again with other guesses of the bound: on the `recursion` tests 2,034
+programs of 78 shapes. When a matrix (`BigLp::matrixKey`) has had no solution twice, `refit` asks
+HiGHS for a Farkas ray (`farkasRay`, without presolve) and later programs with the same matrix
+are first tested against it (`refutedBy`: the combination of the rows has no solution within the
+variables' bounds, with a margin). It skipped 663 solves there (solve time 104 s to 75 s); only 4
+to 10 per shape, as the infeasibility depends on the guessed bound, which grows. A version that
+left the rows of the guessed bound out of the proof found the same ones. gcov70 against gcov69:
+every bound the same, CPU the tests 2,039 s to 1,881 s, TACLeBench 1,500 s to 1,415 s, TPDB
+10,514 s to 10,042 s (partly the machine's load). `CROSSCHECK_NO_RAYS` disables it. Rays for
+diagnosis (which comparison lacks a term) stay a research item.
