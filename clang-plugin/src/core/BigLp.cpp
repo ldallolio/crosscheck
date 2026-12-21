@@ -28,7 +28,7 @@ void BigLp::row(const LinX& e, double lo, double hi) {
 }
 
 BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>* x, long* used,
-                           bool* stopped) const {
+                           bool* stopped, bool retry) const {
   HighsLp lp;
   lp.num_col_ = static_cast<HighsInt>(lo_.size());
   lp.num_row_ = static_cast<HighsInt>(rowLo_.size());
@@ -67,7 +67,7 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   // a numerical failure of the simplex (status unknown well below the limits): again without
   // presolve, then by the interior point method (with crossover, so a vertex)
   long spent = static_cast<long>(h.getInfo().simplex_iteration_count);
-  if (!mip && st == HighsModelStatus::kUnknown)
+  if (!mip && retry && st == HighsModelStatus::kUnknown)
     for (const char* how : {"nopresolve", "ipm"}) {
       Highs g;
       g.setOptionValue("output_flag", false);
