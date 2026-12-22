@@ -714,3 +714,12 @@ Summation for `ludcmp_test`, three routes measured and set aside (2026-12-22, no
 What remains for it: the constructive summation (each loop's cost computed innermost first as a
 polynomial, potentials given to the checker rather than searched), or a prover with larger
 weights; neither is small.
+
+Karr's affine equalities (2026-12-22, local branch `karr-setaside`, not merged): the affine hull of
+the states at each node (Karr 1976, in the form of Mueller-Olm and Seidl 2004: a point and a basis
+of directions, whole numbers, assignments exact, tests ignored, anything else forgets what it
+writes), its equalities offered as relational candidates of the second attempt (with `pairC`).
+gcov82 against gcov81: nothing lower, TPDB MenloPark lost (its pairs pushed out under the cap),
+TPDB 5% more CPU. The equalities it finds are almost all candidates already (assignment
+equalities, copies `y = x + c`, constants). Its use would be to replace those generators by one
+(a simplification, not a gain); not done.
