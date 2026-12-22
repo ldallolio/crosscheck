@@ -197,6 +197,7 @@ std::optional<LinCert> linCert(const Ctx& cx, const Dec& dec, const Lin& f) {
     if (!m.empty()) return std::nullopt;
     k = v;
   }
+  if (k > static_cast<__int128>(UINT64_MAX)) return std::nullopt;
   if (k > 0) c.cs.push_back({static_cast<std::uint64_t>(k), {}});
   else if (k < 0) {
     if (-k >= static_cast<__int128>(c.n)) return std::nullopt;
@@ -298,10 +299,20 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
       t->kind = CaseTreeC::Leaf;
       t->n = lc->n;
       t->r = lc->r;
+      bool fits = true;  // the weights are 64 bits: a product beyond them is no certificate
       for (const auto& [q, idx] : tele)
-        if (q != 0) t->cs.push_back({q * lc->n, idx});
+        if (q != 0) {
+          const unsigned __int128 c = static_cast<unsigned __int128>(q) * lc->n;
+          fits = fits && c <= UINT64_MAX;
+          t->cs.push_back({static_cast<std::uint64_t>(c), idx});
+        }
       for (const auto& c : lc->cs) t->cs.push_back(c);
-      if (auto v = verified(t)) return v;
+      if (!fits) {
+        if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+          std::fprintf(stderr, "POLYCERT weights beyond 64 bits (n = %llu)\n", static_cast<unsigned long long>(lc->n));
+      } else if (auto v = verified(t)) {
+        return v;
+      }
     }
   // `rest = sum c * product of facts` over the premises and the signs (no atom)
   const std::size_t nF = nP + nD, d = std::max<std::size_t>(degree(rest), 1);
@@ -375,7 +386,15 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
     prm.set("rlimit", 20000000u);
     sol.set(prm);
     auto num = [&](__int128 v) {
-      const std::string t = std::to_string(static_cast<long long>(v));
+      // in full: a coefficient beyond 64 bits is not cut
+      std::string t;
+      {
+        const bool neg = v < 0;
+        unsigned __int128 u = neg ? static_cast<unsigned __int128>(-(v + 1)) + 1 : static_cast<unsigned __int128>(v);
+        do t.insert(t.begin(), static_cast<char>('0' + static_cast<int>(u % 10))), u /= 10;
+        while (u != 0);
+        if (neg) t.insert(t.begin(), '-');
+      }
       return whole ? ctx.int_val(t.c_str()) : ctx.real_val(t.c_str());
     };
     std::vector<z3::expr> cv;
@@ -425,10 +444,23 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
   t->r = static_cast<std::uint64_t>(val.back().first * (n / val.back().second));
   val.pop_back();
   if (t->r >= t->n) return cx.why = "internal: a slack that is not below the scale", nullptr;
+  // the weights are 64 bits: a product beyond them is no certificate
+  auto weight = [&](__int128 c) -> std::optional<std::uint64_t> {
+    if (c < 0 || c > static_cast<__int128>(UINT64_MAX)) return std::nullopt;
+    return static_cast<std::uint64_t>(c);
+  };
   for (const auto& [q, idx] : tele)
-    if (q != 0) t->cs.push_back({q * static_cast<std::uint64_t>(n), idx});
+    if (q != 0) {
+      const auto c = weight(static_cast<__int128>(q) * n);
+      if (!c) return cx.why = "a weight out of range", nullptr;
+      t->cs.push_back({*c, idx});
+    }
   for (std::size_t i = 0; i < prods.size(); ++i)
-    if (val[i].first != 0) t->cs.push_back({static_cast<std::uint64_t>(val[i].first * (n / val[i].second)), prods[i]});
+    if (val[i].first != 0) {
+      const auto c = weight(static_cast<__int128>(val[i].first) * (n / val[i].second));
+      if (!c) return cx.why = "a weight out of range", nullptr;
+      t->cs.push_back({*c, prods[i]});
+    }
   return verified(t);
 }
 
