@@ -723,3 +723,10 @@ gcov82 against gcov81: nothing lower, TPDB MenloPark lost (its pairs pushed out 
 TPDB 5% more CPU. The equalities it finds are almost all candidates already (assignment
 equalities, copies `y = x + c`, constants). Its use would be to replace those generators by one
 (a simplification, not a gain); not done.
+Karr's equalities instead of the assignment equalities and their carrying (2026-12-22, the
+simplification; gcov83 against gcov81, not merged): binary search lost in TACLeBench and in the
+tests (`bsearch`), TPDB `alain` higher, TPDB 4% more CPU. The candidates are checked on the copies
+of the nodes (by the signs of tests), where `lo = mid + 1` still holds on its branch; Karr's
+analysis on the graph itself joins the branches first and loses it. The old rule proposes the
+equality without knowing where it holds, which is what the copies need. Karr would have to run on
+the copied graph, which exists only inside the search; not done.
