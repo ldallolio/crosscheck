@@ -969,6 +969,7 @@ struct Annotator {
 
 constexpr std::size_t kCandidates = 64;
 constexpr std::size_t kNestShapes = 60;   ///< products of summed loop counts (`nestShapes`)
+constexpr std::size_t kLoopTermsFit = 8;  ///< loop terms the linear search takes (`kTerms` in PotSynth.cpp)
 constexpr std::size_t kPairCands = 6;     ///< pairs of variables of a loop set to constants before it
 constexpr std::size_t kStepTerms = 6;     ///< terms of a loop's tests before one of its steps
 constexpr std::size_t kEntryTerms = 4;    ///< terms of a loop's tests at its entry
@@ -1464,6 +1465,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   std::vector<int> loopDepths;  // the loops around the loop of each of `loopTerms`
   std::vector<Lin> exitTerms;   // those of tests that leave an inner loop (for the search by parts)
   std::vector<Lin> guardTerms;  // those of loop guards: the test whose other branch leaves the loop
+  std::vector<Lin> guardsFirst;  // `loopTerms` with the guards first, when they do not all fit
+  std::vector<int> guardsFirstDepths;
   {
     std::vector<int> outDepth(N, 0), minDepth(N, 1 << 30);
     for (std::size_t i = 0; i < gb.es.size(); ++i) {
@@ -1482,6 +1485,29 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
           } else
             testTerms.push_back(gap);
         }
+    }
+    // more loop terms than the search takes (`kLoopTermsFit`, the linear search's 8): the same terms
+    // with the loops' guards first (`k <= i` before `i != 0`), then the other tests inside loops,
+    // those that leave an inner loop last, for one more refinement for precision (below), kept when
+    // lower. With two nests in one loop the guards of the second were left out (`n - j + 1`,
+    // `i - k + 1` behind `1 - i`, `i`, `j - n`). Not in the first search: the order of the terms also
+    // picks among those with one linear part, and other bounds then changed both ways (gcov74).
+    std::vector<Lin> parts;  // the loop terms' distinct linear parts
+    for (const Lin& t : loopTerms)
+      if (std::none_of(parts.begin(), parts.end(), [&](const Lin& q) { return q.sv == t.sv && q.lv == t.lv; }))
+        parts.push_back(t);
+    if (parts.size() > kLoopTermsFit) {
+      std::vector<Lin> a[3];
+      std::vector<int> d[3];
+      for (std::size_t i = 0; i < loopTerms.size(); ++i) {
+        const Lin& t = loopTerms[i];
+        const bool guard = std::find(guardTerms.begin(), guardTerms.end(), t) != guardTerms.end();
+        const bool stays = std::count(exitTerms.begin(), exitTerms.end(), t) < std::count(loopTerms.begin(), loopTerms.end(), t);
+        const int c = guard ? 0 : stays ? 1 : 2;
+        a[c].push_back(t), d[c].push_back(loopDepths[i]);
+      }
+      for (int c : {1, 2}) a[0].insert(a[0].end(), a[c].begin(), a[c].end()), d[0].insert(d[0].end(), d[c].begin(), d[c].end());
+      if (a[0] != loopTerms) guardsFirst = std::move(a[0]), guardsFirstDepths = std::move(d[0]);
     }
   }
   // Products of summed loop counts (`NestShapesScope`): summing an inner loop's count over the
@@ -2991,6 +3017,22 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                             !rf ? "none" : better ? "kept" : "not lower");
       if (better && !lower) return std::move(*rf);
       if (better) r = std::move(rf);
+    }
+    // with the loops' guards first among the loop terms (`guardsFirst`), kept when lower
+    if (!guardsFirst.empty()) {
+      std::swap(loopTerms, guardsFirst), std::swap(loopDepths, guardsFirstDepths);
+      std::optional<GraphCertResult> rg;
+      {
+        LoopConstsScope scope;
+        std::string wg;
+        rg = attempt(preds, wg, true);
+      }
+      std::swap(loopTerms, guardsFirst), std::swap(loopDepths, guardsFirstDepths);
+      const GraphCertResult& best = lower ? *r : r0;
+      const bool better = rg && betterThan(best, *rg);
+      if (dbg) std::fprintf(stderr, "[graph] refinement for precision with the guards first: %s\n",
+                            !rg ? "none" : better ? "kept" : "not lower");
+      if (better) r = std::move(rg), lower = true;
     }
     // when that gives nothing lower: again with terms paid by larger terms (`DominanceScope`; tried
     // with the usual search first, whose optimum it may move)

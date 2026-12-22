@@ -669,6 +669,17 @@ std::uint64_t& clockStops() {
   static thread_local std::uint64_t n = 0;
   return n;
 }
+/// A query or solve stopped by the clock rather than by its work limit: counted, and with
+/// `CROSSCHECK_CLOCK_LOG=FILE` one line per stop appended to FILE (the source line of the stop),
+/// so that a run can show that no answer depended on the machine's speed.
+void noteClockStop(int line) {
+  clockStops() += 1;
+  if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); f && *f)
+    if (std::FILE* out = std::fopen(f, "a")) {
+      std::fprintf(out, "clock stop at PotSynth.cpp:%d\n", line);
+      std::fclose(out);
+    }
+}
 
 constexpr std::uint64_t kQueryWork = 150000000, kFunctionWork = 160000000, kImproveWork = 1000000;
 constexpr std::uint64_t kLinearWork = 20000000;   ///< of each linear search
@@ -761,7 +772,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
     opt.set(p);
     const std::uint64_t before = z3limits::used(opt);
     const z3::check_result r = z3limits::check(opt);
-    if (r == z3::unknown && z3limits::used(opt) - before < lim) clockStops() += 1;
+    if (r == z3::unknown && z3limits::used(opt) - before < lim) noteClockStop(__LINE__);
     const std::uint64_t used = z3limits::used(opt) - before;
     work -= std::min(work, std::max<std::uint64_t>(used, 1));
     return r;
@@ -1015,7 +1026,7 @@ std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n,
     const std::uint64_t before = z3limits::used(opt);
     const z3::check_result r = z3limits::check(opt);
     const std::uint64_t used = z3limits::used(opt) - before;
-    if (r == z3::unknown && used < lim) clockStops() += 1;
+    if (r == z3::unknown && used < lim) noteClockStop(__LINE__);
     work -= std::min(work, std::max<std::uint64_t>(used, 1));
     return r;
   };
@@ -1387,6 +1398,7 @@ BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const
     }
   };
   long pts = 0;
+  std::vector<std::pair<std::size_t, std::vector<double>>> rowOf;  // each row's comparison and point
   auto& cache = gSamplePoints;
   auto pointsOf = [&](const Assn& prem, std::size_t nx, std::size_t ng) -> const std::vector<std::vector<double>>& {
     std::string key = std::to_string(nx) + "/" + std::to_string(ng);
@@ -1504,6 +1516,7 @@ BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const
       potAt(A, 1, xs, gs, row);
       potAt(B, -1, xs, gs, row);
       slp.geq(row);
+      rowOf.push_back({k, x});
       ++pts;
     }
   }
@@ -1511,6 +1524,44 @@ BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const
   const long limit = std::min<long>(kSampleIterations,
                                     static_cast<long>(kSampleWork / static_cast<double>(std::max<std::size_t>(slp.nonzeros(), 1))));
   const BigLp::Result r = slp.solve(std::max<long>(limit, 1), kSampleSeconds, nullptr, &iters, nullptr, false);
+  // diagnosis (`CROSSCHECK_SAMPLE_WHY=1`): the comparisons that the proof of no solution combines,
+  // with the weight of each and the point of its largest row: those whose shapes cannot meet
+  if (const char* d = std::getenv("CROSSCHECK_SAMPLE_WHY"); r == BigLp::Result::Infeasible && d && *d == '1') {
+    std::vector<double> y;
+    if (slp.farkasRay(kSampleIterations, kSampleSeconds, y)) {
+      std::map<std::size_t, std::pair<double, std::size_t>> byOb;  // comparison -> total, largest row
+      for (std::size_t i = 0; i < y.size() && i < rowOf.size(); ++i) {
+        if (std::abs(y[i]) < 1e-9) continue;
+        auto& e = byOb[rowOf[i].first];
+        if (std::abs(y[i]) > (e.first == 0 ? 0 : std::abs(y[e.second]))) e.second = i;
+        e.first += std::abs(y[i]);
+      }
+      std::fprintf(stderr, "WHY %zu comparisons in the proof of no solution\n", byOb.size());
+      for (const auto& [k, e] : byOb) {
+        const Ob& o = b.obs[k];
+        std::fprintf(stderr, "WHY  comparison %zu: slot %d -> %d, cost %llu, weight %.3g, at", k, o.A.slot, o.B.slot,
+                     static_cast<unsigned long long>(o.w), e.first);
+        for (double v : rowOf[e.second].second) std::fprintf(stderr, " %g", v);
+        std::fprintf(stderr, "\n");
+        std::string pr, ta, tb;
+        for (const Lin& f : o.prem) pr += linString(f, {}) + " <= 0; ";
+        auto terms = [](const SymPot& p) {
+          std::string t;
+          for (const SymTerm& u : p.ts) {
+            t += "(";
+            for (const Lin& f : u.fs) t += linString(f, {}) + " ";
+            t += ") ";
+          }
+          return t;
+        };
+        if (o.B.sub) pr += " [x" + std::to_string(o.B.x) + " := " + linString(toLin(o.B.a), {}) + "]";
+        std::fprintf(stderr, "WHY    premises %s\nWHY    before: %s\nWHY    after: %s\n", pr.c_str(),
+                     terms(sl[o.A.slot]).c_str(), terms(Bs[k]).c_str());
+      }
+    } else {
+      std::fprintf(stderr, "WHY no proof obtained\n");
+    }
+  }
   if (info) {
     char buf[160];
     std::snprintf(buf, sizeof buf, "%zu coefficients, %ld points, %zu nonzeros, %ld iterations", vmap.size(), pts,
@@ -1841,7 +1892,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   const BigLp::Result res = lp.solve(iterLimit, kRefitSeconds, &x, &iters, &stopped, !bigNest);
   if (gRefitWorkLeft >= 0)
     gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.vars()));
-  if (stopped) clockStops() += 1;
+  if (stopped) noteClockStop(__LINE__);
   if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
     std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s, %ld iterations: %s\n",
                  shapes.size(), b.slots, b.obs.size(), lp.vars(), lp.rows(), buildS,
@@ -2658,11 +2709,11 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             std::fprintf(stderr, "[lin] whole coefficients cost %.0f against %.0f: fractions rounded instead\n",
                          cost(xi), cost(xs));
         }
-        if (stoppedI) clockStops() += 1;
+        if (stoppedI) noteClockStop(__LINE__);
       }
     }
     tl.frozen = true;
-    if (stopped) clockStops() += 1;
+    if (stopped) noteClockStop(__LINE__);
     work -= std::min<std::uint64_t>(work, static_cast<std::uint64_t>(iters) * 100 + 1);
     none = res == BigLp::Result::Infeasible;
     if (none && coreDbg) {
@@ -2730,7 +2781,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     const std::uint64_t before = z3limits::used(opt);
     const z3::check_result res = z3limits::check(opt);
     const std::uint64_t used = z3limits::used(opt) - before;
-    if (res == z3::unknown && used < work) clockStops() += 1;
+    if (res == z3::unknown && used < work) noteClockStop(__LINE__);
     work -= std::min(work, std::max<std::uint64_t>(used, 1));
     if (res != z3::sat) return linDebug(res == z3::unsat ? "no solution (z3)" : "no answer (z3)"), std::nullopt;
     md = opt.get_model();
@@ -2785,6 +2836,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         ex.set(pe);
         const std::uint64_t before3 = z3limits::used(ex);
         const z3::check_result r3 = z3limits::check(ex);
+        if (r3 == z3::unknown && z3limits::used(ex) - before3 < work) noteClockStop(__LINE__);
         work -= std::min(work, std::max<std::uint64_t>(z3limits::used(ex) - before3, 1));
         if (r3 == z3::sat) {
           const z3::model m3 = ex.get_model();
@@ -2889,7 +2941,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       const std::uint64_t before2 = z3limits::used(opt);
       const z3::check_result r2 = z3limits::check(opt);
       const std::uint64_t used2 = z3limits::used(opt) - before2;
-      if (r2 == z3::unknown && used2 < work) clockStops() += 1;
+      if (r2 == z3::unknown && used2 < work) noteClockStop(__LINE__);
       work -= std::min(work, std::max<std::uint64_t>(used2, 1));
       if (r2 != z3::sat)
         return linDebug(r2 == z3::unsat ? "fractions too large; no whole coefficients"
@@ -3251,7 +3303,7 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
   const std::uint64_t before = z3limits::used(opt);
   const z3::check_result res = z3limits::check(opt);
   const std::uint64_t used = z3limits::used(opt) - before;
-  if (res == z3::unknown && used < work) clockStops() += 1;
+  if (res == z3::unknown && used < work) noteClockStop(__LINE__);
   work -= std::min(work, std::max<std::uint64_t>(used, 1));
   if (res != z3::sat) return std::nullopt;
   z3::model md = opt.get_model();
@@ -3536,7 +3588,7 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
   int status = 0;
   while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
   }
-  if (WIFSIGNALED(status)) clockStops() += 1;
+  if (WIFSIGNALED(status)) noteClockStop(__LINE__);
   if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1' && (!WIFEXITED(status) || WEXITSTATUS(status) != 0))
     std::fprintf(stderr, "[lin] search process: %s %d\n", WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;

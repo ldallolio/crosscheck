@@ -39,6 +39,25 @@ CROSSCHECK_REALTIME int guarded(CROSSCHECK_RANGE(0, 99) int n) {
     }
   return w;
 }
+// Two nests in one loop (the shape of LU decomposition): more loop terms than the search takes,
+// so the loops' guards are tried first in one more attempt (without it, 14,643,887 against
+// 2,075,243).
+CROSSCHECK_REALTIME int twoInner(CROSSCHECK_RANGE(0, 99) int n) {
+  int w = 0;
+  for (int i = 0; i < n; i++) {
+    for (int j = i + 1; j <= n; j++) {
+      w = j;
+      if (i != 0)
+        for (int k = 0; k < i; k++) w -= k;
+      w++;
+    }
+    for (int j = i + 1; j <= n; j++) {
+      for (int k = 0; k <= i; k++) w -= k;
+      w++;
+    }
+  }
+  return w;
+}
 // An inner loop from 0 to the outer counter: its entry bound grows while the outer
 // potential falls; certified with the node `whileUp` (Lean `upOk`, `uploop_sound`), in
 // whose body the logical variable is what the outer potential has lost (`k - pot`).
