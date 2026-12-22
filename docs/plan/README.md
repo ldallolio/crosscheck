@@ -541,6 +541,29 @@ certify the network with exact numbers, not its floating-point computation; this
   networks; (b) lazy splitting of signs in the generator's linear search, which now splits every
   open sign up front up to a limit (`kPlainCases`; TPDB `heapsort`'s refinement was refused at 251
   cases for 250).
+- **Tropical (max-plus) foundations** (added 2026-12-22 at the author's request; prior work to be
+  read before anything goes into a paper):
+  (a) *Theory, Paper I.* The worst-case cost from a state is the least solution of a max-plus
+  Bellman equation (`V s = max over steps (w + V s')`); potentials are its supersolutions and the
+  certificates' Farkas multipliers the dual witnesses, of which Legendre-Fenchel duality is the
+  general form. Restate the three ideas of Paper I (least element, potentials, checked derivations)
+  and the cycle bounds of Paper III (IPET: a longest path, its dual potentials) in this language if
+  it shortens them. To read: idempotent analysis and max-plus spectral theory (Maslov; Akian,
+  Gaubert, Quadrat).
+  (b) *Max-of-affine potentials, and min by DC decomposition.* Potentials are sums of `max(0, e)`, a
+  small class of tropical polynomials; `max(e1, e2, ...)` would express phase loops and piecewise
+  ranking functions (now copies by signs), and `min(a, b) = a + b - max(a, b)` bounds such as "the
+  first of two exits". The checker already splits comparisons into cases (an extension with a Lean
+  proof); the search becomes bilinear, for which DC programming (DCA) is an untrusted heuristic.
+  Targets: TPDB phase loops and loops with two exits.
+  (c) *Invariants by policy iteration* (Gaubert, Goubault and co-authors; tropical polyhedra as an
+  abstract domain, Allamigeon, Gaubert, Goubault): exact max-of-affine invariants without widening,
+  with Karr's equalities (step 2 of `graph-engine.md`), instead of the lists of candidates.
+  Considered and set aside: soft-min/soft-max (log-sum-exp) in certificates, which must be exact
+  (it fits expected or risk-sensitive cost, a different problem; the search is already an exact
+  linear program); hypo-convergence formalized in Lean (the right notion for limits of
+  approximations, but the prefix semantics already bounds diverging runs without limits, and mathlib
+  has little on epi-convergence): a remark in the paper at most.
 
 ## Packaging (deferred by the author on 2026-11-28)
 

@@ -657,3 +657,24 @@ to 22.46M, `ludcmp_test@1` 3,647 to 3,548, TPDB counterex1b; CPU the tests and T
 TACLeBench 1,415 s to 1,503 s (`ludcmp` +46 s, `minver` +34 s). The shapes rewritten back
 through the assignments before a nest (gcov66) were measured again with it (gcov71): no further
 gain, the tests 10% more CPU (`triangular` 52 s to 143 s); left out.
+
+Clock stops counted (2026-12-22, run gcov73, `CROSSCHECK_CLOCK_LOG=FILE`: one line per query or
+solve stopped by the clock rather than by its work limit). HiGHS's clock and Z3's never fired in
+the whole regression, so the planned HiGHS patch (deterministic ticks) is not needed. The only
+stops: the linear search's child process at its 20 s of CPU time (`kLinearSeconds`, Z3's simplex
+not obeying its limits while fractions grow), 17 times in 7 programs (`fft` 6, `unsigned` 3,
+LarrazOliverasRodriguez-CarbonellRubio Fig1 3, `crc_table` 2, three with 1), none changing a
+bound in that run; a much slower machine could. Next there: such searches by HiGHS with exact
+re-checking, or a work count Z3 obeys.
+
+Why a search has no solution (2026-12-22, `CROSSCHECK_SAMPLE_WHY=1`): when the sample program has
+none, HiGHS's proof of it (a Farkas ray) names the comparisons it combines, usually two or three, at
+one point. On `ludcmp_test` it showed the terms of the second nest's loops missing: with two nests
+in one loop the loop terms outnumber the 8 the search takes, and tests such as `1 - i` of
+`if (i != 0)` came first. Now one more refinement with each loop's guard first, kept when lower
+(gcov75 against gcov73: nothing else changed; test `twoInner` 14,643,887 to 2,075,243). Measured and
+left: that order in every search (gcov74: 17 lower, 11 higher, `ludcmp_main` 3,552 to 11.7M as
+`ludcmp_test@1` was lost); guards that differ by a constant merged into the larger (`fir2dim_init`,
+`iir_init`, `sha_transform` higher). `ludcmp_test` itself stays at 22.46M: with its guards its
+searches have 110,000 to 180,000 unknowns; at that size (work 5e10) HiGHS solves them in 3-7 s, but
+the rounding's proofs and the following search then fail. Next: those stages.
