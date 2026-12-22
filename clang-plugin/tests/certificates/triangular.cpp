@@ -58,6 +58,27 @@ CROSSCHECK_REALTIME int twoInner(CROSSCHECK_RANGE(0, 99) int n) {
   }
   return w;
 }
+// The same, then a triangle (the shape of TACLeBench `ludcmp_test`): the cubic potential's
+// coefficients, snapped to fractions of the divisor 22,308, miss one comparison by 1 / 22,308;
+// a constant added to its larger side (`repairConstants`) proves it (11,734,002 before, 2,135,343).
+CROSSCHECK_REALTIME int twoPhase(CROSSCHECK_RANGE(0, 99) int n) {
+  int w = 0;
+  for (int i = 0; i < n; i++) {
+    for (int j = i + 1; j <= n; j++) {
+      w = j;
+      if (i != 0)
+        for (int k = 0; k < i; k++) w -= k;
+      w++;
+    }
+    for (int j = i + 1; j <= n; j++) {
+      for (int k = 0; k <= i; k++) w -= k;
+      w++;
+    }
+  }
+  for (int i = 1; i <= n; i++)
+    for (int j = 0; j < i; j++) w += j;
+  return w;
+}
 // An inner loop from 0 to the outer counter: its entry bound grows while the outer
 // potential falls; certified with the node `whileUp` (Lean `upOk`, `uploop_sound`), in
 // whose body the logical variable is what the outer potential has lost (`k - pot`).

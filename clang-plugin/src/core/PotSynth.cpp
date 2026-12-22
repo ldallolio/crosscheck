@@ -1276,9 +1276,9 @@ constexpr std::size_t kPairWeights = 20000;
 /// (`NestShapesScope`); larger ones run without them. Nests of two nests inside a loop (LU
 /// decomposition) need up to 60,000 unknowns; such programs above `kPairWeights` are first
 /// tested at sample points (`sampleCheck`), solved within `kNestWork` iterations times nonzeros
-/// (their iterations cost up to 20 ms each) and, when stopped, made again without the shapes.
+/// (their iterations cost up to 20 ms each; 3e9: two nests followed by a triangle, test `twoPhase`, needs 2.04e9 in 3 s; at 1e10, other searches of 50,000 unknowns ran 10 s each) and, when stopped, made again without the shapes.
 constexpr std::size_t kNestWeights = 60000;
-constexpr double kNestWork = 2e9;
+constexpr double kNestWork = 3e9;
 
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
@@ -1329,6 +1329,79 @@ bool provedAll(const Builder& b, const std::vector<Pot>& v, std::uint64_t scale 
     }
   }
   return true;
+}
+
+/// The answer of a linear program snapped to fractions may miss a comparison by a few units of the
+/// divisor (`scale`): floating point (TACLeBench `ludcmp_test`'s nests, 1 in 22,308 at `n = 99`).
+/// Each comparison not proved gets the smallest power of two up to `8 scale` added to the constant
+/// of its larger side that proves it, and the comparisons with that slot on their smaller side are
+/// proved again (the constants propagate towards the entry); `v` changed only when all are proved. The number grows by a few
+/// units at most; the certificates prove every comparison as before.
+bool repairConstants(const Builder& b, std::vector<Pot>& v, std::uint64_t scale) {
+  std::vector<Pot> r = v;
+  auto proves = [&](const Ob& o, const Pot& A) {
+    Pot Bv = r[o.B.slot];
+    if (o.B.sub) {
+      for (Lin& e : Bv.es) e = substT(e, o.B.x, o.B.a);
+      for (auto& t : Bv.po)
+        for (Lin& e : t.second) e = substT(e, o.B.x, o.B.a);
+    }
+    return polyCertificate(o.prem, o.w * scale, toPP({}, Bv), toPP({}, A), nullptr);
+  };
+  // a worklist: raising the constant of a slot can only break the comparisons where it is the
+  // smaller side
+  std::vector<std::vector<std::size_t>> below(static_cast<std::size_t>(b.slots));
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    if (o.A.sub || !o.extra.empty()) return false;
+    below[static_cast<std::size_t>(o.B.slot)].push_back(k);
+  }
+  std::vector<std::size_t> work;
+  std::vector<bool> queued(b.obs.size(), true);
+  for (std::size_t k = b.obs.size(); k-- > 0;) work.push_back(k);
+  std::uint64_t added = 0;
+  std::size_t proofs = 0;
+  const std::size_t maxProofs = 2 * b.obs.size() + 256;  // a repair is for a few comparisons
+  while (!work.empty()) {
+    const std::size_t k = work.back();
+    work.pop_back();
+    queued[k] = false;
+    const Ob& o = b.obs[k];
+    if (++proofs > maxProofs) return false;
+    if (proves(o, r[o.A.slot])) continue;
+    if (o.A.slot == o.B.slot) return false;
+    // one unit first (most often enough), then the largest constant (a comparison it does not prove
+    // is no rounding loss: given up at once), then the smallest power of two by bisection
+    auto provesWith = [&](int e) {
+      Pot A = r[o.A.slot];
+      A.k += std::uint64_t{1} << e;
+      ++proofs;
+      return proves(o, A);
+    };
+    int hi = 0;
+    while ((std::uint64_t{1} << (hi + 1)) <= 8 * scale && hi < 60) ++hi;
+    int lo = 0;  // not proved with 2^lo
+    if (provesWith(0)) hi = 0, lo = -1;  // most often one unit is missing
+    else if (hi == 0 || !provesWith(hi)) return false;
+    while (hi - lo > 1) {
+      if (proofs > maxProofs) return false;
+      const int mid = (lo + hi) / 2;
+      (provesWith(mid) ? hi : lo) = mid;
+    }
+    r[o.A.slot].k += std::uint64_t{1} << hi, added += std::uint64_t{1} << hi;
+    for (std::size_t q : below[static_cast<std::size_t>(o.A.slot)])
+      if (!queued[q]) queued[q] = true, work.push_back(q);
+  }
+  if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1' && added > 0)
+    std::fprintf(stderr, "REPAIR constants: %llu added over the divisor %llu (%zu proofs)\n", (unsigned long long)added,
+                 (unsigned long long)scale, proofs);
+  v = std::move(r);
+  return true;
+}
+
+/// Every comparison proved, else proved after `repairConstants` (which then changes `v`).
+bool provedOrRepaired(const Builder& b, std::vector<Pot>& v, std::uint64_t scale) {
+  return provedAll(b, v, scale) || (scale > 1 && repairConstants(b, v, scale));
 }
 
 /// Polynomial potentials (flat: `k`, `es`, `po`; Lean `QPot`, Paper I `prop:pot-poly`), in the
@@ -1961,7 +2034,13 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // each coefficient rounded up (`up`), else all over the common denominator `D`
   auto build = [&](bool up) {
     auto coef = [&](const LinX& e) -> std::int64_t {
-      return up ? static_cast<std::int64_t>(std::ceil(valueOf(e) - 1e-6)) : scaledOf(e);
+      // rounded up from the fraction the answer is snapped to: a few millionths of floating point
+      // noise are 0, not a whole term (`(n - j + 1)^2` at 2e-6)
+      if (up) {
+        const auto [n, d] = frac(valueOf(e));
+        return n <= 0 ? 0 : (n + d - 1) / d;
+      }
+      return scaledOf(e);
     };
     std::vector<Pot> out;
     for (int s = 0; s < b.slots; ++s) {
@@ -1982,6 +2061,27 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // Only with products of two terms (small programs, `kPairWeights`).
   if (D > 1 && pairs) {
     std::vector<Pot> up = build(true);
+    // a slot that is a constant only (a number before what follows it: the entry's bound) raised to
+    // the largest value of the potential after it, under that comparison's premises, plus its cost:
+    // rounding the coefficients up raised that potential (`210 n^2` for 209.98 with `n <= 99`)
+    for (int round = 0; round < b.slots; ++round) {
+      bool changed = false;
+      for (const Ob& o : b.obs) {
+        Pot& A = up[static_cast<std::size_t>(o.A.slot)];
+        if (o.A.sub || !o.extra.empty() || !o.extra2.empty() || o.keptFrom >= 0 || !A.es.empty() || !A.po.empty() ||
+            !A.hi.empty() || !A.mo.empty() || !A.ex.empty() || !A.lg.empty())
+          continue;
+        Pot Bv = up[static_cast<std::size_t>(o.B.slot)];
+        if (o.B.sub) {
+          for (Lin& e : Bv.es) e = substT(e, o.B.x, o.B.a);
+          for (auto& t : Bv.po)
+            for (Lin& e : t.second) e = substT(e, o.B.x, o.B.a);
+        }
+        const auto nb = numericBound(o.prem, Bv);
+        if (nb && nb->first + o.w > A.k && nb->first + o.w >= nb->first) A.k = nb->first + o.w, changed = true;
+      }
+      if (!changed) break;
+    }
     if (provedAll(b, up)) {
       // unless the exact coefficients over `D` give a lower number (test `bubble`: 9.5 per square
       // rounded up to 10, 99,805 instead of 94,845)
@@ -2023,7 +2123,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       maxDen = 100000;
       D = *D1;
       std::vector<Pot> fine = build(false);
-      if (provedAll(b, fine, static_cast<std::uint64_t>(D))) {
+      if (provedAll(b, fine, static_cast<std::uint64_t>(D)) || repairConstants(b, fine, static_cast<std::uint64_t>(D))) {
         if (scaleOut && D > 1) *scaleOut = static_cast<std::uint64_t>(D);
         return fine;
       }
@@ -4310,9 +4410,9 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           // the first only when it has a number and is proved, unless the second is proved too
           // and has a smaller number
           bool first = false;
-          if (const auto n1 = v ? numOf((*v)[A0], vScale) : std::nullopt; n1 && provedAll(b, *v, vScale)) {
+          if (const auto n1 = v ? numOf((*v)[A0], vScale) : std::nullopt; n1 && provedOrRepaired(b, *v, vScale)) {
             const auto n2 = numOf((*w)[A0], wScale);
-            first = !(n2 && *n2 < *n1 && provedAll(b, *w, wScale));
+            first = !(n2 && *n2 < *n1 && provedOrRepaired(b, *w, wScale));
           }
           if (!first) v = std::move(w), vScale = wScale;
         } else if (!v && !altCands.empty() && altCands.size() <= kPolyMults) {
@@ -4339,7 +4439,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           bool pairsFirst = !v0;
           if (v && v0) {
             const auto n1 = numOf((*v)[A0], vScale), n0 = numOf((*v0)[A0], v0Scale);
-            pairsFirst = n1 && n0 && *n1 < *n0 && provedAll(b, *v, vScale);
+            pairsFirst = n1 && n0 && *n1 < *n0 && provedOrRepaired(b, *v, vScale);
           }
           if (pairsFirst) polyFallback = std::move(v), fallbackScale = vScale;
           v = pairsFirst ? std::nullopt : std::move(v0);
@@ -4355,7 +4455,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
                          nOld ? (long long)*nOld : -1LL, mults.size());
           if (nOld && (!nNew || *nNew >= *nOld)) v.reset();
           else if (!nOld && !nNew && potDegree((*v)[A0]) > potDegree(flatten(mults, val[A0]))) v.reset();
-          else if (!provedAll(b, *v, vScale)) v.reset();  // never a proved potential for an unproved one
+          else if (!provedOrRepaired(b, *v, vScale)) v.reset();  // never a proved potential for an unproved one
         }
         if (v) {
           val = std::move(*v);
@@ -4429,7 +4529,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     if (!val.empty() && polyFallback && mults.empty()) {
       const auto nP = numOf((*polyFallback)[A0], fallbackScale);
       const auto nL = numOf(val[A0], scale);
-      if (nP && nL && *nP < *nL && provedAll(b, *polyFallback, fallbackScale)) val.clear();
+      if (nP && nL && *nP < *nL && provedOrRepaired(b, *polyFallback, fallbackScale)) val.clear();
     }
     if (val.empty() && polyFallback) {
       val = std::move(*polyFallback);

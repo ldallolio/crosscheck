@@ -678,3 +678,19 @@ left: that order in every search (gcov74: 17 lower, 11 higher, `ludcmp_main` 3,5
 `iir_init`, `sha_transform` higher). `ludcmp_test` itself stays at 22.46M: with its guards its
 searches have 110,000 to 180,000 unknowns; at that size (work 5e10) HiGHS solves them in 3-7 s, but
 the rounding's proofs and the following search then fail. Next: those stages.
+
+Those stages (2026-12-22, run gcov81 against gcov76). The answer of a large program is snapped to
+fractions; on two nests followed by a triangle (test `twoPhase`) one comparison then missed by
+1 / 22,308 at `n = 99`. A comparison not proved after snapping now gets the smallest constant on
+its larger side that proves it (one unit first, then at most `8 scale`, bisected), and the
+comparisons with that slot on their smaller side are proved again (`repairConstants`, only where
+a proof failed: in every search it cost `triangular` 10 times its time). Coefficients are rounded
+up from the snapped fraction (floating-point noise of 2e-6 became a whole term), and the prover
+refuses weights beyond 64 bits instead of wrapping them (a "certificate that is not an
+identity"); coefficients reach Z3 in full. `kNestWork` 2e9 to 3e9 (`twoPhase` needs 2.04e9; at
+1e10 other searches of 50,000 unknowns ran 10 s each, `textbook_ex3` 38 s to 196 s). Result:
+`twoPhase` 11,734,002 to 2,135,343; nothing else changed; CPU tests 2,054 s to 2,099 s
+(`triangular` 89 s to 220 s with the new test), TACLeBench 1,678 s to 1,570 s, TPDB 10,681 s to
+10,115 s. `ludcmp_test` stays at 22.46M: its guards-first search has 165,000 unknowns, which
+HiGHS does not finish at work 4e10 (18 s): the summation step itself (each loop's cost computed
+innermost first) is what remains for it.
