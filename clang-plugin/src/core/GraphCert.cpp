@@ -1037,6 +1037,242 @@ std::optional<std::set<std::size_t>> writesOf(const Node& n, const std::vector<s
   return w;
 }
 
+/// Karr's affine equalities (Karr, Acta Informatica 1976; in the form of Mueller-Olm and Seidl,
+/// ICALP 2004): at each node, the affine hull of the states that reach it, as a point and a basis of
+/// directions over the program variables `0 .. n-1`. Exact for affine assignments; tests are
+/// ignored; anything else forgets what it may write (all variables when that is unknown). Whole
+/// numbers throughout (the point and the directions of whole programs stay whole); a value beyond
+/// 2^62 forgets everything at that node. Only candidates: the certificate proves them again.
+struct AffineHull {
+  bool bottom = true;
+  std::vector<std::int64_t> p;               // a point of the hull
+  std::vector<std::vector<std::int64_t>> d;  // directions, in echelon form (distinct first nonzeros)
+};
+namespace karr {
+constexpr __int128 kBig = static_cast<__int128>(1) << 62;
+bool fits(__int128 v) { return v < kBig && v > -kBig; }
+std::size_t lead(const std::vector<std::int64_t>& v) {
+  for (std::size_t i = 0; i < v.size(); ++i)
+    if (v[i] != 0) return i;
+  return v.size();
+}
+void primitive(std::vector<std::int64_t>& v) {
+  std::int64_t g = 0;
+  for (std::int64_t x : v) g = std::gcd(g, x < 0 ? -x : x);
+  if (g > 1)
+    for (std::int64_t& x : v) x /= g;
+  const std::size_t l = lead(v);
+  if (l < v.size() && v[l] < 0)
+    for (std::int64_t& x : v) x = -x;
+}
+/// Adds `v` to the span of `d` (false if already in it; `ok` false on overflow).
+bool insert(std::vector<std::vector<std::int64_t>>& d, std::vector<std::int64_t> v, bool& ok) {
+  for (const auto& b : d) {
+    const std::size_t l = lead(b);
+    if (v[l] == 0) continue;
+    const std::int64_t bl = b[l], vl = v[l];
+    for (std::size_t i = 0; i < v.size(); ++i) {
+      const __int128 x = static_cast<__int128>(bl) * v[i] - static_cast<__int128>(vl) * b[i];
+      if (!fits(x)) return ok = false;
+      v[i] = static_cast<std::int64_t>(x);
+    }
+    primitive(v);
+  }
+  if (lead(v) == v.size()) return false;
+  primitive(v);
+  d.push_back(std::move(v));
+  std::sort(d.begin(), d.end(), [](const auto& a, const auto& b) { return lead(a) < lead(b); });
+  return true;
+}
+AffineHull top(std::size_t n) {
+  AffineHull h;
+  h.bottom = false;
+  h.p.assign(n, 0);
+  for (std::size_t i = 0; i < n; ++i) {
+    std::vector<std::int64_t> e(n, 0);
+    e[i] = 1;
+    h.d.push_back(std::move(e));
+  }
+  return h;
+}
+void forget(AffineHull& h, std::size_t x) {
+  if (h.bottom || x >= h.p.size()) return;
+  std::vector<std::int64_t> e(h.p.size(), 0);
+  e[x] = 1;
+  bool ok = true;
+  insert(h.d, e, ok);
+  if (!ok) h = top(h.p.size());
+}
+void assign(AffineHull& h, std::size_t x, const PExp& a) {
+  if (h.bottom) return;
+  const std::size_t n = h.p.size();
+  if (x >= n) return;
+  for (std::size_t i = n; i < a.sv.size(); ++i)
+    if (a.sv[i] != 0) return forget(h, x);  // (a variable beyond the program's)
+  auto apply = [&](const std::vector<std::int64_t>& v, std::int64_t c, bool& ok) {
+    __int128 s = c;
+    for (std::size_t i = 0; i < a.sv.size() && i < n; ++i) s += static_cast<__int128>(a.sv[i]) * v[i];
+    if (!fits(s)) ok = false;
+    return static_cast<std::int64_t>(s);
+  };
+  bool ok = true;
+  h.p[x] = apply(h.p, a.c, ok);
+  std::vector<std::vector<std::int64_t>> nd;
+  for (auto v : h.d) {
+    v[x] = apply(v, 0, ok);
+    if (!ok) break;
+    insert(nd, std::move(v), ok);
+  }
+  if (!ok) {
+    h = top(n);
+    return;
+  }
+  h.d = std::move(nd);
+}
+/// `h` joined with `g` (the affine hull of both); true if `h` grew
+bool join(AffineHull& h, const AffineHull& g) {
+  if (g.bottom) return false;
+  if (h.bottom) {
+    h = g;
+    return true;
+  }
+  bool grew = false, ok = true;
+  std::vector<std::int64_t> v(h.p.size());
+  for (std::size_t i = 0; i < v.size(); ++i) {
+    const __int128 x = static_cast<__int128>(g.p[i]) - h.p[i];
+    if (!fits(x)) ok = false;
+    v[i] = static_cast<std::int64_t>(x);
+  }
+  if (ok) grew = insert(h.d, v, ok) || grew;
+  for (const auto& b : g.d)
+    if (ok) grew = insert(h.d, b, ok) || grew;
+  if (!ok) {
+    const bool was = h.d.size() == h.p.size();
+    h = top(h.p.size());
+    return !was;
+  }
+  return grew;
+}
+void transfer(AffineHull& h, const Node& c, const std::vector<std::optional<CallSummary>>& contracts) {
+  if (h.bottom) return;
+  switch (c.kind) {
+    case Node::Skip: case Node::Assume: case Node::ArrFact: return;
+    case Node::Assign: assign(h, c.x, c.a); return;
+    case Node::Seq:
+      if (c.c1) transfer(h, *c.c1, contracts);
+      if (c.c2) transfer(h, *c.c2, contracts);
+      return;
+    case Node::Ite: {
+      AffineHull g = h;
+      if (c.c1) transfer(h, *c.c1, contracts);
+      if (c.c2) transfer(g, *c.c2, contracts);
+      join(h, g);
+      return;
+    }
+    case Node::Dead: h = AffineHull{}; return;
+    default: {
+      const std::optional<std::set<std::size_t>> w = writesOf(c, contracts);
+      if (!w) {
+        h = top(h.p.size());
+        return;
+      }
+      for (std::size_t x : *w) forget(h, x);
+    }
+  }
+}
+/// The equalities `a x + c = 0` of the hull (each as `a x + c <= 0` and its negation), over the
+/// variables of `vars` only (the others: any value).
+std::vector<Lin> equalities(const AffineHull& h, const std::vector<bool>& vars) {
+  std::vector<Lin> out;
+  if (h.bottom) return out;
+  const std::size_t n = h.p.size();
+  // the directions, with the variables outside `vars` free (any value): then the vectors `a`
+  // orthogonal to every direction, by Gauss-Jordan elimination on the directions' matrix
+  std::vector<std::vector<std::int64_t>> d = h.d;
+  bool ok = true;
+  for (std::size_t i = 0; i < n; ++i)
+    if (!vars[i]) {
+      std::vector<std::int64_t> e(n, 0);
+      e[i] = 1;
+      insert(d, e, ok);
+    }
+  if (!ok) return out;
+  // reduced echelon form
+  for (std::size_t r = 0; r < d.size(); ++r) {
+    const std::size_t l = lead(d[r]);
+    for (std::size_t q = 0; q < d.size(); ++q) {
+      if (q == r || d[q][l] == 0) continue;
+      const std::int64_t a = d[r][l], b = d[q][l];
+      for (std::size_t i = 0; i < n; ++i) {
+        const __int128 x = static_cast<__int128>(a) * d[q][i] - static_cast<__int128>(b) * d[r][i];
+        if (!fits(x)) return out;
+        d[q][i] = static_cast<std::int64_t>(x);
+      }
+      primitive(d[q]);
+    }
+  }
+  std::vector<int> pivotRow(n, -1);
+  for (std::size_t r = 0; r < d.size(); ++r) pivotRow[lead(d[r])] = static_cast<int>(r);
+  for (std::size_t f = 0; f < n; ++f) {
+    if (pivotRow[f] >= 0) continue;
+    // a_f = L, a_l = -L d[r][f] / d[r][l] for each row r of pivot l
+    __int128 L = 1;
+    for (const auto& row : d)
+      if (row[f] != 0) {
+        const std::int64_t pv = row[lead(row)];
+        L = L / std::gcd(static_cast<std::int64_t>(L), pv < 0 ? -pv : pv) * (pv < 0 ? -pv : pv);
+        if (!fits(L)) return out;
+      }
+    std::vector<std::int64_t> a(n, 0);
+    a[f] = static_cast<std::int64_t>(L);
+    for (const auto& row : d)
+      if (row[f] != 0) {
+        const std::size_t l = lead(row);
+        a[l] = static_cast<std::int64_t>(-L * row[f] / row[l]);
+      }
+    primitive(a);
+    __int128 c = 0;
+    for (std::size_t i = 0; i < n; ++i) c -= static_cast<__int128>(a[i]) * h.p[i];
+    if (!fits(c)) continue;
+    Lin e{a, {}, static_cast<std::int64_t>(c)};
+    while (!e.sv.empty() && e.sv.back() == 0) e.sv.pop_back();
+    if (e.sv.empty()) continue;
+    out.push_back(e);
+    out.push_back(Lin{vsmul(-1, e.sv), {}, -e.c});
+  }
+  return out;
+}
+}  // namespace karr
+
+/// Karr's equalities at each node of the graph from its entry (node 0, any state).
+std::vector<std::vector<Lin>> karrEqualities(const GBuild& gb, std::size_t n, const std::vector<bool>& vars,
+                                             const std::vector<std::optional<CallSummary>>& contracts) {
+  const std::size_t N = gb.next;
+  std::vector<AffineHull> at(N);
+  at[0] = karr::top(n);
+  std::vector<std::vector<std::size_t>> out(N);
+  for (std::size_t i = 0; i < gb.es.size(); ++i) out[gb.es[i].src].push_back(i);
+  std::vector<std::size_t> work{0};
+  std::vector<bool> queued(N, false);
+  queued[0] = true;
+  std::size_t steps = 0;
+  while (!work.empty() && ++steps < 64 * (N + 1) * (n + 2)) {
+    const std::size_t u = work.back();
+    work.pop_back();
+    queued[u] = false;
+    for (std::size_t i : out[u]) {
+      AffineHull h = at[u];
+      karr::transfer(h, *gb.es[i].cmd, contracts);
+      const std::size_t v = gb.es[i].dst;
+      if (karr::join(at[v], h) && !queued[v]) queued[v] = true, work.push_back(v);
+    }
+  }
+  std::vector<std::vector<Lin>> eqs(N);
+  if (!work.empty()) return eqs;  // (not settled: nothing)
+  for (std::size_t u = 0; u < N; ++u) eqs[u] = karr::equalities(at[u], vars);
+  return eqs;
+}
+
 /// The least integer `k` with `p |- e <= k` (`e` over program and logical variables); none if
 /// `e` has no largest value under `p`.
 std::optional<std::int64_t> supLin(const Assn& p, const Lin& e) {
@@ -1424,6 +1660,37 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   cands.erase(std::remove_if(cands.begin(), cands.end(),
                              [](const Lin& e) { return coeff(e.sv, kChoiceVar) != 0 || coeff(e.sv, kCostVar) != 0; }),
               cands.end());
+  // Karr's equalities (`karrEqualities`), over the program's variables but the choice and cost
+  // variables and the cells
+  std::vector<Lin> karrC;
+  {
+    std::vector<bool> vars(top + 1, true);
+    vars[kChoiceVar] = vars[kCostVar] = false;
+    if (arrays)
+      for (const CellC& k : arrays->cells)
+        if (k.code < vars.size()) vars[k.code] = false;
+    const std::vector<std::vector<Lin>> eqs = karrEqualities(gb, top + 1, vars, contracts);
+    for (std::size_t u = 0; u < eqs.size(); ++u)
+      if (reached[u])
+        for (const Lin& e : eqs[u])
+          if (std::find(karrC.begin(), karrC.end(), e) == karrC.end() && std::find(cands.begin(), cands.end(), e) == cands.end())
+            karrC.push_back(e);
+    if (const char* d = std::getenv("CROSSCHECK_KARR_DEBUG"); d && *d == '1') {
+      for (std::size_t u = 0; u < eqs.size(); ++u) {
+        if (!reached[u] || eqs[u].empty()) continue;
+        std::string t;
+        for (std::size_t i = 0; i < eqs[u].size(); i += 2) t += linString(eqs[u][i], {}) + " = 0; ";
+        std::fprintf(stderr, "[karr] node %zu: %s\n", u, t.c_str());
+      }
+      std::fprintf(stderr, "[karr] %zu new candidates\n", karrC.size());
+    }
+    // relational candidates of the second attempt, as the pairs (`pairC`): tried when the first
+    // attempt fails, kept only if one is invariant inside a loop where the first one missed it
+    static const bool noKarr = std::getenv("CROSSCHECK_NO_KARR") != nullptr;
+    if (!noKarr)
+      for (const Lin& e : karrC)
+        if (std::find(pairC.begin(), pairC.end(), e) == pairC.end()) pairC.push_back(e);
+  }
   // the cap on the candidates other than the precondition's facts (with option `symbolic` the
   // precondition alone defines a dozen logical variables, which would fill it)
   // two lists: without the pairs, and with them first (tried only when the first fails: they
