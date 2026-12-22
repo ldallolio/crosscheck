@@ -694,3 +694,23 @@ identity"); coefficients reach Z3 in full. `kNestWork` 2e9 to 3e9 (`twoPhase` ne
 10,115 s. `ludcmp_test` stays at 22.46M: its guards-first search has 165,000 unknowns, which
 HiGHS does not finish at work 4e10 (18 s): the summation step itself (each loop's cost computed
 innermost first) is what remains for it.
+
+Summation for `ludcmp_test`, three routes measured and set aside (2026-12-22, not merged):
+- Coefficients from the sample points alone (`sampleCheck` with the full objective, points also
+  over the premises' ranges), each comparison proved afterwards: the comparisons hold at whole
+  points but the certificates are over the reals within each case, and a cubic that fits the
+  points dips below 0 between them (`x2` in 0..6); more points narrow the gap without closing it.
+  `g4` 14 s to 27 s, nothing gained.
+- The polynomial search (`refit`) in the search by parts, with the later part's potential given
+  (constants in units of 1/d, the divisor kept a multiple of d, every comparison proved): earlier
+  parts had the linear search only (`FixedSlotsScope` sets `gLinearOnly`), so the LU part of
+  `ludcmp_test` never had a polynomial search. With it, HiGHS solves that part (81,119 unknowns at
+  work 4e10, 2 s), but the proofs fail: comparisons that bound a quadratic by a linear term over a
+  range (`1010 g0 n <= 153,102 n`, `n <= 99`) need weights beyond the prover's 10^6
+  (`kMaxScale`); `ludcmp` 150 s to 1,168 s.
+- Found on the way: `provedAll` has no budget; one pass over 264 comparisons (64 cases each, two
+  Z3 solves per case) ran for hours. A budget of the prover's Z3 solves per pass (4 per comparison
+  plus 256, work, not time) stopped it; to add with the next change that proves large programs.
+What remains for it: the constructive summation (each loop's cost computed innermost first as a
+polynomial, potentials given to the checker rather than searched), or a prover with larger
+weights; neither is small.
