@@ -1057,10 +1057,40 @@ std::optional<std::int64_t> supLin(const Assn& p, const Lin& e) {
 
 constexpr std::size_t kQuotNodes = 40;  ///< the largest graph given logarithms of quotients
 
+
+namespace {
+// the steps inside sequences: off in the first search (`gSeqSteps`), and whether they give a pair
+// of variables that the relational candidates did not have (`gSeqPairs`), for the retry
+thread_local bool gSeqSteps = false, gSeqPairs = false;
+}  // namespace
+
+std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                    const std::vector<std::optional<CallSummary>>& contracts,
+                                                    std::string* why, const ArraysC* arrays, const RecCtxC* rec);
+
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
+  // first with the candidates of the edges of one command; when that finds no certificate and the
+  // steps inside sequences give new relational candidates, the whole search again with them
+  gSeqSteps = false;
+  gSeqPairs = false;
+  std::optional<GraphCertResult> r = graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
+  if (r || !gSeqPairs) return r;
+  gSeqSteps = true;
+  std::string why2;
+  r = graphCertificateOnce(jsource, pre, hints, contracts, &why2, arrays, rec);
+  gSeqSteps = false;
+  if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+    std::fprintf(stderr, "[graph] again with the steps inside sequences: %s\n", r ? "found" : why2.c_str());
+  return r;
+}
+
+std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                    const std::vector<std::optional<CallSummary>>& contracts,
+                                                    std::string* why, const ArraysC* arrays,
+                                                    const RecCtxC* rec) {
   if (arrays && arrays->empty()) arrays = nullptr;
   const std::uint64_t stops0 = searchClockStops();  // (the refinement's costlier attempts need none)
   // while it runs, substitutions and eliminations follow the cells (`cert::ArraysScope`), and the
@@ -1209,217 +1239,244 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     for (const CellC& k : arrays->cells) top = std::max(top, k.code + 1);
   Annotator an{contracts, top + 1, {}, arrays};
 
-  // candidate invariants: the precondition, the hints, the tests and the tests weakened by one
-  Assn cands = pre;
-  for (const Lin& h : hints) cands.push_back(h);
-  for (const GEdgeC& e : gb.es)
-    if (e.cmd->kind == Node::Assume)
-      for (const PExp& g : e.cmd->gs) {
-        cands.push_back(toLin(g));
-        cands.push_back(Lin{g.sv, {}, g.c - 1});
-      }
-  // and a variable set to a constant `k`: never below or above `k`, or `k` give or take one (a
-  // variable that only grows, or moves between two values, after `x = k`)
-  for (const GEdgeC& e : gb.es)
-    if (e.cmd->kind == Node::Assign &&
-        std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; })) {
-      const std::int64_t k = e.cmd->a.c;
-      Vec x(e.cmd->x + 1, 0);
-      x[e.cmd->x] = 1;
-      for (const std::int64_t d : {0, 1}) {
-        cands.push_back(Lin{vsmul(-1, x), {}, k - d});  // k - d <= x
-        cands.push_back(Lin{x, {}, -k - d});            // x <= k + d
-      }
-    }
-  // a flag set to a constant `k` after a test `g <= 0` (on the edges just before, without
-  // assignments): `g + (y - k) <= 0`, the test where the flag has that value, weakened by
-  // `k - y` elsewhere (`i + is_small <= size` after `if (i + 1 < size) is_small = 1; i++`)
+  // the candidate rules read the graph step by step: an edge whose command is a sequence (the
+  // declarations and assignments before a loop) gives one step per assignment or test, with the
+  // edge's ends (`int c = 0, k;` sets `c` to a constant as a separate `c = 0` would). The first
+  // search has the candidates of the edges of one command (`plainSteps`), the retry of
+  // `graphCertificate` all steps (`gSeqSteps`).
+  std::vector<GEdgeC> plainSteps, allSteps;
   {
-    std::vector<std::vector<std::size_t>> inE(N);
-    for (std::size_t i = 0; i < gb.es.size(); ++i) inE[gb.es[i].dst].push_back(i);
+    std::function<void(const GEdgeC&, const NodeP&)> flat = [&](const GEdgeC& e, const NodeP& n) {
+      if (!n) return;
+      if (n->kind == Node::Seq) flat(e, n->c1), flat(e, n->c2);
+      else allSteps.push_back(GEdgeC{e.src, e.dst, n});
+    };
     for (const GEdgeC& e : gb.es) {
-      if (e.cmd->kind != Node::Assign ||
-          !std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; }))
-        continue;
-      const std::size_t y = e.cmd->x;
-      std::size_t u = e.src;
-      for (int step = 0; step < 4 && inE[u].size() == 1; ++step) {
-        const GEdgeC& p = gb.es[inE[u].front()];
-        if (p.cmd->kind != Node::Assume) break;
-        for (const PExp& g : p.cmd->gs) {
-          if (coeff(g.sv, y) != 0) continue;
-          Vec v = g.sv;
-          if (v.size() <= y) v.resize(y + 1, 0);
-          v[y] += 1;
-          cands.push_back(Lin{v, {}, g.c - e.cmd->a.c});
-          cands.push_back(Lin{v, {}, g.c - e.cmd->a.c - 1});  // weakened by one, as the tests
-        }
-        u = p.src;
-      }
+      if (e.cmd && e.cmd->kind != Node::Seq) plainSteps.push_back(e);
+      flat(e, e.cmd);
     }
-    // a test `g <= 0` just before an assignment `x = x + e` (`e` free of `x`), after it:
-    // `g[x := x - e] <= 0` (`b <= a` after `a = a + b` below `a >= 0`)
-    for (const GEdgeC& e : gb.es) {
-      if (e.cmd->kind != Node::Assign || coeff(e.cmd->a.sv, e.cmd->x) != 1) continue;
-      const std::size_t x = e.cmd->x;
-      Vec ev = e.cmd->a.sv;  // e = a - x
-      ev[x] = 0;
-      if (std::all_of(ev.begin(), ev.end(), [](std::int64_t v) { return v == 0; })) continue;  // a constant step
-      std::size_t u = e.src;
-      for (int step = 0; step < 4 && inE[u].size() == 1; ++step) {
-        const GEdgeC& p = gb.es[inE[u].front()];
-        if (p.cmd->kind != Node::Assume) break;
-        for (const PExp& g : p.cmd->gs) {
-          const std::int64_t cx = coeff(g.sv, x);
+  }
+  Assn cands, pairC;
+  auto candidates = [&](const std::vector<GEdgeC>& steps, Assn& cands, Assn& pairC) {
+    // candidate invariants: the precondition, the hints, the tests and the tests weakened by one
+    cands = pre;
+    for (const Lin& h : hints) cands.push_back(h);
+    for (const GEdgeC& e : steps)
+      if (e.cmd->kind == Node::Assume)
+        for (const PExp& g : e.cmd->gs) {
+          cands.push_back(toLin(g));
+          cands.push_back(Lin{g.sv, {}, g.c - 1});
+        }
+    // and a variable set to a constant `k`: never below or above `k`, or `k` give or take one (a
+    // variable that only grows, or moves between two values, after `x = k`)
+    for (const GEdgeC& e : steps)
+      if (e.cmd->kind == Node::Assign &&
+          std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; })) {
+        const std::int64_t k = e.cmd->a.c;
+        Vec x(e.cmd->x + 1, 0);
+        x[e.cmd->x] = 1;
+        for (const std::int64_t d : {0, 1}) {
+          cands.push_back(Lin{vsmul(-1, x), {}, k - d});  // k - d <= x
+          cands.push_back(Lin{x, {}, -k - d});            // x <= k + d
+        }
+      }
+    // a flag set to a constant `k` after a test `g <= 0` (on the edges just before, without
+    // assignments): `g + (y - k) <= 0`, the test where the flag has that value, weakened by
+    // `k - y` elsewhere (`i + is_small <= size` after `if (i + 1 < size) is_small = 1; i++`)
+    {
+      std::vector<std::vector<std::size_t>> inE(N);
+      for (std::size_t i = 0; i < gb.es.size(); ++i) inE[gb.es[i].dst].push_back(i);
+      for (const GEdgeC& e : steps) {
+        if (e.cmd->kind != Node::Assign ||
+            !std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; }))
+          continue;
+        const std::size_t y = e.cmd->x;
+        std::size_t u = e.src;
+        for (int step = 0; step < 4 && inE[u].size() == 1; ++step) {
+          const GEdgeC& p = gb.es[inE[u].front()];
+          if (p.cmd->kind != Node::Assume) break;
+          for (const PExp& g : p.cmd->gs) {
+            if (coeff(g.sv, y) != 0) continue;
+            Vec v = g.sv;
+            if (v.size() <= y) v.resize(y + 1, 0);
+            v[y] += 1;
+            cands.push_back(Lin{v, {}, g.c - e.cmd->a.c});
+            cands.push_back(Lin{v, {}, g.c - e.cmd->a.c - 1});  // weakened by one, as the tests
+          }
+          u = p.src;
+        }
+      }
+      // a test `g <= 0` just before an assignment `x = x + e` (`e` free of `x`), after it:
+      // `g[x := x - e] <= 0` (`b <= a` after `a = a + b` below `a >= 0`)
+      for (const GEdgeC& e : steps) {
+        if (e.cmd->kind != Node::Assign || coeff(e.cmd->a.sv, e.cmd->x) != 1) continue;
+        const std::size_t x = e.cmd->x;
+        Vec ev = e.cmd->a.sv;  // e = a - x
+        ev[x] = 0;
+        if (std::all_of(ev.begin(), ev.end(), [](std::int64_t v) { return v == 0; })) continue;  // a constant step
+        std::size_t u = e.src;
+        for (int step = 0; step < 4 && inE[u].size() == 1; ++step) {
+          const GEdgeC& p = gb.es[inE[u].front()];
+          if (p.cmd->kind != Node::Assume) break;
+          for (const PExp& g : p.cmd->gs) {
+            const std::int64_t cx = coeff(g.sv, x);
+            if (cx == 0) continue;
+            Vec v(std::max(g.sv.size(), ev.size()), 0);
+            for (std::size_t k = 0; k < v.size(); ++k) v[k] = coeff(g.sv, k) - cx * coeff(ev, k);
+            cands.push_back(Lin{v, {}, g.c - cx * e.cmd->a.c});
+          }
+          u = p.src;
+        }
+      }
+      // the precondition's facts carried through such an assignment (`n <= n0` gives `n + j + 1 <= n0`
+      // after `n = n - j - 1`: the rank of a recursive call in the loop falls)
+      for (const GEdgeC& e : steps) {
+        if (e.cmd->kind != Node::Assign || coeff(e.cmd->a.sv, e.cmd->x) != 1) continue;
+        const std::size_t x = e.cmd->x;
+        Vec ev = e.cmd->a.sv;
+        ev[x] = 0;
+        if (std::all_of(ev.begin(), ev.end(), [](std::int64_t v) { return v == 0; })) continue;
+        for (const Lin& f : pre) {
+          const std::int64_t cx = coeff(f.sv, x);
           if (cx == 0) continue;
-          Vec v(std::max(g.sv.size(), ev.size()), 0);
-          for (std::size_t k = 0; k < v.size(); ++k) v[k] = coeff(g.sv, k) - cx * coeff(ev, k);
-          cands.push_back(Lin{v, {}, g.c - cx * e.cmd->a.c});
+          Vec v(std::max(f.sv.size(), ev.size()), 0);
+          for (std::size_t k = 0; k < v.size(); ++k) v[k] = coeff(f.sv, k) - cx * coeff(ev, k);
+          cands.push_back(Lin{v, f.lv, f.c - cx * e.cmd->a.c});
         }
-        u = p.src;
       }
     }
-    // the precondition's facts carried through such an assignment (`n <= n0` gives `n + j + 1 <= n0`
-    // after `n = n - j - 1`: the rank of a recursive call in the loop falls)
-    for (const GEdgeC& e : gb.es) {
+    // the equality of each assignment `x = a` (kept where neither side changed since: `l = 2 i`
+    // until the join after `max = l` or `max = i`, where `max >= i` is found)
+    std::vector<Lin> assignEqs;
+    for (const GEdgeC& e : steps)
+      if (e.cmd->kind == Node::Assign && coeff(e.cmd->a.sv, e.cmd->x) == 0 &&
+          std::any_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v != 0; })) {
+        Vec x(e.cmd->x + 1, 0);
+        x[e.cmd->x] = 1;
+        const Lin d{vadd(x, vsmul(-1, e.cmd->a.sv)), {}, -e.cmd->a.c};  // x - a
+        cands.push_back(d);
+        cands.push_back(Lin{vsmul(-1, d.sv), {}, -d.c});
+        assignEqs.push_back(d);
+      }
+    // such an equality carried through a later assignment `x = x + e` of one of its variables, as
+    // the precondition's facts are (`n = 0` after `j = n - 1; n = n - j - 1`: the loop's last round)
+    for (const GEdgeC& e : steps) {
       if (e.cmd->kind != Node::Assign || coeff(e.cmd->a.sv, e.cmd->x) != 1) continue;
       const std::size_t x = e.cmd->x;
       Vec ev = e.cmd->a.sv;
       ev[x] = 0;
       if (std::all_of(ev.begin(), ev.end(), [](std::int64_t v) { return v == 0; })) continue;
-      for (const Lin& f : pre) {
+      for (const Lin& f : assignEqs) {
         const std::int64_t cx = coeff(f.sv, x);
         if (cx == 0) continue;
         Vec v(std::max(f.sv.size(), ev.size()), 0);
         for (std::size_t k = 0; k < v.size(); ++k) v[k] = coeff(f.sv, k) - cx * coeff(ev, k);
-        cands.push_back(Lin{v, f.lv, f.c - cx * e.cmd->a.c});
+        cands.push_back(Lin{v, {}, f.c - cx * e.cmd->a.c});
+        cands.push_back(Lin{vsmul(-1, v), {}, -(f.c - cx * e.cmd->a.c)});
       }
     }
-  }
-  // the equality of each assignment `x = a` (kept where neither side changed since: `l = 2 i`
-  // until the join after `max = l` or `max = i`, where `max >= i` is found)
-  std::vector<Lin> assignEqs;
-  for (const GEdgeC& e : gb.es)
-    if (e.cmd->kind == Node::Assign && coeff(e.cmd->a.sv, e.cmd->x) == 0 &&
-        std::any_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v != 0; })) {
-      Vec x(e.cmd->x + 1, 0);
-      x[e.cmd->x] = 1;
-      const Lin d{vadd(x, vsmul(-1, e.cmd->a.sv)), {}, -e.cmd->a.c};  // x - a
-      cands.push_back(d);
-      cands.push_back(Lin{vsmul(-1, d.sv), {}, -d.c});
-      assignEqs.push_back(d);
-    }
-  // such an equality carried through a later assignment `x = x + e` of one of its variables, as
-  // the precondition's facts are (`n = 0` after `j = n - 1; n = n - j - 1`: the loop's last round)
-  for (const GEdgeC& e : gb.es) {
-    if (e.cmd->kind != Node::Assign || coeff(e.cmd->a.sv, e.cmd->x) != 1) continue;
-    const std::size_t x = e.cmd->x;
-    Vec ev = e.cmd->a.sv;
-    ev[x] = 0;
-    if (std::all_of(ev.begin(), ev.end(), [](std::int64_t v) { return v == 0; })) continue;
-    for (const Lin& f : assignEqs) {
-      const std::int64_t cx = coeff(f.sv, x);
-      if (cx == 0) continue;
-      Vec v(std::max(f.sv.size(), ev.size()), 0);
-      for (std::size_t k = 0; k < v.size(); ++k) v[k] = coeff(f.sv, k) - cx * coeff(ev, k);
-      cands.push_back(Lin{v, {}, f.c - cx * e.cmd->a.c});
-      cands.push_back(Lin{vsmul(-1, v), {}, -(f.c - cx * e.cmd->a.c)});
-    }
-  }
-  // two variables that a loop writes and that are set to constants `k`, `l` before it: their sum
-  // and difference at `k + l` and `k - l`, give or take one (`y - z >= 99` after `y = 100`,
-  // `z = 1`, when the loop exchanges what each one loses: `y -= z; z = -z`)
-  Assn pairC;  // kept first under the cap
-  {
-    std::map<std::size_t, std::set<std::size_t>> loopWrites;  // loop -> variables written in it
-    for (const GEdgeC& e : gb.es)
-      if (e.cmd->kind == Node::Assign && sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst])
-        loopWrites[scc[e.src]].insert(e.cmd->x);
-    std::map<std::size_t, std::set<std::int64_t>> consts;  // variable -> constants set outside the loops writing it
-    for (const GEdgeC& e : gb.es)
-      if (e.cmd->kind == Node::Assign &&
-          std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; }))
-        consts[e.cmd->x].insert(e.cmd->a.c);
-    std::size_t added = 0;
-    for (const auto& [c, xs] : loopWrites)
-      for (std::size_t x : xs)
-        for (std::size_t y : xs) {
-          if (y <= x || !consts.count(x) || !consts.count(y) || consts[x].size() != 1 || consts[y].size() != 1) continue;
-          if (x == kChoiceVar || y == kChoiceVar || x == kCostVar || y == kCostVar || added >= kPairCands) continue;
-          const std::int64_t k = *consts[x].begin(), l = *consts[y].begin();
-          Vec v(std::max(x, y) + 1, 0);
-          for (const std::int64_t sy : {1, -1}) {  // x + sy y at k + sy l
-            v[x] = 1;
-            v[y] = sy;
-            const std::int64_t m = k + sy * l;
-            for (const std::int64_t d : {0, 1}) {
-              pairC.push_back(Lin{vsmul(-1, v), {}, m - d});  // m - d <= x + sy y
-              pairC.push_back(Lin{v, {}, -m - d});            // x + sy y <= m + d
+    // two variables that a loop writes and that are set to constants `k`, `l` before it: their sum
+    // and difference at `k + l` and `k - l`, give or take one (`y - z >= 99` after `y = 100`,
+    // `z = 1`, when the loop exchanges what each one loses: `y -= z; z = -z`)
+    pairC.clear();  // kept first under the cap
+    {
+      std::map<std::size_t, std::set<std::size_t>> loopWrites;  // loop -> variables written in it
+      for (const GEdgeC& e : steps)
+        if (e.cmd->kind == Node::Assign && sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst])
+          loopWrites[scc[e.src]].insert(e.cmd->x);
+      std::map<std::size_t, std::set<std::int64_t>> consts;  // variable -> constants set outside the loops writing it
+      for (const GEdgeC& e : steps)
+        if (e.cmd->kind == Node::Assign &&
+            std::all_of(e.cmd->a.sv.begin(), e.cmd->a.sv.end(), [](std::int64_t v) { return v == 0; }))
+          consts[e.cmd->x].insert(e.cmd->a.c);
+      std::size_t added = 0;
+      for (const auto& [c, xs] : loopWrites)
+        for (std::size_t x : xs)
+          for (std::size_t y : xs) {
+            if (y <= x || !consts.count(x) || !consts.count(y) || consts[x].size() != 1 || consts[y].size() != 1) continue;
+            if (x == kChoiceVar || y == kChoiceVar || x == kCostVar || y == kCostVar || added >= kPairCands) continue;
+            const std::int64_t k = *consts[x].begin(), l = *consts[y].begin();
+            Vec v(std::max(x, y) + 1, 0);
+            for (const std::int64_t sy : {1, -1}) {  // x + sy y at k + sy l
+              v[x] = 1;
+              v[y] = sy;
+              const std::int64_t m = k + sy * l;
+              for (const std::int64_t d : {0, 1}) {
+                pairC.push_back(Lin{vsmul(-1, v), {}, m - d});  // m - d <= x + sy y
+                pairC.push_back(Lin{v, {}, -m - d});            // x + sy y <= m + d
+              }
+            }
+            ++added;
+            if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
+              std::fprintf(stderr, "[inv] pair x%zu = %lld, x%zu = %lld before loop %zu\n", x, (long long)k, y, (long long)l, c);
+          }
+      // carried forward through the loops' assignments `x = s x + e`, `s` = 1 or -1 (the fact at each
+      // point of the body: `y - z >= 99` gives `y >= 99` after `y -= z`), a few rounds
+      if (added > 0)
+        for (int round = 0; round < 3; ++round) {
+          const std::size_t end = pairC.size();
+          for (const GEdgeC& e : steps) {
+            if (e.cmd->kind != Node::Assign || sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
+            const std::size_t x = e.cmd->x;
+            const std::int64_t sx = coeff(e.cmd->a.sv, x);
+            if (sx != 1 && sx != -1) continue;
+            Vec rest = e.cmd->a.sv;  // e
+            if (rest.size() > x) rest[x] = 0;
+            for (std::size_t i = 0; i < end; ++i) {
+              const Lin f = pairC[i];
+              const std::int64_t cx = coeff(f.sv, x);
+              if (cx == 0) continue;
+              // x_old = s x - s e: f becomes cx s x + (f without x) - cx s e
+              Vec v = f.sv;
+              v[x] = 0;
+              v = vadd(v, vsmul(-cx * sx, rest));
+              if (v.size() <= x) v.resize(x + 1, 0);
+              v[x] += cx * sx;
+              // octagonal facts only (+-x +-y), or the variants multiply
+              std::size_t nz = 0;
+              bool unit = true;
+              for (std::int64_t q : v) nz += q != 0, unit = unit && std::abs(q) <= 1;
+              if (unit && nz >= 1 && nz <= 2) pairC.push_back(Lin{v, f.lv, f.c - cx * sx * e.cmd->a.c});
             }
           }
-          ++added;
-          if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2')
-            std::fprintf(stderr, "[inv] pair x%zu = %lld, x%zu = %lld before loop %zu\n", x, (long long)k, y, (long long)l, c);
+          pairC = dedupe(pairC);
+          if (pairC.size() == end || pairC.size() > kCandidates / 2) break;
         }
-    // carried forward through the loops' assignments `x = s x + e`, `s` = 1 or -1 (the fact at each
-    // point of the body: `y - z >= 99` gives `y >= 99` after `y -= z`), a few rounds
-    if (added > 0)
-      for (int round = 0; round < 3; ++round) {
-        const std::size_t end = pairC.size();
-        for (const GEdgeC& e : gb.es) {
-          if (e.cmd->kind != Node::Assign || sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
-          const std::size_t x = e.cmd->x;
-          const std::int64_t sx = coeff(e.cmd->a.sv, x);
-          if (sx != 1 && sx != -1) continue;
-          Vec rest = e.cmd->a.sv;  // e
-          if (rest.size() > x) rest[x] = 0;
-          for (std::size_t i = 0; i < end; ++i) {
-            const Lin f = pairC[i];
-            const std::int64_t cx = coeff(f.sv, x);
-            if (cx == 0) continue;
-            // x_old = s x - s e: f becomes cx s x + (f without x) - cx s e
-            Vec v = f.sv;
-            v[x] = 0;
-            v = vadd(v, vsmul(-cx * sx, rest));
-            if (v.size() <= x) v.resize(x + 1, 0);
-            v[x] += cx * sx;
-            // octagonal facts only (+-x +-y), or the variants multiply
-            std::size_t nz = 0;
-            bool unit = true;
-            for (std::int64_t q : v) nz += q != 0, unit = unit && std::abs(q) <= 1;
-            if (unit && nz >= 1 && nz <= 2) pairC.push_back(Lin{v, f.lv, f.c - cx * sx * e.cmd->a.c});
-          }
+    }
+    // carried through copies `y = x + c` (a few rounds): `x >= k` proposes `y >= k + c`
+    for (int round = 0; round < 3; ++round) {
+      const std::size_t before = cands.size();
+      for (const GEdgeC& e : steps) {
+        if (e.cmd->kind != Node::Assign) continue;
+        const Vec& a = e.cmd->a.sv;
+        std::size_t src = 0, n = 0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+          if (a[i] != 0) src = i, ++n;
+        if (n != 1 || a[src] != 1 || src == e.cmd->x) continue;
+        for (std::size_t i = 0; i < before; ++i) {
+          const Lin& c = cands[i];
+          std::size_t m = 0;
+          for (std::int64_t v : c.sv) m += v != 0;
+          bool lvz = std::all_of(c.lv.begin(), c.lv.end(), [](std::int64_t v) { return v == 0; });
+          if (m != 1 || !lvz || coeff(c.sv, src) == 0 || std::abs(coeff(c.sv, src)) != 1) continue;
+          const std::int64_t s = coeff(c.sv, src);  // s x + c0 <= 0
+          Vec y(e.cmd->x + 1, 0);
+          y[e.cmd->x] = s;
+          cands.push_back(Lin{y, {}, c.c - s * e.cmd->a.c});  // s (y - c) + c0 <= 0
         }
-        pairC = dedupe(pairC);
-        if (pairC.size() == end || pairC.size() > kCandidates / 2) break;
       }
-  }
-  // carried through copies `y = x + c` (a few rounds): `x >= k` proposes `y >= k + c`
-  for (int round = 0; round < 3; ++round) {
-    const std::size_t before = cands.size();
-    for (const GEdgeC& e : gb.es) {
-      if (e.cmd->kind != Node::Assign) continue;
-      const Vec& a = e.cmd->a.sv;
-      std::size_t src = 0, n = 0;
-      for (std::size_t i = 0; i < a.size(); ++i)
-        if (a[i] != 0) src = i, ++n;
-      if (n != 1 || a[src] != 1 || src == e.cmd->x) continue;
-      for (std::size_t i = 0; i < before; ++i) {
-        const Lin& c = cands[i];
-        std::size_t m = 0;
-        for (std::int64_t v : c.sv) m += v != 0;
-        bool lvz = std::all_of(c.lv.begin(), c.lv.end(), [](std::int64_t v) { return v == 0; });
-        if (m != 1 || !lvz || coeff(c.sv, src) == 0 || std::abs(coeff(c.sv, src)) != 1) continue;
-        const std::int64_t s = coeff(c.sv, src);  // s x + c0 <= 0
-        Vec y(e.cmd->x + 1, 0);
-        y[e.cmd->x] = s;
-        cands.push_back(Lin{y, {}, c.c - s * e.cmd->a.c});  // s (y - c) + c0 <= 0
-      }
+      cands = dedupe(cands);
+      if (cands.size() == before) break;
     }
     cands = dedupe(cands);
-    if (cands.size() == before) break;
+  };
+  candidates(gSeqSteps ? allSteps : plainSteps, cands, pairC);
+  if (!gSeqSteps && allSteps.size() != plainSteps.size()) {
+    Assn c2, p2;
+    candidates(allSteps, c2, p2);
+    for (const Lin& e : p2)
+      if (std::find(pairC.begin(), pairC.end(), e) == pairC.end()) gSeqPairs = true;
   }
-  cands = dedupe(cands);
   // never the variables of tests the fragment does not model, nor of costs
   cands.erase(std::remove_if(cands.begin(), cands.end(),
                              [](const Lin& e) { return coeff(e.sv, kChoiceVar) != 0 || coeff(e.sv, kCostVar) != 0; }),

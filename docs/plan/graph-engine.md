@@ -730,3 +730,18 @@ of the nodes (by the signs of tests), where `lo = mid + 1` still holds on its br
 analysis on the graph itself joins the branches first and loses it. The old rule proposes the
 equality without knowing where it holds, which is what the copies need. Karr would have to run on
 the copied graph, which exists only inside the search; not done.
+
+Retiring `whileSz` (2026-12-23): in the TPDB run with ranges (gcovr81, `GRANGES=1` in
+`gx/gcov_dev.py`) the node is used by 11 functions; graph bounds lower on 7, the same on 3, and
+none for CPU2006 `analyse_other` (bound 17,036,043,021 by the node), so the retirement (branch
+`retire-whilesz`, complete: Lean, generator, schema, papers, docs; Lean build and ctest pass) is
+not merged. Found on the way: the candidate rules read only edges of one command, so a constant
+set among declarations (`int nrestp = 0, k;`, a sequence on one edge) gave no candidate; now, when
+the whole search finds no certificate, it runs again with the steps inside sequences
+(gcov87 against gcov81: `countThenNest` gained, TPDB with ranges `textbook_ex3` lower, nothing
+higher or lost; the first search unchanged, since with those candidates first `twoNests` and
+`noiseTickSize` rose slightly). `analyse_other` still fails: with counts rebuilt in every round of
+an outer loop (`deep` in its inner part) the potential needs terms such as "count + iterations
+left" (`naid + (nr - j)`), which the polynomial search lacks. A rule proposing `y - y0 <= c(x - x0)`
+for a count `y` raised once per round of the loop of counter `x` was measured and dropped (nothing
+gained, `mid` higher).
