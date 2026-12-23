@@ -22,3 +22,20 @@ CROSSCHECK_REALTIME int nested(CROSSCHECK_RANGE(0, 50) int n) {
   }
   return c;
 }
+// A count raised at most once per iteration, declared with its starting value among other
+// declarations (`int nrestp = 0, k, l;`: a sequence of commands on one edge of the graph),
+// then bounding a later nest: the graph certificate needs `nrestp <= k` while the first loop
+// runs (TPDB CPU2006 analyse_other, simplified).
+CROSSCHECK_COST(1) int coin();
+CROSSCHECK_REALTIME void countThenNest(CROSSCHECK_RANGE(-1000, 1000) int nr) {
+  int nrestp = 0, k, l, i, j;
+  for (k = 0; k < nr; k++) {
+    if (coin()) {
+      for (l = 0; l < nrestp; l++)
+        if (coin()) break;
+      if (l == nrestp) ++nrestp;
+    }
+  }
+  for (i = 0; i < nrestp; i++)
+    for (j = 0; j < nr; j++) {}
+}
