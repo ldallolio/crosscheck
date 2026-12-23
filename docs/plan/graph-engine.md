@@ -746,15 +746,20 @@ left" (`naid + (nr - j)`), which the polynomial search lacks. A rule proposing `
 for a count `y` raised once per round of the loop of counter `x` was measured and dropped (nothing
 gained, `mid` higher).
 
-Size terms (2026-12-23, measured and set aside; the code is in a local `git stash` of the author's
-working copy, not in the repository): in a last retry when nothing else is found, the terms `y + c G` for a count `y` that a
-loop raises by at most `c` per round, `G` the gap of the loop's guard, and the loop terms with `y`
-so substituted (`naid - k + (nr - j)`), first among the loop terms, with the relational candidates
-also in the full search. On `deep1` (the counting loop of `analyse_other` followed by the nest
-over the count, no outer loop) the invariants `naid <= j`, `natp <= k` then reach the polynomial
-search, whose program is feasible at the sample points but has no solution: the decrease of
-`(naid + nr - j)^2` needs a sum of two facts (`naid >= 0`, `j < nr`) as a factor, and the
-comparisons multiply one fact by a piece of a term. Next, if taken up: facts that are sums of two
-premises as factors in `polyConstraints` (only in that retry), or the search by parts with
-polynomial earlier parts (tried before with fixed slots: `ludcmp` 150 -> 1168 s), only for
-functions with no certificate.
+Size terms (2026-12-23, measured and set aside; code on branch `size-terms-setaside`): in a
+last retry for a function with no certificate, when a loop raises a count `y` by at most `c` per
+round and another loop's test reads `y`, the term `y + c G` (`G` the gap of the counting loop's
+guard: what the count may still reach, `naid + (nr - j)`), after the loop terms, with the
+relational candidates also in the full search, and the search with products of two terms allowed
+12 terms and up to `kRefitWeights` unknowns (`LargePairsScope`). It certifies the new test
+`countThenNests` (a count, then nests over it and over a count made from it: `34020 + 16 nr^2`),
+nothing else; TPDB `analyse_other` (85 nodes, four phases, counts of counts) is still not
+certified. Cost over gcov81/gcovr81: no bound higher or lost, but tests +593 s CPU (the `sizes`
+tests 12 -> 580 s), TPDB +790 s, range run `amir12` 99 -> 710 s, all on functions that fail
+anyway. What blocked `deep1` (diagnosed with `CROSSCHECK_REFIT_WHY=1`): not the form of the
+proofs (sums of two facts as multipliers are not needed; the note before this one was wrong), but
+the search's terms: the cap of 8 left out the plain loop terms and `naid` (`naid - k` after
+`k = 0`) that the products need, and the products search refused programs above `kPairWeights`
+(20,000 unknowns) without a message. Next, if taken up: choose the products to offer (a size term
+times the loop terms of the loops that read the count) instead of all pairs of 12 terms, which
+would make the retry small enough to keep.
