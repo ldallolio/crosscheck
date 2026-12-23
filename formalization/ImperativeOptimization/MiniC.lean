@@ -368,15 +368,6 @@ theorem nf_equiv (c : ACmd) : CEquiv Φ (nf c).toCmd c.toCmd := by
         simp only [nf, ACmd.toCmd, canon_eval, List.all_cons, List.all_nil, Bool.and_true]
         exact ih.while
       | cons g' gs => simp only [nf, ACmd.toCmd, all_canon]; exact ih.while
-  | whileSz w gs _ _ _ _ _ _ _ _ b ih =>
-    cases gs with
-    | nil => simp only [nf, ACmd.toCmd, List.map_nil]; exact ih.while
-    | cons g gs =>
-      cases gs with
-      | nil =>
-        simp only [nf, ACmd.toCmd, canon_eval, List.all_cons, List.all_nil, Bool.and_true]
-        exact ih.while
-      | cons g' gs => simp only [nf, ACmd.toCmd, all_canon]; exact ih.while
   | whileP w test _ _ _ _ _ _ _ _ _ _ _ b ih =>
     have hgen : ∀ T : List (List Atom), testHolds T = testHolds test →
         CEquiv Φ (Cmd.while w (testHolds T) (nf b).toCmd) (Cmd.while w (testHolds test) b.toCmd) := by

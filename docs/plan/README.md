@@ -115,6 +115,8 @@ Open, by expected effect:
   analyser's per-iteration changes (`LoopPotential::sizes`), only in a second attempt at a
   function whose certificate failed (`preferSize`), so other certificates are unchanged;
   example `clang-plugin/tests/certificates/sizes.cpp` (after a loop, inside a loop).
+  Retired on 2026-12-23 (node, Lean proof, generator): graph certificates bound every function
+  that used it at least as low (`docs/plan/graph-engine.md`); `valid_whileSize` stays.
 - **Loop tests with calls or an update**: done on 2026-11-28 (generator only, the checker
   unchanged): calls before the first test and at the end of every iteration that stays in
   the loop; `v--`/`--v` in a comparison placed after/before the test. TPDB certified 195 ->
@@ -444,7 +446,7 @@ The order agreed on 2026-12-06:
    still writes `c = 0` only (a search for `c` would need an analysis that finds such loops);
    the logarithmic potentials of machine code (`ThumbDataCore`, `LoopCert.log`) and the
    exponential terms of `PotChecker` keep their own rules (different checkers and data).
-4. **One checker**: potentials only. It would replace `whileUp`, `whileSz`, `triOk` and the
+4. **One checker**: potentials only. It would replace `whileUp`, `triOk` and the
    quadratic terms of `SB`. It needs summaries of callees in their arguments (resource
    polymorphism, after Hoffmann).
 5. **Recursion in the checker** (2026-12-07, done in the checker and for functions that call

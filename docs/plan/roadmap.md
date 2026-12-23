@@ -26,7 +26,7 @@ TACLeBench, TPDB, 2026-12-18), and the graph engine certifies more than the olde
 keeps the older loop nodes alive is precision on a short list, and one function with no graph
 certificate in the run with ranges.
 
-**A1. `analyse_other` (keeps `whileSz`).** Certified on 2026-12-25: at most 12,539,056,489 with the
+**A1. `analyse_other` (kept `whileSz`; done).** Certified on 2026-12-25: at most 12,539,056,489 with the
 ranges, below the node's 17,036,043,021. What it took, each a general change:
 - a last retry with every candidate invariant (the cap of 64 left out the guards of its last nest)
   and programs by flows of up to 800,000 unknowns;
@@ -39,7 +39,9 @@ ranges, below the node's 17,036,043,021. What it took, each a general change:
 of the new limit; the exact proofs refused their answers.) The first bound, 25,067,556,489, paid
 `g0 g1^2` for the reset of `i`, which the first loop had left at up to `g0`: the last retry now also
 offers a later loop's guard at its counter's start (`nrestp`) times the counting loops' sizes.
-Left: the retirement branch `retire-whilesz` rebased, Lean build and ctest green, nothing lost in both regression modes.
+`whileSz` was then retired (2026-12-25): every validated certificate that used it has a graph
+certificate with a bound as low or lower; TPDB `size11` first needed assumptions in the source
+(`MStmt.assume`), since the exporter refused functions with a `CROSSCHECK_ASSUME`.
 
 **A2. Amortisation (keeps `whileGeo`, `whileUp`).** `fft_bit_reduct` (402,530,240 against
 271,351,275), `twoNests`, `ludcmp_main` (4,199 against 3,474), `insertion`. Neither engine has
@@ -62,7 +64,7 @@ remaining clock becomes a work limit with a clock only as a backstop that never 
 regression; the regression fails if the clock log is not empty.
 Exit: two regression runs under different load give identical certificates.
 
-**A5. Retire.** One node at a time, smallest group first (`whileSz`, `whileGeo`, `whileUp`, then
+**A5. Retire.** One node at a time, smallest group first (`whileSz`, done on 2026-12-25; `whileGeo`, `whileUp`, then
 `whileP`, `whileAnd`, `while`): generator stops writing it, the regression shows nothing lost,
 then the Lean node, its soundness case, its examples, Table 1, `formalization.yaml`,
 `docs/certificate-format.md` and the schema go in the same change. Program certificates remain

@@ -186,9 +186,6 @@ def optFarkas (j : Json) (k : String) : Except String (Nat × List Nat) :=
   | .ok v => parseFarkas v
   | .error _ => .ok (1, [])
 
-def parseSize (j : Json) : Except String Size := do
-  pure ⟨← parsePExp (← field j "f"), ← getInt j "h", ← optIntList j "ul", ← getInt j "uc"⟩
-
 /-- A JSON array, each element read by `f`. -/
 def arrOf {α : Type} (v : Json) (what : String) (f : Json → Except String α) :
     Except String (List α) := do
@@ -262,11 +259,6 @@ partial def parseCmd (j : Json) : Except String ACmd := do
         (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k")
         (← getNat j "j") (← parseFarkas (← field j "posCert")) (← getSB j "Wb")
         (← parseCmd (← field j "body")))
-  | "whileSz" =>
-      pure (.whileSz (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
-        (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k")
-        (← getNat j "j") (← parseFarkas (← field j "posCert")) (← parseArr j "szs" parseSize)
-        (← getSB j "Wb") (← parseCmd (← field j "body")))
   | "whileP" =>
       pure (.whileP (← getNat j "w")
         (← parseArr j "test" (fun v => arrOf v "a conjunction of atoms" parseAtom))
@@ -431,7 +423,7 @@ partial def assumesA : ACmd → List (List PExp)
   | .assume _ cs => [cs]
   | .seq a _ _ _ b | .ite _ _ _ _ a b | .iteEq _ _ _ _ _ _ a b => assumesA a ++ assumesA b
   | .while _ _ _ _ _ _ _ _ _ _ b | .whileAnd _ _ _ _ _ _ _ _ _ _ b | .whileGeo _ _ _ _ _ _ _ _ _ _ _ b
-  | .whileUp _ _ _ _ _ _ _ _ _ b | .whileSz _ _ _ _ _ _ _ _ _ _ b
+  | .whileUp _ _ _ _ _ _ _ _ _ b
   | .whileP _ _ _ _ _ _ _ _ _ _ _ _ _ b | .weaken _ _ _ _ _ b | .dead _ b | .frame _ b => assumesA b
   | _ => []
 
@@ -956,14 +948,6 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
       s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
       s!"    [test cost {w}; invariant {showAssn vars inv}; potential " ++
       s!"({showAffine vars pot.sv [] pot.c})/{d} <= {k}/{d}; γ{j} = {k} - ({showAffine vars pot.sv [] pot.c}); body bound {showSB Wb}]\n" ++
-      showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
-  | .whileSz w gs inv pot d k j _ szs Wb body =>
-      s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
-      s!"    [test cost {w}; invariant {showAssn vars inv}; potential " ++
-      s!"({showAffine vars pot.sv [] pot.c})/{d} <= {k}/{d}; γ{j}; size facts " ++
-      "; ".intercalate (szs.map fun z =>
-        s!"{showAffine vars z.f.sv [] z.f.c} <= {showAffine [] z.ul [] z.uc} + {z.h} per iteration") ++
-      s!"; body bound {showSB Wb}]\n" ++
       showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
   | .whileP w test inv cases d k kl j _ _ _ _ Wb body =>
       let atom := fun (a : Atom) => match a with

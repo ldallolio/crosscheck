@@ -584,7 +584,7 @@ struct Builder {
       }
       default: {
         static const char* names[] = {"skip", "assign", "havoc", "havocC", "seq", "ite", "iteEq", "while",
-                                      "whileAnd", "whileLog", "whileGrow", "whileUp", "whileSz", "whileNe",
+                                      "whileAnd", "whileLog", "whileGrow", "whileUp", "whileNe",
                                       "whileNeD", "whileOr", "whileCase", "assume", "weaken", "dead", "call", "whileCases",
                                       "frame", "read", "arrFact"};
         return fail(std::string("node '") + names[n.kind] + "' not yet in certificates with potentials");

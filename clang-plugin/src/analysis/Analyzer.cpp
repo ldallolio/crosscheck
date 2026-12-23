@@ -802,11 +802,6 @@ struct LoopPotential {
   /// (`sum_i w_i * slot_i + c <= 0`): candidates for the certificate generator, which
   /// keeps those that its own assertions prove (they are hints, not trusted).
   std::vector<std::pair<std::vector<std::int64_t>, std::int64_t>> invs;
-  /// Per-iteration change of the variables the loop modifies, on every path back to the
-  /// head (the interval of `v_post - v_head`, containing 0): hints for the size facts of
-  /// the certificate (Lean `whileSz`), which the checker proves again.
-  struct Change { bool hasLo = false, hasHi = false; std::int64_t lo = 0, hi = 0; };
-  std::map<const VarDecl*, Change> sizes;
   /// A potential per case of `sum_i pwW_i * slot_i + pwC <= 0`, the case changing inside the
   /// loop (Lean `whileCase`): `pwT` where the form is at most 0, `pwF` where it is at least 1;
   /// every iteration lowers the potential of its case by 1 into that of the next case.
@@ -3909,8 +3904,6 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       lp.slots = slots;
       lp.rank = *rank;
       lp.invs = invForms;
-      for (const auto& [var, c] : changes(it))
-        lp.sizes[var] = LoopPotential::Change{c.hasLo, c.hasHi, c.lo, c.hi};
       fc.potentials[loop] = std::move(lp);
     }
     lr.potential = potentialString(*rank, names);
@@ -7469,30 +7462,6 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   for (Lin& c : cands)
     if (std::optional<Lin> t = cert::tightened(c)) c = *t;
   cands = cert::normalize(cands);
-  // The size facts of the loop (Lean `whileSz`), from the analysis' per-iteration changes
-  // and the upper bounds of `f` on entry.
-  auto sizeFacts = [&]() {
-    std::vector<cert::Size> szs;
-    if (lp.logBase) return szs;
-    for (const auto& [var, ch] : lp.sizes) {
-      auto vit = cc.var.find(var);
-      if (vit == cc.var.end()) continue;
-      auto add = [&](PExp f, std::int64_t h) {
-        if (std::optional<std::int64_t> U = cert::upperBound(entry, f)) szs.push_back(cert::Size{f, h, {}, *U});
-      };
-      if (ch.hasHi) add(PExp{cert::unitVec(vit->second), 0}, ch.hi);
-      if (ch.hasLo) add(PExp{cert::vsmul(-1, cert::unitVec(vit->second)), 0}, -ch.lo);
-    }
-    return szs;
-  };
-  // In the second attempt, the invariant is searched with the size facts at the head
-  // (with the analysis' potential), which inner loops may need to be lowered at all.
-  Assn sizeHead;
-  if (cc.preferSize && !cc.inDead && !lp.sizes.empty() && !lp.logBase)
-    if (std::optional<std::int64_t> k0 = cert::upperBound(entry, pot)) {
-      const std::int64_t N0 = *k0 <= 0 ? 0 : *k0 / static_cast<std::int64_t>(dA);
-      if (std::optional<Assn> h0 = cert::szAfter(sizeFacts(), N0 - 1)) sizeHead = *h0;
-    }
   const Assn cands0 = cands;
   for (std::size_t t = 0; t < tiers.size(); ++t) {
   cands = cands0;
@@ -7513,7 +7482,6 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (myTier != 0 && round >= 6) { failed = true; break; }
     Assn p = testLins();
     p.insert(p.end(), cands.begin(), cands.end());
-    p.insert(p.end(), sizeHead.begin(), sizeHead.end());
     // A body that the candidates and the test do not let run (a loop not entered in its case
     // of the entry, `size <= 0` against `size > 0`): every candidate is kept.
     if (cert::farkas(p, Lin{{}, {}, 1})) break;
@@ -8011,85 +7979,6 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   std::uint64_t bestValue = 0;
   std::vector<std::uint64_t> hiVec;
   for (const auto& h : cc.gammaHi) hiVec.push_back(h ? *h : 0);
-  // Size facts (Lean `whileSz`, `sizeloop_sound`): with a constant entry bound `k`, at most
-  // N = floor(k/d) iterations, and a variable that grows by at most `h` per iteration and
-  // is at most `U` on entry is at most `U + max(h,0)*N` after the loop, and at most
-  // `U + max(h,0)*(N-1)` at the start of every iteration (for the inner loops). The
-  // growths are the analysis' hints; the facts whose growth the body's postcondition does
-  // not prove are dropped and the body lowered again. The facts' logical variables come
-  // after `j`, so inner loops start at `j + 1 + n`; their bounds may not use the logical
-  // variables from `j` on (no ghost entry bounds inside). Only in the second attempt at a
-  // function whose certificate failed (`preferSize`): the others keep their certificates.
-  auto trySize = [&](const PExp& potc, std::uint64_t d, std::int64_t k,
-                     const Farkas& posCert) -> std::optional<CertPiece> {
-    if (!cc.preferSize || lp.sizes.empty() || cc.inDead || !searchBudgetLeft() || neGuard || twoBodies) return std::nullopt;
-    std::vector<cert::Size> szs = sizeFacts();
-    const std::int64_t N = k <= 0 ? 0 : k / static_cast<std::int64_t>(d);
-    const std::string savedFail = cc.fail;
-    for (int round = 0; round < 3 && !szs.empty(); ++round) {
-      std::optional<Assn> head = cert::szAfter(szs, N - 1), after = cert::szAfter(szs, N),
-                          at0 = cert::szAfter(szs, 0);
-      if (!head || !after || !at0) break;
-      Assn pre{cert::ghost(potc, j, 0)};
-      for (const Lin& e : cert::szGhosts(j, szs)) pre.push_back(e);
-      for (const Lin& e : *head) pre.push_back(e);
-      for (const Lin& e : testLins()) pre.push_back(e);
-      for (const Lin& e : inv) pre.push_back(e);
-      Assn post{cert::ghost(potc, j, static_cast<std::int64_t>(d))};
-      for (const Lin& e : cert::szSteps(j, szs)) post.push_back(e);
-      for (const Lin& e : inv) post.push_back(e);
-      const bool savedG = cc.ghostSym;
-      cc.ghostSym = false;
-      cc.depth += szs.size();
-      std::optional<CertPiece> b = runBody(pre, post);
-      cc.depth -= szs.size();
-      cc.ghostSym = savedG;
-      if (!b) break;
-      bool low = true;
-      for (std::size_t g = j; g < b->bound.co.size(); ++g)
-        if (b->bound.co[g]) low = false;
-      for (const cert::QT& t : b->bound.q)
-        if (t.i >= j || t.j >= j) low = false;
-      if (!low) break;
-      std::vector<cert::Size> kept;
-      const Assn steps = cert::szSteps(j, szs);
-      for (std::size_t i = 0; i < szs.size(); ++i)
-        if (cert::farkas(b->post, steps[i])) kept.push_back(szs[i]);
-      if (kept.size() != szs.size()) {
-        szs = std::move(kept);
-        continue;
-      }
-      std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, post);
-      if (!qc) break;
-      Node wn;
-      wn.kind = Node::WhileSz;
-      wn.w = w;
-      wn.gs = gs;
-      wn.inv = inv;
-      wn.pot = potc;
-      wn.d = d;
-      wn.k = k;
-      wn.j = j;
-      wn.posCert = posCert;
-      wn.szs = szs;
-      wn.b1 = b->bound;
-      wn.c1 = weaken(pre, identityCerts(pre), b->bound, b->post, *qc, b->node);
-      Assn pw{Lin{potc.sv, {}, potc.c - k}};
-      for (const Lin& e : *at0) pw.push_back(e);
-      for (const Lin& e : inv) pw.push_back(e);
-      Assn qw = *after;
-      if (gs.size() == 1) qw.push_back(cert::negLin(gs[0]));
-      for (const Lin& e : inv) qw.push_back(e);
-      cert::SB bw = cert::whileBound(k, d, w, b->bound);
-      std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
-      if (!pc) break;
-      cc.fail = savedFail;
-      return seqPiece(prolog, CertPiece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw});
-    }
-    cc.fail = savedFail;
-    return std::nullopt;
-  };
-  bool sizeFallbackTried = false;
   for (const auto& [pot0, d] : potentials) {
   if (!prevIsTest && !lastWhy.empty()) mainWhy = lastWhy;  // the previous potential's reason
   prevIsTest = isTestPot(pot0);
@@ -8173,13 +8062,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     Assn bodyPost = inv;
     bodyPost.insert(bodyPost.begin(), cert::ghost(potc, j, static_cast<std::int64_t>(d)));
     std::optional<CertPiece> b = runBody(bodyPre, bodyPost);
-    if (!b) {
-      // An inner loop may need the size facts of this one (its bound depends on a value
-      // that this loop changes).
-      if (k)
-        if (std::optional<CertPiece> sp = trySize(potc, d, *k, *posCert)) return sp;
-      return std::nullopt;
-    }
+    if (!b) return std::nullopt;
     // An inner loop from 0 to this loop's counter: its entry bound grows as the potential
     // falls. With `gamma_j = k - pot` in the body (Lean `whileUp`), a body bound
     // `a + c * gamma_j` has the amortised bound `upBound`; tried when the body has a loop,
@@ -8276,13 +8159,6 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     }
     std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
     if (!qc) {
-      // The invariant may have been found with the size facts at the head (`sizeHead`):
-      // the loop with size facts then proves it (tried once per loop: each try lowers the
-      // body again).
-      if (k && !sizeFallbackTried) {
-        sizeFallbackTried = true;
-        if (std::optional<CertPiece> sp = trySize(potc, d, *k, *posCert)) return sp;
-      }
       if (std::getenv("CROSSCHECK_GEN_DEBUG")) {
         llvm::errs() << "[gen] decrease failed: pot " << cert::linString(Lin{potc.sv, {}, potc.c}, cc.names)
                      << " by " << d << ", bodyPre feasible=" << cert::feasible(bodyPre) << "; post:";
@@ -8384,15 +8260,10 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     if (!pc) { lastWhy = "internal: loop entry"; continue; }
     CertPiece lp{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
     std::uint64_t value = cert::sbAt(bw, hiVec);
-    bool took = false;
     if (!best || value < bestValue) {
       best = seqPiece(prolog, lp);
       bestValue = value;
-      took = true;
     }
-    // In the second attempt, the same loop with size facts, for the code after it.
-    if (k && took && cc.preferSize)
-      if (std::optional<CertPiece> sp = trySize(potc, d, *k, *posCert)) best = sp;
     break;  // the first accepted extra term is the smallest for this potential
   }
   }

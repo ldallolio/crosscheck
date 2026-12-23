@@ -2484,9 +2484,6 @@ theorem quiet_of_quietB {nq : ℕ} {G W : List ℕ} : ∀ c : ACmd, quietCmd nq 
   | whileUp w gs _ _ _ _ _ _ _ b ih =>
     intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
     exact ⟨fun σ σ' ha => all_indep (fun g hg => indep_of_zeroOn (h.1 g hg)) ha, ih h.2⟩
-  | whileSz w gs _ _ _ _ _ _ _ _ b ih =>
-    intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
-    exact ⟨fun σ σ' ha => all_indep (fun g hg => indep_of_zeroOn (h.1 g hg)) ha, ih h.2⟩
   | whileP w test _ _ _ _ _ _ _ _ _ _ _ b ih =>
     intro h; simp only [quietCmd, Bool.and_eq_true, List.all_eq_true] at h
     have hat : ∀ A ∈ test, ∀ a ∈ A, ∀ σ σ', Agree G σ σ' → a.holds σ = a.holds σ' := by

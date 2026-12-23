@@ -227,33 +227,6 @@
    "additionalProperties": false,
    "description": "One case of a loop with cases (Lean PCase)."
   },
-  "Size": {
-   "type": "object",
-   "properties": {
-    "f": {
-     "$ref": "#/$defs/PExp"
-    },
-    "h": {
-     "type": "integer"
-    },
-    "uc": {
-     "type": "integer"
-    },
-    "ul": {
-     "type": "array",
-     "items": {
-      "type": "integer"
-     }
-    }
-   },
-   "required": [
-    "f",
-    "h",
-    "uc"
-   ],
-   "additionalProperties": false,
-   "description": "A size fact of whileSz."
-  },
   "Node": {
    "description": "A node of an annotated program (Lean ACmd); the checker's conditions are those of Lean check.",
    "type": "object",
@@ -275,7 +248,6 @@
       "whileAnd",
       "whileGeo",
       "whileUp",
-      "whileSz",
       "whileP",
       "weaken",
       "dead",
@@ -881,83 +853,6 @@
        "d",
        "k",
        "posCert"
-      ],
-      "additionalProperties": false
-     }
-    },
-    {
-     "if": {
-      "properties": {
-       "node": {
-        "const": "whileSz"
-       }
-      }
-     },
-     "then": {
-      "type": "object",
-      "properties": {
-       "node": {
-        "const": "whileSz"
-       },
-       "w": {
-        "type": "integer",
-        "minimum": 0
-       },
-       "inv": {
-        "type": "array",
-        "items": {
-         "$ref": "#/$defs/Lin"
-        }
-       },
-       "pot": {
-        "$ref": "#/$defs/PExp"
-       },
-       "j": {
-        "type": "integer",
-        "minimum": 0
-       },
-       "Wb": {
-        "$ref": "#/$defs/Bound"
-       },
-       "body": {
-        "$ref": "#/$defs/Node"
-       },
-       "gs": {
-        "type": "array",
-        "items": {
-         "$ref": "#/$defs/PExp"
-        }
-       },
-       "d": {
-        "type": "integer",
-        "minimum": 0
-       },
-       "k": {
-        "type": "integer"
-       },
-       "posCert": {
-        "$ref": "#/$defs/Farkas"
-       },
-       "szs": {
-        "type": "array",
-        "items": {
-         "$ref": "#/$defs/Size"
-        }
-       }
-      },
-      "required": [
-       "node",
-       "w",
-       "inv",
-       "pot",
-       "j",
-       "Wb",
-       "body",
-       "gs",
-       "d",
-       "k",
-       "posCert",
-       "szs"
       ],
       "additionalProperties": false
      }

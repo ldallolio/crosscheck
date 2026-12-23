@@ -337,10 +337,6 @@ def nf : ACmd → ACmd
       match gs with
       | [g] => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
       | _ => .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
-  | .whileSz w gs _ _ _ _ _ _ _ _ b =>
-      match gs with
-      | [g] => .while w (canon g) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
-      | _ => .whileAnd w (gs.map canon) [] ⟨[], 0⟩ 1 0 [] 0 (1, []) noSB (nf b)
   | .whileP w test _ _ _ _ _ _ _ _ _ _ _ b =>
       -- a conjunction of tests `g ≤ 0`: the loop that mini-C lowers; otherwise the loop with
       -- its test in canonical form. The tree of tests of weight 0 that picks the case is a

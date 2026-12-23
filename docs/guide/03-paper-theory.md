@@ -359,14 +359,14 @@ the forms, in Lean:
 | `whileGeo`, growing | `pot ≥ 1` on entry, `pot ≤ K` under the test; body: `pot ≥ γ` → `pot ≥ a·γ + c` | steps of `v ↦ a·v + c` from 1 up to `K` | those steps from `pot` (`geoUp_sound`) |
 
 Two more nodes accept the amortised triangular nests (`triOk`, `whileUp`/`upOk`).
-One more, `whileSz`, carries **size facts**: a loop of at most `N = ⌊k/d⌋` iterations in
-which `y` grows by at most `h` per iteration leaves `y ≤ y₀ + h·N`. Example: from `i = 0`,
-`y ≤ 0`, the loop `while (i ≤ 9) { i++; y += 2; }` makes at most 10 iterations, so `y ≤ 20`
-afterwards. The checker proves the growth with one more logical variable per fact
-(`γ` holds `y` before the iteration: the body must take `y ≤ γ` to `y ≤ γ + 2`), and gives
-the body `y ≤ 18` (at most nine iterations came before), which an inner loop whose bound
-depends on `y` can use. This is KoAT's size bound (Brockschmidt et al., 2016, Section 4.2)
-for one loop; Paper I `prop:size-facts`, Lean `valid_whileSize`, `sizeloop_sound`.
+Paper I also states **size facts** as a rule of the logic: a loop of at most `N = ⌊k/d⌋`
+iterations in which `y` grows by at most `h` per iteration leaves `y ≤ y₀ + h·N`. Example:
+from `i = 0`, `y ≤ 0`, the loop `while (i ≤ 9) { i++; y += 2; }` makes at most 10
+iterations, so `y ≤ 20` afterwards, and at the start of each iteration `y ≤ 18` (at most nine
+iterations came before), which an inner loop whose bound depends on `y` can use. This is
+KoAT's size bound (Brockschmidt et al., 2016, Section 4.2) for one loop; Paper I
+`prop:size-facts`, Lean `valid_whileSize`. The checker had a node for it, `whileSz`, retired
+on 2026-12-25: graph certificates find these bounds with one potential over the whole graph.
 
 ### Certificates with potentials, and one rule for products (`thm:pot-checker`, `prop:pot-poly`)
 

@@ -83,4 +83,4 @@ jobs:
           python3 test/mutate_certificates.py ../.lake/build/bin/crosscheck-check test/certificates/program.json --mutants 150
           # certificates with potentials: the amortised nest accepted, its mutations rejected
           python3 test/pot_nest.py "$RUNNER_TEMP/pot" ../.lake/build/bin/crosscheck-check
-          python3 test/mutate_certificates.py ../.lake/build/bin/crosscheck-check test/certificates/triangular.json test/certificates/products.json test/certificates/sizes.json test/certificates/assume.json test/certificates/calls.json test/certificates/disequality.json test/certificates/conjunction.json --mutants 150
+          python3 test/mutate_certificates.py ../.lake/build/bin/crosscheck-check test/certificates/triangular.json test/certificates/products.json test/certificates/assume.json test/certificates/calls.json test/certificates/disequality.json test/certificates/conjunction.json --mutants 150

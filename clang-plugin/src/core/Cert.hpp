@@ -154,19 +154,6 @@ Lin ghostLow(const PExp& pot, std::size_t j);
 Lin upLo(const PExp& pot, std::size_t j, std::int64_t k);                       ///< `k - pot - gamma_j <= 0` (Lean `upLo`)
 Lin upHi(const PExp& pot, std::size_t j, std::int64_t k, std::int64_t extra);   ///< `pot + gamma_j - k + extra <= 0` (Lean `upHi`)                    ///< `gamma_j - pot <= 0` (Lean `ghostLow`)
 Lin ghostGrow(const PExp& pot, std::size_t j, std::uint64_t b);  ///< `b*gamma_j - pot <= 0` (Lean `ghostGrow`)
-/// A size fact of a loop (Lean `Size`, node `whileSz`): `f <= U = ul.gamma + uc` on entry,
-/// `f` growing by at most `h` per iteration.
-struct Size {
-  PExp f;
-  std::int64_t h = 0;
-  Vec ul;
-  std::int64_t uc = 0;
-};
-Lin szLin(const Size& z, std::int64_t t);  ///< `f - U - t <= 0` (Lean `szLin`)
-/// `f <= U + max(h, 0)*n` for each fact (Lean `szAfter`); none if a product overflows.
-std::optional<Assn> szAfter(const std::vector<Size>& szs, std::int64_t n);
-Assn szGhosts(std::size_t j, const std::vector<Size>& szs);  ///< `f_i - gamma_{j+1+i} <= 0`
-Assn szSteps(std::size_t j, const std::vector<Size>& szs);   ///< `f_i - gamma_{j+1+i} - h_i <= 0`
 /// floor(log_b n) and the iterations of a loop whose potential is divided or multiplied by b (Lean
 /// `downIters b 0 k`, `upIters b 0 k`, both equal to this count for c = 0).
 std::uint64_t ilog(std::uint64_t b, std::uint64_t n);
@@ -229,7 +216,7 @@ struct CaseBody {
 /// are the generator's own: since 2026-12-06 the checker has one node for loops with cases,
 /// `whileP`, and the JSON writer turns each of them into it (`asWhileP` in `Cert.cpp`).
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileSz, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases, Frame, Read, ArrFact } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases, Frame, Read, ArrFact } kind = Skip;
   /// Frame (certificates with potentials only, Lean `PCmd.frame`): `c1`, then the variables
   /// `keep` put back; `mid` is what is known after `c1`, `post` after the frame.
   std::vector<std::size_t> keep;
@@ -254,7 +241,6 @@ struct Node {
   std::vector<PExp> inst;       // Call: the callee's logical variables, as expressions
   std::vector<SB> ubs;          // Call: bounds of `inst`
   Farkas deadCert;              // Dead
-  std::vector<Size> szs;        // WhileSz: the size facts
   PExp ne;                      // WhileNe, WhileNeD: the disequality `ne != 0` of the test (`gs`: the rest)
   Farkas sgnCert;               // WhileNe: `inv |- ne >= 0`; IteEq: the sign of `a` (`hasNe`, `sT`)
   Farkas negCert;               // WhileNeD: the potential positive given `ne <= -1` (posCert: `ne >= 1`);
