@@ -165,6 +165,16 @@ struct LinearOnlyScope {
   LinearOnlyScope& operator=(const LinearOnlyScope&) = delete;
   bool was;
 };
+/// Graph certificates: while one lives, the products of two terms are searched up to the size
+/// limit of the other polynomial searches (`kRefitWeights`), not `kPairWeights` (the last retry of
+/// a function without a certificate, with size terms; limited by work like the others).
+struct LargePairsScope {
+  LargePairsScope();
+  ~LargePairsScope();
+  LargePairsScope(const LargePairsScope&) = delete;
+  LargePairsScope& operator=(const LargePairsScope&) = delete;
+  bool was;
+};
 /// How many searches of this thread so far were stopped by a clock (the emergency stops, far above
 /// the work limits): the refinement for precision skips its costlier attempts where they occur.
 std::uint64_t searchClockStops();

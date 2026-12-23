@@ -1062,6 +1062,8 @@ namespace {
 // the steps inside sequences: off in the first search (`gSeqSteps`), and whether they give a pair
 // of variables that the relational candidates did not have (`gSeqPairs`), for the retry
 thread_local bool gSeqSteps = false, gSeqPairs = false;
+// the size terms (`y + c G`, below): in the last retry only (`gSizeTerms`), when there are any (`gHasSize`)
+thread_local bool gSizeTerms = false, gHasSize = false;
 }  // namespace
 
 std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, const Assn& pre, const Assn& hints,
@@ -1073,17 +1075,34 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
   // first with the candidates of the edges of one command; when that finds no certificate and the
-  // steps inside sequences give new relational candidates, the whole search again with them
+  // steps inside sequences give new relational candidates, the whole search again with them; then,
+  // when there are size terms, again with them
   gSeqSteps = false;
   gSeqPairs = false;
+  gHasSize = false;
   std::optional<GraphCertResult> r = graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
-  if (r || !gSeqPairs) return r;
-  gSeqSteps = true;
-  std::string why2;
-  r = graphCertificateOnce(jsource, pre, hints, contracts, &why2, arrays, rec);
-  gSeqSteps = false;
+  if (r) return r;
+  const bool seqPairs = gSeqPairs;
+  if (seqPairs) {
+    gSeqSteps = true;
+    std::string why2;
+    r = graphCertificateOnce(jsource, pre, hints, contracts, &why2, arrays, rec);
+    gSeqSteps = false;
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "[graph] again with the steps inside sequences: %s\n", r ? "found" : why2.c_str());
+    if (r) return r;
+  }
+  if (!gHasSize) return r;
+  gSeqSteps = seqPairs;
+  gSizeTerms = true;
+  std::string why3;
+  {
+    LargePairsScope large;  // the products of the size terms make large programs
+    r = graphCertificateOnce(jsource, pre, hints, contracts, &why3, arrays, rec);
+  }
+  gSizeTerms = gSeqSteps = false;
   if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
-    std::fprintf(stderr, "[graph] again with the steps inside sequences: %s\n", r ? "found" : why2.c_str());
+    std::fprintf(stderr, "[graph] again with the size terms: %s\n", r ? "found" : why3.c_str());
   return r;
 }
 
@@ -1502,7 +1521,9 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       return all;
     };
     if (!pairC.empty()) candsPairs = capped(pairC);
-    cands = capped({});
+    // in the retry with size terms, the relational candidates in the full search too (first under
+    // the cap): the polynomial search needs `naid <= j` as much as the terms `naid + (nr - j)`
+    cands = capped(gSizeTerms ? pairC : Assn{});
   }
   if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '2') {
     std::string t;
@@ -1968,6 +1989,77 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       }
     }
     elimTerms = elim;
+  }
+  // size terms: a count `y` that a loop `L` raises by at most `c` per iteration (each write of `y`
+  // in `L` a step `y = y + c'`, `0 < c' <= c`, on an edge of `L` itself, not of a loop inside it)
+  // reaches at most `y + c G` by `L`'s exit, `G` the gap of `L`'s guard (`G` falls by at least one per
+  // iteration when its counter moves by one): `naid + (nr - j)` while `for (j = 0; j < nr; j++)
+  // if (...) naid++;` runs, ahead of a later nest over `naid`. Only in the last retry of
+  // `graphCertificate` (`gSizeTerms`), after the loop terms; the products search there takes 12
+  // terms and larger programs (`LargePairsScope`). (Loop terms with the count so replaced,
+  // `naid - k + (nr - j)`, took the places of the plain terms the products need: left out.)
+  {
+    std::vector<Lin> sizeTerms;
+    std::vector<std::pair<std::size_t, Lin>> grows;  // y, c G
+    std::vector<std::vector<Lin>> guardsOf(loopNodes.size());
+    std::vector<std::vector<std::pair<std::size_t, std::int64_t>>> stepsOf(loopNodes.size());
+    for (std::size_t L = 0; L < loopNodes.size(); ++L) {
+      std::vector<Lin>& guards = guardsOf[L];
+      for (std::size_t i = 0; i < gb.es.size(); ++i) {
+        const GEdgeC& e = gb.es[i];
+        if (edgeLoop[i] != static_cast<int>(L) || e.cmd->kind != Node::Assume || !reached[e.src]) continue;
+        bool leaves = false;
+        for (const GEdgeC& f : gb.es) leaves = leaves || (f.src == e.src && !loopNodes[L][f.dst]);
+        if (!leaves) continue;
+        for (const PExp& g : e.cmd->gs) guards.push_back(Lin{vsmul(-1, g.sv), {}, 1 - g.c});
+      }
+      if (guards.size() != 1) continue;
+      std::map<std::size_t, std::int64_t> step;  // y -> c (0: not a count)
+      std::function<void(const Node&, bool)> go = [&](const Node& c, bool own) {
+        if (c.kind == Node::Seq) { if (c.c1) go(*c.c1, own); if (c.c2) go(*c.c2, own); return; }
+        if (c.kind != Node::Assign && c.kind != Node::Havoc && c.kind != Node::HavocC) return;
+        std::int64_t k = 0;
+        if (c.kind == Node::Assign && own && coeff(c.a.sv, c.x) == 1) {
+          bool only = true;
+          for (std::size_t q = 0; q < c.a.sv.size(); ++q) only = only && (q == c.x || c.a.sv[q] == 0);
+          if (only && c.a.c > 0) k = c.a.c;
+        }
+        auto [it, fresh] = step.emplace(c.x, k);
+        if (!fresh) it->second = (it->second == 0 || k == 0) ? 0 : std::max(it->second, k);
+      };
+      for (std::size_t i = 0; i < gb.es.size(); ++i)
+        if (loopNodes[L][gb.es[i].src] && loopNodes[L][gb.es[i].dst]) go(*gb.es[i].cmd, edgeLoop[i] == static_cast<int>(L));
+      for (const auto& [y, c] : step) stepsOf[L].emplace_back(y, c);
+    }
+    // only a count that the guard of another loop reads (a later loop over what was counted)
+    for (std::size_t L = 0; L < loopNodes.size(); ++L)
+      for (const auto& [y, c] : stepsOf[L]) {
+        if (guardsOf[L].size() != 1) break;
+        const Lin& G = guardsOf[L][0];
+        if (c <= 0 || y == kChoiceVar || y == kCostVar || coeff(G.sv, y) != 0) continue;
+        bool read = false;
+        for (std::size_t M = 0; M < loopNodes.size(); ++M)
+          for (const Lin& g : guardsOf[M]) read = read || (M != L && coeff(g.sv, y) != 0);
+        if (read) grows.emplace_back(y, Lin{vsmul(c, G.sv), {}, c * G.c});
+      }
+    auto addSize = [&](const Lin& t) {
+      if (std::find(sizeTerms.begin(), sizeTerms.end(), t) == sizeTerms.end() &&
+          std::find(loopTerms.begin(), loopTerms.end(), t) == loopTerms.end() && sizeTerms.size() < kElimTerms)
+        sizeTerms.push_back(t);
+    };
+    for (const auto& [y, cg] : grows) {
+      Vec v = cg.sv;
+      if (v.size() <= y) v.resize(y + 1, 0);
+      v[y] += 1;
+      addSize(Lin{v, {}, cg.c});
+    }
+    if (!sizeTerms.empty()) gHasSize = true;
+    if (gSizeTerms) {
+      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+        for (const Lin& t : sizeTerms) std::fprintf(stderr, "[graph] size term %s\n", linString(t, {}).c_str());
+      loopTerms.insert(loopTerms.end(), sizeTerms.begin(), sizeTerms.end());
+      loopDepths.insert(loopDepths.end(), sizeTerms.size(), 0);
+    }
   }
   // a variable that only ever holds one constant (every write an assignment of it: `n = 2048`) is
   // that constant in the terms: `n - 1 - i` and `2047 - i` are one term, `n - 1` none (each

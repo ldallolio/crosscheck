@@ -721,6 +721,7 @@ thread_local const std::vector<std::vector<Lin>>* gNestShapes = nullptr;  ///< g
 thread_local const std::vector<std::pair<Lin, Lin>>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
+thread_local bool gLargePairs = false;           ///< graph: products of two terms up to `kRefitWeights`
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 thread_local bool gPreferFractions = false;      ///< `FractionsScope`
 thread_local bool gWholeLost = false;             ///< `wholeLost`
@@ -1830,7 +1831,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     }
     return B;
   };
+  std::vector<std::size_t> rowStart(b.obs.size() + 1, 0);  // diagnosis: each comparison's rows
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    rowStart[k] = lp.rows();
     const Ob& o = b.obs[k];
     const SymPot B = smallerOf(k);
     const SymPot& A = sl[o.A.slot];
@@ -1854,9 +1857,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       continue;
     }
     if (!polyConstraints(lp, o.prem, o.w, B, A, why)) return std::nullopt;
-    if (lp.vars() > (nestUsed ? kNestWeights : pairs ? kPairWeights : kRefitWeights)) break;
+    if (lp.vars() > (nestUsed ? kNestWeights : pairs && !gLargePairs ? kPairWeights : kRefitWeights)) break;
   }
-  if (lp.vars() > (nestUsed ? kNestWeights : pairs ? kPairWeights : kRefitWeights)) {
+  if (lp.vars() > (nestUsed ? kNestWeights : pairs && !gLargePairs ? kPairWeights : kRefitWeights)) {
     if (nestUsed) {  // again without the products of summed loop counts
       const std::vector<std::vector<Lin>>* saved = gNestShapes;
       gNestShapes = nullptr;
@@ -1973,6 +1976,42 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
                  res == BigLp::Result::Optimal ? "optimal" : res == BigLp::Result::Infeasible ? "no solution" : "unknown");
   // the second time a program has no solution, the proof of it kept (by a solve without presolve,
   // which gives HiGHS's dual ray) for the next time it comes with other numbers
+  // diagnosis (`CROSSCHECK_REFIT_WHY=1`): the comparisons that HiGHS's proof of no solution combines
+  if (const char* d = std::getenv("CROSSCHECK_REFIT_WHY"); res == BigLp::Result::Infeasible && d && *d == '1') {
+    std::vector<double> y;
+    if (lp.farkasRay(iterLimit, kRefitSeconds, y)) {
+      std::map<std::size_t, double> byOb;
+      double other = 0;
+      for (std::size_t i = 0; i < y.size(); ++i) {
+        if (std::abs(y[i]) < 1e-9) continue;
+        const auto it = std::upper_bound(rowStart.begin(), rowStart.begin() + static_cast<long>(b.obs.size()), i);
+        const std::size_t k = static_cast<std::size_t>(it - rowStart.begin());
+        if (k == 0 || i >= lp.rows()) other += std::abs(y[i]);
+        else byOb[k - 1] += std::abs(y[i]);
+      }
+      std::fprintf(stderr, "RWHY %zu comparisons in the proof of no solution (rows before them: %.3g)\n", byOb.size(), other);
+      auto terms = [](const SymPot& p) {
+        std::string t;
+        for (const SymTerm& u : p.ts) {
+          t += "(";
+          for (std::size_t q = 0; q < u.fs.size(); ++q) t += (q ? " * " : "") + linString(u.fs[q], {});
+          t += ") ";
+        }
+        return t;
+      };
+      for (const auto& [k, wgt] : byOb) {
+        const Ob& o = b.obs[k];
+        std::string pr;
+        for (const Lin& f : o.prem) pr += linString(f, {}) + " <= 0; ";
+        if (o.B.sub) pr += " [x" + std::to_string(o.B.x) + " := " + linString(toLin(o.B.a), {}) + "]";
+        std::fprintf(stderr, "RWHY  comparison %zu: slot %d -> %d, cost %llu, weight %.3g\nRWHY    premises %s\nRWHY    before: %s\nRWHY    after: %s\n",
+                     k, o.A.slot, o.B.slot, static_cast<unsigned long long>(o.w), wgt, pr.c_str(),
+                     terms(sl[o.A.slot]).c_str(), terms(smallerOf(k)).c_str());
+      }
+    } else {
+      std::fprintf(stderr, "RWHY no proof obtained\n");
+    }
+  }
   if (res == BigLp::Result::Infeasible && !noRays) {
     RaySeen& r = gRays[mkey];
     if (++r.infeasible == 2 && !lp.farkasRay(iterLimit, kRefitSeconds, r.ray)) r.ray.clear();
@@ -4344,7 +4383,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       std::vector<Lin> pterms;
       auto addP = [&](const Lin& t0) {
         const Lin t = linOf(t0.sv, t0.lv, t0.c);
-        if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= kTerms) return;
+        if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= (gLargePairs ? 12 : kTerms)) return;
         for (const Lin& q : pterms)
           if (q.sv == t.sv && q.lv == t.lv && q.c == t.c) return;
         pterms.push_back(t);
@@ -4944,6 +4983,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
 LinearOnlyScope::LinearOnlyScope() : was(gLinearScope) { gLinearScope = true; }
 LinearOnlyScope::~LinearOnlyScope() { gLinearScope = was; }
+LargePairsScope::LargePairsScope() : was(gLargePairs) { gLargePairs = true; }
+LargePairsScope::~LargePairsScope() { gLargePairs = was; }
 std::uint64_t searchClockStops() { return clockStops(); }
 FractionsScope::FractionsScope() : was(gPreferFractions) { gPreferFractions = true; }
 FractionsScope::~FractionsScope() { gPreferFractions = was; }

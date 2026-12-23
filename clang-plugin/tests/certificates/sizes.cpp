@@ -39,3 +39,22 @@ CROSSCHECK_REALTIME void countThenNest(CROSSCHECK_RANGE(-1000, 1000) int nr) {
   for (i = 0; i < nrestp; i++)
     for (j = 0; j < nr; j++) {}
 }
+// A count of what a first loop finds, then nests over the count and over a count made from it:
+// the graph certificate needs the size terms `naid + (nr - j)` and `natp + (naid - k)` (what the
+// counts may still reach) and products of two terms (TPDB CPU2006 analyse_other, simplified).
+CROSSCHECK_REALTIME void countThenNests(CROSSCHECK_RANGE(-1000, 1000) int nr) {
+  int j, k, l, naid = 0, natp, naaid;
+  for (j = 0; j < nr; j++)
+    if (coin()) naid++;
+  natp = 0;
+  for (k = 0; k < naid; k++) {
+    for (l = 0; l < natp; l++)
+      if (coin()) break;
+    if (l == natp) ++natp;
+  }
+  for (l = 0; l < natp; l++) {
+    naaid = 0;
+    for (k = 0; k < naid; k++)
+      if (coin()) naaid++;
+  }
+}
