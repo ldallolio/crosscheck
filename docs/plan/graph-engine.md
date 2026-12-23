@@ -745,3 +745,16 @@ an outer loop (`deep` in its inner part) the potential needs terms such as "coun
 left" (`naid + (nr - j)`), which the polynomial search lacks. A rule proposing `y - y0 <= c(x - x0)`
 for a count `y` raised once per round of the loop of counter `x` was measured and dropped (nothing
 gained, `mid` higher).
+
+Size terms (2026-12-23, measured and set aside; the code is in a local `git stash` of the author's
+working copy, not in the repository): in a last retry when nothing else is found, the terms `y + c G` for a count `y` that a
+loop raises by at most `c` per round, `G` the gap of the loop's guard, and the loop terms with `y`
+so substituted (`naid - k + (nr - j)`), first among the loop terms, with the relational candidates
+also in the full search. On `deep1` (the counting loop of `analyse_other` followed by the nest
+over the count, no outer loop) the invariants `naid <= j`, `natp <= k` then reach the polynomial
+search, whose program is feasible at the sample points but has no solution: the decrease of
+`(naid + nr - j)^2` needs a sum of two facts (`naid >= 0`, `j < nr`) as a factor, and the
+comparisons multiply one fact by a piece of a term. Next, if taken up: facts that are sums of two
+premises as factors in `polyConstraints` (only in that retry), or the search by parts with
+polynomial earlier parts (tried before with fixed slots: `ludcmp` 150 -> 1168 s), only for
+functions with no certificate.
