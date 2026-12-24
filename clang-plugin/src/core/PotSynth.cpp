@@ -2800,7 +2800,10 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   }
   // (a program by flows solved again after a numerical failure: without presolve, then by interior point)
   bool reused = false;
-  const BigLp::Result res = solveCached(lp, iterLimit, kRefitSeconds, &x, &iters, &stopped, !bigNest || gMatchTerms, &reused);
+  // (a program by flows: the clock four times later, so that its iterations decide even on a loaded
+  // machine: at 200,000 iterations such a program takes up to about 300 s alone)
+  const BigLp::Result res = solveCached(lp, iterLimit, gMatchTerms ? 4 * kRefitSeconds : kRefitSeconds, &x, &iters, &stopped,
+                                        !bigNest || gMatchTerms, &reused);
   if (gRefitWorkLeft >= 0)
     gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.vars()));
   if (stopped) noteClockStop(__LINE__);
