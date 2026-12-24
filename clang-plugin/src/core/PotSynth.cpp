@@ -721,6 +721,7 @@ thread_local const std::vector<std::vector<Lin>>* gNestShapes = nullptr;  ///< g
 thread_local const std::vector<std::pair<Lin, Lin>>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
+thread_local const std::vector<std::vector<char>>* gShapeSlots = nullptr;  ///< `ShapeSlotsScope`
 thread_local bool gLargeNest = false;            ///< graph: `NestShapesScope` searches up to `kRefitWeights`
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 thread_local bool gPreferFractions = false;      ///< `FractionsScope`
@@ -1694,6 +1695,30 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         if (f.sv[x] != 0 && !defined[s].count(x)) return false;
     return true;
   };
+  // the products of summed loop counts allowed at each slot (`ShapeSlotsScope`): those of the copy
+  // for a copy, those of the slot a comparison leads to for a slot inside a segment
+  std::vector<std::optional<std::vector<char>>> shapeOk(b.slots);
+  if (gShapeSlots && gNestShapes) {
+    for (std::size_t s = 0; s < gShapeSlots->size() && s < shapeOk.size(); ++s) shapeOk[s] = (*gShapeSlots)[s];
+    const std::size_t copies = std::min(gShapeSlots->size(), shapeOk.size());
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const Ob& o : b.obs) {
+        const std::size_t a = static_cast<std::size_t>(o.A.slot), c = static_cast<std::size_t>(o.B.slot);
+        if (a < copies || a >= shapeOk.size() || c >= shapeOk.size() || !shapeOk[c]) continue;
+        if (!shapeOk[a]) { shapeOk[a] = shapeOk[c]; changed = true; continue; }
+        std::vector<char>& v = *shapeOk[a];
+        const std::vector<char>& w = *shapeOk[c];
+        if (v.size() < w.size()) v.resize(w.size(), 0), changed = true;
+        for (std::size_t j = 0; j < w.size(); ++j)
+          if (w[j] && !v[j]) v[j] = 1, changed = true;
+      }
+    }
+  }
+  auto shapeAt = [&](int s, std::size_t j) {
+    const auto& v = shapeOk[static_cast<std::size_t>(s)];
+    return !v || j >= v->size() || (*v)[j];
+  };
   // the shapes of each free slot (indices into `shapes`)
   std::vector<std::vector<std::size_t>> slotShapes(b.slots);
   bool nestUsed = false;  // a product of summed loop counts offered somewhere
@@ -1746,8 +1771,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     // graph certificates: the products of summed loop counts (`NestShapesScope`); a search that
     // they make larger than `kPairWeights` unknowns runs without them (below)
     if (gNestShapes)
-      for (const std::vector<Lin>& fs : *gNestShapes)
-        if (meaningful(s, fs)) note(fs), nestUsed = true;
+      for (std::size_t j = 0; j < gNestShapes->size(); ++j)
+        if (shapeAt(s, j) && meaningful(s, (*gNestShapes)[j])) note((*gNestShapes)[j]), nestUsed = true;
   }
   if (shapes.empty()) return std::nullopt;
   BigLp lp;
@@ -1857,9 +1882,13 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       continue;
     }
     if (!polyConstraints(lp, o.prem, o.w, B, A, why)) return std::nullopt;
-    if (lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) break;
+    static const bool fullSize = std::getenv("CROSSCHECK_REFIT_SIZE") != nullptr;  // debugging: the whole size
+    if (!fullSize && lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) break;
   }
   if (lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) {
+    if (std::getenv("CROSSCHECK_REFIT_SIZE"))
+      std::fprintf(stderr, "REFIT too large: %zu shapes, %d slots, %zu comparisons, %zu unknowns\n", shapes.size(), b.slots,
+                   b.obs.size(), static_cast<std::size_t>(lp.vars()));
     if (nestUsed) {  // again without the products of summed loop counts
       const std::vector<std::vector<Lin>>* saved = gNestShapes;
       gNestShapes = nullptr;
@@ -4983,6 +5012,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
 LinearOnlyScope::LinearOnlyScope() : was(gLinearScope) { gLinearScope = true; }
 LinearOnlyScope::~LinearOnlyScope() { gLinearScope = was; }
+ShapeSlotsScope::ShapeSlotsScope(const std::vector<std::vector<char>>& allowed) : was(gShapeSlots) { gShapeSlots = &allowed; }
+ShapeSlotsScope::~ShapeSlotsScope() { gShapeSlots = was; }
 LargeNestScope::LargeNestScope() : was(gLargeNest) { gLargeNest = true; }
 LargeNestScope::~LargeNestScope() { gLargeNest = was; }
 std::uint64_t searchClockStops() { return clockStops(); }

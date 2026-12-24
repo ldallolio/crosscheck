@@ -175,6 +175,17 @@ struct LargeNestScope {
   LargeNestScope& operator=(const LargeNestScope&) = delete;
   bool was;
 };
+/// Graph certificates: while one lives, the shapes of `NestShapesScope` are offered at slot `s`
+/// (a copy of `synthesizeSegments`, `s < allowed.size()`) only where `allowed[s][j]` is set (shape
+/// `j`); the slots inside a segment take the shapes of the slot it leads to. An entry `j` beyond
+/// a slot's row is allowed.
+struct ShapeSlotsScope {
+  explicit ShapeSlotsScope(const std::vector<std::vector<char>>& allowed);
+  ~ShapeSlotsScope();
+  ShapeSlotsScope(const ShapeSlotsScope&) = delete;
+  ShapeSlotsScope& operator=(const ShapeSlotsScope&) = delete;
+  const std::vector<std::vector<char>>* was;
+};
 /// How many searches of this thread so far were stopped by a clock (the emergency stops, far above
 /// the work limits): the refinement for precision skips its costlier attempts where they occur.
 std::uint64_t searchClockStops();
