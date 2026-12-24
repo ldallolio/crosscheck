@@ -1262,6 +1262,8 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
 constexpr std::size_t kRefitWeights = 400000;
 // the terms of B left without a payer in a comparison by flows that are still compared by cases
 constexpr std::size_t kRestTerms = 8;
+// the pools a demand may draw from in a comparison by flows (the closest ones)
+constexpr std::size_t kPoolDraws = 4;
 constexpr long kRefitIterations = 200000;
 constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
 constexpr double kRefitGraphWork = 5e8;  ///< graph certificates: iterations times rows
@@ -2114,6 +2116,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       }
     };
     // a factor of a term of B at most `c >= 1` by a premise: the term paid as `c R` (another demand)
+    const std::size_t v0 = lp.vars();
     const std::size_t nB0 = dems.size();
     for (std::size_t di = 0; di < nB0; ++di)
       for (std::size_t i = 0; i < dems[di].fs.size(); ++i)
@@ -2136,11 +2139,13 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
           sv.add(LinX::var(v), static_cast<double>(*c));
           addSupply(without(A.ts[u].fs, i), sv);
         }
+    const std::size_t v1 = lp.vars();
     const std::size_t nB = dems.size();
     for (std::size_t di = 0; di < nB; ++di)
       if (!dems[di].fs.empty()) routeA(di);
     for (std::size_t di = nB; di < dems.size(); ++di)  // the debits (and theirs, to depth 2)
       if (!dems[di].fs.empty()) routeA(di);
+    const std::size_t v2 = lp.vars();
     // a pool with a factor at least `c >= 1`: part of it pays as `c R`
     std::map<std::size_t, LinX> poolDraw;
     for (std::size_t p = 0; p < pools.size(); ++p) {
@@ -2204,17 +2209,26 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         if (!e.c.empty()) lp.eq(e);
       lp.geq(cst);
     }
+    const std::size_t v3 = lp.vars();
     std::size_t unpaid = 0;
     SymPot restB, restA;  // the demands without a payer, compared by cases with A's related terms
     for (Dem& d : dems) {
       if (d.fs.empty()) { constDemand.add(d.amt); continue; }
+      // the closest pools only (an equal shape first, then the fewest factors larger in the pool):
+      // a demand may be smaller than thousands of pools
+      std::vector<std::pair<std::size_t, std::size_t>> near;  // (factors that differ, pool)
       for (std::size_t p = 0; p < pools.size(); ++p)
-        if (auto sh = match(d.fs, pools[p].first);
-            sh && std::all_of(sh->begin(), sh->end(), [](const Sh& q) { return q.second >= 0 && (!q.h || q.down); })) {  // (smaller in the demand)
-          const int v = lp.var();
-          d.paid.add(LinX::var(v));
-          drawn[p].add(LinX::var(v));
-        }
+        if (pools[p].first.size() == d.fs.size())
+          if (auto sh = match(d.fs, pools[p].first);
+              sh && std::all_of(sh->begin(), sh->end(), [](const Sh& q) { return q.second >= 0 && (!q.h || q.down); }))  // (smaller in the demand)
+            near.push_back({sh->size(), p});
+      std::stable_sort(near.begin(), near.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+      if (near.size() > kPoolDraws) near.resize(kPoolDraws);
+      for (const auto& [_, p] : near) {
+        const int v = lp.var();
+        d.paid.add(LinX::var(v));
+        drawn[p].add(LinX::var(v));
+      }
       if (d.paid.c.empty()) {
         ++unpaid;
         restB.ts.push_back(SymTerm{d.amt, d.fs});
@@ -2224,6 +2238,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       e.add(d.amt, -1);
       lp.eq(e);
     }
+    const std::size_t v4 = lp.vars();
     LinX restK;
     if (!restB.ts.empty()) {
       std::set<std::size_t> vars;
@@ -2283,6 +2298,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       for (const auto& [q, sup] : pools) std::fprintf(stderr, "MATCHOB   pool %s\n", shp(q).c_str());
       std::fprintf(stderr, "MATCHOB   constant supply from %zu\n", constSupply.c.size());
     }
+    if (const char* d = std::getenv("CROSSCHECK_MATCH_SIZE"); d && *d == '1')
+      std::fprintf(stderr, "MATCHPARTS ob %zu: bounds %zu, routes %zu (%zu demands, %zu pools), pool bounds and linear %zu, pool draws %zu, rest %zu\n", k,
+                   v1 - v0, v2 - v1, dems.size(), pools.size(), v3 - v2, v4 - v3, lp.vars() - v4);
     if (const char* d = std::getenv("CROSSCHECK_MATCH_DEBUG"); d && *d == '1')
       std::fprintf(stderr, "MATCH ob %zu slot %d -> %d: %zu demands (%zu of B, %zu without a payer), A %zu, %zu pools\n", k,
                    o.A.slot, o.B.slot, dems.size(), nB, unpaid, A.ts.size(), pools.size());
