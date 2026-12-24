@@ -764,3 +764,12 @@ pairs) left `deep1` undecided (HiGHS `Unknown`) and gave `analyse_other` no prog
 earlier parts would not help without a smaller program for the outer loop itself: what is left is
 a products search whose shapes are chosen per slot (only the products of the loops around that
 slot), so that the program grows with the nesting rather than with the whole function.
+Measured 2026-12-24 and set aside (branch `per-slot-products-setaside`): each size product offered
+only at the copies where every factor's loop is around the copy or still ahead of it (ahead
+within the current round of a loop around it, unless the product has that loop's factor). In
+`analyse_other` it keeps 65% of the (copy, product) pairs; the full program has 3.1 million
+unknowns with the products (`CROSSCHECK_REFIT_SIZE=1`; 266,000 without them, limit 400,000), and,
+built in full, a comparison exceeds the 64 sign cases of the products search. `deep1` keeps its
+bound but takes 227 s instead of 138 s. A cubic potential for `analyse_other` would need both far
+fewer unknowns per comparison (the three-factor products times each premise) and fewer sign
+cases; `whileSz` stays.
