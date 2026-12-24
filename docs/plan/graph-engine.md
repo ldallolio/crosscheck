@@ -755,5 +755,12 @@ bound higher or lost, TPDB +124 s CPU, the range run unchanged. What blocked it,
 but the terms (cap of 8) and the size limits of the product searches. TPDB `analyse_other` stays
 uncertified: its potential is cubic (an outer loop over a count runs the whole count-and-nests
 body) and its 534 slots with the products exceed `kRefitWeights`; next, if taken up, the search by
-parts with polynomial earlier parts in this retry only (the parts would be small), which would also
-let `whileSz` be retired.
+parts with polynomial earlier parts in this retry only, which would also let `whileSz` be retired.
+Measured 2026-12-24 and set aside: the search by parts finds one cut in `analyse_other` (after its
+first loop), so the remaining part (95 segments: the counting loop and the outer loop over the
+count, which holds most of the graph) is as large as before and its products program is still
+refused for size; offering only the plain terms and the chosen products (no multipliers, no
+pairs) left `deep1` undecided (HiGHS `Unknown`) and gave `analyse_other` no program. Polynomial
+earlier parts would not help without a smaller program for the outer loop itself: what is left is
+a products search whose shapes are chosen per slot (only the products of the loops around that
+slot), so that the program grows with the nesting rather than with the whole function.
