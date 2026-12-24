@@ -721,6 +721,7 @@ thread_local const std::vector<std::vector<Lin>>* gNestShapes = nullptr;  ///< g
 thread_local const std::vector<std::pair<Lin, Lin>>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
+thread_local bool gMatchTerms = false;  ///< `refit`: unchanged terms matched first (its fallback)
 thread_local bool gLargeNest = false;            ///< graph: `NestShapesScope` searches up to `kRefitWeights`
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 thread_local bool gPreferFractions = false;      ///< `FractionsScope`
@@ -1831,7 +1832,23 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     }
     return B;
   };
+  // a program refused for its size or its cases, in the last retry of graph certificates
+  // (`LargeNestScope`): built again with the unchanged terms matched first (`gMatchTerms`)
+  auto matchedAgain = [&]() -> std::optional<std::optional<std::vector<Pot>>> {
+    if (gMatchTerms || !gLargeNest || !nestUsed) return std::nullopt;
+    if (std::getenv("CROSSCHECK_MATCH_ONLY")) return std::optional<std::vector<Pot>>{};  // (debugging: the flow alone)
+    gMatchTerms = true;
+    std::string w2;
+    auto r = refit(b, A0, Bz, known, terms, mults, deg, &w2, pairs, pre, scaleOut);
+    gMatchTerms = false;
+    if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "REFIT with unchanged terms matched first: %s\n", r ? "found" : w2.c_str());
+    if (r) return r;
+    return std::nullopt;
+  };
   std::vector<std::size_t> rowStart(b.obs.size() + 1, 0);  // diagnosis: each comparison's rows
+  struct MatchOnly { bool was; ~MatchOnly() { gMatchTerms = was; } } matchOnly{gMatchTerms};
+  if (std::getenv("CROSSCHECK_MATCH_ONLY") && gLargeNest && nestUsed) gMatchTerms = true;
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     rowStart[k] = lp.rows();
     const Ob& o = b.obs[k];
@@ -1845,6 +1862,231 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       for (const SymTerm& u : A.ts) found = found || sameFs(t.fs, u.fs);
       termwise = termwise && found;
     }
+    // the fallback of a program too large or with too many cases (`gMatchTerms`): the comparison
+    // as a flow, with no case and no product of facts. Each term of B (constant factors folded
+    // into its coefficient) is paid by terms of A with the same factors up to constant shifts,
+    // one factor at a time: a factor larger in B by `d` (`max(0, f + d) R <= max(0, f) R + d R`)
+    // adds a demand `d R` paid by terms of A of shape `R` exactly (or a pool, or the constant); a
+    // factor smaller in B by `d`, where the premises give `f >= d`, frees `d R` (`max(0, f) R -
+    // max(0, f - d) R = d R`): a pool of shape `R` that pays demands of that shape, the constant
+    // ones and the step's cost for `R = 1`. Terms of A left over are at least 0. Stricter than
+    // the comparison by cases (no other fact used); every certificate is proved again later.
+    if (gMatchTerms && !termwise) {
+      auto sameLinT = [](const Lin& a, const Lin& c) {
+        auto eqv = [](const Vec& u, const Vec& v) {
+          const std::size_t n = std::max(u.size(), v.size());
+          for (std::size_t i = 0; i < n; ++i)
+            if ((i < u.size() ? u[i] : 0) != (i < v.size() ? v[i] : 0)) return false;
+          return true;
+        };
+        return a.c == c.c && eqv(a.sv, c.sv) && eqv(a.lv, c.lv);
+      };
+      auto isConst = [](const Lin& f) {
+        return std::all_of(f.sv.begin(), f.sv.end(), [](std::int64_t v) { return v == 0; }) &&
+               std::all_of(f.lv.begin(), f.lv.end(), [](std::int64_t v) { return v == 0; });
+      };
+      // `x - y` a constant: that constant
+      auto gap = [&](const Lin& x, const Lin& y) -> std::optional<std::int64_t> {
+        Lin d = x;
+        d.sv.resize(std::max(d.sv.size(), y.sv.size()), 0);
+        d.lv.resize(std::max(d.lv.size(), y.lv.size()), 0);
+        for (std::size_t i = 0; i < y.sv.size(); ++i) d.sv[i] -= y.sv[i];
+        for (std::size_t i = 0; i < y.lv.size(); ++i) d.lv[i] -= y.lv[i];
+        if (!isConst(d)) return std::nullopt;
+        return d.c - y.c + (x.c - d.c);  // (d.c = x.c here: only the variables were subtracted)
+      };
+      // `y - x >= 0` by one premise `p <= 0` (`y - x = c - p`, `c >= 0`): checked syntactically
+      auto byPremise = [&](const Lin& y, const Lin& x) {
+        Lin d = y;
+        d.sv.resize(std::max(d.sv.size(), x.sv.size()), 0);
+        d.lv.resize(std::max(d.lv.size(), x.lv.size()), 0);
+        for (std::size_t i = 0; i < x.sv.size(); ++i) d.sv[i] -= x.sv[i];
+        for (std::size_t i = 0; i < x.lv.size(); ++i) d.lv[i] -= x.lv[i];
+        d.c -= x.c;
+        for (const Lin& p : o.prem) {
+          Lin n{vsmul(-1, p.sv), vsmul(-1, p.lv), 0};  // -p's linear part
+          if (sameLinT(Lin{d.sv, d.lv, 0}, n) && d.c + p.c >= 0) return true;
+        }
+        return false;
+      };
+      // `x` (a demand's factors) against `y` (A's): each factor of `y` paired with one of `x`
+      // differing by a constant, or larger by one premise (no credit, no debit); the pairs
+      // `(position in y, y - x)` with a constant gap, the equal ones left out
+      using Shifts = std::vector<std::pair<std::size_t, std::int64_t>>;
+      auto match = [&](const std::vector<Lin>& x, const std::vector<Lin>& y) -> std::optional<Shifts> {
+        if (x.size() != y.size() || x.size() > 4) return std::nullopt;
+        std::vector<std::size_t> perm(x.size());
+        for (std::size_t a = 0; a < perm.size(); ++a) perm[a] = a;
+        std::optional<Shifts> best;
+        do {
+          Shifts sh;
+          bool ok = true;
+          for (std::size_t a = 0; a < y.size() && ok; ++a) {
+            if (sameLinT(x[perm[a]], y[a])) continue;
+            const auto g = gap(y[a], x[perm[a]]);
+            if (g) sh.push_back({a, *g});
+            else ok = byPremise(y[a], x[perm[a]]);
+          }
+          if (ok && (!best || sh.size() < best->size())) best = sh;
+        } while (std::next_permutation(perm.begin(), perm.end()));
+        return best;
+      };
+      std::map<std::pair<std::string, std::int64_t>, bool> atLeast;
+      auto proves = [&](const Lin& f, std::int64_t d) {  // f >= d from the premises
+        auto key = std::make_pair(linString(f, {}), d);
+        if (auto it = atLeast.find(key); it != atLeast.end()) return it->second;
+        Lin g{vsmul(-1, f.sv), vsmul(-1, f.lv), d - f.c};
+        return atLeast[key] = farkas(o.prem, g).has_value();
+      };
+      struct Dem {
+        std::vector<Lin> fs;
+        LinX amt;
+        bool shift;  // (a term of B; a debit is paid by equal shapes only)
+        LinX paid;
+      };
+      std::vector<Dem> dems;
+      for (const SymTerm& t : B.ts) {
+        Dem d;
+        double m = 1;
+        for (const Lin& f : t.fs)
+          if (isConst(f)) m *= static_cast<double>(std::max<std::int64_t>(f.c, 0));
+          else d.fs.push_back(f);
+        if (m == 0) continue;
+        d.amt.add(t.q, m);
+        d.shift = true;
+        dems.push_back(std::move(d));
+      }
+      std::vector<LinX> usedA(A.ts.size());
+      std::vector<std::pair<std::vector<Lin>, LinX>> pools;  // shape, supply
+      LinX constSupply, constDemand;
+      auto addSupply = [&](std::vector<Lin> R, const LinX& v) {
+        if (R.empty()) return void(constSupply.add(v));
+        for (auto& [q, sup] : pools)
+          if (auto sh = match(R, q); sh && sh->empty()) return void(sup.add(v));
+        pools.push_back({std::move(R), v});
+      };
+      auto routeA = [&](std::size_t di) {
+        for (std::size_t u = 0; u < A.ts.size(); ++u) {
+          const auto sh = match(dems[di].fs, A.ts[u].fs);
+          if (!sh || (!dems[di].shift && !sh->empty())) continue;
+          const int v = lp.var();
+          const LinX fv = LinX::var(v);
+          dems[di].paid.add(fv);
+          usedA[u].add(fv);
+          std::vector<Lin> cur = A.ts[u].fs;
+          for (const auto& [a, g] : *sh)  // larger in B first: debits over A's own factors
+            if (g < 0) {
+              std::vector<Lin> R;
+              for (std::size_t c = 0; c < cur.size(); ++c)
+                if (c != a) R.push_back(cur[c]);
+              Dem dd;
+              dd.fs = std::move(R);
+              dd.amt.add(fv, static_cast<double>(-g));
+              dd.shift = false;
+              dems.push_back(std::move(dd));
+              cur[a].c -= g;
+            }
+          for (const auto& [a, g] : *sh)
+            if (g > 0) {
+              if (proves(cur[a], g)) {
+                std::vector<Lin> R;
+                for (std::size_t c = 0; c < cur.size(); ++c)
+                  if (c != a) R.push_back(cur[c]);
+                LinX cr;
+                cr.add(fv, static_cast<double>(g));
+                addSupply(std::move(R), cr);
+              }
+              cur[a].c -= g;
+            }
+        }
+      };
+      const std::size_t nB = dems.size();
+      for (std::size_t di = 0; di < nB; ++di)
+        if (!dems[di].fs.empty()) routeA(di);
+      for (std::size_t di = nB; di < dems.size(); ++di)  // the debits (none added by these)
+        if (!dems[di].fs.empty()) routeA(di);
+      std::vector<LinX> drawn(pools.size());
+      std::size_t unpaid = 0;
+      SymPot restB, restA;  // the demands without a payer, compared by cases with A's related terms
+      for (Dem& d : dems) {
+        if (d.fs.empty()) { constDemand.add(d.amt); continue; }
+        for (std::size_t p = 0; p < pools.size(); ++p)
+          if (auto sh = match(d.fs, pools[p].first); sh && sh->empty()) {
+            const int v = lp.var();
+            d.paid.add(LinX::var(v));
+            drawn[p].add(LinX::var(v));
+          }
+        if (d.paid.c.empty()) {
+          ++unpaid;
+          restB.ts.push_back(SymTerm{d.amt, d.fs});
+          continue;
+        }
+        LinX e = d.paid;
+        e.add(d.amt, -1);
+        lp.eq(e);
+      }
+      LinX restK;
+      if (!restB.ts.empty()) {
+        std::set<std::size_t> vars;
+        for (const SymTerm& t : restB.ts)
+          for (const Lin& f : t.fs)
+            for (std::size_t x = 0; x < f.sv.size(); ++x)
+              if (f.sv[x] != 0) vars.insert(x);
+        for (std::size_t u = 0; u < A.ts.size(); ++u) {
+          bool rel = false;
+          for (const Lin& f : A.ts[u].fs)
+            for (std::size_t x = 0; x < f.sv.size() && !rel; ++x) rel = f.sv[x] != 0 && vars.count(x);
+          if (!rel) continue;
+          const int r = lp.var();
+          restA.ts.push_back(SymTerm{LinX::var(r), A.ts[u].fs});
+          usedA[u].add(LinX::var(r));
+        }
+        restK = LinX::var(lp.var());
+        restA.k = restK;
+        std::string w3;
+        const bool restOk = polyConstraints(lp, o.prem, 0, restB, restA, &w3);
+        if (const char* d = std::getenv("CROSSCHECK_MATCH_OBS"); d && ("," + std::string(d) + ",").find("," + std::to_string(k) + ",") != std::string::npos)
+          std::fprintf(stderr, "MATCHOB %zu rest: %zu terms of B, %zu of A: %s\n", k, restB.ts.size(), restA.ts.size(), restOk ? "compared" : w3.c_str());
+        if (!restOk) {
+          // too many cases: those demands unpaid (their amounts 0)
+          for (const SymTerm& t : restB.ts) lp.eq(t.q);
+          for (const SymTerm& t : restA.ts) lp.eq(t.q);
+          restK = LinX{};
+        }
+      }
+      for (std::size_t u = 0; u < A.ts.size(); ++u) {
+        LinX e = A.ts[u].q;
+        e.add(usedA[u], -1);
+        lp.geq(e);
+      }
+      for (std::size_t p = 0; p < pools.size(); ++p) {
+        LinX e = pools[p].second;
+        e.add(drawn[p], -1);
+        lp.geq(e);
+      }
+      lp.geq(LinX(A.k).add(B.k, -1).add(LinX(-static_cast<double>(o.w))).add(constSupply).add(constDemand, -1).add(restK, -1));
+      if (const char* d = std::getenv("CROSSCHECK_MATCH_OBS"); d && ("," + std::string(d) + ",").find("," + std::to_string(k) + ",") != std::string::npos) {
+        auto shp = [](const std::vector<Lin>& fs) {
+          std::string r = "(";
+          for (const Lin& f : fs) r += linString(f, {}) + ";";
+          return r + ")";
+        };
+        std::string pr;
+        for (const Lin& e : o.prem) pr += linString(e, {}) + " <= 0; ";
+        std::fprintf(stderr, "MATCHOB %zu slot %d -> %d cost %llu%s | %s\n", k, o.A.slot, o.B.slot, (unsigned long long)o.w,
+                     o.B.sub ? (" [x" + std::to_string(o.B.x) + " := " + linString(toLin(o.B.a), {}) + "]").c_str() : "", pr.c_str());
+        for (std::size_t u = 0; u < A.ts.size(); ++u) std::fprintf(stderr, "MATCHOB   A %s\n", shp(A.ts[u].fs).c_str());
+        for (std::size_t di = 0; di < dems.size(); ++di)
+          std::fprintf(stderr, "MATCHOB   demand %s%s: %zu payers\n", shp(dems[di].fs).c_str(), di < nB ? "" : " (debit)", dems[di].paid.c.size());
+        for (const auto& [q, sup] : pools) std::fprintf(stderr, "MATCHOB   pool %s\n", shp(q).c_str());
+        std::fprintf(stderr, "MATCHOB   constant supply from %zu\n", constSupply.c.size());
+      }
+      if (const char* d = std::getenv("CROSSCHECK_MATCH_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "MATCH ob %zu slot %d -> %d: %zu demands (%zu of B, %zu without a payer), A %zu, %zu pools\n", k,
+                     o.A.slot, o.B.slot, dems.size(), nB, unpaid, A.ts.size(), pools.size());
+      if (lp.vars() > kRefitWeights) break;
+      continue;
+    }
     if (termwise) {
       lp.geq(LinX(A.k).add(B.k, -1).add(LinX(-static_cast<double>(o.w))));
       for (const SymTerm& t : B.ts) {
@@ -1856,7 +2098,10 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       }
       continue;
     }
-    if (!polyConstraints(lp, o.prem, o.w, B, A, why)) return std::nullopt;
+    if (!polyConstraints(lp, o.prem, o.w, B, A, why)) {
+      if (auto m = matchedAgain()) return *m;
+      return std::nullopt;
+    }
     static const bool fullSize = std::getenv("CROSSCHECK_REFIT_SIZE") != nullptr;  // debugging: the whole size
     if (!fullSize && lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) break;
   }
@@ -1864,6 +2109,11 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     if (std::getenv("CROSSCHECK_REFIT_SIZE"))
       std::fprintf(stderr, "REFIT too large: %zu shapes, %d slots, %zu comparisons, %zu unknowns\n", shapes.size(), b.slots,
                    b.obs.size(), static_cast<std::size_t>(lp.vars()));
+    if (gMatchTerms) {
+      if (why) *why = "too large";
+      return std::nullopt;
+    }
+    if (auto m = matchedAgain()) return *m;
     if (nestUsed) {  // again without the products of summed loop counts
       const std::vector<std::vector<Lin>>* saved = gNestShapes;
       gNestShapes = nullptr;
