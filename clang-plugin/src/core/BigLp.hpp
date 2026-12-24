@@ -61,6 +61,10 @@ class BigLp {
   /// A key of the matrix (sizes, positions and values of the nonzeros), not of the bounds or costs:
   /// programs that differ only in their numbers on the right have the same key.
   std::uint64_t matrixKey() const;
+  /// A key of the whole program (matrix, bounds of the rows and variables, costs, integrality).
+  std::uint64_t programKey() const;
+  /// The same program, bit for bit (what `solve` reads besides its limits).
+  bool sameProgram(const BigLp& o) const;
   /// Infeasible by the multipliers `y` of the rows (a Farkas certificate, checked here in floating
   /// point with a margin): `y A x` is at least `L` by the rows and at most `M` over the variables'
   /// bounds, and `L > M`. Tried with `y` and `-y`.
