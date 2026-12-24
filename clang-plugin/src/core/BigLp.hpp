@@ -50,6 +50,8 @@ class BigLp {
   void row(const LinX& e, double lo, double hi);
   void eq(const LinX& e) { row(e, 0, 0); }   ///< `e = 0`
   void geq(const LinX& e) { row(e, 0, kInf); }  ///< `e >= 0`
+  /// Row `i` made free (diagnosis: the program without some of its rows).
+  void freeRow(std::size_t i) { rowLo_[i] = -kInf, rowHi_[i] = kInf; }
   std::size_t vars() const { return lo_.size(); }
   std::size_t rows() const { return rowLo_.size(); }
   std::size_t nonzeros() const { return value_.size(); }

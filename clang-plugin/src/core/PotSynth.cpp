@@ -1262,8 +1262,19 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
 constexpr std::size_t kRefitWeights = 400000;
 // the terms of B left without a payer in a comparison by flows that are still compared by cases
 constexpr std::size_t kRestTerms = 8;
-// the pools a demand may draw from in a comparison by flows (the closest ones)
-constexpr std::size_t kPoolDraws = 4;
+// the pools a demand may draw from in a comparison by flows (the closest ones), 0 = every pool:
+// capped at 4, deep1's 87-shape program had 81,646 unknowns instead of 168,072, an optimum of
+// 30,020,018 instead of 13,536,518, and the refinement's programs stopped at their iteration limit
+// (3,088 s CPU instead of 374 s); capped at 8 or 16, the same (the size of the programs is limited
+// by `kRefitWeights` anyway)
+constexpr std::size_t kPoolDraws = 0;
+// (`CROSSCHECK_POOL_DRAWS=N`, debugging: another cap, 0 = none)
+const std::size_t poolDraws = [] {
+  const char* e = std::getenv("CROSSCHECK_POOL_DRAWS");
+  if (!e || !*e) return kPoolDraws == 0 ? static_cast<std::size_t>(-1) : kPoolDraws;
+  const std::size_t n = std::strtoul(e, nullptr, 10);
+  return n == 0 ? static_cast<std::size_t>(-1) : n;
+}();
 constexpr long kRefitIterations = 200000;
 constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
 constexpr double kRefitGraphWork = 5e8;  ///< graph certificates: iterations times rows
@@ -2245,15 +2256,24 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       if (d.fs.empty()) { constDemand.add(d.amt); continue; }
       // the closest pools only (an equal shape first, then the fewest factors larger in the pool):
       // a demand may be smaller than thousands of pools
-      std::vector<std::pair<std::size_t, std::size_t>> near;  // (factors that differ, pool)
+      // (then, among those with as many factors that differ, the fewest shifts by a linear part
+      // and the smallest constant shifts: before, ties went by the pools' order)
+      std::vector<std::tuple<std::size_t, std::int64_t, std::size_t, std::size_t>> near;  // (differ, shifts, linear, pool)
       for (std::size_t p = 0; p < pools.size(); ++p)
         if (pools[p].first.size() == d.fs.size())
           if (auto sh = match(d.fs, pools[p].first);
-              sh && std::all_of(sh->begin(), sh->end(), [](const Sh& q) { return q.second >= 0 && (!q.h || q.down); }))  // (smaller in the demand)
-            near.push_back({sh->size(), p});
-      std::stable_sort(near.begin(), near.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
-      if (near.size() > kPoolDraws) near.resize(kPoolDraws);
-      for (const auto& [_, p] : near) {
+              sh && std::all_of(sh->begin(), sh->end(), [](const Sh& q) { return q.second >= 0 && (!q.h || q.down); })) {  // (smaller in the demand)
+            std::int64_t sum = 0;
+            std::size_t lin = 0;
+            for (const Sh& q : *sh) sum += q.second, lin += q.h ? 1 : 0;
+            near.emplace_back(sh->size(), sum, lin, p);
+          }
+      std::stable_sort(near.begin(), near.end(), [](const auto& x, const auto& y) {
+        return std::tie(std::get<0>(x), std::get<2>(x), std::get<1>(x)) < std::tie(std::get<0>(y), std::get<2>(y), std::get<1>(y));
+      });
+      if (near.size() > poolDraws) near.resize(poolDraws);
+      for (const auto& t : near) {
+        const std::size_t p = std::get<3>(t);
         const int v = lp.var();
         d.paid.add(LinX::var(v));
         drawn[p].add(LinX::var(v));
@@ -2705,7 +2725,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   if (const char* d = std::getenv("CROSSCHECK_REFIT_WHY"); res == BigLp::Result::Infeasible && d && *d == '1') {
     std::vector<double> y;
     std::string rayWhy;
-    if (lp.farkasRay(iterLimit, kRefitSeconds, y, &rayWhy)) {
+    // (without presolve: more iterations; `CROSSCHECK_REFIT_WHY_SECONDS` more time)
+    const char* ws = std::getenv("CROSSCHECK_REFIT_WHY_SECONDS");
+    if (lp.farkasRay(ws ? 100 * kRefitIterations : std::max(iterLimit, kRefitIterations), ws ? std::atof(ws) : kRefitSeconds, y, &rayWhy)) {
       std::fprintf(stderr, "RWHY ray: %s\n", rayWhy.c_str());
       std::map<std::size_t, double> byOb;
       double other = 0;
@@ -2731,12 +2753,57 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         std::string pr;
         for (const Lin& f : o.prem) pr += linString(f, {}) + " <= 0; ";
         if (o.B.sub) pr += " [x" + std::to_string(o.B.x) + " := " + linString(toLin(o.B.a), {}) + "]";
-        std::fprintf(stderr, "RWHY  comparison %zu: slot %d -> %d, cost %llu, weight %.3g\nRWHY    premises %s\nRWHY    before: %s\nRWHY    after: %s\n",
-                     k, o.A.slot, o.B.slot, static_cast<unsigned long long>(o.w), wgt, pr.c_str(),
-                     terms(sl[o.A.slot]).c_str(), terms(smallerOf(k)).c_str());
+        std::fprintf(stderr, "RWHY  comparison %zu: slot %d -> %d, cost %llu, weight %.3g\nRWHY    premises %s\n",
+                     k, o.A.slot, o.B.slot, static_cast<unsigned long long>(o.w), wgt, pr.c_str());
+        if (d[1] == '2')  // (`=2`: also the slots' terms)
+          std::fprintf(stderr, "RWHY    before: %s\nRWHY    after: %s\n", terms(sl[o.A.slot]).c_str(), terms(smallerOf(k)).c_str());
       }
     } else {
       std::fprintf(stderr, "RWHY no proof obtained: %s\n", rayWhy.c_str());
+      // `CROSSCHECK_REFIT_WHY_FILTER=N`: for the first three programs of at least N shapes without
+      // a ray (not solved before), a set of comparisons that has no solution alone and has one
+      // without any of them (each comparison's rows freed in turn, by halves, quarters, ..., then
+      // one by one)
+      static int filtered = 0;
+      if (const char* f = std::getenv("CROSSCHECK_REFIT_WHY_FILTER"); f && filtered < 3 && !reused && nShapes >= static_cast<std::size_t>(std::atol(f))) {
+        ++filtered;
+        const std::size_t n = b.obs.size();
+        auto rowsOf = [&](std::size_t k) {
+          return std::make_pair(rowStart[k], k + 1 < n && rowStart[k + 1] >= rowStart[k] ? rowStart[k + 1] : lp.rows());
+        };
+        std::vector<char> dropped(n, 0);
+        long solves = 0;
+        auto infeasible = [&]() {
+          BigLp c = lp;
+          for (std::size_t k = 0; k < n; ++k)
+            if (dropped[k])
+              for (auto [i, e] = rowsOf(k); i < e; ++i) c.freeRow(i);
+          ++solves;
+          return c.solve(kRefitIterations, kRefitSeconds, nullptr) == BigLp::Result::Infeasible;
+        };
+        std::vector<std::size_t> cand;
+        for (std::size_t k = 0; k < n; ++k) cand.push_back(k);
+        for (std::size_t chunk = std::max<std::size_t>(1, cand.size() / 2);; chunk = std::max<std::size_t>(1, chunk / 2)) {
+          std::vector<std::size_t> kept;
+          for (std::size_t s0 = 0; s0 < cand.size(); s0 += chunk) {
+            const std::size_t e = std::min(cand.size(), s0 + chunk);
+            for (std::size_t q = s0; q < e; ++q) dropped[cand[q]] = 1;
+            if (!infeasible())
+              for (std::size_t q = s0; q < e; ++q) dropped[cand[q]] = 0, kept.push_back(cand[q]);
+          }
+          cand = kept;
+          std::fprintf(stderr, "RWHY filter: %zu comparisons left (pieces of %zu, %ld solves)\n", cand.size(), chunk, solves);
+          if (chunk == 1) break;
+        }
+        for (std::size_t k : cand) {
+          const Ob& o = b.obs[k];
+          std::string pr;
+          for (const Lin& g : o.prem) pr += linString(g, {}) + " <= 0; ";
+          if (o.B.sub) pr += " [x" + std::to_string(o.B.x) + " := " + linString(toLin(o.B.a), {}) + "]";
+          std::fprintf(stderr, "RWHY  comparison %zu: slot %d -> %d, cost %llu\nRWHY    premises %s\n", k, o.A.slot, o.B.slot,
+                       static_cast<unsigned long long>(o.w), pr.c_str());
+        }
+      }
     }
   }
   if (res == BigLp::Result::Infeasible && !noRays) {

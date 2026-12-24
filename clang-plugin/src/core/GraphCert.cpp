@@ -975,6 +975,7 @@ constexpr std::size_t kStepTerms = 6;     ///< terms of a loop's tests before on
 constexpr std::size_t kEntryTerms = 4;    ///< terms of a loop's tests at its entry
 constexpr std::size_t kGeoTerms = 2;      ///< terms of a loop's tests under a geometric step
 constexpr std::size_t kSizeTriples = 80;  ///< size products of three factors (retry with size terms)
+constexpr std::size_t kSizeFactors = 12;  ///< factors of the size products (retry with size terms)
 constexpr std::size_t kElimTerms = 8;     ///< sums of tests and differences of assignments of loops
 constexpr int kJoinRounds = 2;            ///< rounds of joins (candidates from the facts after each edge)
 constexpr std::size_t kJoinFacts = 24;    ///< join candidates added to a copy per round
@@ -2102,29 +2103,42 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
           constOf[c.x].insert(c.a.c);
       };
       for (const GEdgeC& e : gb.es) cgo(*e.cmd);
-      std::vector<Lin> q = sizeTerms;
-      auto addQ = [&](Lin t) {
+      // (at most `kSizeFactors`; when there are more, the plus-one variants go last: the count
+      // itself, `naid` of `naid - k` at `k = 0`, is what the later loops' potentials are made of)
+      std::vector<std::pair<Lin, int>> all;  // (factor, rank: 0 first, 1 the plus-one variants)
+      auto addQ = [&](Lin t, int rank) {
         while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
-        if (t.sv.empty() || q.size() >= 12) return;
-        if (std::find(q.begin(), q.end(), t) == q.end()) q.push_back(std::move(t));
+        if (t.sv.empty()) return;
+        if (std::none_of(all.begin(), all.end(), [&](const auto& a) { return a.first == t; })) all.push_back({std::move(t), rank});
       };
-      for (const auto& [y, cg] : grows) addQ(cg);  // the counting loops' own guards (times c)
+      for (const Lin& t : sizeTerms) addQ(t, 0);
+      for (const auto& [y, cg] : grows) addQ(cg, 0);  // the counting loops' own guards (times c)
       for (std::size_t M = 0; M < loopNodes.size(); ++M)
         for (const Lin& g : guardsOf[M]) {
           bool reads = false;
           for (const auto& [y, cg] : grows) reads = reads || coeff(g.sv, y) != 0;
           if (!reads) continue;
-          addQ(g);
-          addQ(Lin{g.sv, g.lv, g.c + 1});  // and plus one (what is left before the counter's step)
+          addQ(g, 0);
+          addQ(Lin{g.sv, g.lv, g.c + 1}, 1);  // and plus one (what is left before the counter's step)
           for (std::size_t x = 0; x < g.sv.size(); ++x)
             if (g.sv[x] != 0 && std::any_of(stepsOf[M].begin(), stepsOf[M].end(), [&](const auto& p) { return p.first == x; }))
               if (auto it = constOf.find(x); it != constOf.end() && it->second.size() == 1) {
                 Lin h = g;
                 h.c += h.sv[x] * *it->second.begin();
                 h.sv[x] = 0;
-                addQ(h);
+                addQ(h, 0);
               }
         }
+      std::vector<Lin> q;
+      {
+        std::vector<char> take(all.size(), all.size() <= kSizeFactors);
+        std::size_t n = 0;
+        for (int rank : {0, 1})
+          for (std::size_t i = 0; i < all.size(); ++i)
+            if (all[i].second == rank && n < kSizeFactors && !take[i]) take[i] = 1, ++n;
+        for (std::size_t i = 0; i < all.size(); ++i)
+          if (take[i]) q.push_back(all[i].first);  // (in the order found)
+      }
       for (std::size_t i = 0; i < q.size(); ++i)
         for (std::size_t j = i; j < q.size(); ++j) {
           std::vector<Lin> fs{q[i], q[j]};

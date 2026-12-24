@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
 // Released under the MIT license as described in the file LICENSE.
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -201,19 +203,37 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
     h.writeModel(f);
     std::fprintf(stderr, "[lp] written %s\n", f.c_str());
   }
-  if (h.run() == HighsStatus::kError) return Result::Unknown;
-  HighsModelStatus st = h.getModelStatus();
+  // a run that HiGHS stops with an error (seen: the dual simplex's ratio test failing on
+  // excessive dual values after presolve, on a program by flows of 260,000 columns, after 237 s;
+  // the same simplex with another scaling, `simplex_scale_strategy` 4, calls it infeasible in
+  // 2 s, the interior point method in 21 s) is a numerical failure like `kUnknown`
+  const bool failed = h.run() == HighsStatus::kError;
+  if (failed && (mip || !retry)) return Result::Unknown;
+  HighsModelStatus st = failed ? HighsModelStatus::kUnknown : h.getModelStatus();
   // a numerical failure of the simplex (status unknown well below the limits): again without
-  // presolve, then by the interior point method (with crossover, so a vertex)
-  long spent = static_cast<long>(h.getInfo().simplex_iteration_count);
-  if (!mip && retry && st == HighsModelStatus::kUnknown)
-    for (const char* how : {"nopresolve", "ipm"}) {
+  // presolve, then by the interior point method (with crossover, so a vertex), then with the
+  // other scaling; after an error, the other scaling first, then the interior point method
+  long spent = std::max<long>(0, static_cast<long>(h.getInfo().simplex_iteration_count));
+  const char* const plain[] = {"nopresolve", "ipm", "rescaled"};
+  const char* const afterError[] = {"rescaled", "ipm", "nopresolve"};
+  // stopped by the clock with less than a tenth of its iterations made: the same stall (seen: 4,500
+  // iterations in 300 s on a program by flows of 230,000 columns; with the other scaling it is
+  // infeasible in 26 s, by the interior point method in 26 s); once, by the interior point method
+  const char* const afterStall[] = {"ipm"};
+  const bool stall = !mip && retry && st == HighsModelStatus::kTimeLimit && spent < iterations / 10;
+  if (!mip && retry && (st == HighsModelStatus::kUnknown || stall))
+    for (const char* how : stall ? std::vector<const char*>(std::begin(afterStall), std::end(afterStall))
+                         : failed ? std::vector<const char*>(std::begin(afterError), std::end(afterError))
+                                  : std::vector<const char*>(std::begin(plain), std::end(plain))) {
       Highs g;
       g.setOptionValue("output_flag", false);
       g.setOptionValue("threads", 1);
       if (std::string(how) == "nopresolve") {
         g.setOptionValue("solver", "simplex");
         g.setOptionValue("presolve", "off");
+      } else if (std::string(how) == "rescaled") {
+        g.setOptionValue("solver", "simplex");
+        g.setOptionValue("simplex_scale_strategy", 4);
       } else {
         g.setOptionValue("solver", "ipm");
         g.setOptionValue("run_crossover", "on");
@@ -239,7 +259,7 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
     std::fprintf(stderr, "[lp] %zu columns, %zu rows: %s, %ld iterations\n", lo_.size(), static_cast<std::size_t>(lp.num_row_),
                  h.modelStatusToString(st).c_str(), static_cast<long>(h.getInfo().simplex_iteration_count));
   if (used) *used = mip ? static_cast<long>(h.getInfo().mip_node_count) : spent;
-  if (stopped) *stopped = st == HighsModelStatus::kTimeLimit;
+  if (stopped) *stopped = st == HighsModelStatus::kTimeLimit || stall;
   if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
   // branch and bound stopped by its node limit: the best whole solution found, if any (the callers
   // prove what they use again)
