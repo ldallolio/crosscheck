@@ -21,6 +21,7 @@
 #include <map>
 #include <numeric>
 #include <tuple>
+#include <unordered_map>
 #include <memory>
 #include <set>
 #include <vector>
@@ -1264,6 +1265,17 @@ constexpr std::size_t kRefitWeights = 400000;
 constexpr std::size_t kRestTerms = 8;
 // the pools a demand may draw from in a comparison by flows (the closest ones)
 constexpr std::size_t kPoolDraws = 4;
+// a hash of integer vectors (the keys of linear parts in the comparison by flows)
+struct VecHash {
+  std::size_t operator()(const Vec& v) const {
+    std::uint64_t h = 0x9e3779b97f4a7c15ull ^ v.size();
+    for (const std::int64_t x : v) {
+      h ^= static_cast<std::uint64_t>(x) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+      h *= 0xff51afd7ed558ccdull;
+    }
+    return static_cast<std::size_t>(h ^ (h >> 33));
+  }
+};
 constexpr long kRefitIterations = 200000;
 constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
 constexpr double kRefitGraphWork = 5e8;  ///< graph certificates: iterations times rows
@@ -1882,48 +1894,30 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // the comparison as a flow (`gMatchTerms`, below)
   auto flowCmp = [&](BigLp& lp, std::size_t k, const SymPot& B, const SymPot& A) {
     const Ob& o = b.obs[k];
-    auto sameLinT = [](const Lin& a, const Lin& c) {
-      auto eqv = [](const Vec& u, const Vec& v) {
-        const std::size_t n = std::max(u.size(), v.size());
-        for (std::size_t i = 0; i < n; ++i)
-          if ((i < u.size() ? u[i] : 0) != (i < v.size() ? v[i] : 0)) return false;
-        return true;
-      };
-      return a.c == c.c && eqv(a.sv, c.sv) && eqv(a.lv, c.lv);
-    };
     auto isConst = [](const Lin& f) {
       return std::all_of(f.sv.begin(), f.sv.end(), [](std::int64_t v) { return v == 0; }) &&
              std::all_of(f.lv.begin(), f.lv.end(), [](std::int64_t v) { return v == 0; });
     };
-    // `x - y` a constant: that constant
-    auto gap = [&](const Lin& x, const Lin& y) -> std::optional<std::int64_t> {
-      Lin d = x;
-      d.sv.resize(std::max(d.sv.size(), y.sv.size()), 0);
-      d.lv.resize(std::max(d.lv.size(), y.lv.size()), 0);
-      for (std::size_t i = 0; i < y.sv.size(); ++i) d.sv[i] -= y.sv[i];
-      for (std::size_t i = 0; i < y.lv.size(); ++i) d.lv[i] -= y.lv[i];
-      if (!isConst(d)) return std::nullopt;
-      return d.c - y.c + (x.c - d.c);  // (d.c = x.c here: only the variables were subtracted)
+    // a linear part as a key, without trailing zeros: `[|sv|, sv..., lv...]`
+    auto keyOf = [](const Vec& sv, const Vec& lv) {
+      std::size_t n = sv.size();
+      while (n > 0 && sv[n - 1] == 0) --n;
+      std::size_t m = lv.size();
+      while (m > 0 && lv[m - 1] == 0) --m;
+      Vec r;
+      r.reserve(1 + n + m);
+      r.push_back(static_cast<std::int64_t>(n));
+      r.insert(r.end(), sv.begin(), sv.begin() + static_cast<std::ptrdiff_t>(n));
+      r.insert(r.end(), lv.begin(), lv.begin() + static_cast<std::ptrdiff_t>(m));
+      return r;
     };
     // the bounds the premises give by one, two or three of them added (`L <= -c` for each linear part
     // `L`, the tightest `c`): a table looked up instead of a solver call per question
-    auto keyOf = [](const Vec& sv, const Vec& lv) {
-      std::string r;
-      std::size_t n = sv.size();
-      while (n > 0 && sv[n - 1] == 0) --n;
-      for (std::size_t i = 0; i < n; ++i) r += std::to_string(sv[i]) + ",";
-      r += "|";
-      n = lv.size();
-      while (n > 0 && lv[n - 1] == 0) --n;
-      for (std::size_t i = 0; i < n; ++i) r += std::to_string(lv[i]) + ",";
-      return r;
-    };
-    std::map<std::string, std::int64_t> implied;
+    std::unordered_map<Vec, std::int64_t, VecHash> implied;
     {
       auto note = [&](const Vec& sv, const Vec& lv, std::int64_t c) {
-        const std::string key = keyOf(sv, lv);
-        auto it = implied.find(key);
-        if (it == implied.end() || c > it->second) implied[key] = c;
+        auto [it, fresh] = implied.emplace(keyOf(sv, lv), c);
+        if (!fresh && c > it->second) it->second = c;
       };
       for (std::size_t a = 0; a < o.prem.size(); ++a) {
         const Lin& p = o.prem[a];
@@ -1945,22 +1939,59 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       if (it == implied.end()) return std::nullopt;
       return it->second;
     };
-    // `y - x >= 0` by one or two premises
-    auto byPremise = [&](const Lin& y, const Lin& x) {
-      Lin d = y;
-      d.sv.resize(std::max(d.sv.size(), x.sv.size()), 0);
-      d.lv.resize(std::max(d.lv.size(), x.lv.size()), 0);
-      for (std::size_t i = 0; i < x.sv.size(); ++i) d.sv[i] -= x.sv[i];
-      for (std::size_t i = 0; i < x.lv.size(); ++i) d.lv[i] -= x.lv[i];
-      d.c -= x.c;
-      // d >= 0: -d_lin + c' <= 0 implied with d.c + c' >= 0
-      const auto c = impliedC(vsmul(-1, d.sv), vsmul(-1, d.lv));
-      return c && d.c + *c >= 0;
+    // the factors' linear parts (without the constant), numbered: `match` reads a pair of factors
+    // through its two linear parts and the constants only
+    std::unordered_map<Vec, int, VecHash> groupAt;
+    std::vector<const Vec*> groupKey;
+    auto groupOf = [&](const Lin& f) {
+      auto [it, fresh] = groupAt.emplace(keyOf(f.sv, f.lv), static_cast<int>(groupKey.size()));
+      if (fresh) groupKey.push_back(&it->first);
+      return it->second;
+    };
+    auto groupsOf = [&](const std::vector<Lin>& fs) {
+      std::vector<int> g;
+      g.reserve(fs.size());
+      for (const Lin& f : fs) g.push_back(groupOf(f));
+      return g;
+    };
+    // for two linear parts `X != Y`: the implied constants of `X - Y` and of `Y - X`
+    struct PairC {
+      std::optional<std::int64_t> xy, yx;
+    };
+    std::unordered_map<std::uint64_t, PairC> pairAt;
+    auto pairOf = [&](int X, int Y) -> const PairC& {
+      const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(X)) << 32) | static_cast<std::uint32_t>(Y);
+      if (auto it = pairAt.find(key); it != pairAt.end()) return it->second;
+      const Vec& a = *groupKey[static_cast<std::size_t>(X)];
+      const Vec& c = *groupKey[static_cast<std::size_t>(Y)];
+      const std::size_t na = static_cast<std::size_t>(a[0]), nc = static_cast<std::size_t>(c[0]);
+      const std::size_t la = a.size() - 1 - na, lc = c.size() - 1 - nc;
+      Vec sv(std::max(na, nc), 0), lv(std::max(la, lc), 0);
+      for (std::size_t i = 0; i < na; ++i) sv[i] += a[1 + i];
+      for (std::size_t i = 0; i < nc; ++i) sv[i] -= c[1 + i];
+      for (std::size_t i = 0; i < la; ++i) lv[i] += a[1 + na + i];
+      for (std::size_t i = 0; i < lc; ++i) lv[i] -= c[1 + nc + i];
+      PairC p;
+      p.xy = impliedC(sv, lv);
+      for (auto& v : sv) v = -v;
+      for (auto& v : lv) v = -v;
+      p.yx = impliedC(sv, lv);
+      return pairAt.emplace(key, p).first->second;
+    };
+    // a demand's factor `x` (linear part `gx`) against A's `y`: 0 no pair, 1 equal, 2 a constant
+    // gap, 3 `y = x + h` with `h >= 0` by one to three premises, 4 `x = y + h` likewise
+    auto relOf = [&](int gx, const Lin& x, int gy, const Lin& y) -> int {
+      if (gx == gy) return x.c == y.c ? 1 : 2;
+      const PairC& p = pairOf(gx, gy);
+      if (p.xy && (y.c - x.c) + *p.xy >= 0) return 3;
+      if (p.yx && (x.c - y.c) + *p.yx >= 0) return 4;
+      return 0;
     };
     // `x` (a demand's factors) against `y` (A's): each factor of `y` paired with one of `x`
     // differing by a constant, or larger by one premise (no credit, no debit); the pairs
     // `(position in y, y - x)` with a constant gap, the equal ones left out
-    // (a factor larger in the demand by a linear amount `h >= 0`: `second` 0 and `h` set)
+    // (a factor larger in the demand by a linear amount `h >= 0`: `second` 0 and `h` set);
+    // of the pairings with the fewest such pairs, the first in the order of permutations
     struct Sh {
       std::size_t first;
       std::int64_t second;
@@ -1968,39 +1999,102 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       bool down = false;  // (`h` the amount by which the demand's factor is smaller)
     };
     using Shifts = std::vector<Sh>;
-    auto match = [&](const std::vector<Lin>& x, const std::vector<Lin>& y) -> std::optional<Shifts> {
+    auto match = [&](const std::vector<Lin>& x, const std::vector<int>& xg, const std::vector<Lin>& y,
+                     const std::vector<int>& yg) -> std::optional<Shifts> {
       if (x.size() != y.size() || x.size() > 4) return std::nullopt;
-      std::vector<std::size_t> perm(x.size());
-      for (std::size_t a = 0; a < perm.size(); ++a) perm[a] = a;
-      std::optional<Shifts> best;
+      const std::size_t n = x.size();
+      int rel[4][4];  // y[a] against x[j]
+      for (std::size_t a = 0; a < n; ++a) {
+        bool any = false;
+        for (std::size_t j = 0; j < n; ++j) any = (rel[a][j] = relOf(xg[j], x[j], yg[a], y[a])) != 0 || any;
+        if (!any) return std::nullopt;
+      }
+      std::array<std::size_t, 4> perm{0, 1, 2, 3}, bestPerm{};
+      std::size_t bestN = 0;
+      bool found = false;
       do {
-        Shifts sh;
+        std::size_t cnt = 0;
         bool ok = true;
-        for (std::size_t a = 0; a < y.size() && ok; ++a) {
-          if (sameLinT(x[perm[a]], y[a])) continue;
-          const auto g = gap(y[a], x[perm[a]]);
-          if (g) sh.push_back({a, *g, std::nullopt, false});
-          else if (byPremise(y[a], x[perm[a]])) {  // y = x + h, h >= 0: a credit of `h R` when x >= 0
+        for (std::size_t a = 0; a < n && ok; ++a) {
+          const int r = rel[a][perm[a]];
+          if (r == 0) ok = false;
+          else if (r != 1) ++cnt;
+        }
+        if (ok && (!found || cnt < bestN)) found = true, bestN = cnt, bestPerm = perm;
+      } while (std::next_permutation(perm.begin(), perm.begin() + static_cast<std::ptrdiff_t>(n)));
+      if (!found) return std::nullopt;
+      Shifts sh;
+      for (std::size_t a = 0; a < n; ++a) {
+        const Lin& xa = x[bestPerm[a]];
+        switch (rel[a][bestPerm[a]]) {
+          case 2: sh.push_back({a, y[a].c - xa.c, std::nullopt, false}); break;
+          case 3: {  // y = x + h, h >= 0: a credit of `h R` when x >= 0
             Lin h = y[a];
-            h.sv.resize(std::max(h.sv.size(), x[perm[a]].sv.size()), 0);
-            h.lv.resize(std::max(h.lv.size(), x[perm[a]].lv.size()), 0);
-            for (std::size_t i = 0; i < x[perm[a]].sv.size(); ++i) h.sv[i] -= x[perm[a]].sv[i];
-            for (std::size_t i = 0; i < x[perm[a]].lv.size(); ++i) h.lv[i] -= x[perm[a]].lv[i];
-            h.c -= x[perm[a]].c;
+            h.sv.resize(std::max(h.sv.size(), xa.sv.size()), 0);
+            h.lv.resize(std::max(h.lv.size(), xa.lv.size()), 0);
+            for (std::size_t i = 0; i < xa.sv.size(); ++i) h.sv[i] -= xa.sv[i];
+            for (std::size_t i = 0; i < xa.lv.size(); ++i) h.lv[i] -= xa.lv[i];
+            h.c -= xa.c;
             sh.push_back({a, 0, h, true});
-          } else if (byPremise(x[perm[a]], y[a])) {  // x = y + h, h >= 0: a debit of `h R`
-            Lin h = x[perm[a]];
+            break;
+          }
+          case 4: {  // x = y + h, h >= 0: a debit of `h R`
+            Lin h = xa;
             h.sv.resize(std::max(h.sv.size(), y[a].sv.size()), 0);
             h.lv.resize(std::max(h.lv.size(), y[a].lv.size()), 0);
             for (std::size_t i = 0; i < y[a].sv.size(); ++i) h.sv[i] -= y[a].sv[i];
             for (std::size_t i = 0; i < y[a].lv.size(); ++i) h.lv[i] -= y[a].lv[i];
             h.c -= y[a].c;
             sh.push_back({a, 0, h, false});
-          } else ok = false;
+            break;
+          }
+          default: break;
         }
-        if (ok && (!best || sh.size() < best->size())) best = sh;
-      } while (std::next_permutation(perm.begin(), perm.end()));
-      return best;
+      }
+      return sh;
+    };
+    // the terms (of A, or the pools) of each number of factors by the linear parts of their factors:
+    // a demand is matched only against the terms with a factor that may pair with a given one of
+    // its own (of the same linear part, or of one that differs by an implied linear part), in order
+    struct TermIndex {
+      std::array<std::unordered_map<int, std::vector<std::size_t>>, 5> at;  // terms with a factor of that part
+      std::array<std::unordered_map<int, std::vector<int>>, 5> near;         // parts that may pair with it
+    };
+    auto indexAdd = [](TermIndex& ix, std::size_t t, const std::vector<int>& g) {
+      if (g.empty() || g.size() > 4) return;
+      for (int x : g) {
+        std::vector<std::size_t>& v = ix.at[g.size()][x];
+        if (v.empty() || v.back() != t) v.push_back(t);
+      }
+    };
+    auto candidates = [&](TermIndex& ix, const std::vector<int>& xg, std::vector<std::size_t>& out) {
+      out.clear();
+      const std::size_t n = xg.size();
+      if (n == 0 || n > 4) return;
+      const auto& at = ix.at[n];
+      auto nearOf = [&](int X) -> const std::vector<int>& {
+        if (auto it = ix.near[n].find(X); it != ix.near[n].end()) return it->second;
+        std::vector<int> r;
+        for (const auto& [L, _] : at)
+          if (L == X) r.push_back(L);
+          else if (const PairC& p = pairOf(X, L); p.xy || p.yx) r.push_back(L);
+        return ix.near[n].emplace(X, std::move(r)).first->second;
+      };
+      const std::vector<int>* pick = nullptr;
+      std::size_t best = 0;
+      for (int X : xg) {
+        const std::vector<int>& r = nearOf(X);
+        std::size_t tot = 0;
+        for (int L : r) tot += at.find(L)->second.size();
+        if (!pick || tot < best) pick = &r, best = tot;
+        if (best == 0) return;
+      }
+      for (int L : *pick) {
+        const auto& v = at.find(L)->second;
+        out.insert(out.end(), v.begin(), v.end());
+      }
+      std::sort(out.begin(), out.end());
+      out.erase(std::unique(out.begin(), out.end()), out.end());
     };
     std::map<std::pair<std::string, std::int64_t>, bool> atLeast;
     auto proves = [&](const Lin& f, std::int64_t d) {  // f >= d from the premises
@@ -2032,26 +2126,29 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       bool shift;  // (a term of B, or a debit up to depth 2, routed with shifts; deeper: equal shapes only)
       int depth = 0;
       LinX paid;
+      std::vector<int> g;  // (the factors' linear parts, `groupOf`)
     };
     std::vector<Dem> dems;
     // a demand of a shape already demanded adds to it (else the debits of debits multiply)
-    // (found by a key of the shape: the factors' texts sorted, one lookup instead of a scan)
-    auto shapeKey = [&](const std::vector<Lin>& fs) {
-      std::vector<std::string> ks;
-      for (const Lin& f : fs) ks.push_back(keyOf(f.sv, f.lv) + "#" + std::to_string(f.c));
-      std::sort(ks.begin(), ks.end());
-      std::string r;
-      for (const std::string& q : ks) r += q + ";";
+    // (found by a key of the shape: the factors' linear parts and constants sorted, one lookup
+    // instead of a scan)
+    using ShapeKey = std::vector<std::pair<int, std::int64_t>>;
+    auto shapeKey = [&](const std::vector<Lin>& fs, const std::vector<int>& g) {
+      ShapeKey r;
+      r.reserve(fs.size());
+      for (std::size_t i = 0; i < fs.size(); ++i) r.push_back({g[i], fs[i].c});
+      std::sort(r.begin(), r.end());
       return r;
     };
-    std::map<std::string, std::size_t> demAt;
+    std::map<ShapeKey, std::size_t> demAt;
     auto pushDem = [&](Dem&& d) {
-      const std::string key = shapeKey(d.fs);
+      d.g = groupsOf(d.fs);
+      ShapeKey key = shapeKey(d.fs, d.g);
       if (auto it = demAt.find(key); it != demAt.end()) {
         dems[it->second].amt.add(d.amt);
         return;
       }
-      demAt.emplace(key, dems.size());
+      demAt.emplace(std::move(key), dems.size());
       dems.push_back(std::move(d));
     };
     for (const SymTerm& t : B.ts) {
@@ -2070,17 +2167,28 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     std::vector<LinX> usedA(A.ts.size());
     std::vector<std::pair<std::vector<Lin>, LinX>> pools;  // shape, supply
     LinX constSupply, constDemand;
-    std::map<std::string, std::size_t> poolAt;
+    std::vector<std::vector<int>> poolG;  // (the pools' linear parts)
+    std::map<ShapeKey, std::size_t> poolAt;
     auto addSupply = [&](std::vector<Lin> R, const LinX& v) {
       if (R.empty()) return void(constSupply.add(v));
-      const std::string key = shapeKey(R);
+      std::vector<int> g = groupsOf(R);
+      ShapeKey key = shapeKey(R, g);
       if (auto it = poolAt.find(key); it != poolAt.end()) return void(pools[it->second].second.add(v));
-      poolAt.emplace(key, pools.size());
+      poolAt.emplace(std::move(key), pools.size());
       pools.push_back({std::move(R), v});
+      poolG.push_back(std::move(g));
     };
+    std::vector<std::vector<int>> gA;
+    TermIndex ixA;
+    for (std::size_t u = 0; u < A.ts.size(); ++u) {
+      gA.push_back(groupsOf(A.ts[u].fs));
+      indexAdd(ixA, u, gA[u]);
+    }
+    std::vector<std::size_t> cand;
     auto routeA = [&](std::size_t di) {
-      for (std::size_t u = 0; u < A.ts.size(); ++u) {
-        const auto sh = match(dems[di].fs, A.ts[u].fs);
+      candidates(ixA, dems[di].g, cand);
+      for (const std::size_t u : cand) {
+        const auto sh = match(dems[di].fs, dems[di].g, A.ts[u].fs, gA[u]);
         if (!sh || (!dems[di].shift && !sh->empty())) continue;
         const int depth = dems[di].depth;
         const int v = lp.var();
@@ -2190,6 +2298,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     }
     std::vector<LinX> drawn(pools.size());
     for (auto& [p, e] : poolDraw) drawn[p].add(e);
+    TermIndex ixP;
+    for (std::size_t p = 0; p < pools.size(); ++p) indexAdd(ixP, p, poolG[p]);
     // the linear layer: one-factor demands, pools and terms of A whose factor is at least 0 by
     // the premises (so `max(0, f) = f`) put shares into one inequality `sum y s + K - sum z d >= 0`,
     // proved by a combination of the premises (Farkas: `- sum lambda p` with the same linear part,
@@ -2246,9 +2356,10 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       // the closest pools only (an equal shape first, then the fewest factors larger in the pool):
       // a demand may be smaller than thousands of pools
       std::vector<std::pair<std::size_t, std::size_t>> near;  // (factors that differ, pool)
-      for (std::size_t p = 0; p < pools.size(); ++p)
+      candidates(ixP, d.g, cand);
+      for (const std::size_t p : cand)
         if (pools[p].first.size() == d.fs.size())
-          if (auto sh = match(d.fs, pools[p].first);
+          if (auto sh = match(d.fs, d.g, pools[p].first, poolG[p]);
               sh && std::all_of(sh->begin(), sh->end(), [](const Sh& q) { return q.second >= 0 && (!q.h || q.down); }))  // (smaller in the demand)
             near.push_back({sh->size(), p});
       std::stable_sort(near.begin(), near.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
