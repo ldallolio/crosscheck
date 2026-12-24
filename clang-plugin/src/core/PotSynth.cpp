@@ -721,6 +721,7 @@ thread_local const std::vector<std::vector<Lin>>* gNestShapes = nullptr;  ///< g
 thread_local const std::vector<std::pair<Lin, Lin>>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
+thread_local bool gLargeNest = false;            ///< graph: `NestShapesScope` searches up to `kRefitWeights`
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 thread_local bool gPreferFractions = false;      ///< `FractionsScope`
 thread_local bool gWholeLost = false;             ///< `wholeLost`
@@ -1856,9 +1857,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       continue;
     }
     if (!polyConstraints(lp, o.prem, o.w, B, A, why)) return std::nullopt;
-    if (lp.vars() > (nestUsed ? kNestWeights : pairs ? kPairWeights : kRefitWeights)) break;
+    if (lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) break;
   }
-  if (lp.vars() > (nestUsed ? kNestWeights : pairs ? kPairWeights : kRefitWeights)) {
+  if (lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) {
     if (nestUsed) {  // again without the products of summed loop counts
       const std::vector<std::vector<Lin>>* saved = gNestShapes;
       gNestShapes = nullptr;
@@ -4982,6 +4983,8 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
 LinearOnlyScope::LinearOnlyScope() : was(gLinearScope) { gLinearScope = true; }
 LinearOnlyScope::~LinearOnlyScope() { gLinearScope = was; }
+LargeNestScope::LargeNestScope() : was(gLargeNest) { gLargeNest = true; }
+LargeNestScope::~LargeNestScope() { gLargeNest = was; }
 std::uint64_t searchClockStops() { return clockStops(); }
 FractionsScope::FractionsScope() : was(gPreferFractions) { gPreferFractions = true; }
 FractionsScope::~FractionsScope() { gPreferFractions = was; }

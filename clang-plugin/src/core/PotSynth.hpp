@@ -165,6 +165,16 @@ struct LinearOnlyScope {
   LinearOnlyScope& operator=(const LinearOnlyScope&) = delete;
   bool was;
 };
+/// Graph certificates: while one lives, a search with the shapes of `NestShapesScope` may have up
+/// to `kRefitWeights` unknowns, not `kNestWeights` (the last retry of a function without a
+/// certificate, whose size products are few but whose programs are large; limited by work).
+struct LargeNestScope {
+  LargeNestScope();
+  ~LargeNestScope();
+  LargeNestScope(const LargeNestScope&) = delete;
+  LargeNestScope& operator=(const LargeNestScope&) = delete;
+  bool was;
+};
 /// How many searches of this thread so far were stopped by a clock (the emergency stops, far above
 /// the work limits): the refinement for precision skips its costlier attempts where they occur.
 std::uint64_t searchClockStops();
