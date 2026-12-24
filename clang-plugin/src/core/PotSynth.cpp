@@ -1649,6 +1649,170 @@ BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const
   }
   return r;
 }
+/// What `refit` reuses in the current `RefitCacheScope` (one graph certificate or one
+/// `synthesizePotentials`): the refinements for precision often build and solve the very same
+/// programs again (`deep1`, a function of `analyse_other`'s size: two programs of about 40 s each
+/// to build, found too large or without a certificate, then one of 11 s to build and 112 s to
+/// solve, in each of three attempts). Only the time changes:
+/// - a program built (`RefitBuilt`), by `refitKey`: an exact serialization of everything the
+///   building reads (the comparisons, slots, frames, recursive cap, the arguments, and the
+///   thread's settings it reads: products of summed loop counts, their size limit, flows,
+///   `gEqProducts`, the arrays' cells); the same key builds the same program, or fails the same
+///   way. What comes after (the size limit, sample test, rays, costs, solve, rounding, proofs,
+///   the work charged, the retries) runs again on it as before;
+/// - a solve (`RefitSolved`): only for the same program bit for bit (`BigLp::sameProgram`:
+///   matrix, bounds, costs) and the same limits (iterations, retries after a numerical failure),
+///   and only when no clock stopped it: HiGHS, on one thread, then gives the same answer again.
+struct RefitBuilt {
+  int outcome = 0;     ///< `buildProgram`'s
+  bool wrote = false;  ///< ... with this reason
+  std::string why;
+  std::size_t nShapes = 0, nvars = 0;
+  bool nestUsed = false;
+  BigLp lp;  ///< (built and within the size limit only)
+  std::vector<SymPot> sl;
+  std::vector<std::size_t> rowStart;
+};
+struct RefitSolved {
+  BigLp lp;
+  long iterLimit;
+  bool retry;
+  BigLp::Result res;
+  std::vector<double> x;
+  long iters;
+};
+struct RefitCache {
+  int depth = 0;
+  std::size_t nonzeros = 0;  ///< of the programs kept (a bound on the memory)
+  std::map<std::string, RefitBuilt> built;
+  std::multimap<std::uint64_t, RefitSolved> solved;  ///< by `BigLp::programKey`
+  void clear() { built.clear(), solved.clear(), nonzeros = 0; }
+};
+thread_local RefitCache gRefitCache;
+constexpr std::size_t kRefitCacheNonzeros = 50000000;  ///< of the programs kept, at most; cleared beyond
+constexpr std::size_t kRefitCacheEntries = 200;        ///< programs built kept, at most; cleared beyond
+/// Below this many nonzeros a solve is made again rather than kept (cheap either way); a program
+/// built is kept only when building it took at least this long (the measure decides only what is
+/// kept, never what is reused: the key is exact).
+constexpr std::size_t kRefitCacheMinNonzeros = 100000;
+constexpr double kRefitCacheMinSeconds = 0.5;
+
+/// The key of `refit`'s program (`RefitBuilt`): an exact serialization of what its building reads
+/// (and its costs: `pre`, `cutGuards`).
+std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known, const std::vector<Lin>& terms,
+                     const std::vector<Lin>& mults, std::size_t deg, bool pairs, const Assn* pre) {
+  std::string k;
+  auto num = [&](std::int64_t v) { k.append(reinterpret_cast<const char*>(&v), sizeof v); };
+  auto vec = [&](const Vec& v) {
+    num(static_cast<std::int64_t>(v.size()));
+    for (std::int64_t x : v) num(x);
+  };
+  auto lin = [&](const Lin& e) { vec(e.sv); vec(e.lv); num(e.c); };
+  auto lins = [&](const std::vector<Lin>& es) {
+    num(static_cast<std::int64_t>(es.size()));
+    for (const Lin& e : es) lin(e);
+  };
+  auto pexp = [&](const PExp& e) { vec(e.sv); num(e.c); };
+  auto term = [&](const Term& t) {
+    num(t.slot);
+    num(t.sub);
+    if (t.sub) num(static_cast<std::int64_t>(t.x)), pexp(t.a);
+  };
+  auto arrays = [&](const ArraysC* a) {
+    num(a ? 1 : 0);
+    if (!a) return;
+    num(static_cast<std::int64_t>(a->cells.size()));
+    for (const CellC& c : a->cells) num(static_cast<std::int64_t>(c.code)), num(static_cast<std::int64_t>(c.arr)), pexp(c.idx), pexp(c.den);
+    num(static_cast<std::int64_t>(a->pres.size()));
+    for (const ArrPreC& p : a->pres) {
+      num(static_cast<std::int64_t>(p.elems.size()));
+      for (const auto& [arr, off] : p.elems) num(static_cast<std::int64_t>(arr)), num(off);
+      lins(p.guards);
+      lin(p.fact);
+    }
+  };
+  num(A0), num(Bz), num(static_cast<std::int64_t>(deg)), num(pairs), num(b.slots), num(b.cutGuards);
+  num(static_cast<std::int64_t>(known.size()));
+  for (std::size_t x : known) num(static_cast<std::int64_t>(x));
+  lins(terms);
+  lins(mults);
+  num(pre ? 1 : 0);
+  if (pre) lins(*pre);
+  num(static_cast<std::int64_t>(b.obs.size()));
+  for (const Ob& o : b.obs) {
+    lins(o.prem);
+    num(static_cast<std::int64_t>(o.w));
+    term(o.B), term(o.A);
+    num(static_cast<std::int64_t>(o.extra.size()));
+    for (const auto& [q, e] : o.extra) num(static_cast<std::int64_t>(q)), lin(e);
+    num(static_cast<std::int64_t>(o.extra2.size()));
+    for (const auto& [q, e1, e2] : o.extra2) num(static_cast<std::int64_t>(q)), lin(e1), lin(e2);
+    num(o.keptFrom), num(o.cut), num(static_cast<std::int64_t>(o.premN));
+  }
+  num(static_cast<std::int64_t>(b.frames.size()));
+  for (const Builder::FrameC& f : b.frames) {
+    num(f.B0), num(f.Bf);
+    num(static_cast<std::int64_t>(f.xs.size()));
+    for (std::size_t x : f.xs) num(static_cast<std::int64_t>(x));
+  }
+  num(static_cast<std::int64_t>(b.zeroSv.size()));
+  for (const auto& [s, x] : b.zeroSv) num(s), num(static_cast<std::int64_t>(x));
+  num(b.rec && b.rec->cap ? 1 : 0);
+  if (b.rec && b.rec->cap) {
+    const SB& c = *b.rec->cap;
+    num(static_cast<std::int64_t>(c.c));
+    num(static_cast<std::int64_t>(c.co.size()));
+    for (std::uint64_t v : c.co) num(static_cast<std::int64_t>(v));
+    num(static_cast<std::int64_t>(c.q.size()));
+    for (const QT& t : c.q) num(static_cast<std::int64_t>(t.a)), num(static_cast<std::int64_t>(t.i)), num(static_cast<std::int64_t>(t.j));
+    lins(b.rec->pre);
+  }
+  num(gNestShapes ? 1 : 0);
+  if (gNestShapes) {
+    num(static_cast<std::int64_t>(gNestShapes->size()));
+    for (const std::vector<Lin>& fs : *gNestShapes) lins(fs);
+  }
+  num(gLargeNest), num(gEqProducts), num(gMatchTerms);
+  arrays(gArrays);
+  arrays(currentArrays());
+  return k;
+}
+
+/// `lp.solve(...)`, or the answer of the same solve made before in the current `RefitCacheScope`.
+BigLp::Result solveCached(const BigLp& lp, long iterLimit, double seconds, std::vector<double>* x, long* iters,
+                          bool* stopped, bool retry, bool* reused) {
+  static const bool noCache = std::getenv("CROSSCHECK_NO_REFIT_CACHE") != nullptr;
+  *reused = false;
+  const bool use = gRefitCache.depth > 0 && !noCache && lp.nonzeros() >= kRefitCacheMinNonzeros;
+  std::uint64_t key = 0;
+  if (use) {
+    key = lp.programKey();
+    for (auto [it, end] = gRefitCache.solved.equal_range(key); it != end; ++it) {
+      const RefitSolved& v = it->second;
+      if (v.iterLimit == iterLimit && v.retry == retry && v.lp.sameProgram(lp)) {
+        *reused = true;
+        if (x) *x = v.x;
+        if (iters) *iters = v.iters;
+        if (stopped) *stopped = false;
+        return v.res;
+      }
+    }
+  }
+  std::vector<double> xs;
+  long used = 0;
+  bool stop = false;
+  const BigLp::Result res = lp.solve(iterLimit, seconds, &xs, &used, &stop, retry);
+  if (use && !stop) {
+    if (gRefitCache.nonzeros + lp.nonzeros() > kRefitCacheNonzeros) gRefitCache.clear();
+    gRefitCache.solved.emplace(key, RefitSolved{lp, iterLimit, retry, res, xs, used});
+    gRefitCache.nonzeros += lp.nonzeros();
+  }
+  if (x) *x = std::move(xs);
+  if (iters) *iters = used;
+  if (stopped) *stopped = stop;
+  return res;
+}
+
 std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
                                       const std::vector<Lin>& terms, const std::vector<Lin>& mults,
                                       std::size_t deg, std::string* why, bool pairs = false,
@@ -1663,154 +1827,19 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   auto termOnly = [](const std::vector<Lin>& fs, const std::vector<std::size_t>& xs) {
     return std::all_of(fs.begin(), fs.end(), [&](const Lin& f) { return onlyInXs(f, xs); });
   };
-  // the shapes: lists of factors
+  // the program (`RefitBuilt`), built here or reused
+  const auto t0 = std::chrono::steady_clock::now();
   std::vector<std::vector<Lin>> shapes;
-  auto addShape = [&](std::vector<Lin> fs) {
-    for (Lin& f : fs) f = primitive(f).second;
-    for (const auto& q : shapes)
-      if (q.size() == fs.size() && std::equal(q.begin(), q.end(), fs.begin(), [](const Lin& a, const Lin& c) {
-            return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
-          }))
-        return;
-    shapes.push_back(std::move(fs));
-  };
-  std::vector<int> uses(b.slots, 0), def(b.slots, -1);
-  for (std::size_t k = 0; k < b.obs.size(); ++k) {
-    const Ob& o = b.obs[k];
-    if (o.A.sub) return std::nullopt;
-    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
-  }
-  for (const auto& zs : b.zeroSv) def[zs.first] = -1;
-  for (int s = 0; s < b.slots; ++s) {
-    std::set<int> seen;
-    for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
-      if (!seen.insert(t).second) { def[t] = -1; break; }
-  }
-  // the program variables that have a value at each slot: those its assertion constrains (the
-  // premises of the comparisons whose larger potential is that slot's)
-  std::vector<std::set<std::size_t>> defined(b.slots);
-  for (const Ob& o : b.obs)
-    for (const Lin& e : o.prem)
-      for (std::size_t x = 0; x < e.sv.size(); ++x)
-        if (e.sv[x] != 0) defined[o.A.slot].insert(x);
-  auto meaningful = [&](int s, const std::vector<Lin>& fs) {
-    for (const Lin& f : fs)
-      for (std::size_t x = 0; x < f.sv.size(); ++x)
-        if (f.sv[x] != 0 && !defined[s].count(x)) return false;
-    return true;
-  };
-  // the shapes of each free slot (indices into `shapes`)
-  std::vector<std::vector<std::size_t>> slotShapes(b.slots);
   bool nestUsed = false;  // a product of summed loop counts offered somewhere
-  // the products of `p` multipliers (multisets of their indices)
-  auto multisets = [&](std::size_t p) {
-    std::vector<std::vector<Lin>> out;
-    if (mults.empty()) return p == 0 ? std::vector<std::vector<Lin>>{{}} : out;
-    std::vector<std::size_t> ix(p, 0);
-    for (;;) {
-      std::vector<Lin> fs;
-      for (std::size_t i : ix) fs.push_back(mults[i]);
-      out.push_back(std::move(fs));
-      std::size_t i = p;
-      while (i > 0 && ix[i - 1] == mults.size() - 1) --i;
-      if (i == 0) break;
-      ++ix[i - 1];
-      for (std::size_t j = i; j < p; ++j) ix[j] = ix[i - 1];
-    }
-    return out;
-  };
-  for (int s = 0; s < b.slots; ++s) {
-    if (def[s] >= 0 || s == Bz || derivedOf.count(s)) continue;
-    auto note = [&](const std::vector<Lin>& fs) {
-      addShape(fs);
-      std::vector<Lin> pf;
-      for (const Lin& f : fs) pf.push_back(primitive(f).second);
-      for (std::size_t j = 0; j < shapes.size(); ++j)
-        if (shapes[j].size() == pf.size() && std::equal(pf.begin(), pf.end(), shapes[j].begin(), [](const Lin& a, const Lin& c) {
-              return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
-            })) {
-          if (std::find(slotShapes[s].begin(), slotShapes[s].end(), j) == slotShapes[s].end()) slotShapes[s].push_back(j);
-          break;
-        }
-    };
-    for (const Lin& t : terms)
-      if (meaningful(s, {t}))
-        for (std::size_t p = 0; p <= deg; ++p)
-          for (std::vector<Lin> fs : multisets(p)) {
-            fs.push_back(t);
-            note(fs);
-          }
-    for (std::size_t p = 1; p <= deg + 1; ++p)
-      for (const std::vector<Lin>& fs : multisets(p)) note(fs);
-    // products of two terms (`pairs`): a potential that shrinks with the loops' own variables,
-    // such as the triangle `x (x + 1) / 2` of a nest whose inner loop runs up to the outer counter
-    if (pairs)
-      for (std::size_t i = 0; i < terms.size(); ++i)
-        for (std::size_t j = i; j < terms.size(); ++j)
-          if (meaningful(s, {terms[i], terms[j]})) note({terms[i], terms[j]});
-    // graph certificates: the products of summed loop counts (`NestShapesScope`); a search that
-    // they make larger than `kPairWeights` unknowns runs without them (below)
-    if (gNestShapes)
-      for (const std::vector<Lin>& fs : *gNestShapes)
-        if (meaningful(s, fs)) note(fs), nestUsed = true;
-  }
-  if (shapes.empty()) return std::nullopt;
   BigLp lp;
   std::vector<SymPot> sl(b.slots);
-  for (int s = 0; s < b.slots; ++s) {
-    if (def[s] >= 0 || s == Bz || derivedOf.count(s)) continue;
-    sl[s].k = LinX::var(lp.var());
-    for (std::size_t j : slotShapes[s]) {
-      bool free = true;
-      for (const Lin& f : shapes[j]) {
-        for (const auto& [z, x] : b.zeroSv) free = free && (z != s || at(f.sv, x) == 0);
-        if (s == A0)
-          for (std::size_t x = 0; x < f.sv.size(); ++x) free = free && (f.sv[x] == 0 || known.count(x));
-      }
-      if (free) sl[s].ts.push_back(SymTerm{LinX::var(lp.var()), shapes[j]});
-    }
-  }
-  std::vector<bool> done(b.slots, false);
-  std::function<void(int)> expand = [&](int s) {
-    if (done[s]) return;
-    if (auto d = derivedOf.find(s); d != derivedOf.end()) {
-      // the part of the potential after the frame that does not touch the variables put back
-      done[s] = true;
-      expand(d->second->Bf);
-      SymPot p;
-      for (const SymTerm& t : sl[d->second->Bf].ts)
-        if (!termTouches(t.fs, d->second->xs)) p.ts.push_back(t);
-      sl[s] = std::move(p);
-      return;
-    }
-    if (def[s] < 0) return;
-    done[s] = true;
-    const Ob& o = b.obs[def[s]];
-    expand(o.B.slot);
-    sl[s] = sl[o.B.slot];
-    sl[s].k.k += static_cast<double>(o.w);
-    if (o.B.sub)
-      for (SymTerm& t : sl[s].ts)
-        for (Lin& f : t.fs) f = substT(f, o.B.x, o.B.a);
+  std::vector<std::size_t> rowStart(b.obs.size() + 1, 0);  // diagnosis: each comparison's rows
+  struct MatchOnly { bool was; ~MatchOnly() { gMatchTerms = was; } } matchOnly{gMatchTerms};
+  // (debugging: the comparisons as flows only)
+  auto matchOnlyNow = [&]() { if (std::getenv("CROSSCHECK_MATCH_ONLY") && gLargeNest && nestUsed) gMatchTerms = true; };
+  auto limitOf = [&]() -> std::size_t {
+    return nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights;
   };
-  for (int s = 0; s < b.slots; ++s) expand(s);
-  // after a frame: no term over both the variables put back and others
-  for (const Builder::FrameC& f : b.frames)
-    for (const SymTerm& t : sl[f.Bf].ts)
-      if (termTouches(t.fs, f.xs) && !termOnly(t.fs, f.xs)) lp.eq(t.q);
-  // a recursive function: the potential at the entry at most its summary's bound
-  if (b.rec && b.rec->cap) {
-    const SB& c = *b.rec->cap;
-    SymPot cap;
-    cap.k = LinX(static_cast<double>(c.c));
-    auto g = [](std::size_t j) { return Lin{{}, unitVec(j), 0}; };
-    for (std::size_t j = 0; j < c.co.size(); ++j)
-      if (c.co[j]) cap.ts.push_back(SymTerm{LinX(static_cast<double>(c.co[j])), {g(j)}});
-    for (const QT& t : c.q)
-      if (t.a) cap.ts.push_back(SymTerm{LinX(static_cast<double>(t.a)), {g(t.i), g(t.j)}});
-    if (!polyConstraints(lp, b.rec->pre, 0, sl[A0], cap, why)) return std::nullopt;
-  }
-  const auto t0 = std::chrono::steady_clock::now();
   auto sameFs = [](const std::vector<Lin>& x, const std::vector<Lin>& y) {
     return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](const Lin& a, const Lin& c) {
              return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
@@ -2305,9 +2334,153 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       std::fprintf(stderr, "MATCH ob %zu slot %d -> %d: %zu demands (%zu of B, %zu without a payer), A %zu, %zu pools\n", k,
                    o.A.slot, o.B.slot, dems.size(), nB, unpaid, A.ts.size(), pools.size());
   };
-  std::vector<std::size_t> rowStart(b.obs.size() + 1, 0);  // diagnosis: each comparison's rows
-  struct MatchOnly { bool was; ~MatchOnly() { gMatchTerms = was; } } matchOnly{gMatchTerms};
-  if (std::getenv("CROSSCHECK_MATCH_ONLY") && gLargeNest && nestUsed) gMatchTerms = true;
+  // 0: built; 1: no program; 2: a comparison without a certificate of the form searched (then
+  // `matchedAgain`); `*bwhy` set (`wrote`) when `polyConstraints` gave the reason
+  auto buildProgram = [&](std::string* bwhy, bool& wrote) -> int {
+  // the shapes: lists of factors
+  auto addShape = [&](std::vector<Lin> fs) {
+    for (Lin& f : fs) f = primitive(f).second;
+    for (const auto& q : shapes)
+      if (q.size() == fs.size() && std::equal(q.begin(), q.end(), fs.begin(), [](const Lin& a, const Lin& c) {
+            return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
+          }))
+        return;
+    shapes.push_back(std::move(fs));
+  };
+  std::vector<int> uses(b.slots, 0), def(b.slots, -1);
+  for (std::size_t k = 0; k < b.obs.size(); ++k) {
+    const Ob& o = b.obs[k];
+    if (o.A.sub) return 1;
+    def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
+  }
+  for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  for (int s = 0; s < b.slots; ++s) {
+    std::set<int> seen;
+    for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
+      if (!seen.insert(t).second) { def[t] = -1; break; }
+  }
+  // the program variables that have a value at each slot: those its assertion constrains (the
+  // premises of the comparisons whose larger potential is that slot's)
+  std::vector<std::set<std::size_t>> defined(b.slots);
+  for (const Ob& o : b.obs)
+    for (const Lin& e : o.prem)
+      for (std::size_t x = 0; x < e.sv.size(); ++x)
+        if (e.sv[x] != 0) defined[o.A.slot].insert(x);
+  auto meaningful = [&](int s, const std::vector<Lin>& fs) {
+    for (const Lin& f : fs)
+      for (std::size_t x = 0; x < f.sv.size(); ++x)
+        if (f.sv[x] != 0 && !defined[s].count(x)) return false;
+    return true;
+  };
+  // the shapes of each free slot (indices into `shapes`)
+  std::vector<std::vector<std::size_t>> slotShapes(b.slots);
+  // the products of `p` multipliers (multisets of their indices)
+  auto multisets = [&](std::size_t p) {
+    std::vector<std::vector<Lin>> out;
+    if (mults.empty()) return p == 0 ? std::vector<std::vector<Lin>>{{}} : out;
+    std::vector<std::size_t> ix(p, 0);
+    for (;;) {
+      std::vector<Lin> fs;
+      for (std::size_t i : ix) fs.push_back(mults[i]);
+      out.push_back(std::move(fs));
+      std::size_t i = p;
+      while (i > 0 && ix[i - 1] == mults.size() - 1) --i;
+      if (i == 0) break;
+      ++ix[i - 1];
+      for (std::size_t j = i; j < p; ++j) ix[j] = ix[i - 1];
+    }
+    return out;
+  };
+  for (int s = 0; s < b.slots; ++s) {
+    if (def[s] >= 0 || s == Bz || derivedOf.count(s)) continue;
+    auto note = [&](const std::vector<Lin>& fs) {
+      addShape(fs);
+      std::vector<Lin> pf;
+      for (const Lin& f : fs) pf.push_back(primitive(f).second);
+      for (std::size_t j = 0; j < shapes.size(); ++j)
+        if (shapes[j].size() == pf.size() && std::equal(pf.begin(), pf.end(), shapes[j].begin(), [](const Lin& a, const Lin& c) {
+              return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
+            })) {
+          if (std::find(slotShapes[s].begin(), slotShapes[s].end(), j) == slotShapes[s].end()) slotShapes[s].push_back(j);
+          break;
+        }
+    };
+    for (const Lin& t : terms)
+      if (meaningful(s, {t}))
+        for (std::size_t p = 0; p <= deg; ++p)
+          for (std::vector<Lin> fs : multisets(p)) {
+            fs.push_back(t);
+            note(fs);
+          }
+    for (std::size_t p = 1; p <= deg + 1; ++p)
+      for (const std::vector<Lin>& fs : multisets(p)) note(fs);
+    // products of two terms (`pairs`): a potential that shrinks with the loops' own variables,
+    // such as the triangle `x (x + 1) / 2` of a nest whose inner loop runs up to the outer counter
+    if (pairs)
+      for (std::size_t i = 0; i < terms.size(); ++i)
+        for (std::size_t j = i; j < terms.size(); ++j)
+          if (meaningful(s, {terms[i], terms[j]})) note({terms[i], terms[j]});
+    // graph certificates: the products of summed loop counts (`NestShapesScope`); a search that
+    // they make larger than `kPairWeights` unknowns runs without them (below)
+    if (gNestShapes)
+      for (const std::vector<Lin>& fs : *gNestShapes)
+        if (meaningful(s, fs)) note(fs), nestUsed = true;
+  }
+  if (shapes.empty()) return 1;
+  for (int s = 0; s < b.slots; ++s) {
+    if (def[s] >= 0 || s == Bz || derivedOf.count(s)) continue;
+    sl[s].k = LinX::var(lp.var());
+    for (std::size_t j : slotShapes[s]) {
+      bool free = true;
+      for (const Lin& f : shapes[j]) {
+        for (const auto& [z, x] : b.zeroSv) free = free && (z != s || at(f.sv, x) == 0);
+        if (s == A0)
+          for (std::size_t x = 0; x < f.sv.size(); ++x) free = free && (f.sv[x] == 0 || known.count(x));
+      }
+      if (free) sl[s].ts.push_back(SymTerm{LinX::var(lp.var()), shapes[j]});
+    }
+  }
+  std::vector<bool> done(b.slots, false);
+  std::function<void(int)> expand = [&](int s) {
+    if (done[s]) return;
+    if (auto d = derivedOf.find(s); d != derivedOf.end()) {
+      // the part of the potential after the frame that does not touch the variables put back
+      done[s] = true;
+      expand(d->second->Bf);
+      SymPot p;
+      for (const SymTerm& t : sl[d->second->Bf].ts)
+        if (!termTouches(t.fs, d->second->xs)) p.ts.push_back(t);
+      sl[s] = std::move(p);
+      return;
+    }
+    if (def[s] < 0) return;
+    done[s] = true;
+    const Ob& o = b.obs[def[s]];
+    expand(o.B.slot);
+    sl[s] = sl[o.B.slot];
+    sl[s].k.k += static_cast<double>(o.w);
+    if (o.B.sub)
+      for (SymTerm& t : sl[s].ts)
+        for (Lin& f : t.fs) f = substT(f, o.B.x, o.B.a);
+  };
+  for (int s = 0; s < b.slots; ++s) expand(s);
+  // after a frame: no term over both the variables put back and others
+  for (const Builder::FrameC& f : b.frames)
+    for (const SymTerm& t : sl[f.Bf].ts)
+      if (termTouches(t.fs, f.xs) && !termOnly(t.fs, f.xs)) lp.eq(t.q);
+  // a recursive function: the potential at the entry at most its summary's bound
+  if (b.rec && b.rec->cap) {
+    const SB& c = *b.rec->cap;
+    SymPot cap;
+    cap.k = LinX(static_cast<double>(c.c));
+    auto g = [](std::size_t j) { return Lin{{}, unitVec(j), 0}; };
+    for (std::size_t j = 0; j < c.co.size(); ++j)
+      if (c.co[j]) cap.ts.push_back(SymTerm{LinX(static_cast<double>(c.co[j])), {g(j)}});
+    for (const QT& t : c.q)
+      if (t.a) cap.ts.push_back(SymTerm{LinX(static_cast<double>(t.a)), {g(t.i), g(t.j)}});
+    if (!polyConstraints(lp, b.rec->pre, 0, sl[A0], cap, bwhy)) return wrote = true, 1;
+  }
+  matchOnlyNow();
   for (std::size_t k = 0; k < b.obs.size(); ++k) {
     rowStart[k] = lp.rows();
     const Ob& o = b.obs[k];
@@ -2349,17 +2522,53 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       }
       continue;
     }
-    if (!polyConstraints(lp, o.prem, o.w, B, A, why)) {
-      if (auto m = matchedAgain()) return *m;
-      return std::nullopt;
-    }
+    if (!polyConstraints(lp, o.prem, o.w, B, A, bwhy)) return wrote = true, 2;
     static const bool fullSize = std::getenv("CROSSCHECK_REFIT_SIZE") != nullptr;  // debugging: the whole size
     if (!fullSize && lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) break;
   }
-  if (lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) {
+    return 0;
+  };
+  std::string bwhy;
+  bool wrote = false;
+  int built = 0;
+  std::size_t nShapes = 0, nvars = 0;
+  static const bool noCache = std::getenv("CROSSCHECK_NO_REFIT_CACHE") != nullptr;
+  std::string key;
+  if (gRefitCache.depth > 0 && !noCache) key = refitKey(b, A0, Bz, known, terms, mults, deg, pairs, pre);
+  if (auto it = key.empty() ? gRefitCache.built.end() : gRefitCache.built.find(key); it != gRefitCache.built.end()) {
+    const RefitBuilt& e = it->second;
+    built = e.outcome, wrote = e.wrote, bwhy = e.why;
+    nShapes = e.nShapes, nvars = e.nvars, nestUsed = e.nestUsed;
+    if (built != 0 || nvars <= limitOf()) lp = e.lp, sl = e.sl, rowStart = e.rowStart;
+    if (built != 1) matchOnlyNow();
+    if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "REFIT program built before: %zu unknowns\n", nvars);
+  } else {
+    built = buildProgram(&bwhy, wrote);
+    nShapes = shapes.size(), nvars = lp.vars();
+    // kept when it took a while to build (a program solved and too large alike): the key is exact,
+    // the measure decides only what is kept
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (!key.empty() && took >= kRefitCacheMinSeconds) {
+      const bool keepLp = built == 0 && nvars <= limitOf();
+      if (gRefitCache.built.size() >= kRefitCacheEntries ||
+          gRefitCache.nonzeros + (keepLp ? lp.nonzeros() : 0) > kRefitCacheNonzeros)
+        gRefitCache.clear();
+      RefitBuilt& e = gRefitCache.built[key];
+      e.outcome = built, e.wrote = wrote, e.why = bwhy, e.nShapes = nShapes, e.nvars = nvars, e.nestUsed = nestUsed;
+      if (keepLp) e.lp = lp, e.sl = sl, e.rowStart = rowStart, gRefitCache.nonzeros += lp.nonzeros();
+    }
+  }
+  if (built != 0) {
+    if (why && wrote) *why = bwhy;
+    if (built == 2)
+      if (auto m = matchedAgain()) return *m;
+    return std::nullopt;
+  }
+  if (nvars > limitOf()) {
     if (std::getenv("CROSSCHECK_REFIT_SIZE"))
-      std::fprintf(stderr, "REFIT too large: %zu shapes, %d slots, %zu comparisons, %zu unknowns\n", shapes.size(), b.slots,
-                   b.obs.size(), static_cast<std::size_t>(lp.vars()));
+      std::fprintf(stderr, "REFIT too large: %zu shapes, %d slots, %zu comparisons, %zu unknowns\n", nShapes, b.slots,
+                   b.obs.size(), nvars);
     if (gMatchTerms) {
       if (why) *why = "too large";
       return std::nullopt;
@@ -2479,15 +2688,17 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     return std::nullopt;
   }
   // (a program by flows solved again after a numerical failure: without presolve, then by interior point)
-  const BigLp::Result res = lp.solve(iterLimit, kRefitSeconds, &x, &iters, &stopped, !bigNest || gMatchTerms);
+  bool reused = false;
+  const BigLp::Result res = solveCached(lp, iterLimit, kRefitSeconds, &x, &iters, &stopped, !bigNest || gMatchTerms, &reused);
   if (gRefitWorkLeft >= 0)
     gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.vars()));
   if (stopped) noteClockStop(__LINE__);
   if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
-    std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s, %ld iterations: %s\n",
-                 shapes.size(), b.slots, b.obs.size(), lp.vars(), lp.rows(), buildS,
+    std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s, %ld iterations: %s%s\n",
+                 nShapes, b.slots, b.obs.size(), lp.vars(), lp.rows(), buildS,
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count(), iters,
-                 res == BigLp::Result::Optimal ? "optimal" : res == BigLp::Result::Infeasible ? "no solution" : "unknown");
+                 res == BigLp::Result::Optimal ? "optimal" : res == BigLp::Result::Infeasible ? "no solution" : "unknown",
+                 reused ? " (the same program solved before)" : "");
   // the second time a program has no solution, the proof of it kept (by a solve without presolve,
   // which gives HiGHS's dual ray) for the next time it comes with other numbers
   // diagnosis (`CROSSCHECK_REFIT_WHY=1`): the comparisons that HiGHS's proof of no solution combines
@@ -5533,10 +5744,17 @@ std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre,
                                               std::string* why,
                                               const std::vector<std::optional<CallSummary>>& contracts,
                                               const RecCtxC* rec, const ArraysC* arrays) {
+  RefitCacheScope refitCache;
   const std::vector<SegC> segs{SegC{std::make_shared<const Node>(body), pre, 0, post, 1}};
   return synthImpl(segs, 2, pre, why, contracts, rec, arrays, nullptr, nullptr);
 }
 
+RefitCacheScope::RefitCacheScope() {
+  if (gRefitCache.depth++ == 0) gRefitCache.clear();
+}
+RefitCacheScope::~RefitCacheScope() {
+  if (--gRefitCache.depth == 0) gRefitCache.clear();
+}
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
 LinearOnlyScope::LinearOnlyScope() : was(gLinearScope) { gLinearScope = true; }
 LinearOnlyScope::~LinearOnlyScope() { gLinearScope = was; }

@@ -1078,6 +1078,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // first with the candidates of the edges of one command; when that finds no certificate and the
   // steps inside sequences give new relational candidates, the whole search again with them; then,
   // when there are size terms, again with them
+  RefitCacheScope refitCache;  // the refinements often build and solve the same program again
   gSeqSteps = false;
   gSeqPairs = false;
   gHasSize = false;

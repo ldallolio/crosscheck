@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 #include <cstdlib>
 #include "BigLp.hpp"
 
@@ -47,6 +48,39 @@ std::uint64_t BigLp::matrixKey() const {
     mix(b);
   }
   return h;
+}
+
+namespace {
+template <class T>
+bool sameBits(const std::vector<T>& a, const std::vector<T>& b) {
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+}  // namespace
+
+std::uint64_t BigLp::programKey() const {
+  std::uint64_t h = matrixKey();
+  auto mix = [&h](const void* p, std::size_t n) {
+    const unsigned char* c = static_cast<const unsigned char*>(p);
+    for (std::size_t i = 0; i < n; ++i) {
+      h ^= c[i];
+      h *= 1099511628211ULL;
+    }
+  };
+  for (const std::vector<double>* v : {&lo_, &hi_, &cost_, &rowLo_, &rowHi_}) {
+    const std::uint64_t n = v->size();
+    mix(&n, sizeof n);
+    if (!v->empty()) mix(v->data(), v->size() * sizeof(double));
+  }
+  const std::uint64_t n = integer_.size();
+  mix(&n, sizeof n);
+  if (!integer_.empty()) mix(integer_.data(), integer_.size());
+  return h;
+}
+
+bool BigLp::sameProgram(const BigLp& o) const {
+  return sameBits(lo_, o.lo_) && sameBits(hi_, o.hi_) && sameBits(cost_, o.cost_) && sameBits(integer_, o.integer_) &&
+         sameBits(rowLo_, o.rowLo_) && sameBits(rowHi_, o.rowHi_) && sameBits(start_, o.start_) &&
+         sameBits(index_, o.index_) && sameBits(value_, o.value_);
 }
 
 bool BigLp::refutedBy(const std::vector<double>& y0) const {

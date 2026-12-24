@@ -190,6 +190,16 @@ struct FractionsScope {
 /// Whether a linear search of this thread took whole coefficients that cost more than its
 /// fractions since the flag was last cleared (`clear`: and clears it).
 bool wholeLost(bool clear);
+/// While one lives (nested ones share it), the polynomial search reuses the answer of a linear
+/// program it solved before when it builds the same program again with the same limits: the
+/// refinements of a graph certificate often do. Only the time changes. Cleared when the outermost
+/// one ends.
+struct RefitCacheScope {
+  RefitCacheScope();
+  ~RefitCacheScope();
+  RefitCacheScope(const RefitCacheScope&) = delete;
+  RefitCacheScope& operator=(const RefitCacheScope&) = delete;
+};
 struct LoopConstsScope {
   LoopConstsScope();
   ~LoopConstsScope();
