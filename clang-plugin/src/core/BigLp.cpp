@@ -112,7 +112,7 @@ bool BigLp::refutedBy(const std::vector<double>& y0) const {
   return false;
 }
 
-bool BigLp::farkasRay(long iterations, double seconds, std::vector<double>& y) const {
+bool BigLp::farkasRay(long iterations, double seconds, std::vector<double>& y, std::string* why) const {
   HighsLp lp;
   lp.num_col_ = static_cast<HighsInt>(lo_.size());
   lp.num_row_ = static_cast<HighsInt>(rowLo_.size());
@@ -134,12 +134,28 @@ bool BigLp::farkasRay(long iterations, double seconds, std::vector<double>& y) c
   h.setOptionValue("presolve", "off");
   h.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(iterations));
   h.setOptionValue("time_limit", seconds);
-  if (h.passModel(lp) != HighsStatus::kOk || h.run() == HighsStatus::kError) return false;
-  if (h.getModelStatus() != HighsModelStatus::kInfeasible) return false;
+  if (h.passModel(lp) != HighsStatus::kOk || h.run() == HighsStatus::kError) {
+    if (why) *why = "HiGHS error";
+    return false;
+  }
+  if (h.getModelStatus() != HighsModelStatus::kInfeasible) {
+    if (why)
+      *why = "without presolve: " + h.modelStatusToString(h.getModelStatus()) + " after " +
+             std::to_string(h.getInfo().simplex_iteration_count) + " iterations";
+    return false;
+  }
   bool has = false;
   y.assign(rowLo_.size(), 0.0);
-  if (h.getDualRay(has, y.data()) != HighsStatus::kOk || !has) return false;
-  return refutedBy(y);
+  if (h.getDualRay(has, y.data()) != HighsStatus::kOk || !has) {
+    if (why) *why = "no dual ray";
+    return false;
+  }
+  const bool ok = refutedBy(y);
+  if (why) {
+    *why = ok ? "checked" : "a ray that the check in floating point refuses";
+    return true;
+  }
+  return ok;
 }
 
 BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>* x, long* used,
@@ -177,6 +193,14 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   h.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(iterations));
   h.setOptionValue("time_limit", seconds);
   if (h.passModel(lp) != HighsStatus::kOk) return Result::Unknown;
+  // debugging (`CROSSCHECK_LP_MPS=DIR`): programs of at least 50,000 columns written to DIR as MPS
+  // files (`lpN.mps`), to be solved apart with other settings
+  if (const char* d = std::getenv("CROSSCHECK_LP_MPS"); d && *d && lo_.size() >= 50000) {
+    static int n = 0;
+    const std::string f = std::string(d) + "/lp" + std::to_string(n++) + ".mps";
+    h.writeModel(f);
+    std::fprintf(stderr, "[lp] written %s\n", f.c_str());
+  }
   if (h.run() == HighsStatus::kError) return Result::Unknown;
   HighsModelStatus st = h.getModelStatus();
   // a numerical failure of the simplex (status unknown well below the limits): again without

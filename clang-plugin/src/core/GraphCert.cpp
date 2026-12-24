@@ -1082,6 +1082,21 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   gSeqSteps = false;
   gSeqPairs = false;
   gHasSize = false;
+  // debugging (`CROSSCHECK_SIZE_ONLY=1`, `=2` with the steps inside sequences): only the last
+  // attempt, with the size terms
+  if (const char* d = std::getenv("CROSSCHECK_SIZE_ONLY"); d && *d) {
+    gSeqSteps = *d == '2';
+    gSizeTerms = true;
+    std::optional<GraphCertResult> r;
+    {
+      LargeNestScope large;
+      r = graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
+    }
+    gSizeTerms = gSeqSteps = false;
+    if (const char* e = std::getenv("CROSSCHECK_GRAPH_DEBUG"); e && *e == '1')
+      std::fprintf(stderr, "[graph] only with the size terms: %s\n", r ? "found" : why ? why->c_str() : "");
+    return r;
+  }
   std::optional<GraphCertResult> r = graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
   if (r) return r;
   const bool seqPairs = gSeqPairs;

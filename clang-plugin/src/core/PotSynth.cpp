@@ -2704,7 +2704,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // diagnosis (`CROSSCHECK_REFIT_WHY=1`): the comparisons that HiGHS's proof of no solution combines
   if (const char* d = std::getenv("CROSSCHECK_REFIT_WHY"); res == BigLp::Result::Infeasible && d && *d == '1') {
     std::vector<double> y;
-    if (lp.farkasRay(iterLimit, kRefitSeconds, y)) {
+    std::string rayWhy;
+    if (lp.farkasRay(iterLimit, kRefitSeconds, y, &rayWhy)) {
+      std::fprintf(stderr, "RWHY ray: %s\n", rayWhy.c_str());
       std::map<std::size_t, double> byOb;
       double other = 0;
       for (std::size_t i = 0; i < y.size(); ++i) {
@@ -2734,7 +2736,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
                      terms(sl[o.A.slot]).c_str(), terms(smallerOf(k)).c_str());
       }
     } else {
-      std::fprintf(stderr, "RWHY no proof obtained\n");
+      std::fprintf(stderr, "RWHY no proof obtained: %s\n", rayWhy.c_str());
     }
   }
   if (res == BigLp::Result::Infeasible && !noRays) {
