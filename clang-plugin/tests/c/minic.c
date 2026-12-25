@@ -445,11 +445,37 @@ int no_div_plus_narrow(int y) {
   return n;
 }
 
-/* A trusted assumption: the certificate has an `assume` node, which mini-C does not model;
-   the exporter refuses the function. */
-int no_assume(int n) {
+/* A trusted assumption: the statement `assume`, printed by the checker as ASSUMED. */
+int ok_assume(int n) {
   int c = 0;
   CROSSCHECK_ASSUME(0 <= n && n <= 20);
+  for (int i = 0; i < n; i++) c++;
+  return c;
+}
+
+/* an assumption inside a loop, an equality and a negated comparison */
+int ok_assume_in_loop(int n, int m) {
+  int c = 0;
+  CROSSCHECK_ASSUME(n == m && !(m > 20));
+  for (int i = 0; i < n; i++) {
+    int k = c - i;
+    CROSSCHECK_ASSUME(k <= 3);
+    while (k > 0) k--;
+    c++;
+  }
+  return c;
+}
+
+/* an assumption that is not a conjunction of affine comparisons: refused, not dropped */
+int no_assume_or(int n) {
+  int c = 0;
+  CROSSCHECK_ASSUME(n <= 20 && (n > 5 || c > n));
+  for (int i = 0; i < n; i++) c++;
+  return c;
+}
+int no_assume_product(int n) {
+  int c = 0;
+  CROSSCHECK_ASSUME(n <= 20 && n * n <= 100);
   for (int i = 0; i < n; i++) c++;
   return c;
 }

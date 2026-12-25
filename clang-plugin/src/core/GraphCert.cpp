@@ -149,7 +149,7 @@ struct MArg {
   MExpP e;
 };
 struct MStmt {
-  enum K { Skip, Assign, DivStore, AssignU, Call, Cost, Seq, Ite, While, For, Frame, Read } k = Skip;
+  enum K { Skip, Assign, DivStore, AssignU, Call, Cost, Seq, Ite, While, For, Frame, Read, Assume } k = Skip;
   std::uint64_t w = 0;
   std::size_t x = 0, f = 0, arr = 0;
   MExpP e;
@@ -268,6 +268,7 @@ struct Parse {
       }
     }
     else if (s == "read") m->k = MStmt::Read, m->w = nat(j, "w"), m->x = nat(j, "x"), m->arr = nat(j, "a"), m->e = exp(sub(j, "e"));
+    else if (s == "assume") m->k = MStmt::Assume, m->cs = conds(j, "cs");
     else if (s == "assignU")
       m->k = MStmt::AssignU, m->w = nat(j, "w"), m->x = nat(j, "x"), m->hi = integer(j, "hi"), m->e = exp(sub(j, "e"));
     else if (s == "div") {
@@ -511,6 +512,15 @@ NodeP lower(const MStmt* s, std::string& why) {
       return nSeq(nAssign(0, t, *a), divOf(s->w, s->x, s->op, unitE(t), s->c));
     }
     case MStmt::Cost: return nHavoc(s->w, kCostVar);
+    case MStmt::Assume: {
+      std::vector<PExp> gs;
+      for (const MCondP& c : s->cs) {
+        auto g = testOf(c.get());
+        if (!g) return why = "an assumption outside the fragment", nullptr;
+        gs.push_back(*g);
+      }
+      return nAssume(0, std::move(gs));
+    }
     case MStmt::Seq: {
       NodeP a = lower(s->a.get(), why), b = lower(s->b.get(), why);
       return a && b ? nSeq(a, b) : nullptr;

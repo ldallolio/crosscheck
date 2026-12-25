@@ -337,6 +337,7 @@ partial def parseMStmt (j : Json) : Except String MStmt := do
     pure (.call (← getNat j "f") args)
   | "frame" => pure (.frame (← natList (← field j "xs") "xs") (← parseMStmt (← field j "body")))
   | "read" => pure (.read (← getNat j "w") (← getNat j "x") (← getNat j "a") (← parseMExp (← field j "e")))
+  | "assume" => pure (.assume (← parseArr j "cs" parseMCond))
   | "assignU" =>
     pure (.assignU (← getNat j "w") (← getNat j "x") (← getInt j "hi") (← parseMExp (← field j "e")))
   | "div" =>
@@ -406,6 +407,65 @@ partial def parseJStmt (j : Json) : Except String JStmt := do
 inductive Source where
   | plain (s : MStmt)
   | jumps (r : Nat) (j : JStmt)
+
+/-! The conditions a source assumes (`CROSSCHECK_ASSUME`), printed as `ASSUMED`: the bounds hold
+for the executions in which they hold. -/
+
+partial def assumesM : MStmt → List (List MCond)
+  | .assume cs => [cs]
+  | .seq a b | .ite _ _ a b => assumesM a ++ assumesM b
+  | .while _ _ b | .frame _ b => assumesM b
+  | .for_ a _ _ c b => assumesM a ++ assumesM b ++ assumesM c
+  | _ => []
+
+partial def assumesJ : JStmt → List (List MCond)
+  | .basic s | .ret s => assumesM s
+  | .seq a b | .ite _ _ a b => assumesJ a ++ assumesJ b
+  | .loop _ _ b inc _ _ => assumesJ b ++ (inc.map assumesM).getD []
+  | .switch _ _ gs | .fall gs => (gs.map assumesJ).flatten
+  | .doLoop _ _ b _ _ => assumesJ b
+  | .brk _ | .cont _ => []
+
+/-- The same of a program certificate's body. -/
+partial def assumesA : ACmd → List (List PExp)
+  | .assume _ cs => [cs]
+  | .seq a _ _ _ b | .ite _ _ _ _ a b | .iteEq _ _ _ _ _ _ a b => assumesA a ++ assumesA b
+  | .while _ _ _ _ _ _ _ _ _ _ b | .whileAnd _ _ _ _ _ _ _ _ _ _ b | .whileGeo _ _ _ _ _ _ _ _ _ _ _ b
+  | .whileUp _ _ _ _ _ _ _ _ _ b | .whileSz _ _ _ _ _ _ _ _ _ _ b
+  | .whileP _ _ _ _ _ _ _ _ _ _ _ _ _ b | .weaken _ _ _ _ _ b | .dead _ b | .frame _ b => assumesA b
+  | _ => []
+
+partial def showMExp (vars : List String) : MExp → String
+  | .var x => vars.getD x s!"x{x}"
+  | .lit k => toString k
+  | .add a b => s!"({showMExp vars a} + {showMExp vars b})"
+  | .sub a b => s!"({showMExp vars a} - {showMExp vars b})"
+  | .mul a b => s!"({showMExp vars a} * {showMExp vars b})"
+  | .neg a => s!"-{showMExp vars a}"
+  | .other => "?"
+
+partial def showMCond (vars : List String) : MCond → String
+  | .cmp op a b =>
+    let o := match op with | .lt => "<" | .le => "<=" | .gt => ">" | .ge => ">="
+    s!"{showMExp vars a} {o} {showMExp vars b}"
+  | .not c => s!"!({showMCond vars c})"
+  | .and a b => s!"({showMCond vars a} && {showMCond vars b})"
+  | .or a b => s!"({showMCond vars a} || {showMCond vars b})"
+  | .other => "?"
+
+def showConds (vars : List String) (cs : List MCond) : String :=
+  if cs.isEmpty then "true" else " && ".intercalate (cs.map (showMCond vars))
+
+def printAssumes (fn : String) (cs : List String) : IO Unit := do
+  for c in cs do IO.println s!"ASSUMED  condition in {fn} (CROSSCHECK_ASSUME): {c}"
+
+/-- What a bound is relative to, for the messages. -/
+def relTo (contracts conds : Bool) : Option String :=
+  match contracts, conds with
+  | true, true => some "relative to the assumed contracts and conditions"
+  | true, false => some "relative to the assumed contracts"
+  | false, true => some "relative to the assumed conditions"
+  | false, false => none
 
 /-- A program certificate as read from a file: the functions (with their names, for
     the messages) and the names of the variables (for `--print`). -/
@@ -1251,6 +1311,11 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
         if grpIdx.contains i then IO.println s!"SUMMARY  {name} (recursive group): bound {showFB F}"
         else IO.println s!"ASSUMED  contract {name}: bound {showFB F}"
     showArrayPres c.name c.vars c.arrays c.arrayNames
+    let conds := match c.source with
+      | some (.plain s) => assumesM s
+      | some (.jumps _ j) => assumesJ j
+      | none => []
+    printAssumes c.name (conds.map (showConds c.vars))
     -- with a divisor (theorem `MiniC.scaledValidated_sound`): the program with every cost
     -- multiplied by it, the contracts' bounds too
     let d := c.scale
@@ -1283,8 +1348,8 @@ def runPot (certs : List PotCertificate) : IO UInt32 := do
       | some (grp, _, _, _, _) =>
         let others := (List.range c.contracts.length).filter (fun k =>
           (c.contracts.getD k none).isSome && (grp.lookup k).isNone)
-        s!" (recursive group of {grp.length} function(s){if others.isEmpty then "" else ", relative to the assumed contracts"})"
-      | none => if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
+        s!" (recursive group of {grp.length} function(s){((relTo (!others.isEmpty) (!conds.isEmpty)).map (", " ++ ·)).getD ""})"
+      | none => ((relTo (c.contracts.any (·.isSome)) (!conds.isEmpty)).map (s!" ({·})")).getD ""
     -- theorem `checkPot_num_le` (with a divisor `d`, `scaled_num_le`: the potential at most
     -- `d · N`): a number, when the precondition bounds the potential
     -- for a function of a recursive group, the number bounds its summary's bound (the cost is
@@ -1364,6 +1429,8 @@ def runGraph (certs : List GraphCertificate) (leanIt : Bool := false) : IO UInt3
     for k in c.contracts do
       if let some (name, F) := k then IO.println s!"ASSUMED  contract {name}: bound {showFB F}"
     showArrayPres c.name c.vars c.cert.arrays c.arrayNames
+    let conds := assumesJ c.source
+    printAssumes c.name (conds.map (showConds c.vars))
     -- a function of a recursive group (theorem `MiniC.recGraph_sound`): the group checked with
     -- the certificates in the file of the same group and the same contracts; its number bounds
     -- its summary's bound
@@ -1389,8 +1456,8 @@ def runGraph (certs : List GraphCertificate) (leanIt : Bool := false) : IO UInt3
       | some (grp, _, _, _, _) =>
         let others := (List.range c.contracts.length).filter (fun k =>
           (c.contracts.getD k none).isSome && (grp.lookup k).isNone)
-        s!" (recursive group of {grp.length} function(s){if others.isEmpty then "" else ", relative to the assumed contracts"})"
-      | none => if c.contracts.any (·.isSome) then " (relative to the assumed contracts)" else ""
+        s!" (recursive group of {grp.length} function(s){((relTo (!others.isEmpty) (!conds.isEmpty)).map (", " ++ ·)).getD ""})"
+      | none => ((relTo (c.contracts.any (·.isSome)) (!conds.isEmpty)).map (s!" ({·})")).getD ""
     let ok := ok && okN
     -- `--lean`: the certificate and its source as Lean terms (for examples checked by `decide`)
     if leanIt then
@@ -1508,7 +1575,10 @@ def main (args : List String) : IO UInt32 := do
             IO.println s!"ASSUMED  {name} (contract): bound {showFB F}"
           | some b =>
             let ok := checkFun (fs.take i) F
-            IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {name}: bound {showFB F}"
+            let conds := assumesA b
+            printAssumes name (conds.map (fun cs => showAssn p.vars (cs.map PExp.toLin)))
+            let rel := if conds.isEmpty then "" else " (relative to the assumed conditions)"
+            IO.println s!"{if ok then "ACCEPTED" else "REJECTED"} {name}: bound {showFB F}{rel}"
             if printIt then
               IO.println s!"  pre:  {showAssn p.vars F.pre}"
               IO.print (showCmd p.vars "    " b)
@@ -1555,7 +1625,9 @@ def main (args : List String) : IO UInt32 := do
         -- the decision of the verified `checkProgram` (theorem `program_sound`)
         let okP := checkProgram fs
         if p.funs.length > 1 || p.funs.any (·.2.body.isNone) then
-          let rel := if p.funs.any (·.2.body.isNone) then " (relative to the assumed contracts)" else ""
+          let rel := ((relTo (p.funs.any (·.2.body.isNone))
+            (p.funs.any fun f => match f.2.body with | some b => !(assumesA b).isEmpty | none => false)).map
+              (s!" ({·})")).getD ""
           IO.println (s!"PROGRAM  {p.name}: {if okP then "ACCEPTED" else "REJECTED"}" ++ rel)
         if !okP then status := max status 1
         -- response-time claims (theorem `Interrupts.rtaHolds_sound`)

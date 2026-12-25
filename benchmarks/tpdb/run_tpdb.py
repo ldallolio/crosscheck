@@ -156,7 +156,8 @@ def harness(text, ranges=True):
 # cached result is the one the run would give. `--no-cache` disables it.
 CACHE = {"dir": None, "tool": None}
 TOOL_OPTS = []  # --opt: options of the tool (e.g. --opt=cert-budget=N)
-TIME_LIMIT = 1800  # seconds: a backstop only (results are limited by work, not time)
+TIME_LIMIT = 7200  # seconds: a backstop only (results are limited by work, not time; graph certificates
+# included, CPU2006_analyse_other takes about 1,600 s of CPU)
 
 
 def file_hash(path):
@@ -206,7 +207,7 @@ def cached_run(cmd, src, outputs):
     return True
 
 
-def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=False, pots=False):
+def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=False, pots=False, graphs=False):
     work.mkdir(parents=True, exist_ok=True)
     report = work / f"{stem}.{mode}.json"
     if mode == "as-is":
@@ -228,9 +229,13 @@ def run_crosscheck(tool, path, mode, work, extra, stem, certdir=None, minic=Fals
         if mode == "potentials":
             certs = ["--opt=symbolic", "--opt=minic"]
         certs.append(f"--opt=pot-certificates={certdir / f'pot-{mode}' / (stem + '.json')}")
+        if graphs:  # certificates on the control-flow graph (Lean `MiniC.graphValidated_sound`)
+            (certdir / f"graph-{mode}").mkdir(parents=True, exist_ok=True)
+            certs += ["--opt=minic"] if "--opt=minic" not in certs else []
+            certs.append(f"--opt=graph-certificates={certdir / f'graph-{mode}' / (stem + '.json')}")
     cmd = [str(tool), "--all", f"--report={report}", *certs, *TOOL_OPTS, str(src), "--", *args, *extra]
     outputs = [report] + [pathlib.Path(c.split("=", 2)[2]) for c in certs
-                          if c.startswith(("--opt=certificates=", "--opt=pot-certificates="))]
+                          if c.startswith(("--opt=certificates=", "--opt=pot-certificates=", "--opt=graph-certificates="))]
     t0 = time.monotonic()
     if not cached_run(cmd, src, outputs):
         return {"__timeout__": True}
@@ -328,6 +333,22 @@ def check_pot(checker, path, entry):
     return False, None
 
 
+def check_graph(checker, path, entry):
+    """The same of the certificate on the graph: accepted (always against the function's source),
+    the number (a bound without parameters is one), the bound as printed."""
+    if not path.exists():
+        return False, None, None
+    out = subprocess.run([checker, str(path)], capture_output=True, text=True).stdout
+    for n in ([entry, "main_"] if entry == "main" else [entry]):
+        a = re.search(r"^ACCEPTED %s: graph certificate of \d+ node copies, bound (.*?)(?:, at most (\d+))?(?: \((?:relative|recursive).*)?$"
+                      % re.escape(n), out, re.M)
+        if a:
+            c = re.fullmatch(r"(\d+)(?: / (\d+))?", a.group(1))
+            number = int(a.group(2)) if a.group(2) else int(c.group(1)) // int(c.group(2) or 1) if c else None
+            return True, number, a.group(1)
+    return False, None, None
+
+
 def summary_degree(summary):
     """Degree of a certified bound `c + a*max(0,x) + b*max(0,x)*max(0,y) + ...` in the
     parameters: the largest number of `max(` factors in one term (0 for a constant)."""
@@ -397,6 +418,8 @@ def main():
                     help="also certificates with potentials (needs --certificates and --minic): in the symbolic "
                          "mode, and in a fourth mode, the ranges of `bounded` with the option `symbolic`, where "
                          "the potential gives a number; with --checker they are checked")
+    ap.add_argument("--graphs", action="store_true",
+                    help="with --potentials: also certificates on the control-flow graph, in the same runs")
     ap.add_argument("--symbolic", action="store_true",
                     help="a third mode, without input ranges: option `symbolic` of the tool, and certificates "
                          "with a bound in the parameters (needs --certificates; with --checker they are checked)")
@@ -456,7 +479,7 @@ def main():
             if a.symbolic and certdir:
                 (certdir / "symbolic").mkdir(parents=True, exist_ok=True)
                 r = run_crosscheck(a.tool, f, "symbolic", pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir,
-                                   pots=a.potentials)
+                                   pots=a.potentials, graphs=a.graphs)
                 cert = r.get("__certs__", {}).get(entry)
                 row["work_symbolic"] = r.get("__work__")
                 if r.get("__why__", {}).get(entry):
@@ -470,7 +493,7 @@ def main():
                     row["pot_symbolic"] = (r.get("__pot__", {}).get(entry) or [None])[0]
             if a.potentials and certdir and not a.only_symbolic:
                 r = run_crosscheck(a.tool, f, "potentials", pathlib.Path(a.cache) / "work", a.extra_arg, key, certdir,
-                                   True, True)
+                                   True, True, a.graphs)
                 row["work_potentials"] = r.get("__work__")
                 row["pot_number"] = (r.get("__pot__", {}).get(entry) or [None, None])[1]
             row["koat"] = koat_answer(res / "koat2" / f"{key}.tsv", entry)
@@ -600,6 +623,21 @@ def main():
         print(f"\nwith potentials, inputs in [-{K}, {K}]: {sum(1 for r in rows if num(r) and not bnd(r))} entry "
               f"functions without a numeric bound from the analysis get a number from the potential, accepted and "
               f"validated by the checker; bounded either way: {sum(1 for r in rows if num(r) or bnd(r))}")
+        for r in rows:  # (rows of a run without --graphs: none)
+            key = r["file"].replace("/", "__")[:-2]
+            r["graph_symbolic_checked"], _, r["graph_symbolic"] = check_graph(a.checker, cd / "graph-symbolic" / f"{key}.json", r["entry"])
+            r["graph_number_checked"], r["graph_number"], _ = check_graph(a.checker, cd / "graph-potentials" / f"{key}.json", r["entry"])
+        cert = lambda r: r.get("certificate") in ("symbolic", "constant")
+        gnum = lambda r: r["graph_number"] is not None
+        anyc = lambda r: cert(r) or num(r) or gnum(r)
+        print(f"  certified in some format: {sum(map(anyc, rows))} (by a program certificate {sum(map(cert, rows))}, by a "
+              f"number of the potential {sum(1 for r in rows if num(r))}, by a number of a graph certificate "
+              f"{sum(map(gnum, rows))}); of the {sum(map(bnd, rows))} bounded by the analysis: "
+              f"{sum(1 for r in rows if bnd(r) and anyc(r))}")
+        print(f"  bounded in some way: {sum(1 for r in rows if bnd(r) or anyc(r))}; without input ranges, certified in some "
+              f"format: {sum(1 for r in rows if certd(r) or potd(r) or r['graph_symbolic_checked'])} (graph certificates "
+              f"{sum(1 for r in rows if r['graph_symbolic_checked'])})")
+        print("  bounded by the analysis, certified in no format:", [r["file"] for r in rows if bnd(r) and not anyc(r)])
         miss = [r["file"] for r in rows if r.get("pot_number") is not None and not num(r)]
         print(f"  numbers not accepted: {len(miss)}", miss[:10])
         other = collections.Counter(((bnd(r) or num(r)),

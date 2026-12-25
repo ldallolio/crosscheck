@@ -247,7 +247,14 @@ same signed type, as the inner store followed by `a = b` (`minic::chainedStore`)
 `if (v++ > e)` (any comparison, `v` not on the other side), as `v = v + 1; if (v - 1 > e)`
 (the value that C compares).
 
-Refused (no source, reason in `source_refused`): other calls that a test may skip (behind
+**Assumptions.** `CROSSCHECK_ASSUME(c)` is the statement `{"s": "assume", "cs": [...]}` (Lean
+`MStmt.assume`, 2026-12-25): it costs nothing, and the executions in which one of the comparisons
+`cs` fails stop there. The checker prints each one as `ASSUMED  condition in F (CROSSCHECK_ASSUME):
+...` and the bounds of the function as `relative to the assumed conditions`: a validated bound says
+nothing about executions that break them. The condition must be a conjunction of affine comparisons
+(an equality is written as two); any other is a refusal, never dropped.
+
+Refused (no source, reason in `source_refused`): `CROSSCHECK_LOOP_BOUND`; other calls that a test may skip (behind
 `||`, `?:`, a second `&&`, or `&&` with an else branch), indirect calls, calls
 of functions without an entry; `goto` and the labels it names; `do` loops whose body
 has a `break` or `continue` of its own; other assignments inside expressions; tracked variables that are global, static, volatile, of a narrow unsigned

@@ -693,6 +693,23 @@ theorem caseLoop_not_validated : validate [] (caseLoopOf (.assign 1 0 ⟨[1], 2�
 
 /-! ### Example: a call inlined in the certificate -/
 
+/-- `CROSSCHECK_ASSUME(x₂ <= 10); x₃ = x₂;` (a trusted assumption, `MStmt.assume`). -/
+def assumeSrc : MStmt := .seq (.assume [.cmp .le (.var 2) (.lit 10)]) (.assign 1 3 (.var 2))
+
+/-- The program of a certificate that assumes `x₂ ≤ k`. -/
+def assumeCmd (k : ℤ) : ACmd :=
+  .seq (.assume 0 [⟨[0, 0, 1], -k⟩]) [] noSB noSB (.assign 1 3 ⟨[0, 0, 1], 0⟩)
+
+theorem assumeCmd_validated : validate [] (assumeCmd 10) assumeSrc = true := by decide
+
+/-- A certificate that assumes more than its source, or where the source assumes nothing: not
+    validated. -/
+theorem assumeCmd_stronger : validate [] (assumeCmd 9) assumeSrc = false := by decide
+theorem assumeCmd_unstated : validate [] (assumeCmd 10) (.assign 1 3 (.var 2)) = false := by decide
+
+/-- An assumption that is not a conjunction of affine comparisons has no meaning in mini-C. -/
+theorem assume_other : lower (.assume [.other]) = none := by decide
+
 /-- The body of function 0 of a certificate file: `x₂ = 0`, then a statement that costs. -/
 def calleeBody : ACmd := .seq (.assign 1 2 ⟨[], 0⟩) [] noSB noSB (.havoc 1 costVar)
 

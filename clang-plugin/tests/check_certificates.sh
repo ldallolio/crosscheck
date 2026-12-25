@@ -559,6 +559,48 @@ PY
 for m in no_term no_bound moved; do
   if "$checker" "$out/arr_$m.json" | grep -q '^ACCEPTED'; then echo "array mutation $m accepted"; exit 1; fi
 done
+# Trusted assumptions in the source (`CROSSCHECK_ASSUME`, Lean `MStmt.assume`): validated, printed as
+# ASSUMED, the bounds relative to them, in the three formats. Must be rejected: the assumption
+# removed from the source or weakened, in each format.
+"$tool" --all --opt=minic --opt=certificates="$out/as_c.json" --opt=pot-certificates="$out/as_p.json" \
+  --opt=graph-certificates="$out/as_g.json" "$(dirname "$0")/certificates/assume.cpp" -- -std=c++20 -I"$inc" "$@" \
+  >/dev/null 2>&1 || true
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+def walk(x, f):
+    if isinstance(x, dict):
+        if x.get("s") == "assume": f(x)
+        for v in x.values(): walk(v, f)
+    elif isinstance(x, list):
+        for v in x: walk(v, f)
+def drop(a): a["cs"] = []
+def weaken(a):
+    for c in a["cs"]: c["b"] = {"e": "add", "a": c["b"], "b": {"e": "lit", "k": 1}}
+for kind in "cpg":
+    for name, change in (("drop", drop), ("weaken", weaken)):
+        d = json.load(open(f"{out}/as_{kind}.json"))
+        fns = [f for p in d["programs"] for f in p["functions"]] if kind == "c" else d["certificates"]
+        for f in fns:
+            for k in ("source", "jsource"):
+                if k in f: walk(f[k], change)
+        json.dump(d, open(f"{out}/as_{kind}_{name}.json", "w"))
+PY
+for k in c p g; do
+  "$checker" "$out/as_$k.json" >"$out/as_$k.chk" || { cat "$out/as_$k.chk"; echo "assumptions: refused ($k)"; exit 1; }
+  for f in count_input $([ "$k" = g ] && echo refill); do  # (refill: by the graph engine only)
+    grep -q "^ASSUMED  condition in $f (CROSSCHECK_ASSUME): " "$out/as_$k.chk" &&
+      grep -q "^ACCEPTED $f: .*(relative to the assumed .*conditions)" "$out/as_$k.chk" ||
+      { cat "$out/as_$k.chk"; echo "$f: assumption not shown ($k)"; exit 1; }
+    [ "$k" = g ] || grep -q "^VALIDATED $f:" "$out/as_$k.chk" || { cat "$out/as_$k.chk"; echo "$f not validated ($k)"; exit 1; }
+    for m in drop weaken; do
+      r=$("$checker" "$out/as_${k}_$m.json" || true)
+      if { [ "$k" = g ] && grep -q "^ACCEPTED $f:" <<<"$r"; } || { [ "$k" != g ] && grep -q "^VALIDATED $f:" <<<"$r"; }; then
+        echo "$f: accepted with its assumption changed in the source ($k, $m)"; exit 1
+      fi
+    done
+  done
+done
 # Certificates on the graph (option graph-certificates; Lean `MiniC.graphValidated_sound`): every
 # function of graph.cpp, jumps.cpp and loop_tests.cpp accepted; the subtractive gcd and the minimum
 # by copies split on the sign of x - y; siftAll with a divisor (2); doublingNest with a linear bound

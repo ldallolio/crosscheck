@@ -467,6 +467,20 @@ class Exporter {
     return affineVars(*v).has_value();
   }
 
+  /// Lean `MCond.test` gives a test: a comparison of affine sides, or its negation.
+  static bool exactTest(const std::string& json) {
+    llvm::Expected<llvm::json::Value> v = llvm::json::parse(json);
+    if (!v) {
+      llvm::consumeError(v.takeError());
+      return false;
+    }
+    const llvm::json::Object* o = v->getAsObject();
+    while (o && o->getString("c") == std::optional<llvm::StringRef>("not")) o = o->getObject("a");
+    if (!o || o->getString("c") != std::optional<llvm::StringRef>("cmp")) return false;
+    const llvm::json::Value *a = o->get("a"), *b = o->get("b");
+    return a && b && affineVars(*a) && affineVars(*b);
+  }
+
   /// The test of a conditional: `a && b` and `a == b` (as `a <= b && a >= b`) are
   /// conjunctions (Lean `MCond.and`), `a != b` and an integer `v` tested as a boolean are
   /// `!(a == b)` and `!(v == 0)`, `a || b` a disjunction (Lean `MCond.or`), `!e` the
@@ -1302,13 +1316,46 @@ class Exporter {
     return seq(ss);
   }
 
+  /// The conjuncts of an assumption: comparisons (an equality is two), exact ones only.
+  void assumedConjuncts(const Expr* e, std::vector<std::string>& out) const {
+    const Expr* x = e->IgnoreParenImpCasts();
+    const auto* b = dyn_cast<BinaryOperator>(x);
+    if (b && b->getOpcode() == BO_LAnd) {
+      assumedConjuncts(b->getLHS(), out);
+      assumedConjuncts(b->getRHS(), out);
+      return;
+    }
+    const std::size_t from = out.size();
+    if (!constant(e) && b && b->getOpcode() == BO_EQ) {
+      const std::string l = exp(b->getLHS()), r = exp(b->getRHS());
+      for (const char* op : {"<=", ">="})
+        out.push_back(std::string("{\"c\":\"cmp\",\"op\":\"") + op + "\",\"a\":" + l + ",\"b\":" + r + "}");
+    } else {
+      conjuncts(e, out);
+    }
+    for (std::size_t i = from; i < out.size(); ++i)
+      if (!exactTest(out[i])) throw Refused{"a CROSSCHECK_ASSUME that is not a conjunction of affine comparisons"};
+  }
+
+  /// `CROSSCHECK_ASSUME(c)` as Lean `MStmt.assume`: no cost, the executions in which `c` fails
+  /// stop there. A condition with an effect or a call is refused (it is not evaluated in C).
+  std::string assumption(const Expr* c) const {
+    if (c->HasSideEffects(ctx_)) throw Refused{"a CROSSCHECK_ASSUME with a call or an assignment"};
+    std::vector<std::string> cs;
+    assumedConjuncts(c, cs);
+    std::string s = "{\"s\":\"assume\",\"cs\":[";
+    for (std::size_t i = 0; i < cs.size(); ++i) s += (i ? "," : "") + cs[i];
+    return s + "]}";
+  }
+
   /// A statement without jumps (declarations, expressions), as `MStmt`.
   std::string stmt(const Stmt* st) {
     if (isa<NullStmt>(st)) return skip();
     if (const auto* ds = dyn_cast<DeclStmt>(st)) return decl(ds);
     if (const auto* e = dyn_cast<Expr>(st)) {
       if (in_.isRequire && in_.isRequire(e)) return skip();
-      if (in_.isTrusted && in_.isTrusted(e)) throw Refused{"a trusted annotation (CROSSCHECK_ASSUME, CROSSCHECK_LOOP_BOUND)"};
+      if (in_.isTrusted && in_.isTrusted(e)) throw Refused{"a trusted annotation (CROSSCHECK_LOOP_BOUND)"};
+      if (const Expr* c = in_.assumed ? in_.assumed(e) : nullptr) return assumption(c);
       return effect(e, in_.costOf(e));
     }
     if (const auto* as = dyn_cast<AttributedStmt>(st)) return stmt(as->getSubStmt());

@@ -86,8 +86,10 @@ struct Inputs {
   std::function<std::optional<CalleeInfo>(const clang::FunctionDecl*)> callee;
   /// `CROSSCHECK_REQUIRE(...)` markers (no code; their content is the precondition).
   std::function<bool(const clang::Stmt*)> isRequire;
-  /// `CROSSCHECK_ASSUME` / `CROSSCHECK_LOOP_BOUND`: trusted annotations, which mini-C does not
-  /// model (the certificate's `assume` node has no source counterpart): refused.
+  /// `CROSSCHECK_ASSUME(cond)`: its condition, written as the statement `assume` (a conjunction
+  /// of comparisons; the checker prints it as `ASSUMED`); null for any other statement.
+  std::function<const clang::Expr*(const clang::Stmt*)> assumed;
+  /// `CROSSCHECK_LOOP_BOUND`: a trusted annotation that mini-C does not model: refused.
   std::function<bool(const clang::Stmt*)> isTrusted;
   /// A loop test that is not a conjunction of comparisons of affine values is split
   /// (`splitTest`): the loop keeps `0 <= 0` and the comparisons `top`, with the weight of the

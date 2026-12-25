@@ -164,7 +164,7 @@ effect; other compilers ignore them.
 | `CROSSCHECK_DEADLINE_CYCLES(n)`, `CROSSCHECK_DEADLINE_US(n)` | function | same, and a time budget, recorded in the report and checked after compilation on the binary ([Time budgets](#time-budgets-checked-after-compilation)) | the processor model (see there) |
 | `CROSSCHECK_RANGE(lo, hi)` | integer parameter | precondition `lo <= p <= hi` | proved at analysed call sites; assumed for external callers |
 | `CROSSCHECK_REQUIRE(cond)` | first statements of a body | precondition relating parameters, e.g. `lo < hi` | as above |
-| `CROSSCHECK_ASSUME(cond)` | statement | fact usable from this point on (e.g. after reading a register); in certificates the node `assume` (the bound holds for the executions that satisfy it; mini-C refuses the function) | **yes** |
+| `CROSSCHECK_ASSUME(cond)` | statement | fact usable from this point on (e.g. after reading a register); in certificates the node `assume` (the bound holds for the executions that satisfy it), in the exported source the statement `assume`; the checker prints it as `ASSUMED` | **yes** |
 | `CROSSCHECK_FORALL(j, guard, fact)` | first statements of a body, with the `CROSSCHECK_REQUIRE`s | a property of the arrays the function reads, for every integer `j`, e.g. `CROSSCHECK_FORALL(j, 0 <= j && j < n, rowStart[j] <= rowStart[j + 1])`; the arrays are parameters pointing to `const` integers, read at `j` plus a constant; used only by certificates with potentials (Lean `ArrPre`) | **yes** |
 | `CROSSCHECK_LOOP_BOUND(n)` | first statement of a loop body | the loop runs at most `n` times | **yes**, unless a tighter bound is derived |
 | `CROSSCHECK_BOUNDED(n)` | variable of a `for` init-statement | same | **yes**, unless a tighter bound is derived |

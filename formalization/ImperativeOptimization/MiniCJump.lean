@@ -642,6 +642,13 @@ theorem lower_quiet (hW : ∀ x ∈ W, x ∈ G) (h0 : choiceVar ∉ G) (h1 : cos
     intro c _ _ _ h
     simp only [lower, Option.some.injEq] at h; subst h
     exact quiet_havoc h1
+  | assume cs =>
+    intro d hv _ _ h
+    simp only [lower, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨gs, hgs, rfl⟩ := h
+    exact quiet_assume (mapM_test_indep (fun c hc x hx =>
+      hv x (by simpa only [MStmt.vars] using mem_foldr_vars hc hx)) gs hgs)
   | seq a b iha ihb =>
     intro c hv hcb hrd h
     simp only [MStmt.callsBelow, Bool.and_eq_true] at hcb

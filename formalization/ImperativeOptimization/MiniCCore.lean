@@ -94,6 +94,11 @@ inductive MStmt where
   /-- `x = a[e]`: the element `e` of the array number `a`, an array the function does not
       write (an unknown value if `e` is not affine). -/
   | read (w x a : Nat) (e : MExp)
+  /-- A trusted assumption (`CROSSCHECK_ASSUME`): the conjunction `cs` holds here. It is no
+      code of the source: it costs nothing, and the executions in which it fails stop there,
+      so a bound says nothing of them beyond what they cost up to this point. The checker
+      program prints every such condition as `ASSUMED`. -/
+  | assume (cs : List MCond)
   deriving Repr
 
 def padd (p q : PExp) : PExp := ⟨vadd p.sv q.sv, p.c + q.c⟩
@@ -271,6 +276,9 @@ def lower : MStmt → Option ACmd
   | .frame xs s => do
       let ls ← lower s
       pure (.frame xs ls)
+  | .assume cs => do
+      let gs ← cs.mapM MCond.test
+      pure (.assume 0 gs)
 
 /-! ### Normal form: the program of a certificate without its annotations -/
 

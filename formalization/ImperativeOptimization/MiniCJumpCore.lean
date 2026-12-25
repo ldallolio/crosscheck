@@ -98,6 +98,7 @@ def MStmt.vars : MStmt → List Nat
       init.vars ++ cs.foldr (fun c acc => c.vars ++ acc) [] ++ inc.vars ++ body.vars
   | .frame xs s => xs ++ s.vars
   | .read _ x _ e => x :: e.vars
+  | .assume cs => cs.foldr (fun c acc => c.vars ++ acc) []
 
 /-! ### Scans (the same as the exporter's) -/
 

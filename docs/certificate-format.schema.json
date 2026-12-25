@@ -1644,11 +1644,40 @@
       "while",
       "for",
       "frame",
-      "read"
+      "read",
+      "assume"
      ]
     }
    },
    "allOf": [
+    {
+     "if": {
+      "properties": {
+       "s": {
+        "const": "assume"
+       }
+      }
+     },
+     "then": {
+      "type": "object",
+      "properties": {
+       "s": {
+        "const": "assume"
+       },
+       "cs": {
+        "type": "array",
+        "items": {
+         "$ref": "#/$defs/MCond"
+        }
+       }
+      },
+      "required": [
+       "s",
+       "cs"
+      ],
+      "additionalProperties": false
+     }
+    },
     {
      "if": {
       "properties": {

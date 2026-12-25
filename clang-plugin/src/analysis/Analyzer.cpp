@@ -9186,7 +9186,12 @@ struct FlowScan : RecursiveASTVisitor<FlowScan> {
       TraverseStmt(def->getBody());
     return true;
   }
-  bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr*) { return true; }
+  /// Not evaluated, except that the variables of an assumption are the certificate's: the
+  /// source states it as it is written (`n == m` with `m` read nowhere else).
+  bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr* s) {
+    if (const CallExpr* m = asMarker(s, "assume"); m && m->getNumArgs()) test(m->getArg(0));
+    return true;
+  }
   std::set<const VarDecl*> close() {
     std::set<const VarDecl*> r = control;
     for (bool changed = true; changed;) {
@@ -9501,7 +9506,11 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       return asMarker(st, "require") != nullptr || asMarker(st, "forall") != nullptr;
     };
     in.isTrusted = [](const Stmt* st) {
-      return asMarker(st, "assume") != nullptr || asMarker(st, "loop_bound") != nullptr;
+      return asMarker(st, "loop_bound") != nullptr;
+    };
+    in.assumed = [](const Stmt* st) -> const Expr* {
+      const CallExpr* m = asMarker(st, "assume");
+      return m && m->getNumArgs() ? m->getArg(0) : nullptr;
     };
     in.scratch = cc.oldVar;
     in.flag = [&cc](const std::string& name) -> std::optional<std::size_t> {

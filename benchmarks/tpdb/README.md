@@ -31,7 +31,7 @@ benchmarks/tpdb/tools_in_containers.sh 4
 Results are limited by work, not time, so they do not depend on the machine or its
 load: the analyser's search by `budget` and Z3's resource counter, the certificate
 generator by `cert-budget` (see `clang-plugin/README.md`). The script stops a run only
-after 30 minutes, as a backstop (`timeout` in the tables); until 2026-11-30 it stopped every run after 120 s, so that a program near that
+after 2 hours (30 minutes until 2026-12-25), as a backstop (`timeout` in the tables); until 2026-11-30 it stopped every run after 120 s, so that a program near that
 limit could be bounded on one machine and not on a loaded one. The rows of `--json` give
 each run's work (`work_<mode>`: solver, certificate, seconds).
 
