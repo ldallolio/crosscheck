@@ -7,6 +7,9 @@ planning document, not part of the papers or of the review record (`AI_USAGE.md`
 list of open items). Each idea says what was measured and where the figures come from; update
 or delete an entry when it is done or abandoned.
 
+The order of the work ahead (completing the graph engine, generalizing it, a stronger theory) is
+in `roadmap.md` (2026-12-25).
+
 ## Where CrossCheck stands (2026-11-28)
 
 What no other tool gives: every bound comes with a certificate that a checker proved in Lean 4
@@ -14,7 +17,7 @@ accepts independently (source bounds, Cortex-M0 cycle bounds, loop bounds on the
 
 | Benchmark | CrossCheck | Others | Source of the figures |
 |---|---|---|---|
-| TACLeBench loop bounds, 208 loops reached, in context | 142 bounded, 131 equal to the flow fact | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
+| TACLeBench loop bounds, 208 loops reached, in context | 151 bounded, 132 equal to the flow fact (2026-12-25) | oRange 131 / 127; LLVM ScalarEvolution 113 | `benchmarks/tacle/README.md`, Paper II `tab:tools` |
 | TACLeBench functions with a bound (of 267) | 165 numeric | Infer 190 + 14 symbolic; KoAT2 119 + 23; CoFloCo 128 + 11 | same |
 | TPDB `Complexity_C_Integer`, 553 programs | 13 as is; 285 with inputs in [-1000, 1000] (284 before the loops with four cases, 2026-12-06; 279 before the integer rounding, entry facts, disjunctive cases and skipped loops, 276 before the affine-equality candidates and entry-decided cases, 2026-12-01; 249 before the loops analysed per case of their entry and with a potential per case, 215 before the size bounds, 2026-11-28), 269 of them certified (266 before the ends of a body checked per path, 2026-12-06; 265, 262 and 260 before, 238 before the cases, 166 before `whileSz` and `assume`, 195 before loop tests with calls, 218 before conjunctions in `if` tests, 226 before `whileNeD`, 228 before disjunctions in `if` tests, 234 before partial conjunctions, 235 before the richer second attempt); 195 certified for all inputs (`symbolic`; 194, 192, 191, 187 and 185 before, 168 before the cases, 147 before); with certificates with potentials (2026-12-04): **275** certified for all inputs (22 bounded by neither KoAT2 nor CoFloCo), and with ranges 319 (35 numbers from potentials) | KoAT2 288; CoFloCo 264 | `benchmarks/tpdb/README.md` |
 | Cortex-M0 cycle bounds of the kernels | certified, every bound checked against emulated runs | OTAWA on the same flow facts | `benchmarks/cycles/README.md`, Paper III |

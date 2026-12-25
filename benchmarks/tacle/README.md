@@ -123,11 +123,10 @@ The run with certificates and validation takes about two and a half minutes.
 Kernels (164 certified): **159 certificates validated, none failing** (2026-12-04, GitHub
 Actions run; 156 on 2026-12-01, before calls in tests were exported) (jumps,
 `switch` and `do` are exported as they are and eliminated by the checker, `MiniC.elim`);
-on 2026-12-01, 148 were validated together with every function they call; 40 contained loops (79 of the
-98 loops of the certified programs), 11 are entry functions `<kernel>_main`
+on 2026-12-01, 148 were validated together with every function they call; 42 contain loops (87 of the
+96 loops of the certified programs, 2026-12-25), 11 are entry functions `<kernel>_main`
 (`binarysearch`, `bsort`, `complex_updates`, `countnegative`, `fft`, `iir`, `isqrt`,
-`jfdctint`, `ludcmp`, `matrix1`, `st`; 8 with all their callees, not `isqrt`, `ludcmp`,
-`st`); many of the others are small (initialisations, `*_return`). Refused by the exporter:
+`jfdctint`, `ludcmp`, `matrix1`, `st`; all but `isqrt` with all their callees); many of the others are small (initialisations, `*_return`). Refused by the exporter:
 calls of functions without an entry in the certificate file (5).
 `isqrt_main` and `ludcmp_main` are validated **with calls inlined** (since 2026-12-01; before,
 not validated): the generator inlined a callee while the source has a call (`isqrt_main`,

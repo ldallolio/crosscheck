@@ -53,19 +53,19 @@ each run's work (`work_<mode>`: solver, certificate, seconds).
 The *entry function* of a file is the defined function that no other function of the
 file calls (the last one if there are several).
 
-## Results (2026-12-01)
+## Results (2026-12-25, GitHub Actions run)
 
 Programs whose entry function gets a bound:
 
 | Family | Programs | CrossCheck as is | CrossCheck, inputs in [-1000, 1000] | KoAT2 | CoFloCo |
 |---|---:|---:|---:|---:|---:|
 | Benamram_2025 | 14 | 0 | 3 | 8 | 0 |
-| Flores-Montoya_2017 | 458 | 13 | 266 | 254 | 246 |
+| Flores-Montoya_2017 | 458 | 14 | 273 | 254 | 246 |
 | Lommen_22 | 20 | 0 | 1 | 1 | 1 |
 | Lommen_23 | 15 | 0 | 2 | 6 | 1 |
 | Lommen_24 | 20 | 0 | 0 | 1 | 0 |
-| Sinn_2016 | 26 | 0 | 13 | 18 | 16 |
-| **Total** | **553** | **13** | **285** | **288** | **264** |
+| Sinn_2016 | 26 | 0 | 15 | 18 | 16 |
+| **Total** | **553** | **14** | **294** | **288** | **264** |
 
 (2026-11-13: 165 with ranges; then one more in `Sinn_2016`; five more in
 `Flores-Montoya_2017` since logarithmic potentials and exact unsigned division, 2026-11-15;
@@ -105,14 +105,18 @@ KoAT2 or CoFloCo bound 305 programs. CrossCheck with ranges against them:
 
 | | KoAT2 or CoFloCo: bound | no bound |
 |---|---:|---:|
-| CrossCheck (ranges): bound | 257 | 28 |
-| no bound | 48 | 220 |
+| CrossCheck (ranges): bound | 265 | 29 |
+| no bound | 40 | 219 |
 
 Reading the results:
 
-- **As is**, the analysis bounds only the 13 programs whose loops have constant bounds
+- **As is**, the analysis bounds only the 14 programs whose loops have constant bounds
   (for bounds in the parameters without ranges, see the last section).
-- **The 27 programs bounded only by CrossCheck** (19 on 2026-11-28, described first). Eleven (`CookSeeZuleger-TACAS2013-Fig1`,
+- **The 29 programs bounded only by CrossCheck** (2026-12-25): 14 also have a bound for all
+  inputs (a certificate or a certificate with potentials), 12 assign a nondeterministic value
+  inside the loop and have no bound in their inputs, and `counterex1c`,
+  `CPU2006_ApplyBndRobin` and `CPU2006_analyse_other` are the rest. As described on 2026-12-01
+  (27 programs, the 19 of 2026-11-28 first): Eleven (`CookSeeZuleger-TACAS2013-Fig1`,
   `Fig7a`, `Fig7b`, `Nyala-2lex`, `PastaC9`, `PodelskiRybalchenko-TACAS2011-Fig4`, and since
   2026-11-16 `ChenFlurMukhopadhyay-SAS2012-Ex2.22`, `Ex3.09`, `NonTermination2`, `aaron3`,
   `realheapsort`)
@@ -198,6 +202,16 @@ the other tools do not assume. Stored: `results/koat2/`, `results/cofloco/` (one
 `.tsv` per program, named after its path), `results/tpdb.json` (the script's output).
 
 ## Certificates (2026-11-14, program certificates)
+
+On 2026-12-25 (GitHub Actions run): 280 of 294 certified (159 summaries, 121 constants), 200
+validated with `--minic`, none failing, 80 not exported (a trusted annotation 33, a loop test
+that is not a conjunction of comparisons 25, a call in a loop test 14, an assignment in a loop
+test 6, a call in a test 1, a `do` loop with a `break` of its own 1). Functions by checker node:
+`while` 178, `whileAnd` 70, `assume` 35, `whileP` 27, `whileSz` 21, `whileGeo` 11, `whileUp` 11.
+The 14 not certified: decrease not proved 4, potential not shown positive 3 or unbounded on
+entry 1, a potential per case with an early exit or an update in the test 2, a logarithmic loop
+with an early exit 2, a loop that no path enters 1, an assignment in a test 1. The figures
+below are those of the dates they give.
 
 ```bash
 python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
