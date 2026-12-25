@@ -26,7 +26,7 @@ TACLeBench, TPDB, 2026-12-18), and the graph engine certifies more than the olde
 keeps the older loop nodes alive is precision on a short list, and one function with no graph
 certificate in the run with ranges.
 
-**A1. `analyse_other` (keeps `whileSz`).** Certified on 2026-12-25 (branch `ao-guards`): cubic
+**A1. `analyse_other` (keeps `whileSz`).** Certified on 2026-12-25: cubic
 bound, at most 25,067,556,489 with the ranges; the node gives 17,036,043,021, so the node stays
 until the graph bound is as low. What it took, each a general change:
 - a last retry with every candidate invariant (the cap of 64 left out the guards of its last nest)
