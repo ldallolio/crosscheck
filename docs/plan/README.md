@@ -115,7 +115,7 @@ Open, by expected effect:
   analyser's per-iteration changes (`LoopPotential::sizes`), only in a second attempt at a
   function whose certificate failed (`preferSize`), so other certificates are unchanged;
   example `clang-plugin/tests/certificates/sizes.cpp` (after a loop, inside a loop).
-  Retired on 2026-12-23 (node, Lean proof, generator): graph certificates bound every function
+  Retired on 2026-12-25 (node, Lean proof, generator): graph certificates bound every function
   that used it at least as low (`docs/plan/graph-engine.md`); `valid_whileSize` stays.
 - **Loop tests with calls or an update**: done on 2026-11-28 (generator only, the checker
   unchanged): calls before the first test and at the end of every iteration that stays in
