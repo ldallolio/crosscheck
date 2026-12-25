@@ -7,6 +7,9 @@ planning document, not part of the papers or of the review record (`AI_USAGE.md`
 list of open items). Each idea says what was measured and where the figures come from; update
 or delete an entry when it is done or abandoned.
 
+The order of the work ahead (completing the graph engine, generalizing it, a stronger theory) is
+in `roadmap.md` (2026-12-25).
+
 ## Where CrossCheck stands (2026-11-28)
 
 What no other tool gives: every bound comes with a certificate that a checker proved in Lean 4

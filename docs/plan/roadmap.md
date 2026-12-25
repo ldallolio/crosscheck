@@ -1,0 +1,198 @@
+# Roadmap: complete the graph engine, generalize it, and a stronger theory
+
+Written 2026-12-25 at the author's request. A planning document, like the rest of `docs/plan/`:
+not part of the papers or of the review record. It orders the work that the other two files
+describe in detail (`README.md`: standing and directions; `graph-engine.md`: design, milestones
+and every measurement). Figures quoted here come from those files and from the regression runs
+named there (latest baseline: `gcov98` / `gcovr98`, 2026-12-25). Works cited below are to be read
+before anything goes into a paper; none is cited here from a reading.
+
+Three phases, in this order. Each step has an exit test; a step that fails its test is recorded
+under "measured and set aside" with its figures, as before.
+
+| Phase | Goal | Done when |
+|---|---|---|
+| A | Complete the graph engine | every older loop node is retired from the checker with nothing lost or higher, and the engine's cost is bounded by work |
+| B | Generalize it | one search made of a few generic parts covers what the special searches cover; the same engine runs on source and on machine code |
+| C | A stronger theory | one soundness theorem with the present ones as instances, an exactness result, and Paper I rewritten around it |
+
+Phases overlap where a later step is the natural fix of an earlier gap (B1 for A1, B3 for A2),
+but nothing of C goes into a paper before A is done (author's decision of 2026-12-12).
+
+## Phase A. Complete the graph engine
+
+State: every function that an older certificate covers has a graph certificate (tests,
+TACLeBench, TPDB, 2026-12-18), and the graph engine certifies more than the older ones. What
+keeps the older loop nodes alive is precision on a short list, and one function with no graph
+certificate in the run with ranges.
+
+**A1. `analyse_other` (keeps `whileSz`).** The only function without a graph certificate that a
+node certifies. Found 2026-12-25:
+- the cap of 64 candidate invariants dropped the guards of its last nest (`l < natp`, `j < nr`,
+  `k < nr`) behind 32 relational candidates; with them kept the flow programs stop being
+  infeasible at once, but grow to 430,000-520,000 unknowns and the simplex method does not
+  finish them (100,000-220,000 iterations in 20 minutes);
+- so the open question is the solve, not the shapes. In order: (1) whether the programs are
+  feasible at all (interior point on the saved programs); (2) if so, a solver path limited by
+  work that finishes them (interior point first for programs above a size, or the program
+  split per outermost loop and joined at the cut potentials); (3) if not, the comparison HiGHS's
+  proof names.
+Exit: `analyse_other` certified at or below the node's 17,036,043,021, the retirement branch
+`retire-whilesz` rebased, Lean build and ctest green, nothing lost in both regression modes.
+
+**A2. Amortisation (keeps `whileGeo`, `whileUp`).** `fft_bit_reduct` (402,530,240 against
+271,351,275), `twoNests`, `ludcmp_main` (4,199 against 3,474), `insertion`. Neither engine has
+general amortisation; the nodes have two special forms (`triOk`, `whileUp`). The general form is
+a potential of the outer loop that pays the inner loop's total over all outer rounds, which the
+checker already accepts (polynomial potentials); the search must offer it. Candidate: step B3
+(summation) with the inner count expressed in what the outer loop has consumed.
+Exit: the four functions at or below the older bounds.
+
+**A3. Constants (keeps `while`, `whileAnd`, `whileP`).** About 17 functions whose graph bound is
+higher by a constant factor or a few units (`heapsort` `42 + 42 size` against about `6 size`,
+`ludcmp_init`, `jama_ex2`, `sipmabubble`, ...). Work per cause, not per function: first classify
+them again on `gcov98` (several closed since 2026-12-18), then the largest group first.
+`heapsort` needs its own diagnosis (which fact the older certificate uses).
+Exit: no function whose graph bound is higher at any of the comparison points.
+
+**A4. Cost limited by work everywhere.** The engine is about 3 times slower than the older
+generators, and some results still depend on clocks (`CROSSCHECK_CLOCK_LOG` lists them). Every
+remaining clock becomes a work limit with a clock only as a backstop that never fires in the
+regression; the regression fails if the clock log is not empty.
+Exit: two regression runs under different load give identical certificates.
+
+**A5. Retire.** One node at a time, smallest group first (`whileSz`, `whileGeo`, `whileUp`, then
+`whileP`, `whileAnd`, `while`): generator stops writing it, the regression shows nothing lost,
+then the Lean node, its soundness case, its examples, Table 1, `formalization.yaml`,
+`docs/certificate-format.md` and the schema go in the same change. Program certificates remain
+as a format only if something still needs them (contracts, the Rust front-end); decide at the
+end with figures.
+
+## Phase B. Generalize the engine
+
+The checker is already general (copies of nodes, polynomial, exponential and logarithmic
+potentials, one comparison rule). The generator is not: it is a sequence of some thirty
+attempts and retries, each added for a benchmark shape. The goal is a search made of four
+generic parts, each replacing special searches only once the regression shows nothing lost
+(the order of `graph-engine.md`, "Generic bounding", kept).
+
+**B1. Invariants by analysis.** A fixpoint in a relational domain (zones or octagons, with
+Karr's affine equalities) on the graph, then Houdini only as the filter that the checker's
+proofs require. Replaces the candidate lists and their cap, which A1 showed to be fragile.
+Karr's equalities as extra candidates were measured twice and set aside (2026-12-22): the
+lesson is that the analysis must run on the copies, not before them. The binary side already
+has a zone analysis with congruences (`binloops.py`); share the design.
+Exit: candidate rules deleted; nothing lost.
+
+**B2. Refinement on demand.** Copies of nodes (by signs of tests, by phases, by both atoms of an
+equality) are now tried in fixed orders. Replace by a loop: search; if it fails, the solver's
+proof of infeasibility (`CROSSCHECK_REFIT_WHY`) names the comparisons; split the copy or the
+sign those need; repeat within a work budget. This is counterexample-guided refinement with the
+checker's own case trees as the refinement language. Multiphase ranking functions and
+difference constraints become strategies that propose splits, not separate searches.
+Exit: the fixed sign and phase attempts deleted; nothing lost; fewer solves in total.
+
+**B3. Potentials by composition.** Bottom-up over the loop nest (strongly connected components
+of the graph): a cost summary of the inner component as a polynomial of its entry values, then
+the enclosing component with that summary as an edge cost, sums by Faulhaber's formulas where
+the counter steps by a constant. The global linear program is kept for what composition cannot
+give (amortisation across components, A2), on a program that is then small. This also bounds
+the size of every program by the depth of nesting rather than the size of the function, which
+is what `analyse_other`, `ludcmp_test`, `minver` and TPDB `NO_04` all need.
+Exit: the product searches by multipliers, pairs and size terms deleted; the largest program in
+the regression below a fixed number of unknowns.
+
+**B4. One comparison producer.** Two producers exist (cases with products; flows of terms).
+Keep one interface: flows first (few unknowns), cases only for the rest, both writing the same
+certificate. Lazy sign splits (B2) replace the case limits.
+
+**B5. The same engine in all cases.** In order of expected use:
+1. calls: summaries as edge costs for every callee (today: linear bounds, quadratic through
+   products; polynomial summaries in general), contexts as copies of the callee's graph;
+2. recursion: groups searched as one graph with call edges (today a separate bound search with
+   guesses `t (rank + shift)`), which is where non-linear recursion bounds would come from;
+3. source features still refused or approximated: `do` loops with their own `break`, wider
+   pointer differences, `switch` as a sum of cases, data-dependent loops over arrays;
+4. machine code: the binary loop certificates are potentials on a graph too. Port the search
+   (`binloops.py`) to the C++ engine, which is also step 3 of the packaging plan; the Lean side
+   then follows from C2;
+5. the Rust front-end needs nothing new (it goes through C).
+Exit per item: its special path deleted, tests and regression unchanged or better.
+
+## Phase C. A stronger, more general theory
+
+Today's theory is three results that are proved separately and say the same thing: a
+telescoping argument on a weighted graph (`Graph.graph_sound` for source graphs,
+`Cycles.program_sound` and `Thumb.binary_sound` for machine code, `Stack.highWater_le_of_bound`
+for stack depth), plus the structured rules of `Language`, of which the loop rules are already
+instances of one (`valid_whileMono`) and loops are tail recursion (`LoopRec`).
+
+**C1. One theorem.** State the annotated-refinement theorem once, for a weighted transition
+system with calls: states, labelled steps with a cost, call and return steps, a refinement map,
+an invariant and a potential per refined node. Prove it once; derive as instances
+- `graph_sound` and `graphValidated_sound` (source graphs),
+- `Cycles.program_sound`, `Thumb.binary_sound`, `data_sound` (machine code),
+- `recGraph_sound` (calls and recursion: induction on ranks becomes part of the general
+  statement),
+- the rules of `Language` (structured programs are graphs).
+Exit: the instances are corollaries of a few lines each; Table 1 shrinks.
+
+**C2. Costs in an ordered structure.** The same theorem for costs in an ordered commutative
+monoid with the operations the proof uses, instead of natural numbers: sums give time and
+cycles, the max-plus structure gives stack depth (a call's frame is paid and given back), and
+steps that give potential back give amortised analysis without a separate rule. `Stack` then
+becomes an instance instead of a separate development. Check first that the hypotheses hold in
+each instance (a theorem whose hypotheses cannot be satisfied proves nothing).
+
+**C3. Exactness: the bound as an optimization problem.** The claim that gives Paper I its
+title, made precise for graphs: on the refined graph, the worst remaining cost from a node is
+itself a potential, and it is the least one; so the least certificate value equals the
+worst-case cost of the refinement (relative completeness of the potential method), and what a
+search loses is exactly (a) the refinement chosen, (b) the class of potential functions, and
+(c) the comparison rule. For finite graphs with linear rows this is linear-programming duality,
+the same duality that Paper III uses for IPET; stating both as one result joins the source and
+the binary halves of the project. Mechanize the first part (least potential = supremum of
+costs); the completeness of the comparison rule stays outside (Farkas and Handelman
+completeness are classical and not mechanized here; say so).
+Prior work to read first: weakest-precondition calculi for running time (Nielson 1987;
+Kaminski, Katoen, Matheja and Olmedo's expected run-time transformer, of which the
+deterministic case is this least potential), Carbonneaux, Hoffmann and Shao's quantitative
+logic, Hoffmann's amortised resource analysis, cost relations (Albert et al.). The result is
+likely known in each of these settings; the contribution to claim is the mechanized statement
+on checked refinements, not the idea.
+
+**C4. One comparison calculus.** The checker compares potentials by one rule for polynomials
+(`polyCheck`) and separate rules for exponential and logarithmic terms. State one calculus:
+terms over atoms `max(0, e)`, `b^max(0,e)`, `lgOf`, a case tree, and at the leaves a Handelman
+identity over facts that include the atoms' defining inequalities. The exponential and
+logarithmic rules become derived facts about atoms instead of rules of the checker.
+Exit: `qLe` has one path; its special cases are lemmas.
+
+**C5. Tightness witnesses (optional).** A certificate of a lower bound: a family of runs of the
+refined graph whose cost approaches the potential (for constant bounds, one run, as the
+`ex*_tight` examples already do by hand). It would let the tool report the gap of each bound.
+
+**C6. Paper I, second version.** After A and C1-C3: a short main line (execution as a least
+element; the one theorem; exactness; the checker as its executable instance; validation
+against the source), everything else in appendices (the structure the author asked for). Not a
+new paper. Paper II's figures are regenerated once A5 is done; Paper III's theorems are restated
+as instances of C1-C2.
+
+## Order and decisions
+
+Proposed order: A1, A4 (small, makes every later measurement reproducible), B1 (it is the
+generic fix behind A1), A2 with B3, A3, A5; then B2, B4, B5; C1-C3 can start in Lean alongside
+B, since they change no certificate format; C4 with the retirement of nodes; C6 last.
+
+For the author to decide:
+1. whether A5 may retire a node when a few constants are still higher (the bar so far: nothing
+   higher anywhere);
+2. whether program certificates remain a supported format after A5;
+3. C2's scope: time and stack only, or the general ordered structure;
+4. whether C3 goes into Paper I as its central result (it changes the paper's framing from
+   "bounds as potentials" to "the bound as the optimum of a dual problem").
+
+Risks: B1-B3 each replace searches that many bounds depend on, and past replacements moved
+bounds both ways; each lands as a retry first, becomes the default when the regression is
+clean, and only then deletes what it replaces. C1 touches every soundness proof; do it as new
+modules with the old theorems re-proved from it, so that the build is green at every step.
