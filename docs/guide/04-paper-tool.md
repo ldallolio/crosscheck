@@ -77,7 +77,9 @@ flowchart LR
 | `CROSSCHECK_INTERRUPT(T)` | an interrupt handler activated at most once every `T` units | **yes** (`T`) |
 
 Every trusted annotation goes into the report's list of **assumptions**: a bound "under 1
-assumption" holds only if the assumption is true.
+assumption" holds only if the assumption is true. In the exported source a `CROSSCHECK_ASSUME` is the
+statement `assume`: the checker prints the condition as `ASSUMED`, and a validated bound says nothing
+about executions that break it.
 
 ### Two kinds of bound: for every call, and in context
 
