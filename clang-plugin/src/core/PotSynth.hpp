@@ -169,11 +169,12 @@ struct LinearOnlyScope {
 /// to `kRefitWeights` unknowns, not `kNestWeights` (the last retry of a function without a
 /// certificate, whose size products are few but whose programs are large; limited by work).
 struct LargeNestScope {
-  LargeNestScope();
+  /// `flows`: also programs by flows of up to twice that size.
+  explicit LargeNestScope(bool flows = false);
   ~LargeNestScope();
   LargeNestScope(const LargeNestScope&) = delete;
   LargeNestScope& operator=(const LargeNestScope&) = delete;
-  bool was;
+  bool was, wasFlows;
 };
 /// How many searches of this thread so far were stopped by a clock (the emergency stops, far above
 /// the work limits): the refinement for precision skips its costlier attempts where they occur.

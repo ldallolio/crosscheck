@@ -26,19 +26,21 @@ TACLeBench, TPDB, 2026-12-18), and the graph engine certifies more than the olde
 keeps the older loop nodes alive is precision on a short list, and one function with no graph
 certificate in the run with ranges.
 
-**A1. `analyse_other` (keeps `whileSz`).** The only function without a graph certificate that a
-node certifies. Found 2026-12-25:
-- the cap of 64 candidate invariants dropped the guards of its last nest (`l < natp`, `j < nr`,
-  `k < nr`) behind 32 relational candidates; with them kept the flow programs stop being
-  infeasible at once, but grow to 430,000-520,000 unknowns and the simplex method does not
-  finish them (100,000-220,000 iterations in 20 minutes);
-- so the open question is the solve, not the shapes. In order: (1) whether the programs are
-  feasible at all (interior point on the saved programs); (2) if so, a solver path limited by
-  work that finishes them (interior point first for programs above a size, or the program
-  split per outermost loop and joined at the cut potentials); (3) if not, the comparison HiGHS's
-  proof names.
-Exit: `analyse_other` certified at or below the node's 17,036,043,021, the retirement branch
-`retire-whilesz` rebased, Lean build and ctest green, nothing lost in both regression modes.
+**A1. `analyse_other` (keeps `whileSz`).** Certified on 2026-12-25: cubic
+bound, at most 25,067,556,489 with the ranges; the node gives 17,036,043,021, so the node stays
+until the graph bound is as low. What it took, each a general change:
+- a last retry with every candidate invariant (the cap of 64 left out the guards of its last nest)
+  and programs by flows of up to 800,000 unknowns;
+- the interior point method without crossover, then the simplex on the 1% of the unknowns left
+  above 0 (`BigLp::solveInterior`): 475,071 unknowns in about 100 s, where the simplex alone had no
+  answer in 20 minutes;
+- the exact proof of a comparison tried again without the terms it does not need, then with
+  products of any one premise and the signs.
+(Programs of more than 400,000 unknowns were at first built without their last comparisons, a bug
+of the new limit; the exact proofs refused their answers.) Next: why the bound has both
+`g0 g1^2` and `g1^3` (the outer count is at most `g1`, so the first should not be needed).
+Exit: `analyse_other` at or below the node's number, then the retirement branch `retire-whilesz`
+rebased, Lean build and ctest green, nothing lost in both regression modes.
 
 **A2. Amortisation (keeps `whileGeo`, `whileUp`).** `fft_bit_reduct` (402,530,240 against
 271,351,275), `twoNests`, `ludcmp_main` (4,199 against 3,474), `insertion`. Neither engine has

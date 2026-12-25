@@ -270,4 +270,77 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   return Result::Optimal;
 }
 
+BigLp::Result BigLp::solveInterior(long iterations, double seconds, std::vector<double>* x, long* used,
+                                   bool* stopped) const {
+  if (used) *used = 0;
+  if (stopped) *stopped = false;
+  HighsLp lp;
+  lp.num_col_ = static_cast<HighsInt>(lo_.size());
+  lp.num_row_ = static_cast<HighsInt>(rowLo_.size());
+  lp.col_cost_ = cost_;
+  lp.col_lower_ = lo_;
+  lp.col_upper_ = hi_;
+  lp.row_lower_ = rowLo_;
+  lp.row_upper_ = rowHi_;
+  lp.a_matrix_.format_ = MatrixFormat::kRowwise;
+  lp.a_matrix_.num_col_ = lp.num_col_;
+  lp.a_matrix_.num_row_ = lp.num_row_;
+  lp.a_matrix_.start_.assign(start_.begin(), start_.end());
+  lp.a_matrix_.index_.assign(index_.begin(), index_.end());
+  lp.a_matrix_.value_ = value_;
+  const char* d = std::getenv("CROSSCHECK_LP_STATUS");
+  const bool debug = d && *d == '1';
+  long spent = 0;
+  Highs h;
+  h.setOptionValue("output_flag", false);
+  h.setOptionValue("threads", 1);
+  h.setOptionValue("solver", "ipm");
+  h.setOptionValue("run_crossover", "off");
+  h.setOptionValue("ipm_iteration_limit", static_cast<HighsInt>(std::max<long>(1, iterations / kInteriorCost)));
+  h.setOptionValue("time_limit", seconds);
+  if (h.passModel(lp) != HighsStatus::kOk || h.run() == HighsStatus::kError) return Result::Unknown;
+  const HighsModelStatus st = h.getModelStatus();
+  spent += kInteriorCost * std::max<long>(0, h.getInfo().ipm_iteration_count);
+  if (used) *used = spent;
+  if (stopped) *stopped = st == HighsModelStatus::kTimeLimit;
+  if (debug)
+    std::fprintf(stderr, "[lp] interior point, %zu columns: %s, %ld iterations, primal infeasibility %g\n", lo_.size(),
+                 h.modelStatusToString(st).c_str(), spent / kInteriorCost, h.getInfo().max_primal_infeasibility);
+  if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
+  const std::vector<double> y = h.getSolution().col_value;
+  if (st == HighsModelStatus::kTimeLimit || y.size() != lo_.size()) return Result::Unknown;
+  // Without an optimum of the interior point method no answer: the smaller program then has no
+  // solution, or a costlier one (`deep1`: 52,018,017 instead of 13,536,518). With one, the smaller
+  // program's optimum is close to it (pricing the fixed variables instead, to be exact, brings back
+  // tens of thousands of them, and the simplex reaches its limit).
+  if (st != HighsModelStatus::kOptimal || !(h.getInfo().max_primal_infeasibility <= 1e-3)) return Result::Unknown;
+  for (const double tol : {1e-3, 1e-7}) {
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < y.size(); ++i) {
+      const bool zero = lo_[i] == 0 && y[i] < tol;
+      lp.col_upper_[i] = zero ? 0 : hi_[i];
+      kept += zero ? 0 : 1;
+    }
+    Highs g;
+    g.setOptionValue("output_flag", false);
+    g.setOptionValue("threads", 1);
+    g.setOptionValue("solver", "simplex");
+    g.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(std::max<long>(1, iterations - spent)));
+    g.setOptionValue("time_limit", seconds);
+    if (g.passModel(lp) != HighsStatus::kOk || g.run() == HighsStatus::kError) continue;
+    spent += std::max<long>(0, static_cast<long>(g.getInfo().simplex_iteration_count));
+    const HighsModelStatus sg = g.getModelStatus();
+    if (used) *used = spent;
+    if (stopped) *stopped = *stopped || sg == HighsModelStatus::kTimeLimit;
+    if (debug)
+      std::fprintf(stderr, "[lp] simplex on %zu of %zu columns: %s, cost %.8g (interior point %.8g), primal infeasibility %g\n", kept, lo_.size(),
+                   g.modelStatusToString(sg).c_str(), g.getInfo().objective_function_value, h.getInfo().objective_function_value, g.getInfo().max_primal_infeasibility);
+    if (sg != HighsModelStatus::kOptimal) continue;
+    if (stopped) *stopped = false;
+    if (x) *x = g.getSolution().col_value;
+    return Result::Optimal;
+  }
+  return Result::Unknown;
+}
+
 }  // namespace crosscheck::cert

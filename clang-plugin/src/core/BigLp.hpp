@@ -56,11 +56,6 @@ class BigLp {
   std::size_t rows() const { return rowLo_.size(); }
   std::size_t nonzeros() const { return value_.size(); }
   enum class Result { Optimal, Infeasible, Unknown };
-  /// Solves by the simplex method, on one thread, within `iterations` (the limit that decides, so
-  /// that the answer does not depend on the machine) and `seconds` (a backstop only; `*stopped`
-  /// set when it stopped the solver); the values of the variables in `x` when Optimal, the
-  /// iterations used in `used`. With integer variables, by branch and bound within `kMipNodes`
-  /// nodes (also a limit that decides); stopped there, the best whole solution found, if any.
   /// A key of the matrix (sizes, positions and values of the nonzeros), not of the bounds or costs:
   /// programs that differ only in their numbers on the right have the same key.
   std::uint64_t matrixKey() const;
@@ -75,9 +70,21 @@ class BigLp {
   /// Solves without presolve and, when infeasible, gives HiGHS's dual ray in `y` (true). With
   /// `why` (diagnosis only): the ray even when `refutedBy` refuses it, and in `*why` what happened.
   bool farkasRay(long iterations, double seconds, std::vector<double>& y, std::string* why = nullptr) const;
+  /// Solves by the simplex method, on one thread, within `iterations` (the limit that decides, so
+  /// that the answer does not depend on the machine) and `seconds` (a backstop only; `*stopped`
+  /// set when it stopped the solver); the values of the variables in `x` when Optimal, the
+  /// iterations used in `used`. With integer variables, by branch and bound within `kMipNodes`
+  /// nodes (also a limit that decides); stopped there, the best whole solution found, if any.
   /// Without `retry`, a numerical failure is not solved again (`Unknown`).
   Result solve(long iterations, double seconds, std::vector<double>* x, long* used = nullptr,
                bool* stopped = nullptr, bool retry = true) const;
+  /// For large sparse programs: the interior point method without crossover, then the simplex on the
+  /// variables it leaves above a tolerance (the others fixed to 0), which gives a vertex close to the
+  /// optimum; only when the interior point method reports an optimum. Limits as in
+  /// `solve`, an interior point iteration counted as `kInteriorCost` of the simplex. `Infeasible` only
+  /// from the interior point method on the whole program; `Unknown` when the smaller one fails.
+  static constexpr long kInteriorCost = 100;
+  Result solveInterior(long iterations, double seconds, std::vector<double>* x, long* used, bool* stopped) const;
 
  private:
   std::vector<double> lo_, hi_, cost_;
