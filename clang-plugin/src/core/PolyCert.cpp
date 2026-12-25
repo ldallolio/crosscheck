@@ -229,7 +229,10 @@ std::optional<Lin> polyLin(const Poly& p) {
 /// A leaf: the terms of `A` telescoped against the atoms' facts, then what is left: by the
 /// checker's Farkas certificates when it is linear, else by a linear program over products of
 /// facts, a polynomial in the program's and the logical variables.
-std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
+/// With `needed`, only the terms of `A` that share a monomial with `B` in this case, directly or
+/// through another such term, are telescoped; the others stay as they are, nonnegative (none when
+/// that is every term).
+std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) {
   cx.rest.reset();
   const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
   const std::size_t nP = cx.P.size(), nD = dec.size(), atom0 = nP + nD;
@@ -244,13 +247,37 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
     }
     bp = add(bp, t);
   }
+  std::vector<char> use(cx.A.ts.size(), 1);
+  if (needed) {
+    std::set<Mono> seen;
+    for (const auto& [m, c] : bp)
+      if (!m.empty() && c != 0) seen.insert(m);
+    std::vector<Poly> ex;
+    for (const auto& [q, fs] : cx.A.ts) {
+      Poly p = constant(1);
+      for (const Lin& f : fs) p = mul(p, linPoly(f));
+      ex.push_back(std::move(p));
+    }
+    std::fill(use.begin(), use.end(), 0);
+    for (bool more = true; more;) {
+      more = false;
+      for (std::size_t i = 0; i < ex.size(); ++i) {
+        if (use[i] || std::none_of(ex[i].begin(), ex[i].end(), [&](const auto& mc) { return mc.second != 0 && seen.count(mc.first); }))
+          continue;
+        use[i] = 1, more = true;
+        for (const auto& [m, c] : ex[i])
+          if (!m.empty() && c != 0) seen.insert(m);
+      }
+    }
+    if (std::find(use.begin(), use.end(), 0) == use.end()) return nullptr;
+  }
   // `A`: each term telescoped when all its factors are known nonnegative, else nonnegative as it is
   std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>> tele;  // weight q (before scaling)
   Poly rest = add(constant(static_cast<__int128>(cx.A.k) - static_cast<__int128>(cx.w)), bp, -1);
-  std::size_t pos = 0;
+  std::size_t pos = 0, term = 0;
   for (const auto& [q, fs] : cx.A.ts) {
     std::vector<std::optional<std::size_t>> pf;
-    bool all = true;
+    bool all = use[term++] != 0;
     for (const Lin& f : fs) {
       pf.push_back(posFact(dec, f));
       all = all && pf.back();
@@ -462,6 +489,18 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
       t->cs.push_back({*c, prods[i]});
     }
   return verified(t);
+}
+
+/// A leaf with every term of `A` telescoped, else with the needed ones only: with large
+/// coefficients the solver finds no small weights for terms that the comparison does not need
+/// (`2000 <= 2000 + max(0, 3520528500 (n - k)) + ...`, TPDB `CPU2006_analyse_other`).
+std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
+  if (auto t = leafWith(cx, dec, false)) return t;
+  const std::string why = cx.why;
+  const std::optional<Lin> rest = cx.rest;
+  if (auto t = leafWith(cx, dec, true)) return t;
+  cx.why = why, cx.rest = rest;
+  return nullptr;
 }
 
 /// The sign of `e` proved from the facts of a case (Lean `CaseTree.fix`): a Farkas certificate of

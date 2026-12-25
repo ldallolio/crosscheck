@@ -723,6 +723,7 @@ thread_local const std::vector<std::pair<Lin, Lin>>* gLogTerms = nullptr;  ///< 
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gMatchTerms = false;  ///< `refit`: unchanged terms matched first (its fallback)
+thread_local bool gLargerFlows = false;          ///< graph: programs by flows up to twice `kRefitWeights`
 thread_local bool gLargeNest = false;            ///< graph: `NestShapesScope` searches up to `kRefitWeights`
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 thread_local bool gPreferFractions = false;      ///< `FractionsScope`
@@ -1803,7 +1804,7 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     num(static_cast<std::int64_t>(gNestShapes->size()));
     for (const std::vector<Lin>& fs : *gNestShapes) lins(fs);
   }
-  num(gLargeNest), num(gEqProducts), num(gMatchTerms);
+  num(gLargeNest), num(gLargerFlows), num(gEqProducts), num(gMatchTerms);
   arrays(gArrays);
   arrays(currentArrays());
   return k;
@@ -1873,7 +1874,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   auto matchOnlyNow = [&]() { if (std::getenv("CROSSCHECK_MATCH_ONLY") && gLargeNest && nestUsed) gMatchTerms = true; };
   auto limitOf = [&]() -> std::size_t {
     // (a program by flows: twice as large, its solve limited by work, `kFlowWork`)
-    if (gMatchTerms) return 2 * kRefitWeights;
+    if (gMatchTerms && gLargerFlows) return 2 * kRefitWeights;
     return nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights;
   };
   auto sameFs = [](const std::vector<Lin>& x, const std::vector<Lin>& y) {
@@ -2683,8 +2684,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     const RefitBuilt& e = it->second;
     built = e.outcome, wrote = e.wrote, bwhy = e.why;
     nShapes = e.nShapes, nvars = e.nvars, nestUsed = e.nestUsed;
+    if (built != 1) matchOnlyNow();  // (before the limit, as when the program was built)
     if (built != 0 || nvars <= limitOf()) lp = e.lp, sl = e.sl, rowStart = e.rowStart;
-    if (built != 1) matchOnlyNow();
     if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
       std::fprintf(stderr, "REFIT program built before: %zu unknowns\n", nvars);
   } else {
@@ -5957,8 +5958,8 @@ RefitCacheScope::~RefitCacheScope() {
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
 LinearOnlyScope::LinearOnlyScope() : was(gLinearScope) { gLinearScope = true; }
 LinearOnlyScope::~LinearOnlyScope() { gLinearScope = was; }
-LargeNestScope::LargeNestScope() : was(gLargeNest) { gLargeNest = true; }
-LargeNestScope::~LargeNestScope() { gLargeNest = was; }
+LargeNestScope::LargeNestScope(bool flows) : was(gLargeNest), wasFlows(gLargerFlows) { gLargeNest = true, gLargerFlows = flows; }
+LargeNestScope::~LargeNestScope() { gLargeNest = was, gLargerFlows = wasFlows; }
 std::uint64_t searchClockStops() { return clockStops(); }
 FractionsScope::FractionsScope() : was(gPreferFractions) { gPreferFractions = true; }
 FractionsScope::~FractionsScope() { gPreferFractions = was; }

@@ -1066,6 +1066,9 @@ namespace {
 thread_local bool gSeqSteps = false, gSeqPairs = false;
 // the size terms (`y + c G`, below): in the last retry only (`gSizeTerms`), when there are any (`gHasSize`)
 thread_local bool gSizeTerms = false, gHasSize = false;
+// the last attempt with size terms: the relational candidates take no room from the others; set when
+// the cap left candidates out
+thread_local bool gMoreCands = false, gCandsCut = false;
 }  // namespace
 
 std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, const Assn& pre, const Assn& hints,
@@ -1090,10 +1093,11 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     gSizeTerms = true;
     std::optional<GraphCertResult> r;
     {
-      LargeNestScope large;
+      gMoreCands = std::getenv("CROSSCHECK_MORE_CANDS") != nullptr;
+      LargeNestScope large(gMoreCands);
       r = graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
     }
-    gSizeTerms = gSeqSteps = false;
+    gSizeTerms = gSeqSteps = gMoreCands = false;
     if (const char* e = std::getenv("CROSSCHECK_GRAPH_DEBUG"); e && *e == '1')
       std::fprintf(stderr, "[graph] only with the size terms: %s\n", r ? "found" : why ? why->c_str() : "");
     return r;
@@ -1113,6 +1117,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   if (!gHasSize) return r;
   gSeqSteps = seqPairs;
   gSizeTerms = true;
+  gCandsCut = false;
   std::string why3;
   {
     LargeNestScope large;  // the size products in large programs
@@ -1121,6 +1126,17 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   gSizeTerms = gSeqSteps = false;
   if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
     std::fprintf(stderr, "[graph] again with the size terms: %s\n", r ? "found" : why3.c_str());
+  // last, when the cap left candidate invariants out: with all of them, and larger programs by flows
+  if (r || !gCandsCut) return r;
+  gSeqSteps = seqPairs;
+  gSizeTerms = gMoreCands = true;
+  {
+    LargeNestScope large(true);
+    r = graphCertificateOnce(jsource, pre, hints, contracts, &why3, arrays, rec);
+  }
+  gSizeTerms = gSeqSteps = gMoreCands = false;
+  if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+    std::fprintf(stderr, "[graph] again with more candidate invariants: %s\n", r ? "found" : why3.c_str());
   return r;
 }
 
@@ -1534,10 +1550,10 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       for (const Lin& e : cands)
         if (std::find(pre.begin(), pre.end(), e) == pre.end() && std::find(own.begin(), own.end(), e) == own.end())
           own.push_back(e);
-      // (in the retry with size terms, the relational candidates take no room from the others:
-      // in analyse_other 32 of them left out the guard `l < natp` of its last nest)
-      const std::size_t cap = kCandidates + (gSizeTerms ? nFirst : 0);
-      if (own.size() > cap) own.resize(cap);
+      // (in the last retry, the relational candidates take no room from the others: in
+      // analyse_other 32 of them left out the guard `l < natp` of its last nest)
+      const std::size_t cap = kCandidates + (gMoreCands ? nFirst : 0);
+      if (own.size() > cap) own.resize(cap), gCandsCut = true;
       Assn all = dedupe(pre);
       for (const Lin& e : own) all.push_back(e);
       return all;
