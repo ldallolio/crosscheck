@@ -1309,6 +1309,10 @@ constexpr std::size_t kPairWeights = 20000;
 constexpr std::size_t kNestWeights = 60000;
 constexpr double kNestWork = 3e9;
 constexpr double kFlowWork = 4e9;  ///< a program by flows: iterations times rows
+// a program by flows of at least this many unknowns: the interior point method first
+// (`BigLp::solveInterior`: analyse_other's program of 440,268 unknowns in 70 s, where the simplex
+// had no answer after 20 minutes; the simplex then keeps 4,355 of them)
+constexpr std::size_t kInteriorVars = 100000;
 
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
@@ -1706,6 +1710,7 @@ struct RefitSolved {
   long iters;
   bool stopped;  ///< stopped by the clock: the same program would be stopped again
   double seconds;
+  bool interior;  ///< by `BigLp::solveInterior`
 };
 struct RefitCache {
   int depth = 0;
@@ -1806,7 +1811,7 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
 
 /// `lp.solve(...)`, or the answer of the same solve made before in the current `RefitCacheScope`.
 BigLp::Result solveCached(const BigLp& lp, long iterLimit, double seconds, std::vector<double>* x, long* iters,
-                          bool* stopped, bool retry, bool* reused) {
+                          bool* stopped, bool retry, bool* reused, bool interior = false) {
   static const bool noCache = std::getenv("CROSSCHECK_NO_REFIT_CACHE") != nullptr;
   *reused = false;
   const bool use = gRefitCache.depth > 0 && !noCache && lp.nonzeros() >= kRefitCacheMinNonzeros;
@@ -1815,7 +1820,7 @@ BigLp::Result solveCached(const BigLp& lp, long iterLimit, double seconds, std::
     key = lp.programKey();
     for (auto [it, end] = gRefitCache.solved.equal_range(key); it != end; ++it) {
       const RefitSolved& v = it->second;
-      if (v.iterLimit == iterLimit && v.retry == retry && (!v.stopped || v.seconds == seconds) && v.lp.sameProgram(lp)) {
+      if (v.iterLimit == iterLimit && v.retry == retry && v.interior == interior && (!v.stopped || v.seconds == seconds) && v.lp.sameProgram(lp)) {
         *reused = true;
         if (x) *x = v.x;
         if (iters) *iters = v.iters;
@@ -1827,12 +1832,13 @@ BigLp::Result solveCached(const BigLp& lp, long iterLimit, double seconds, std::
   std::vector<double> xs;
   long used = 0;
   bool stop = false;
-  const BigLp::Result res = lp.solve(iterLimit, seconds, &xs, &used, &stop, retry);
+  const BigLp::Result res = interior ? lp.solveInterior(iterLimit, seconds, &xs, &used, &stop)
+                                     : lp.solve(iterLimit, seconds, &xs, &used, &stop, retry);
   // (a solve stopped by the clock too: analyse_other's 204-shape program ran to the clock three
   // times in one certificate, about 600 s CPU)
   if (use) {
     if (gRefitCache.nonzeros + lp.nonzeros() > kRefitCacheNonzeros) gRefitCache.clear();
-    gRefitCache.solved.emplace(key, RefitSolved{lp, iterLimit, retry, res, xs, used, stop, seconds});
+    gRefitCache.solved.emplace(key, RefitSolved{lp, iterLimit, retry, res, xs, used, stop, seconds, interior});
     gRefitCache.nonzeros += lp.nonzeros();
   }
   if (x) *x = std::move(xs);
@@ -2833,7 +2839,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // (a program by flows: the clock four times later, so that its iterations decide even on a loaded
   // machine: at 200,000 iterations such a program takes up to about 300 s alone)
   const BigLp::Result res = solveCached(lp, iterLimit, gMatchTerms ? 4 * kRefitSeconds : kRefitSeconds, &x, &iters, &stopped,
-                                        !bigNest || gMatchTerms, &reused);
+                                        !bigNest || gMatchTerms, &reused, gMatchTerms && lp.vars() >= kInteriorVars);
   if (gRefitWorkLeft >= 0)
     gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.vars()));
   if (stopped) noteClockStop(__LINE__);

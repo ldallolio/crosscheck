@@ -61,6 +61,12 @@ class BigLp {
   /// set when it stopped the solver); the values of the variables in `x` when Optimal, the
   /// iterations used in `used`. With integer variables, by branch and bound within `kMipNodes`
   /// nodes (also a limit that decides); stopped there, the best whole solution found, if any.
+  /// For large sparse programs: the interior point method without crossover, then the simplex on the
+  /// variables it leaves above a tolerance (the others fixed to 0), which gives a vertex. Limits as in
+  /// `solve`, an interior point iteration counted as `kInteriorCost` of the simplex. `Infeasible` only
+  /// from the interior point method on the whole program; `Unknown` when the smaller one fails.
+  static constexpr long kInteriorCost = 100;
+  Result solveInterior(long iterations, double seconds, std::vector<double>* x, long* used, bool* stopped) const;
   /// A key of the matrix (sizes, positions and values of the nonzeros), not of the bounds or costs:
   /// programs that differ only in their numbers on the right have the same key.
   std::uint64_t matrixKey() const;
