@@ -594,8 +594,8 @@ for k in c p g; do
       { cat "$out/as_$k.chk"; echo "$f: assumption not shown ($k)"; exit 1; }
     [ "$k" = g ] || grep -q "^VALIDATED $f:" "$out/as_$k.chk" || { cat "$out/as_$k.chk"; echo "$f not validated ($k)"; exit 1; }
     for m in drop weaken; do
-      r=$("$checker" "$out/as_${k}_$m.json" || true)
-      if { [ "$k" = g ] && grep -q "^ACCEPTED $f:" <<<"$r"; } || { [ "$k" != g ] && grep -q "^VALIDATED $f:" <<<"$r"; }; then
+      [ "$k" = g ] && verdict=ACCEPTED || verdict=VALIDATED
+      if { "$checker" "$out/as_${k}_$m.json" || true; } | grep -q "^$verdict $f:"; then
         echo "$f: accepted with its assumption changed in the source ($k, $m)"; exit 1
       fi
     done
