@@ -1308,6 +1308,7 @@ constexpr std::size_t kPairWeights = 20000;
 /// (their iterations cost up to 20 ms each; 3e9: two nests followed by a triangle, test `twoPhase`, needs 2.04e9 in 3 s; at 1e10, other searches of 50,000 unknowns ran 10 s each) and, when stopped, made again without the shapes.
 constexpr std::size_t kNestWeights = 60000;
 constexpr double kNestWork = 3e9;
+constexpr double kFlowWork = 4e9;  ///< a program by flows: iterations times rows
 
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
@@ -2812,8 +2813,11 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     iterLimit = std::min<long>(iterLimit, static_cast<long>(kNestWork / std::max<std::size_t>(lp.nonzeros(), 1)));
   // a program by flows (far smaller than the one by cases it replaces): the iterations of any
   // program, not the work of one that size (measuring how many it needs; `CROSSCHECK_MATCH_ITERS`)
+  // and at most `kFlowWork` iterations times rows: analyse_other's 204-shape program (107,497 rows)
+  // ran to the clock, 1,204 s, at 112,815 iterations without an answer; deep1's 87-shape program
+  // (32,755 rows) needs 62,564 of its 122,000
   if (gMatchTerms) {
-    iterLimit = kRefitIterations;
+    iterLimit = std::min<long>(kRefitIterations, static_cast<long>(kFlowWork / std::max<std::size_t>(lp.rows(), 1)));
     if (const char* d = std::getenv("CROSSCHECK_MATCH_ITERS")) iterLimit = std::atol(d);
     if (gRefitWorkLeft >= 0)
       iterLimit = std::min<long>(iterLimit, static_cast<long>(gRefitWorkLeft / std::max<std::size_t>(lp.vars(), 1)));
