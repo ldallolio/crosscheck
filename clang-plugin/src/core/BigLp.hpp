@@ -62,8 +62,8 @@ class BigLp {
   /// iterations used in `used`. With integer variables, by branch and bound within `kMipNodes`
   /// nodes (also a limit that decides); stopped there, the best whole solution found, if any.
   /// For large sparse programs: the interior point method without crossover, then the simplex on the
-  /// variables it leaves above a tolerance (the others fixed to 0; those whose reduced cost says that
-  /// they would lower the cost freed again until none does), which gives an optimal vertex. Limits as in
+  /// variables it leaves above a tolerance (the others fixed to 0), which gives a vertex close to the
+  /// optimum; only when the interior point method reports an optimum. Limits as in
   /// `solve`, an interior point iteration counted as `kInteriorCost` of the simplex. `Infeasible` only
   /// from the interior point method on the whole program; `Unknown` when the smaller one fails.
   static constexpr long kInteriorCost = 100;

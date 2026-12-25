@@ -1311,9 +1311,9 @@ constexpr std::size_t kNestWeights = 60000;
 constexpr double kNestWork = 3e9;
 constexpr double kFlowWork = 4e9;  ///< a program by flows: iterations times rows
 // a program by flows of at least this many unknowns: the interior point method first
-// (`BigLp::solveInterior`: analyse_other's program of 440,268 unknowns in 70 s, where the simplex
-// had no answer after 20 minutes; the simplex then keeps 4,355 of them)
-constexpr std::size_t kInteriorVars = 100000;
+// (`BigLp::solveInterior`: analyse_other's program of 475,071 unknowns in about 80 s, where the
+// simplex had no answer after 20 minutes); below, the simplex (`deep1`, 168,072 unknowns)
+constexpr std::size_t kInteriorVars = 300000;
 
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
