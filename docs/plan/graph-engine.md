@@ -788,7 +788,7 @@ HiGHS is retried after an error (another scaling, interior point, no presolve) o
 `analyse_other` was not certified by this alone: at the steps of its last nest the premises had
 `l <= natp` but not the guard `l < natp`.
 
-`analyse_other` certified (2026-12-25), cubic, at most 25,067,556,489. What was missing: (1) the cap
+`analyse_other` certified (2026-12-25), at most 12,539,056,489. What was missing: (1) the cap
 of 64 candidate invariants per copy left out guards (`l < natp`, `j < nr`), taken by relational
 candidates: a further retry, only when the size retry failed and the cap left candidates out, keeps
 them all and allows flow programs of up to twice `kRefitWeights` unknowns (`gMoreCands`,
@@ -798,8 +798,13 @@ then the simplex on the unknowns it leaves above 0 (`BigLp::solveInterior`; 475,
 about 100 s, the simplex alone had no answer after 20 minutes); only an optimal interior answer is
 used (without one, `deep1` gave 52,018,017). (3) The exact proof of a comparison is tried again with
 only the terms it needs, then, with products of three factors or more, with any one premise times the
-signs (`leafWith`, `gPremProducts` in `PolyCert.cpp`). The node `whileSz` gives 17,036,043,021, so it
-stays; the bound found has both `g0 g1^2` and `g1^3`, and only one should be needed.
+signs (`leafWith`, `gPremProducts` in `PolyCert.cpp`). (4) Products
+at the counters' start: before `for (i = 0; i < nrestp; i++)`, `i` holds what the first loop left in
+it, and a potential over `nrestp - i` paid the reset with `g0 g1^2` (25,067,556,489 in all); the last
+retry offers such a guard at its counter's start times one or two of the counting loops' guards at
+theirs (`nrestp N^2`): 12,539,056,489, below the 17,036,043,021 of the node `whileSz`. Offered as a
+loop term in every size retry instead, it took the place of others under the cap and `deep1` lost
+its certificate.
 `CROSSCHECK_REFIT_WHY_FILTER=N` finds a set of comparisons in the way when HiGHS gives no ray.
 Measured and set aside: the flow rules of branch
 `flow-rules` (pools paying multi-factor terms, debits bounded by premises) change nothing there.
