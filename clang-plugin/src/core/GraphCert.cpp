@@ -1530,10 +1530,14 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       Assn own;
       for (const Lin& e : first)
         if (std::find(pre.begin(), pre.end(), e) == pre.end() && own.size() < kCandidates / 2) own.push_back(e);
+      const std::size_t nFirst = own.size();
       for (const Lin& e : cands)
         if (std::find(pre.begin(), pre.end(), e) == pre.end() && std::find(own.begin(), own.end(), e) == own.end())
           own.push_back(e);
-      if (own.size() > kCandidates) own.resize(kCandidates);
+      // (in the retry with size terms, the relational candidates take no room from the others:
+      // in analyse_other 32 of them left out the guard `l < natp` of its last nest)
+      const std::size_t cap = kCandidates + (gSizeTerms ? nFirst : 0);
+      if (own.size() > cap) own.resize(cap);
       Assn all = dedupe(pre);
       for (const Lin& e : own) all.push_back(e);
       return all;

@@ -1866,6 +1866,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // (debugging: the comparisons as flows only)
   auto matchOnlyNow = [&]() { if (std::getenv("CROSSCHECK_MATCH_ONLY") && gLargeNest && nestUsed) gMatchTerms = true; };
   auto limitOf = [&]() -> std::size_t {
+    // (a program by flows: twice as large, its solve limited by work, `kFlowWork`)
+    if (gMatchTerms) return 2 * kRefitWeights;
     return nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights;
   };
   auto sameFs = [](const std::vector<Lin>& x, const std::vector<Lin>& y) {
