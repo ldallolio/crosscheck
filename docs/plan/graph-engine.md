@@ -785,9 +785,21 @@ is offered to every demand: capped at 4, 8 or 16 nearest, `deep1` lost its bound
 Flow programs are limited to 4e9 iterations times rows (`kFlowWork`). Programs built and solved
 before in one graph certificate are reused (`RefitCacheScope`; also solves stopped by the clock).
 HiGHS is retried after an error (another scaling, interior point, no presolve) or a stall.
-`analyse_other` is still not certified (+290 s CPU in the regression): its flow programs have no
-solution, and the comparisons in the way are steps of its last nest `for l < natp { for k < naid
-... }` whose premises have `l <= natp` but not the guard `l < natp`, so the missing piece looks
-like a stronger invariant at those steps rather than more shapes (`CROSSCHECK_REFIT_WHY_FILTER=N`
-finds such a set when HiGHS gives no ray). Measured and set aside: the flow rules of branch
+`analyse_other` was not certified by this alone: at the steps of its last nest the premises had
+`l <= natp` but not the guard `l < natp`.
+
+`analyse_other` certified (2026-12-25), cubic, at most 25,067,556,489. What was missing: (1) the cap
+of 64 candidate invariants per copy left out guards (`l < natp`, `j < nr`), taken by relational
+candidates: a further retry, only when the size retry failed and the cap left candidates out, keeps
+them all and allows flow programs of up to twice `kRefitWeights` unknowns (`gMoreCands`,
+`LargeNestScope(true)`); as a change of the size retry itself it lost `deep1`'s certificate. (2) Flow
+programs of 300,000 unknowns or more are solved by HiGHS's interior point method without crossover,
+then the simplex on the unknowns it leaves above 0 (`BigLp::solveInterior`; 475,071 unknowns in
+about 100 s, the simplex alone had no answer after 20 minutes); only an optimal interior answer is
+used (without one, `deep1` gave 52,018,017). (3) The exact proof of a comparison is tried again with
+only the terms it needs, then, with products of three factors or more, with any one premise times the
+signs (`leafWith`, `gPremProducts` in `PolyCert.cpp`). The node `whileSz` gives 17,036,043,021, so it
+stays; the bound found has both `g0 g1^2` and `g1^3`, and only one should be needed.
+`CROSSCHECK_REFIT_WHY_FILTER=N` finds a set of comparisons in the way when HiGHS gives no ray.
+Measured and set aside: the flow rules of branch
 `flow-rules` (pools paying multi-factor terms, debits bounded by premises) change nothing there.
