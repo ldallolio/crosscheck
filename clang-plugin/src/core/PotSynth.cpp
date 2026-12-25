@@ -2653,7 +2653,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       flowCmp(lp, k, B, A);
       if (const char* d = std::getenv("CROSSCHECK_MATCH_SIZE"); d && *d == '1')
         std::fprintf(stderr, "MATCHSIZE ob %zu: %zu unknowns (A %zu terms, B %zu terms)\n", k, lp.vars() - before, A.ts.size(), B.ts.size());
-      if (lp.vars() > kRefitWeights) break;
+      if (lp.vars() > limitOf()) break;  // (incomplete: refused below, `nvars > limitOf()`)
       continue;
     }
     if (termwise) {

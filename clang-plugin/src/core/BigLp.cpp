@@ -326,12 +326,36 @@ BigLp::Result BigLp::solveInterior(long iterations, double seconds, std::vector<
     g.setOptionValue("time_limit", seconds);
     if (g.passModel(lp) != HighsStatus::kOk || g.run() == HighsStatus::kError) continue;
     spent += std::max<long>(0, static_cast<long>(g.getInfo().simplex_iteration_count));
+    HighsModelStatus sg = g.getModelStatus();
+    // a variable fixed to 0 with a negative reduced cost would lower the cost: freed, and solved
+    // again from the last basis, until there is none (then the vertex is optimal for the whole
+    // program, whatever the interior point method left)
+    int rounds = 0;
+    while (sg == HighsModelStatus::kOptimal && spent < iterations) {
+      const std::vector<double> dual = g.getSolution().col_dual;
+      std::vector<HighsInt> which;
+      std::vector<double> lower, upper;
+      for (std::size_t i = 0; i < dual.size(); ++i)
+        if (lp.col_upper_[i] == 0 && hi_[i] > 0 && lo_[i] == 0 && dual[i] < -1e-6) {
+          lp.col_upper_[i] = hi_[i];
+          which.push_back(static_cast<HighsInt>(i)), lower.push_back(0), upper.push_back(hi_[i]);
+        }
+      if (which.empty()) break;
+      kept += which.size(), ++rounds;
+      g.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(std::max<long>(1, iterations - spent)));
+      if (g.changeColsBounds(static_cast<HighsInt>(which.size()), which.data(), lower.data(), upper.data()) == HighsStatus::kError ||
+          g.run() == HighsStatus::kError) {
+        sg = HighsModelStatus::kUnknown;
+        break;
+      }
+      spent += std::max<long>(0, static_cast<long>(g.getInfo().simplex_iteration_count));
+      sg = g.getModelStatus();
+    }
     if (used) *used = spent;
-    const HighsModelStatus sg = g.getModelStatus();
     if (stopped) *stopped = *stopped || sg == HighsModelStatus::kTimeLimit;
     if (debug)
-      std::fprintf(stderr, "[lp] simplex on %zu of %zu columns: %s, %ld iterations\n", kept, lo_.size(),
-                   g.modelStatusToString(sg).c_str(), static_cast<long>(g.getInfo().simplex_iteration_count));
+      std::fprintf(stderr, "[lp] simplex on %zu of %zu columns: %s, cost %.8g, %d rounds, primal infeasibility %g\n", kept, lo_.size(),
+                   g.modelStatusToString(sg).c_str(), g.getInfo().objective_function_value, rounds, g.getInfo().max_primal_infeasibility);
     if (sg != HighsModelStatus::kOptimal) continue;
     if (stopped) *stopped = false;
     if (x) *x = g.getSolution().col_value;
