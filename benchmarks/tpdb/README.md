@@ -203,14 +203,26 @@ the other tools do not assume. Stored: `results/koat2/`, `results/cofloco/` (one
 
 ## Certificates (2026-11-14, program certificates)
 
-On 2026-12-25 (GitHub Actions run): 280 of 294 certified (159 summaries, 121 constants), 200
-validated with `--minic`, none failing, 80 not exported (a trusted annotation 33, a loop test
-that is not a conjunction of comparisons 25, a call in a loop test 14, an assignment in a loop
-test 6, a call in a test 1, a `do` loop with a `break` of its own 1). Functions by checker node:
-`while` 178, `whileAnd` 70, `assume` 35, `whileP` 27, `whileSz` 21, `whileGeo` 11, `whileUp` 11.
-The 14 not certified: decrease not proved 4, potential not shown positive 3 or unbounded on
-entry 1, a potential per case with an early exit or an update in the test 2, a logarithmic loop
-with an early exit 2, a loop that no path enters 1, an assignment in a test 1. The figures
+On 2026-12-25 (GitHub Actions run, after the node `whileSz` was retired and assumptions
+entered the mini-C source): 259 of 294 with a program certificate (159 summaries, 100
+constants), 214 validated with `--minic`, none failing, 45 not exported (a loop test that is
+not a conjunction of comparisons 27, a call in a loop test 12, an assignment in a loop test 3,
+a call in a test 2, a `do` loop with a `break` of its own 1). Functions by checker node:
+`while` 178, `whileAnd` 70, `assume` 34, `whileP` 27, `whileUp` 11, `whileGeo` 8. The 35
+without one: potential unbounded on entry 15, not shown positive 7, decrease not proved 4, a
+logarithmic loop with a symbolic body bound 3 or an early exit 2, a potential per case with an
+early exit or an update in the test 2, a loop that no path enters 1, an assignment in a test 1.
+
+In some format (program certificate, number of a certificate with potentials, or of a graph
+certificate; `--graphs`) **288 of the 294 are certified**, and 328 of all 553 programs (graph
+certificates alone: 316). The six others: `complex` (two versions), `nd_loop`, `realheapsort`,
+`CPU2006_Perl_scan_vstring`, `cBench_send_tree`; none of them had a program certificate before
+either. Without ranges, 315 programs are certified for all inputs in some format (310 by
+graph certificates).
+
+Before that change, on the same day: 280 of 294 (121 constants), 200 validated, 80 not exported
+(33 of them for a trusted annotation), `whileSz` 21. Each of the 21 programs that lost its
+program certificate has a graph certificate with a number, accepted and validated. The figures
 below are those of the dates they give.
 
 ```bash
@@ -218,8 +230,8 @@ python3 benchmarks/tpdb/run_tpdb.py --extra-arg=... --certificates=DIR \
     --checker=.lake/build/bin/crosscheck-check
 ```
 
-In the second mode (inputs in [-K, K]), **280 of the 294 bounded entry functions are
-certified, all accepted by the checker** (2026-12-11, VM run, after the changes for loops left by `break` below; 279 then 277 earlier that day; 269 of 285 on 2026-12-06, with the ends of a body checked per path: `min_rf`, `TelAviv-Amir-Minimum`, `Lobnya-Boolean-Reordered`; 266 on 2026-12-04, since labels that no `goto` names are
+In the second mode (inputs in [-K, K]), before `whileSz` was retired, 280 of the 294 bounded
+entry functions were certified, all accepted by the checker (2026-12-11, VM run, after the changes for loops left by `break` below; 279 then 277 earlier that day; 269 of 285 on 2026-12-06, with the ends of a body checked per path: `min_rf`, `TelAviv-Amir-Minimum`, `Lobnya-Boolean-Reordered`; 266 on 2026-12-04, since labels that no `goto` names are
 read as their statement; 265 on 2026-12-01; 262 of 279 earlier that day, 260 of 276 on 2026-11-30): 159 with a *summary* in their
 parameters (e.g. `c + a*max(0,n)`, valid for every input in the ranges), 121 with a
 constant bound, 14 not certified. For 101 of the 159, KoAT2 also reports a linear bound.
