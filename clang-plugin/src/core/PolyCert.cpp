@@ -23,6 +23,7 @@
 namespace crosscheck::cert {
 
 thread_local bool gEqProducts = false;
+static thread_local bool gPremProducts = false;  ///< a leaf's last attempt: also any one premise times signs
 
 namespace {
 
@@ -378,9 +379,9 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
         for (const auto& p : prods)
           if (p.size() < d) fewer.push_back(p);
         for (const auto& p : fewer)
-          if (!p.empty() && gEqProducts)
+          if (!p.empty() && (gEqProducts || gPremProducts))
             for (std::size_t i = 0; i < nP && keep.size() <= 2 * kMaxProducts; ++i) {
-              if (!inEquality(i)) continue;
+              if (!gPremProducts && !inEquality(i)) continue;
               std::vector<std::size_t> q = p;
               q.insert(q.begin(), i);
               keep.push_back(std::move(q));
@@ -499,6 +500,17 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
   const std::string why = cx.why;
   const std::optional<Lin> rest = cx.rest;
   if (auto t = leafWith(cx, dec, true)) return t;
+  // last, products of three factors or more: also any one premise times the signs (`n g^2 = g^3`
+  // from `n = g`; `i g^2 <= (m - 1) g^2` from `i < m`)
+  std::size_t deg = 0;
+  for (const PPotC* p : {&cx.A, &cx.B})
+    for (const auto& [q, fs] : p->ts) deg = std::max(deg, fs.size());
+  if (deg >= 3) {
+    gPremProducts = true;
+    auto t = leafWith(cx, dec, false);
+    gPremProducts = false;
+    if (t) return t;
+  }
   cx.why = why, cx.rest = rest;
   return nullptr;
 }
