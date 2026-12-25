@@ -2123,6 +2123,31 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
           constOf[c.x].insert(c.a.c);
       };
       for (const GEdgeC& e : gb.es) cgo(*e.cmd);
+      // loop M holds another loop
+      auto holdsLoop = [&](std::size_t M) {
+        for (std::size_t N = 0; N < loopNodes.size(); ++N) {
+          if (N == M) continue;
+          bool sub = true, some = false;
+          for (std::size_t n = 0; n < loopNodes[N].size(); ++n)
+            if (loopNodes[N][n]) some = true, sub = sub && n < loopNodes[M].size() && loopNodes[M][n];
+          if (some && sub) return true;
+        }
+        return false;
+      };
+      // the guards of loop M with its counter at the constant it starts from (`naid` of `naid - k`)
+      auto atStart = [&](std::size_t M, const Lin& g) {
+        std::vector<Lin> r;
+        for (const auto& [x, c] : stepsOf[M]) {
+          const auto it = constOf.find(x);
+          if (coeff(g.sv, x) == 0 || it == constOf.end() || it->second.size() != 1) continue;
+          Lin h = g;
+          h.c += h.sv[x] * *it->second.begin();
+          h.sv[x] = 0;
+          while (!h.sv.empty() && h.sv.back() == 0) h.sv.pop_back();
+          if (!h.sv.empty()) r.push_back(std::move(h));
+        }
+        return r;
+      };
       // (at most `kSizeFactors`; when there are more, the plus-one variants go last: the count
       // itself, `naid` of `naid - k` at `k = 0`, is what the later loops' potentials are made of)
       std::vector<std::pair<Lin, int>> all;  // (factor, rank: 0 first, 1 the plus-one variants)
@@ -2178,15 +2203,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         const Lin& gM = guardsOf[M][0];
         bool reads = false;
         for (const auto& [y, cg] : grows) reads = reads || coeff(gM.sv, y) != 0;
-        bool holds = false;
-        for (std::size_t N = 0; N < loopNodes.size() && !holds; ++N) {
-          if (N == M) continue;
-          bool sub = true, some = false;
-          for (std::size_t n = 0; n < loopNodes[N].size(); ++n)
-            if (loopNodes[N][n]) some = true, sub = sub && n < loopNodes[M].size() && loopNodes[M][n];
-          holds = some && sub;
-        }
-        if (!reads || !holds) continue;
+        if (!reads || !holdsLoop(M)) continue;
         std::set<std::size_t> writes;  // written in M, and written anywhere
         for (const auto& [x, c] : stepsOf[M]) writes.insert(x);
         std::set<std::size_t> any;
@@ -2209,6 +2226,37 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
             if (std::find(nestShapes.begin(), nestShapes.end(), fs) == nestShapes.end())
               nestShapes.push_back(std::move(fs)), ++triples;
           }
+      }
+      // In the last retry, also what such a loop costs before it starts: its guard at its counter's
+      // start (`nrestp` of `nrestp - i`) times one or two of the counting loops' guards at theirs
+      // (`atoms_nr` of `atoms_nr - j`). Before the loop its counter may hold the value another loop
+      // left in it, and with `nrestp - i` alone the reset is paid by that value's bound
+      // (analyse_other: `g0 g1^2` beside `g1^3`).
+      if (gMoreCands) {
+        std::vector<Lin> counts, reads;
+        auto put = [](std::vector<Lin>& v, const Lin& t) { if (std::find(v.begin(), v.end(), t) == v.end()) v.push_back(t); };
+        for (std::size_t M = 0; M < loopNodes.size(); ++M)
+          for (const Lin& g : guardsOf[M]) {
+            const bool rd = std::any_of(grows.begin(), grows.end(), [&](const auto& yc) { return coeff(g.sv, yc.first) != 0; });
+            const bool cnt = std::any_of(grows.begin(), grows.end(), [&](const auto& yc) { return yc.second.sv == g.sv && yc.second.c == g.c; });
+            for (const Lin& h : atStart(M, g)) {
+              if (rd && holdsLoop(M)) put(reads, h);
+              if (cnt && !rd) put(counts, h);
+            }
+          }
+        std::size_t added = 0;
+        auto shape = [&](std::vector<Lin> fs) {
+          std::sort(fs.begin(), fs.end(), [](const Lin& a, const Lin& b) { return std::tie(a.sv, a.lv, a.c) < std::tie(b.sv, b.lv, b.c); });
+          if (added < kSizeTriples && std::find(nestShapes.begin(), nestShapes.end(), fs) == nestShapes.end())
+            nestShapes.push_back(std::move(fs)), ++added;
+        };
+        for (const Lin& r : reads)
+          for (std::size_t i = 0; i < counts.size(); ++i) {
+            shape({r, counts[i]});
+            for (std::size_t j = i; j < counts.size(); ++j) shape({r, counts[i], counts[j]});
+          }
+        if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+          std::fprintf(stderr, "[graph] %zu products at the counters' start (%zu guards, %zu counts)\n", added, reads.size(), counts.size());
       }
       if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
         for (const Lin& t : q) std::fprintf(stderr, "[graph] size product factor %s\n", linString(t, {}).c_str());
