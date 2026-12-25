@@ -773,3 +773,21 @@ built in full, a comparison exceeds the 64 sign cases of the products search. `d
 bound but takes 227 s instead of 138 s. A cubic potential for `analyse_other` would need both far
 fewer unknowns per comparison (the three-factor products times each premise) and fewer sign
 cases; `whileSz` stays.
+
+Comparisons by flows of terms (2026-12-25, `refit` with `gMatchTerms`, the fallback of a products
+search refused for its size or its cases in the size retry): each term of the smaller potential
+is a demand paid by terms of the larger one whose factors are equal up to a constant or a shift
+proved from the premises (debits and credits routed two levels deep, demands and pools merged by
+shape), bounds from sums of up to three premises, a linear layer for one-factor terms, and the
+case-split comparison only for a rest of at most 8 terms. `deep1` (test `countThenNests`) is
+certified by it alone at 13,536,518 (the cases search gives 12,537,520) in 225 s CPU. Every pool
+is offered to every demand: capped at 4, 8 or 16 nearest, `deep1` lost its bound (30,020,018).
+Flow programs are limited to 4e9 iterations times rows (`kFlowWork`). Programs built and solved
+before in one graph certificate are reused (`RefitCacheScope`; also solves stopped by the clock).
+HiGHS is retried after an error (another scaling, interior point, no presolve) or a stall.
+`analyse_other` is still not certified (+290 s CPU in the regression): its flow programs have no
+solution, and the comparisons in the way are steps of its last nest `for l < natp { for k < naid
+... }` whose premises have `l <= natp` but not the guard `l < natp`, so the missing piece looks
+like a stronger invariant at those steps rather than more shapes (`CROSSCHECK_REFIT_WHY_FILTER=N`
+finds such a set when HiGHS gives no ray). Measured and set aside: the flow rules of branch
+`flow-rules` (pools paying multi-factor terms, debits bounded by premises) change nothing there.

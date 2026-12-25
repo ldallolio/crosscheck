@@ -1,9 +1,12 @@
 // Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
 // Released under the MIT license as described in the file LICENSE.
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 #include <cstdlib>
 #include "BigLp.hpp"
 
@@ -49,6 +52,39 @@ std::uint64_t BigLp::matrixKey() const {
   return h;
 }
 
+namespace {
+template <class T>
+bool sameBits(const std::vector<T>& a, const std::vector<T>& b) {
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+}  // namespace
+
+std::uint64_t BigLp::programKey() const {
+  std::uint64_t h = matrixKey();
+  auto mix = [&h](const void* p, std::size_t n) {
+    const unsigned char* c = static_cast<const unsigned char*>(p);
+    for (std::size_t i = 0; i < n; ++i) {
+      h ^= c[i];
+      h *= 1099511628211ULL;
+    }
+  };
+  for (const std::vector<double>* v : {&lo_, &hi_, &cost_, &rowLo_, &rowHi_}) {
+    const std::uint64_t n = v->size();
+    mix(&n, sizeof n);
+    if (!v->empty()) mix(v->data(), v->size() * sizeof(double));
+  }
+  const std::uint64_t n = integer_.size();
+  mix(&n, sizeof n);
+  if (!integer_.empty()) mix(integer_.data(), integer_.size());
+  return h;
+}
+
+bool BigLp::sameProgram(const BigLp& o) const {
+  return sameBits(lo_, o.lo_) && sameBits(hi_, o.hi_) && sameBits(cost_, o.cost_) && sameBits(integer_, o.integer_) &&
+         sameBits(rowLo_, o.rowLo_) && sameBits(rowHi_, o.rowHi_) && sameBits(start_, o.start_) &&
+         sameBits(index_, o.index_) && sameBits(value_, o.value_);
+}
+
 bool BigLp::refutedBy(const std::vector<double>& y0) const {
   if (y0.size() != rowLo_.size()) return false;
   for (double sign : {1.0, -1.0}) {
@@ -78,7 +114,7 @@ bool BigLp::refutedBy(const std::vector<double>& y0) const {
   return false;
 }
 
-bool BigLp::farkasRay(long iterations, double seconds, std::vector<double>& y) const {
+bool BigLp::farkasRay(long iterations, double seconds, std::vector<double>& y, std::string* why) const {
   HighsLp lp;
   lp.num_col_ = static_cast<HighsInt>(lo_.size());
   lp.num_row_ = static_cast<HighsInt>(rowLo_.size());
@@ -100,12 +136,28 @@ bool BigLp::farkasRay(long iterations, double seconds, std::vector<double>& y) c
   h.setOptionValue("presolve", "off");
   h.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(iterations));
   h.setOptionValue("time_limit", seconds);
-  if (h.passModel(lp) != HighsStatus::kOk || h.run() == HighsStatus::kError) return false;
-  if (h.getModelStatus() != HighsModelStatus::kInfeasible) return false;
+  if (h.passModel(lp) != HighsStatus::kOk || h.run() == HighsStatus::kError) {
+    if (why) *why = "HiGHS error";
+    return false;
+  }
+  if (h.getModelStatus() != HighsModelStatus::kInfeasible) {
+    if (why)
+      *why = "without presolve: " + h.modelStatusToString(h.getModelStatus()) + " after " +
+             std::to_string(h.getInfo().simplex_iteration_count) + " iterations";
+    return false;
+  }
   bool has = false;
   y.assign(rowLo_.size(), 0.0);
-  if (h.getDualRay(has, y.data()) != HighsStatus::kOk || !has) return false;
-  return refutedBy(y);
+  if (h.getDualRay(has, y.data()) != HighsStatus::kOk || !has) {
+    if (why) *why = "no dual ray";
+    return false;
+  }
+  const bool ok = refutedBy(y);
+  if (why) {
+    *why = ok ? "checked" : "a ray that the check in floating point refuses";
+    return true;
+  }
+  return ok;
 }
 
 BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>* x, long* used,
@@ -143,19 +195,45 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   h.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(iterations));
   h.setOptionValue("time_limit", seconds);
   if (h.passModel(lp) != HighsStatus::kOk) return Result::Unknown;
-  if (h.run() == HighsStatus::kError) return Result::Unknown;
-  HighsModelStatus st = h.getModelStatus();
+  // debugging (`CROSSCHECK_LP_MPS=DIR`): programs of at least 50,000 columns written to DIR as MPS
+  // files (`lpN.mps`), to be solved apart with other settings
+  if (const char* d = std::getenv("CROSSCHECK_LP_MPS"); d && *d && lo_.size() >= 50000) {
+    static int n = 0;
+    const std::string f = std::string(d) + "/lp" + std::to_string(n++) + ".mps";
+    h.writeModel(f);
+    std::fprintf(stderr, "[lp] written %s\n", f.c_str());
+  }
+  // a run that HiGHS stops with an error (seen: the dual simplex's ratio test failing on
+  // excessive dual values after presolve, on a program by flows of 260,000 columns, after 237 s;
+  // the same simplex with another scaling, `simplex_scale_strategy` 4, calls it infeasible in
+  // 2 s, the interior point method in 21 s) is a numerical failure like `kUnknown`
+  const bool failed = h.run() == HighsStatus::kError;
+  if (failed && (mip || !retry)) return Result::Unknown;
+  HighsModelStatus st = failed ? HighsModelStatus::kUnknown : h.getModelStatus();
   // a numerical failure of the simplex (status unknown well below the limits): again without
-  // presolve, then by the interior point method (with crossover, so a vertex)
-  long spent = static_cast<long>(h.getInfo().simplex_iteration_count);
-  if (!mip && retry && st == HighsModelStatus::kUnknown)
-    for (const char* how : {"nopresolve", "ipm"}) {
+  // presolve, then by the interior point method (with crossover, so a vertex), then with the
+  // other scaling; after an error, the other scaling first, then the interior point method
+  long spent = std::max<long>(0, static_cast<long>(h.getInfo().simplex_iteration_count));
+  const char* const plain[] = {"nopresolve", "ipm", "rescaled"};
+  const char* const afterError[] = {"rescaled", "ipm", "nopresolve"};
+  // stopped by the clock with less than a tenth of its iterations made: the same stall (seen: 4,500
+  // iterations in 300 s on a program by flows of 230,000 columns; with the other scaling it is
+  // infeasible in 26 s, by the interior point method in 26 s); once, by the interior point method
+  const char* const afterStall[] = {"ipm"};
+  const bool stall = !mip && retry && st == HighsModelStatus::kTimeLimit && spent < iterations / 10;
+  if (!mip && retry && (st == HighsModelStatus::kUnknown || stall))
+    for (const char* how : stall ? std::vector<const char*>(std::begin(afterStall), std::end(afterStall))
+                         : failed ? std::vector<const char*>(std::begin(afterError), std::end(afterError))
+                                  : std::vector<const char*>(std::begin(plain), std::end(plain))) {
       Highs g;
       g.setOptionValue("output_flag", false);
       g.setOptionValue("threads", 1);
       if (std::string(how) == "nopresolve") {
         g.setOptionValue("solver", "simplex");
         g.setOptionValue("presolve", "off");
+      } else if (std::string(how) == "rescaled") {
+        g.setOptionValue("solver", "simplex");
+        g.setOptionValue("simplex_scale_strategy", 4);
       } else {
         g.setOptionValue("solver", "ipm");
         g.setOptionValue("run_crossover", "on");
@@ -181,7 +259,7 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
     std::fprintf(stderr, "[lp] %zu columns, %zu rows: %s, %ld iterations\n", lo_.size(), static_cast<std::size_t>(lp.num_row_),
                  h.modelStatusToString(st).c_str(), static_cast<long>(h.getInfo().simplex_iteration_count));
   if (used) *used = mip ? static_cast<long>(h.getInfo().mip_node_count) : spent;
-  if (stopped) *stopped = st == HighsModelStatus::kTimeLimit;
+  if (stopped) *stopped = st == HighsModelStatus::kTimeLimit || stall;
   if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
   // branch and bound stopped by its node limit: the best whole solution found, if any (the callers
   // prove what they use again)

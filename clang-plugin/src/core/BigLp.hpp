@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <utility>
+#include <string>
 #include <vector>
 
 namespace crosscheck::cert {
@@ -49,6 +50,8 @@ class BigLp {
   void row(const LinX& e, double lo, double hi);
   void eq(const LinX& e) { row(e, 0, 0); }   ///< `e = 0`
   void geq(const LinX& e) { row(e, 0, kInf); }  ///< `e >= 0`
+  /// Row `i` made free (diagnosis: the program without some of its rows).
+  void freeRow(std::size_t i) { rowLo_[i] = -kInf, rowHi_[i] = kInf; }
   std::size_t vars() const { return lo_.size(); }
   std::size_t rows() const { return rowLo_.size(); }
   std::size_t nonzeros() const { return value_.size(); }
@@ -61,12 +64,17 @@ class BigLp {
   /// A key of the matrix (sizes, positions and values of the nonzeros), not of the bounds or costs:
   /// programs that differ only in their numbers on the right have the same key.
   std::uint64_t matrixKey() const;
+  /// A key of the whole program (matrix, bounds of the rows and variables, costs, integrality).
+  std::uint64_t programKey() const;
+  /// The same program, bit for bit (what `solve` reads besides its limits).
+  bool sameProgram(const BigLp& o) const;
   /// Infeasible by the multipliers `y` of the rows (a Farkas certificate, checked here in floating
   /// point with a margin): `y A x` is at least `L` by the rows and at most `M` over the variables'
   /// bounds, and `L > M`. Tried with `y` and `-y`.
   bool refutedBy(const std::vector<double>& y) const;
-  /// Solves without presolve and, when infeasible, gives HiGHS's dual ray in `y` (true).
-  bool farkasRay(long iterations, double seconds, std::vector<double>& y) const;
+  /// Solves without presolve and, when infeasible, gives HiGHS's dual ray in `y` (true). With
+  /// `why` (diagnosis only): the ray even when `refutedBy` refuses it, and in `*why` what happened.
+  bool farkasRay(long iterations, double seconds, std::vector<double>& y, std::string* why = nullptr) const;
   /// Without `retry`, a numerical failure is not solved again (`Unknown`).
   Result solve(long iterations, double seconds, std::vector<double>* x, long* used = nullptr,
                bool* stopped = nullptr, bool retry = true) const;
