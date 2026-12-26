@@ -57,6 +57,8 @@ bool realArrays() {
 /// Whether the search has quotients (Lean `Cell.den`): the retry of graph certificates for loops
 /// that step by a variable amount.
 bool quotMode() { return gArrays && gArrays->hasQuot(); }
+/// Large product programs: with quotients, or in the retry of deep nests (`WideScope`).
+bool wideMode() { return gWide || quotMode(); }
 /// `substOk`, but for the quotients: where one has no partner its coefficient is 0 (`zeroSv`).
 bool substOkT(const Lin& e, std::size_t x, const PExp& a) {
   for (const CellC& c : depCells(*gArrays, x))
@@ -1807,6 +1809,12 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     for (const auto& [q, e1, e2] : o.extra2) num(static_cast<std::int64_t>(q)), lin(e1), lin(e2);
     num(o.keptFrom), num(o.cut), num(static_cast<std::int64_t>(o.premN)), num(std::llround(gMargin * 1e6));
   }
+  num(gWide ? 1 : 0), num(static_cast<std::int64_t>(gWeightUnits));
+  if (gFixedSlots)
+    for (const auto& [s, p] : *gFixedSlots) {
+      num(s), num(static_cast<std::int64_t>(p.k)), lins(p.es), num(static_cast<std::int64_t>(p.lg.size()));
+      for (const LgTermC& t : p.lg) num(static_cast<std::int64_t>(t.q)), lin(t.e), lin(t.d);
+    }
   num(static_cast<std::int64_t>(b.frames.size()));
   for (const Builder::FrameC& f : b.frames) {
     num(f.B0), num(f.Bf);
@@ -1860,7 +1868,7 @@ BigLp::Result solveCached(const BigLp& lp, long iterLimit, double seconds, std::
   long used = 0;
   bool stop = false;
   const BigLp::Result res = interior ? lp.solveInterior(iterLimit, seconds, &xs, &used, &stop)
-                                     : quotMode() ? lp.solveScaled(iterLimit, seconds, &xs, &used, &stop)
+                                     : wideMode() ? lp.solveScaled(iterLimit, seconds, &xs, &used, &stop)
                                      : lp.solve(iterLimit, seconds, &xs, &used, &stop, retry);
   // (a solve stopped by the clock too: analyse_other's 204-shape program ran to the clock three
   // times in one certificate, about 600 s CPU)
@@ -2515,7 +2523,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     for (const auto& [a, r] : reduced)
       if (a == p) return r;
     Assn r = p;
-    for (const CellC& c : gArrays->cells)  // (a quotient at least 0 is known to every comparison)
+    if (gArrays) for (const CellC& c : gArrays->cells)  // (a quotient at least 0 is known to every comparison)
       if (c.arr == kQuotArr) r.push_back(Lin{vsmul(-1, unitVec(c.code)), {}, 0});
     const std::size_t extra = r.size() - p.size();
     for (std::size_t i = p.size(); i-- > 0;) {
@@ -2546,6 +2554,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
   if (quotMode()) def[A0] = -1;  // (the entry has no quotient: its own unknown, paid by their facts)
+  // (the potentials given, `FixedSlotsScope`: not defined by the next one)
+  if (gFixedSlots)
+    for (const auto& [s, p] : *gFixedSlots) def[s] = -1;
   for (int s = 0; s < b.slots; ++s) {
     std::set<int> seen;
     for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
@@ -2618,7 +2629,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       for (const std::vector<Lin>& fs : multisets(p)) note(fs);
     // products of two terms (`pairs`): a potential that shrinks with the loops' own variables,
     // such as the triangle `x (x + 1) / 2` of a nest whose inner loop runs up to the outer counter
-    if (pairs && !quotMode())  // (with quotients only the chosen products, `gNestShapes`)
+    if (pairs && !wideMode())  // (with quotients only the chosen products, `gNestShapes`)
       for (std::size_t i = 0; i < terms.size(); ++i)
         for (std::size_t j = i; j < terms.size(); ++j)
           if (meaningful(s, {terms[i], terms[j]})) note({terms[i], terms[j]});
@@ -2631,6 +2642,19 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   if (shapes.empty()) return 1;
   for (int s = 0; s < b.slots; ++s) {
     if (def[s] >= 0 || s == Bz || derivedOf.count(s)) continue;
+    if (gFixedSlots && gFixedSlots->count(s)) {  // given, in units of 1 / gWeightUnits
+      const Pot& p = gFixedSlots->at(s);
+      const double u = static_cast<double>(gWeightUnits);
+      sl[s].k = LinX(static_cast<double>(p.k) / u);
+      for (const Lin& e : p.es) {
+        const auto [g, l] = primitive(e);
+        sl[s].ts.push_back(SymTerm{LinX(static_cast<double>(g) / u), {l}});
+      }
+      for (const LgTermC& t : p.lg)
+        if (const auto c = logCellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c}))
+          sl[s].ts.push_back(SymTerm{LinX(static_cast<double>(t.q) / u), {Lin{unitVec(*c), {}, 0}}});
+      continue;
+    }
     sl[s].k = LinX::var(lp.var());
     for (std::size_t j : slotShapes[s]) {
       bool free = true;
@@ -2724,7 +2748,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       }
       continue;
     }
-    if (!polyConstraints(lp, quotMode() ? withoutImplied(o.prem) : o.prem, o.w, B, A, bwhy, gMargin)) return wrote = true, 2;
+    if (!polyConstraints(lp, wideMode() ? withoutImplied(o.prem) : o.prem, o.w, B, A, bwhy, gMargin)) return wrote = true, 2;
     static const bool fullSize = std::getenv("CROSSCHECK_REFIT_SIZE") != nullptr;  // debugging: the whole size
     if (!fullSize && lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) break;
   }
@@ -2877,8 +2901,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     iterLimit = std::min<long>(iterLimit, static_cast<long>(gRefitWorkLeft / std::max<std::size_t>(lp.vars(), 1)));
   const bool bigNest = nestUsed && lp.vars() > kPairWeights;  // limited by work (`kNestWork`)
   if (bigNest && !gMatchTerms)
-    iterLimit = std::min<long>(quotMode() ? kRefitIterations : iterLimit,
-                               static_cast<long>((quotMode() ? kQuotWork : kNestWork) / std::max<std::size_t>(lp.nonzeros(), 1)));
+    iterLimit = std::min<long>(wideMode() ? kRefitIterations : iterLimit,
+                               static_cast<long>((wideMode() ? kQuotWork : kNestWork) / std::max<std::size_t>(lp.nonzeros(), 1)));
   // a program by flows (far smaller than the one by cases it replaces): the iterations of any
   // program, not the work of one that size (measuring how many it needs; `CROSSCHECK_MATCH_ITERS`)
   // and at most `kFlowWork` iterations times rows: analyse_other's 204-shape program (107,497 rows)
@@ -3263,13 +3287,15 @@ std::optional<std::vector<Pot>> refitQ(const Builder& b, int A0, int Bz, const s
                                        const std::vector<Lin>& terms, const std::vector<Lin>& mults, std::size_t deg,
                                        std::string* why, bool pairs, const Assn* pre, std::uint64_t* scaleOut) {
   // (large programs: at once with room, each solve takes tens of seconds)
-  const bool large = quotMode() && scaleOut && b.obs.size() >= kQuotLargeObs;
+  const bool large = wideMode() && scaleOut && (b.obs.size() >= kQuotLargeObs || gWeightUnits > 1);
   std::optional<std::vector<Pot>> r;
   if (!large) r = refit(b, A0, Bz, known, terms, mults, deg, why, pairs, pre, scaleOut);
   else if (why) *why = "a coefficient out of range";
-  if (!quotMode() || !scaleOut) return r;
+  if (!wideMode() || !scaleOut) return r;
   if (r ? provedOrRepaired(b, *r, *scaleOut) : !(why && *why == "a coefficient out of range")) return r;
-  for (const auto& [m, den] : {std::pair<double, std::int64_t>{0.25, 201600}, {2, 100800}}) {
+  for (const auto& [m, den0] : {std::pair<double, std::int64_t>{0.25, 201600}, {2, 100800}}) {
+    // (in the units asked, `FixedSlotsScope`)
+    const std::int64_t den = gWeightUnits > 1 ? static_cast<std::int64_t>(gWeightUnits) : den0;
     gMargin = m, gMarginDen = den;
     std::uint64_t sc = 1;
     std::string w;
@@ -3765,7 +3791,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             if (f(prem[p]) != 0) r = r + lam[p] * R_(f(prem[p]));
           if (cst) {
             // (with quotients, a part whose end is given in fixed units: room for rounding its answer)
-            if (c == 0 && quotMode() && gFixedSlots && gWeightUnits > 1) g = g + ctx.real_val("1/20");
+            if (c == 0 && wideMode() && gFixedSlots && gWeightUnits > 1) g = g + ctx.real_val("1/20");
             g = g + Bc.k + matchedK - Ac.k + (c == 0 ? R_(static_cast<std::int64_t>(o.w)) : ds[k][c - 1]);
             addG(g <= r);
           }
@@ -5317,7 +5343,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     }
     // Products of multipliers (Lean `MonoPot`): with one or two parameters, every product of two
     // or three of them, each giving to its parent; the base and the multipliers as above.
-    if (val.empty() && !light && !(gLinearOnly || gLinearScope) && !base.empty() && !params.empty() && params.size() <= 2) {
+    if (val.empty() && !light && !(gLinearOnly || gLinearScope || gFixedSlots) && !base.empty() && !params.empty() && params.size() <= 2) {
       std::vector<std::vector<std::size_t>> prods;
       const std::size_t R = params.size();
       for (std::size_t deg = 2; deg <= 3; ++deg) {
@@ -5358,7 +5384,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       return v;
     };
     auto retryLarge = [&] {
-      if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge && !(gLinearOnly || gLinearScope))
+      if (!val.empty() && mults.empty() && largest(val[A0]) >= kLarge && !(gLinearOnly || gLinearScope || gFixedSlots))
         for (const bool fixed : {true, false})
           if (std::optional<std::vector<Pot>> r = solve(b, A0, Bz, n, m, 1, fixed, work, why)) {
             // smaller coefficients, but never a larger number (`scale`: the divisor of `val`)
@@ -5504,7 +5530,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       std::vector<Lin> pterms;
       auto addP = [&](const Lin& t0) {
         const Lin t = linOf(t0.sv, t0.lv, t0.c);
-        if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= (quotMode() ? kQuotTerms : kTerms)) return;
+        if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= (wideMode() ? kQuotTerms : kTerms)) return;
         for (const Lin& q : pterms)
           if (q.sv == t.sv && q.lv == t.lv && q.c == t.c) return;
         pterms.push_back(t);
@@ -5530,7 +5556,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       // with products of two terms: every term of the linear searches (`base`)
       // (with quotients the loops' terms, and each less one: an assignment has a potential of its own
       // before and after it, so the terms it makes are never chosen)
-      if (quotMode())
+      if (wideMode())
         for (const int less : {0, 1})
           for (const Lin& t0 : b.loopTerms) {
             Lin t = t0;
@@ -5538,17 +5564,17 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
               for (const auto& [x, v] : *gConstVars)
                 if (x < t.sv.size() && t.sv[x] != 0) t.c += t.sv[x] * v, t.sv[x] = 0;
             bool quot = false;
-            for (const CellC& c : gArrays->cells) quot = quot || (c.arr == kQuotArr && at(t.sv, c.code) != 0);
+            if (gArrays) for (const CellC& c : gArrays->cells) quot = quot || (c.arr == kQuotArr && at(t.sv, c.code) != 0);
             t.c -= less;
             if (!(quot && less)) addP(t);
           }
-      if (quotMode())
+      if (wideMode())
         for (std::size_t c : b.ownLogs) addP(Lin{unitVec(c), {}, 0});
-      if (!quotMode())
+      if (!wideMode())
       for (const Lin& t : base) addP(t);
       // the loops' tests after each assignment, also those that differ only by a constant
       // (`n - i - 1` after `i++`: a triangle is `t (t - 1) / 2`, a product of the two)
-      for (std::size_t k = 0, end = quotMode() ? 0 : b.loopTerms.size(); k < end; ++k)
+      for (std::size_t k = 0, end = wideMode() ? 0 : b.loopTerms.size(); k < end; ++k)
         for (const auto& [x, a] : b.assigns)
           if (at(b.loopTerms[k].sv, x) != 0) addP(substT(b.loopTerms[k], x, a));
       if (cands.size() > kPolyMults) cands.resize(kPolyMults);
@@ -5584,7 +5610,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         std::uint64_t vScale = 1, wScale = 1;
         std::optional<std::vector<Pot>> v = refitQ(b, A0, Bz, known, pterms, {}, 0, &rwhy, true, &P0, &vScale);
         // (with quotients and no multiplier, the same program)
-        if (std::optional<std::vector<Pot>> w = quotMode() && cands.empty() ? std::nullopt : refitQ(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &wScale)) {
+        if (std::optional<std::vector<Pot>> w = wideMode() && cands.empty() ? std::nullopt : refitQ(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &wScale)) {
           // the first only when it has a number and is proved, unless the second is proved too
           // and has a smaller number
           bool first = false;
@@ -5607,7 +5633,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           else if (std::optional<std::vector<Pot>> w3 = refit(b, A0, Bz, known, pterms, altCands, degA, &rwhy, true, &P0, &wScale))
             v = std::move(w3), vScale = wScale;
         }
-        if (val.empty() && !(quotMode() && v)) {  // (with quotients: proved, `refitQ`)
+        if (val.empty() && !(wideMode() && v)) {  // (with quotients: proved, `refitQ`)
           // with nothing found before: the search without products of two terms as before (used
           // at once), unless the products give a smaller number; the products otherwise kept for
           // after the searches below (`polyFallback`), which may find a linear potential
@@ -5685,7 +5711,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       }
     }
     if (fromRefit) retryLarge();
-    if (val.empty() && !(gLinearOnly || gLinearScope))
+    if (val.empty() && !(gLinearOnly || gLinearScope || gFixedSlots))
     for (const auto& [T, fixed] : {std::pair<std::size_t, bool>{1, true}, {1, false}, {2, false}}) {
       // No potentials over the program's terms: seldom others, and those soon.
       // (graph certificates: the full work, their linear search has more cases and fails more often)
@@ -5716,7 +5742,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       scale = fallbackScale;
     }
     // A logical variable (a parameter's value) times a potential.
-    if (val.empty() && !light && !(gLinearOnly || gLinearScope)) {
+    if (val.empty() && !light && !(gLinearOnly || gLinearScope || gFixedSlots)) {
       for (std::size_t i = 0; i < m && mults.size() < 3; ++i)
         if (!b.ghosts.count(i)) {
           Lin e;
@@ -5743,7 +5769,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     // An exponential term (Lean `ExpTerm`), when an assignment may multiply a value: a loop's
     // counter as the exponent, `p` over the variables of such assignments (at most three, both
     // signs), bases 2, 4, 8 in that order.
-    if (val.empty() && !light && !(gLinearOnly || gLinearScope)) {
+    if (val.empty() && !light && !(gLinearOnly || gLinearScope || gFixedSlots)) {
       std::vector<std::size_t> vars;
       auto add = [&](std::size_t y) {
         if (vars.size() < 4 && !b.ghosts.count(y) && std::find(vars.begin(), vars.end(), y) == vars.end())
@@ -6069,7 +6095,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     bool fits = inUnits(u);
     // with quotients (the part after this one rounded to a fixed denominator): every coefficient to
     // the nearest multiple of 1 / units, else upwards, when every comparison is proved again
-    if (!fits && quotMode() && std::all_of(u.val.begin(), u.val.end(), [](const Pot& p) {
+    if (!fits && wideMode() && std::all_of(u.val.begin(), u.val.end(), [](const Pot& p) {
           return p.hi.empty() && p.mo.empty() && p.ex.empty() && p.po.empty() && p.lg.empty(); }))
       for (const bool up : {false, true}) {
         auto conv = [&](std::uint64_t v) {
@@ -6182,7 +6208,7 @@ DominanceScope::DominanceScope() { gDominance = true; }
 DominanceScope::~DominanceScope() { gDominance = false; }
 SignSplitScope::SignSplitScope(SignSplit mode) { gSignSplit = mode; }
 bool scalePotBy(Pot& x, std::uint64_t f) {
-  if (!x.hi.empty() || !x.mo.empty() || !x.ex.empty() || !x.po.empty()) return false;
+  if (!x.hi.empty() || !x.mo.empty() || !x.ex.empty() || (!x.po.empty() && !gWide)) return false;
   constexpr std::uint64_t kMax = std::uint64_t{1} << 62;
   if (f == 0 || f > kMax) return false;
   auto ok = [&](std::uint64_t a) { return a <= kMax / f; };
@@ -6198,6 +6224,10 @@ bool scalePotBy(Pot& x, std::uint64_t f) {
     if (!ok(static_cast<std::uint64_t>(std::llabs(e.c)))) return false;
     e.c *= static_cast<std::int64_t>(f);
   }
+  for (auto& t : y.po) {
+    if (!ok(t.first)) return false;
+    t.first *= f;
+  }
   for (LgTermC& t : y.lg) {
     if (!ok(t.q)) return false;
     t.q *= f;
@@ -6212,7 +6242,7 @@ FixedSlotsScope::FixedSlotsScope(const std::map<int, Pot>& fixed, const std::map
   gEntryValues = entry.empty() ? nullptr : &entry;
   gEntrySeen = seen;
   gWeightUnits = std::max<std::uint64_t>(units, 1);
-  gLinearOnly = gFixedSlots != nullptr;  // the other searches do not know the potentials given
+  gLinearOnly = gFixedSlots != nullptr && !gWide;  // the other searches do not know the potentials given
 }
 FixedSlotsScope::~FixedSlotsScope() {
   gFixedSlots = nullptr, gEntryValues = nullptr, gEntrySeen = nullptr, gWeightUnits = 1, gLinearOnly = false;

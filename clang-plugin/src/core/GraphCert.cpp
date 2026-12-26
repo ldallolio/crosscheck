@@ -12,6 +12,7 @@
 #include <memory>
 #include <numeric>
 
+#include "PolyCert.hpp"
 #include "PotSynth.hpp"
 
 namespace crosscheck::cert {
@@ -1170,6 +1171,10 @@ thread_local bool gMoreCands = false, gCandsCut = false;
 // when there is one (`gHasStride`)
 thread_local bool gStride = false, gHasStride = false;
 constexpr std::size_t kStrideCells = 14;  ///< the quotients of a function
+// the retry of nests of three loops or more with the large product programs (`WideScope`): in it
+// (`gDeep`), and when there is such a nest (`gHasDeep`)
+thread_local bool gDeep = false, gHasDeep = false;
+constexpr std::uint64_t kPartUnits = 201600;  ///< the divisor of the parts in these retries
 }  // namespace
 
 std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, const Assn& pre, const Assn& hints,
@@ -1184,41 +1189,48 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
-  gHasStride = false;
-  const char* only = std::getenv("CROSSCHECK_STRIDE_ONLY");  // (debugging: only the retry below)
+  gHasStride = gHasDeep = false;
+  // (debugging: only the retries below)
+  const char* onlyS = std::getenv("CROSSCHECK_STRIDE_ONLY");
+  const char* onlyD = std::getenv("CROSSCHECK_DEEP_ONLY");
   std::optional<GraphCertResult> r;
-  if (only) gHasStride = true;
+  if (onlyS || onlyD) gHasStride = onlyS != nullptr, gHasDeep = onlyD != nullptr;
   else r = graphCertificateSearch(jsource, pre, hints, contracts, why, arrays, rec);
+  auto lowerThan = [](const GraphCertResult& q, const std::optional<GraphCertResult>& r0) {
+    if (!r0) return true;
+    if (r0->numeric && q.numeric) return q.numeric->first < r0->numeric->first;
+    bool strict = false;
+    for (const long double v : {10.0L, 100.0L, 1000.0L}) {
+      const std::optional<long double> a = potAt(r0->cert.bound, v), b = potAt(q.cert.bound, v);
+      if (!a || !b) return false;
+      const long double x = *a / static_cast<long double>(r0->cert.scale), y = *b / static_cast<long double>(q.cert.scale);
+      if (y > x) return false;
+      strict = strict || y < x;
+    }
+    return strict;
+  };
+  auto retry = [&](bool& mode, const char* name) {
+    std::string whyS;
+    std::optional<GraphCertResult> q;
+    {
+      RefitCacheScope refitCache;
+      LargeNestScope large;
+      WideScope wide;
+      mode = true;
+      q = graphCertificateOnce(jsource, pre, hints, contracts, &whyS, arrays, nullptr);
+      mode = false;
+    }
+    const bool lower = q && lowerThan(*q, r);
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "[graph] %s: %s\n", name, !q ? whyS.c_str() : lower ? "kept" : "not lower");
+    if (lower) r = std::move(q);
+  };
   // a loop that steps by a variable amount (`for (i = m; i <= n; i += level)`): again with the
   // quotients `floor(e / d)` that count its iterations (Lean `Cell.den`), kept when lower
-  if (!gHasStride || rec || std::getenv("CROSSCHECK_NO_STRIDE")) return r;
-  std::string whyS;
-  std::optional<GraphCertResult> q;
-  {
-    RefitCacheScope refitCache;
-    LargeNestScope large;
-    gStride = true;
-    q = graphCertificateOnce(jsource, pre, hints, contracts, &whyS, arrays, nullptr);
-    gStride = false;
-  }
-  bool lower = q.has_value() && !r;
-  if (q && r) {
-    if (r->numeric && q->numeric) lower = q->numeric->first < r->numeric->first;
-    else {
-      lower = true;
-      bool strict = false;
-      for (const long double v : {10.0L, 100.0L, 1000.0L}) {
-        const std::optional<long double> a = potAt(r->cert.bound, v), b = potAt(q->cert.bound, v);
-        if (!a || !b) { lower = false; break; }
-        const long double x = *a / static_cast<long double>(r->cert.scale), y = *b / static_cast<long double>(q->cert.scale);
-        lower = lower && y <= x, strict = strict || y < x;
-      }
-      lower = lower && strict;
-    }
-  }
-  if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
-    std::fprintf(stderr, "[graph] with quotients: %s\n", !q ? whyS.c_str() : lower ? "kept" : "not lower");
-  if (lower) return q;
+  if (gHasStride && !rec && !std::getenv("CROSSCHECK_NO_STRIDE")) retry(gStride, "with quotients");
+  // a nest of three loops or more: again part by part with the products of summed loop counts
+  // (`nestShapes`) in large programs, kept when lower
+  else if (gHasDeep && !rec && !std::getenv("CROSSCHECK_NO_DEEP_NEST")) retry(gDeep, "deep nest");
   return r;
 }
 
@@ -1994,6 +2006,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       for (std::size_t M = 0; M < NL; ++M)
         if (isLoop[M] && inside(L, M)) whole = std::max(whole, depthBelow(M));
       if (whole < 3) continue;
+      gHasDeep = true;
       // at most three factors: deeper products make linear programs too large to solve
       const int D = std::min(depthBelow(L), 3);
       if (D < 2) {  // an innermost loop: its count alone (the searches keep only a few terms)
@@ -2843,8 +2856,11 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       lts.insert(lts.end(), fallTerms.begin(), fallTerms.end());
       lds.insert(lds.end(), fallDepths.begin(), fallDepths.end());
     }
-    std::optional<SegResult> r =
-        synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, lts, testTerms, light, constTerms, elimTerms, lds, relaxed, rec);
+    auto whole = [&] {
+      return synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, lts, testTerms, light, constTerms, elimTerms, lds, relaxed, rec);
+    };
+    std::optional<SegResult> r;
+    if (!gDeep) r = whole();  // (a deep nest: part by part first)
     // The search by parts, when that fails: a copy that every run passes and after which no run
     // comes back before it (between two loops one after the other, or the head of a loop that the
     // loop before it ends in) cuts the slots in two; cuts with a loop between them cut them into a
@@ -2959,7 +2975,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         // the divisor of the parts found so far: an earlier part that needs a finer one (a multiple)
         // takes it, and the later parts' potentials are multiplied to it, their certificates made
         // again from them (every slot given)
-        std::uint64_t units = 1;
+        std::uint64_t units = gStride || gDeep ? kPartUnits : 1;  // (rounded to it, `refitQ`)
         struct Done {
           std::vector<SegC> ps;
           int n;
@@ -3198,10 +3214,10 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
           const bool withLogs = !partLogs.empty() || !ltf.empty();
           // (with quotients, the variant with the logarithms first, the others only without it)
           for (int vi = 0; vi < (withLogs ? 3 : 2); ++vi) {
-            const int variant = gStride && withLogs ? (vi + 2) % 3 : vi;
-            if (gStride && rq) break;
+            const int variant = (gStride || gDeep) && withLogs ? (vi + 2) % 3 : vi;
+            if ((gStride || gDeep) && rq) break;
             const bool byConst = variant > 0;
-            const FixedSlotsScope fs(fixed, values, q + 1 < P ? units : 1, &seenAt);
+            const FixedSlotsScope fs(fixed, values, q + 1 < P || gStride || gDeep ? units : 1, &seenAt);
             std::optional<LoopConstsScope> lc;
             if (byConst) lc.emplace();
             std::optional<LogTermsScope> logs;
@@ -3342,6 +3358,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         }
       }
     }
+    if (gDeep && !r) r = whole();
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;
       for (const auto& p : preds) np += p.size();
@@ -3757,6 +3774,55 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   };
   // the products of summed loop counts (`nestShapes`) in every search with products: the cost of
   // a nest whose inner counts depend on the outer counters, a triangle or more
+  // in the components of these loops, no term of a test that leaves its loop (fewer signs, fewer
+  // cases): the quotients, the guards and the limits of geometric steps are what a nest needs
+  auto dropLeaving = [&](const std::vector<int>& loops) {
+      auto gapOf = [&](const PExp& g) {
+        Lin t{vsmul(-1, g.sv), {}, 1 - g.c};
+        for (const auto& [x, v] : consts)
+          if (x < t.sv.size() && t.sv[x] != 0) t.c += t.sv[x] * v, t.sv[x] = 0;
+        while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+        return t;
+      };
+      std::set<std::size_t> comps;
+      for (int S : loops)
+        for (std::size_t u = 0; u < N; ++u)
+          if (loopNodes[static_cast<std::size_t>(S)][u]) comps.insert(scc[u]);
+      std::vector<Lin> leave, stay;
+      for (std::size_t i = 0; i < E; ++i) {
+        if (gb.es[i].cmd->kind != Node::Assume || !reached[gb.es[i].src] || edgeLoop[i] < 0) continue;
+        const bool stays = !leavesLoop(gb.es[i]) || !comps.count(scc[gb.es[i].src]);
+        for (const PExp& g : gb.es[i].cmd->gs) (stays ? stay : leave).push_back(gapOf(g));
+      }
+      auto drop = [&](Lin t) {
+        while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+        return std::find(leave.begin(), leave.end(), t) != leave.end() && std::find(stay.begin(), stay.end(), t) == stay.end();
+      };
+      std::vector<Lin> lt;
+      std::vector<int> ld;
+      for (std::size_t i = 0; i < loopTerms.size(); ++i)
+        if (!drop(loopTerms[i])) lt.push_back(loopTerms[i]), ld.push_back(i < loopDepths.size() ? loopDepths[i] : 0);
+      loopTerms = std::move(lt), loopDepths = std::move(ld);
+      testTerms.erase(std::remove_if(testTerms.begin(), testTerms.end(), drop), testTerms.end());
+  };
+  if (gDeep) {
+    if (nestShapes.empty()) return fail("no nest of three loops");
+    std::vector<int> all;
+    for (int l : edgeLoop)
+      if (l >= 0 && std::find(all.begin(), all.end(), l) == all.end()) all.push_back(l);
+    dropLeaving(all);
+    NestShapesScope shapes(nestShapes);
+    LoopConstsScope lc;
+    withFall = true;
+    std::string w;
+    std::optional<GraphCertResult> r = attempt(none, w, false);
+    withFall = false;
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "[graph] deep nest, %zu products: %s\n", nestShapes.size(),
+                   !r ? w.c_str() : r->numeric ? std::to_string(r->numeric->first).c_str() : "found");
+    if (r) return r;
+    return fail(w);
+  }
   if (gStride) {
     // the products: each quotient times the guard of a loop around the one that it counts (and the
     // guard with what one iteration takes from it): the rounds left times the cost of one
@@ -3802,37 +3868,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       }
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
       for (const Lin& g : guards) std::fprintf(stderr, "[graph] quotients times %s\n", linString(g, {}).c_str());
-    // in the components with such a loop, no term of a test that leaves its loop (fewer signs, fewer
-    // cases): the quotients, the guards and the limits of geometric steps are what the nest needs
-    {
-      auto gapOf = [&](const PExp& g) {
-        Lin t{vsmul(-1, g.sv), {}, 1 - g.c};
-        for (const auto& [x, v] : consts)
-          if (x < t.sv.size() && t.sv[x] != 0) t.c += t.sv[x] * v, t.sv[x] = 0;
-        while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
-        return t;
-      };
-      std::set<std::size_t> comps;
-      for (int S : strideLoops)
-        for (std::size_t u = 0; u < N; ++u)
-          if (loopNodes[static_cast<std::size_t>(S)][u]) comps.insert(scc[u]);
-      std::vector<Lin> leave, stay;
-      for (std::size_t i = 0; i < E; ++i) {
-        if (gb.es[i].cmd->kind != Node::Assume || !reached[gb.es[i].src] || edgeLoop[i] < 0) continue;
-        const bool stays = !leavesLoop(gb.es[i]) || !comps.count(scc[gb.es[i].src]);
-        for (const PExp& g : gb.es[i].cmd->gs) (stays ? stay : leave).push_back(gapOf(g));
-      }
-      auto drop = [&](Lin t) {
-        while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
-        return std::find(leave.begin(), leave.end(), t) != leave.end() && std::find(stay.begin(), stay.end(), t) == stay.end();
-      };
-      std::vector<Lin> lt;
-      std::vector<int> ld;
-      for (std::size_t i = 0; i < loopTerms.size(); ++i)
-        if (!drop(loopTerms[i])) lt.push_back(loopTerms[i]), ld.push_back(i < loopDepths.size() ? loopDepths[i] : 0);
-      loopTerms = std::move(lt), loopDepths = std::move(ld);
-      testTerms.erase(std::remove_if(testTerms.begin(), testTerms.end(), drop), testTerms.end());
-    }
+    dropLeaving(strideLoops);
     std::vector<Lin> ql;
     for (std::size_t c : strideCells) ql.push_back(Lin{unitVec(c), {}, 0});
     loopTerms.insert(loopTerms.begin(), ql.begin(), ql.end());

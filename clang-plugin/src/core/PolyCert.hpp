@@ -39,6 +39,18 @@ struct EqProductsScope {
   EqProductsScope& operator=(const EqProductsScope&) = delete;
 };
 
+/// The search and the proofs of large product programs (`gWide`, set by the graph search for its
+/// retries on deep nests; always with quotients): products of three facts in the proofs, chosen by a
+/// linear program, exact weights of any size, answers solved with room and rounded.
+extern thread_local bool gWide;
+struct WideScope {
+  bool old = gWide;
+  WideScope() { gWide = true; }
+  ~WideScope() { gWide = old; }
+  WideScope(const WideScope&) = delete;
+  WideScope& operator=(const WideScope&) = delete;
+};
+
 /// A certificate of `w + B <= A` under `prem` as polynomials (Lean `polyCheck` with the empty list
 /// of signs): cases on the signs of the factors (a case that the premises refute is dead), the
 /// factors of `A` as atoms, and at each leaf a certificate found by a linear program, checked

@@ -26,3 +26,16 @@ CROSSCHECK_REALTIME void butterflies(int* ip) {
     max = level;
   }
 }
+// a nest of three loops, twice in one loop, then a nest of two (the shape of an LU decomposition and
+// a substitution): the parts one by one, with the products of summed loop counts in large programs
+int lu[100][100];
+CROSSCHECK_REALTIME void decompose(CROSSCHECK_RANGE(1, 99) int n) {
+  for (int i = 0; i < n; i++) {
+    for (int j = i + 1; j <= n; j++)
+      for (int k = 0; k < i; k++) lu[j][i] -= lu[j][k];
+    for (int j = i + 1; j <= n; j++)
+      for (int k = 0; k <= i; k++) lu[i][j] -= lu[k][j];
+  }
+  for (int i = 1; i <= n; i++)
+    for (int j = 0; j < i; j++) lu[i][0] -= lu[j][0];
+}

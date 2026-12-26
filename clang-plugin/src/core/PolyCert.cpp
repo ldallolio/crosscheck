@@ -24,6 +24,7 @@
 namespace crosscheck::cert {
 
 thread_local bool gEqProducts = false;
+thread_local bool gWide = false;
 static thread_local bool gPremProducts = false;  ///< a leaf's last attempt: also any one premise times signs
 
 namespace {
@@ -110,6 +111,9 @@ std::vector<std::size_t> quotVars() {
       if (c.arr == kQuotArr) r.push_back(c.code);
   return r;
 }
+
+/// Large product programs (`gWide`, or quotients).
+bool wideProofs() { return gWide || !quotVars().empty(); }
 
 /// Lean `caseFacts`: the premises (`-p` for `p <= 0`), the signs, the atoms' facts.
 std::vector<Poly> caseFacts(const Assn& P, const Dec& dec, const std::vector<Lin>& aFactors) {
@@ -408,7 +412,7 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
   for (std::size_t i = atom0 + 2 * cx.aFactors.size(); i < facts.size(); ++i) F.push_back(i);
   // with quotients, only the facts linked to what is left by a chain of shared variables (not the
   // facts among the logarithms, which cancelled out)
-  if (!quotVars().empty()) {
+  if (wideProofs()) {
     std::set<std::size_t> linked;
     for (const auto& [m, c] : rest) linked.insert(m.begin(), m.end());
     auto touches = [&](std::size_t i) {
@@ -483,7 +487,7 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     for (const auto& [m, c] : facts[f]) b = std::max(b, std::abs(static_cast<double>(c)));
     return b;
   };
-  if (!quotVars().empty()) {
+  if (wideProofs()) {
     std::set<std::size_t> vars;
     for (const auto* side : {&cx.B.ts, &cx.A.ts})
       for (const auto& [q, fs] : *side)
@@ -533,7 +537,7 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
   // With quotients (their facts give many products): the products that an answer in floating point
   // uses, and the exact weights over those alone (Z3 over all of them stops at its work limit).
   const std::vector<std::vector<std::size_t>> every = prods;
-  const bool chosen = !quotVars().empty() && prods.size() > 40;
+  const bool chosen = wideProofs() && prods.size() > 40;
   // the products used by an answer over `from` (none without an answer)
   using Prods = std::vector<std::vector<std::size_t>>;
   auto choose = [&](const Prods& from) -> std::optional<Prods> {
