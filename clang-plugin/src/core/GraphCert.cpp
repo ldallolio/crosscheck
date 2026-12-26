@@ -1189,7 +1189,8 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
 
 static std::optional<GraphCertResult> graphCertificateSearch(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                              const std::vector<std::optional<CallSummary>>& contracts,
-                                                             std::string* why, const ArraysC* arrays, const RecCtxC* rec);
+                                                             std::string* why, const ArraysC* arrays, const RecCtxC* rec,
+                                                             bool firstOnly = false);
 
 namespace {
 /// Whether `e <= 0` only gives one variable a constant limit of 2 or more (an input's range; the signs
@@ -1212,7 +1213,8 @@ std::optional<GraphCertResult> underPrecondition(GraphCertResult q, const Assn& 
   // a divisor `d`: the number `N` with `bound <= d N`, the slack added to the bound
   const std::uint64_t d = q.cert.scale, N = nb->first / d + (nb->first % d != 0);
   if (N > (std::uint64_t(1) << 62) / d) return std::nullopt;
-  q.cert.bound.k += d * N - nb->first;
+  const std::uint64_t more = d * N - nb->first;
+  q.cert.bound.k += more;
   q.numeric = numericBound(pre, q.cert.bound);
   if (!q.numeric || q.numeric->first != d * N) return std::nullopt;
   q.numeric->first = N;
@@ -1228,8 +1230,14 @@ std::optional<GraphCertResult> underPrecondition(GraphCertResult q, const Assn& 
     if (!t->cert || t->cert->kind != PNode::Weaken) return nullptr;
     PNode n = *t->cert;
     std::optional<std::vector<Farkas>> ps = farkasAll(pre, n.pre);
-    std::optional<QCert> c = potLeCert(pre, 0, n.pot, q.cert.bound);
-    if (!ps || !c) return nullptr;
+    if (!ps) return nullptr;
+    // the comparison's proof as it is, when it is one of polynomials (a search among the products of
+    // the ranges too may take hours: TPDB `jama_ex6`), else a new one
+    std::optional<QCert> c;
+    if (n.cert.poly && n.cert.ex.empty() && n.cert.lg.empty())
+      if (auto t2 = withPremises(n.cert.poly, q.cert.pre, pre, more)) c = n.cert, c->poly = t2;
+    if (!c) c = potLeCert(pre, 0, n.pot, q.cert.bound);
+    if (!c) return nullptr;
     n.certsPre = std::move(*ps);
     n.cert = std::move(*c);
     u->cert = std::make_shared<const PNode>(std::move(n));
@@ -1269,7 +1277,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   };
   // The inputs' ranges mislead the search (it minimizes one number, and the constant limits offer
   // cheaper-looking terms than the inputs): again without them, the number then proved under them.
-  // Kept when lower.
+  // Kept when lower; only the first attempt when there is a certificate already (the later ones, for
+  // functions without any, are long).
   if (!rec && (!arrays || arrays->empty()) && !onlyS && !onlyD && gHasLoop && !std::getenv("CROSSCHECK_NO_RANGE_FREE")) {
     Assn weaker;
     for (const Lin& e : pre)
@@ -1278,7 +1287,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       const std::clock_t t0 = std::clock();
       const bool stride = gHasStride, deep = gHasDeep;
       std::string whyF;
-      std::optional<GraphCertResult> q = graphCertificateSearch(jsource, weaker, hints, contracts, &whyF, arrays, rec);
+      std::optional<GraphCertResult> q = graphCertificateSearch(jsource, weaker, hints, contracts, &whyF, arrays, rec, r.has_value());
       gHasStride = stride, gHasDeep = deep;
       if (q) {
         q = underPrecondition(std::move(*q), pre);
@@ -1328,7 +1337,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
 static std::optional<GraphCertResult> graphCertificateSearch(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                              const std::vector<std::optional<CallSummary>>& contracts,
                                                              std::string* why, const ArraysC* arrays,
-                                                             const RecCtxC* rec) {
+                                                             const RecCtxC* rec, bool firstOnly) {
   // first with the candidates of the edges of one command; when that finds no certificate and the
   // steps inside sequences give new relational candidates, the whole search again with them; then,
   // when there are size terms, again with them
@@ -1353,7 +1362,7 @@ static std::optional<GraphCertResult> graphCertificateSearch(const std::string& 
     return r;
   }
   std::optional<GraphCertResult> r = graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
-  if (r) return r;
+  if (r || firstOnly) return r;
   const bool seqPairs = gSeqPairs;
   if (seqPairs) {
     gSeqSteps = true;

@@ -1358,7 +1358,6 @@ std::pair<std::int64_t, Lin> primitive(const Lin& e) {
   return {g, f};
 }
 
-std::optional<std::int64_t> supOf(const Assn& p, const Lin& e);  // below
 
 /// The degree of a flat potential: the most factors that are not constants in one term.
 std::size_t potDegree(const Pot& p) {
@@ -6364,22 +6363,6 @@ namespace {
 
 Lin lgComb(const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k);  // `ka a + kc c + k`, below
 
-/// The least integer `k` with `p |- e <= k`, for `e` over program and logical variables
-/// (the logical variables numbered after the program variables); none if `e` has no largest value.
-std::optional<std::int64_t> supOf(const Assn& p, const Lin& e) {
-  std::size_t n = e.sv.size();
-  for (const Lin& c : p) n = std::max(n, c.sv.size());
-  auto flat = [&](const Lin& l) {
-    Vec v = l.sv;
-    v.resize(n, 0);
-    v.insert(v.end(), l.lv.begin(), l.lv.end());
-    return v;
-  };
-  Assn q;
-  for (const Lin& c : p) q.push_back(Lin{flat(c), {}, c.c});
-  return upperBound(q, PExp{flat(e), e.c});
-}
-
 constexpr std::size_t kNumericTerms = 12;            ///< terms of one potential (a limit on the cases of its tree)
 constexpr std::int64_t kNumericMax = std::int64_t(1) << 60;
 
@@ -6402,6 +6385,7 @@ constexpr std::size_t kJointTerms = 6;  ///< terms whose largest sum is found ov
 /// `each`, the sum of the terms' own largest values, when there are too many or a number does not fit.
 std::uint64_t supSum(const Assn& p, const std::vector<std::pair<std::uint64_t, Lin>>& ts, std::uint64_t each) {
   std::vector<std::pair<std::int64_t, Lin>> open;  // the terms that are positive somewhere
+  std::vector<std::uint64_t> own;                  // `q` times the term's own largest value
   std::uint64_t fixed = 0;
   for (const auto& [q, e] : ts) {
     if (!q) continue;
@@ -6420,10 +6404,21 @@ std::uint64_t supSum(const Assn& p, const std::vector<std::pair<std::uint64_t, L
         if (c > (std::int64_t(1) << 20) || c < -(std::int64_t(1) << 20)) return each;
     if (e.c > (std::int64_t(1) << 20) || e.c < -(std::int64_t(1) << 20)) return each;
     open.push_back({static_cast<std::int64_t>(q), e});
+    own.push_back(q * static_cast<std::uint64_t>(*u));
   }
   if (open.size() < 2 || open.size() > kJointTerms) return each;
-  std::uint64_t best = 0;
+  // the sets by what they give at most: often the first, every term, already gives that
+  std::vector<std::pair<std::uint64_t, std::size_t>> sets;
   for (std::size_t set = 1; set < (std::size_t(1) << open.size()); ++set) {
+    std::uint64_t most = 0;
+    for (std::size_t i = 0; i < open.size(); ++i)
+      if (set >> i & 1) most += own[i];
+    sets.push_back({most, set});
+  }
+  std::sort(sets.rbegin(), sets.rend());
+  std::uint64_t best = 0;
+  for (const auto& [most, set] : sets) {
+    if (most <= best) break;
     Lin e;
     for (std::size_t i = 0; i < open.size(); ++i)
       if (set >> i & 1) e = lgComb(e, 1, open[i].second, open[i].first, 0);

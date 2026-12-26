@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,6 +71,16 @@ struct WideScope {
 /// when there are too many cases, or when a number does not fit.
 std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
                                                  std::string* why = nullptr);
+
+/// The proof `t` of a comparison `w + B <= A` under the premises `from`, as one of `w + B <= A + more`
+/// under `to`, which has all of them: the same proof, its premises renumbered. None if a premise is
+/// missing or a number does not fit.
+std::shared_ptr<const CaseTreeC> withPremises(const std::shared_ptr<const CaseTreeC>& t, const Assn& from,
+                                              const Assn& to, std::uint64_t more);
+
+/// The least integer `k` with `p |- e <= k`, for `e` over program and logical variables
+/// (the logical variables numbered after the program variables); none if `e` has no largest value.
+std::optional<std::int64_t> supOf(const Assn& p, const Lin& e);
 
 /// A term of a potential in the search: an unknown coefficient times a product of `max(0, f)`.
 struct SymTerm {

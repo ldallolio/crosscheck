@@ -866,3 +866,12 @@ through its hints). Evaluated at the ends of the ranges, the bounds found withou
 - a number was the sum of the terms' largest values, though `max(0, x)` and `max(0, -x)` are never
   large together. It is now the largest value of the sum (over every set of at most six terms), tried
   first. `Fig8a` 30,003 to 6,016 with both.
+
+The first version lost two programs to the one-hour limit of the regression runs. `jama_ex6`: the proof
+of the number, and that of the entry, searched among the products of all the facts, the ranges included,
+for hours. The number of a bound with products is now written down from each factor's largest value
+(`constantLeaf`), and the entry's comparisons keep their proofs, the premises renumbered
+(`withPremises`). `analyse_other`: the second search made every attempt again; when there is a
+certificate already it now makes the first one only. Still open: `Piecewise` is found by a linear search
+of about 17 s whose emergency stop is 20 s of processor time (`kLinearSeconds`), so a busy machine loses
+it.

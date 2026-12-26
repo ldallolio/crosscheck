@@ -775,29 +775,6 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
   return verified(t);
 }
 
-/// A leaf with every term of `A` telescoped, else with the needed ones only: with large
-/// coefficients the solver finds no small weights for terms that the comparison does not need
-/// (`2000 <= 2000 + max(0, 3520528500 (n - k)) + ...`, TPDB `CPU2006_analyse_other`).
-std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
-  if (auto t = leafWith(cx, dec, false)) return t;
-  const std::string why = cx.why;
-  const std::optional<Lin> rest = cx.rest;
-  if (auto t = leafWith(cx, dec, true)) return t;
-  // last, products of three factors or more: also any one premise times the signs (`n g^2 = g^3`
-  // from `n = g`; `i g^2 <= (m - 1) g^2` from `i < m`)
-  std::size_t deg = 0;
-  for (const PPotC* p : {&cx.A, &cx.B})
-    for (const auto& [q, fs] : p->ts) deg = std::max(deg, fs.size());
-  if (deg >= 3) {
-    gPremProducts = true;
-    auto t = leafWith(cx, dec, false);
-    gPremProducts = false;
-    if (t) return t;
-  }
-  cx.why = why, cx.rest = rest;
-  return nullptr;
-}
-
 /// The sign of `e` proved from the facts of a case (Lean `CaseTree.fix`): a Farkas certificate of
 /// `-f <= 0`, `f` being `e` or `-e`, as `n f + r = sum c * facts` (a constant term on the empty
 /// product). None if the sign does not follow.
@@ -818,6 +795,121 @@ std::shared_ptr<CaseTreeC> fixSign(const Ctx& cx, const Dec& dec, const Lin& e, 
   addTo(lhs, {}, static_cast<__int128>(t->r));
   if (lhs != combination(facts, t->cs)) return nullptr;
   return t;
+}
+
+/// A leaf where the larger potential is a number and the smaller has products: written down, without a
+/// search. Each factor `f` of a product is at most its largest value `M` under the premises, proved first
+/// (a `fix` node of `M - f >= 0`), and `M1 M2 - f1 f2 = (M1 - f1) f2 + M1 (M2 - f2)`; what is left, the
+/// terms of one factor against the rest of the number, is linear.
+std::shared_ptr<const CaseTreeC> constantLeaf(const Ctx& cx, const Dec& dec) {
+  constexpr __int128 kMax = static_cast<__int128>(1) << 62;
+  if (!cx.A.ts.empty() ||
+      std::none_of(cx.B.ts.begin(), cx.B.ts.end(), [](const auto& t) { return t.second.size() > 1; }))
+    return nullptr;
+  Dec d2 = dec;
+  std::vector<std::shared_ptr<CaseTreeC>> chain;
+  __int128 left = static_cast<__int128>(cx.A.k) - cx.w - cx.B.k;
+  Poly line;  // the terms of one factor
+  struct Prod {
+    __int128 q;
+    std::vector<Lin> fs, gap;  // the factors, `M - f` for each
+    std::vector<__int128> top;
+  };
+  std::vector<Prod> prods;
+  for (const auto& [q, fs] : cx.B.ts) {
+    bool zero = q == 0;
+    for (const Lin& f : fs) {
+      const bool* s = lookup(dec, f);
+      if (!s) return nullptr;
+      zero = zero || !*s;
+    }
+    if (zero) continue;
+    if (fs.size() == 1) {
+      line = add(line, linPoly(fs[0]), static_cast<__int128>(q));
+      continue;
+    }
+    Prod p{static_cast<__int128>(q), fs, {}, {}};
+    __int128 v = p.q;
+    for (const Lin& f : fs) {
+      const std::optional<std::int64_t> u = supOf(cx.P, f);
+      if (!u) return nullptr;
+      const std::int64_t m = std::max<std::int64_t>(0, *u);
+      Lin g = negLin(f);
+      if (__builtin_add_overflow(g.c, m, &g.c)) return nullptr;
+      if (!lookup(d2, g)) {
+        std::shared_ptr<CaseTreeC> t = fixSign(cx, d2, g, true);
+        if (!t) return nullptr;
+        chain.push_back(t);
+        d2.insert(d2.begin(), {g, true});
+      }
+      p.gap.push_back(g);
+      p.top.push_back(m);
+      if (m != 0 && v > kMax / m) return nullptr;
+      v *= m;
+    }
+    left -= v;
+    prods.push_back(std::move(p));
+  }
+  if (left < 0) return nullptr;
+  const std::optional<Lin> rest = polyLin(add(constant(left), line, -1));
+  if (!rest) return nullptr;
+  const std::optional<LinCert> lc = linCert(cx, d2, *rest);
+  if (!lc) return nullptr;
+  auto t = std::make_shared<CaseTreeC>();
+  t->kind = CaseTreeC::Leaf;
+  t->n = lc->n;
+  t->r = lc->r;
+  t->cs = lc->cs;
+  Poly lhs = constant((static_cast<__int128>(cx.A.k) - cx.w - cx.B.k) * lc->n + lc->r);
+  lhs = add(lhs, line, -static_cast<__int128>(lc->n));
+  for (const Prod& p : prods) {
+    __int128 c = p.q * static_cast<__int128>(lc->n);
+    Poly whole = constant(c);
+    for (const Lin& f : p.fs) whole = mul(whole, linPoly(f));
+    lhs = add(lhs, whole, -1);
+    for (std::size_t i = 0; i < p.fs.size() && c != 0; ++i) {
+      if (c > kMax) return nullptr;  // (the weights are 64 bits)
+      std::vector<std::size_t> idx;
+      for (std::size_t j = i; j < p.fs.size(); ++j) {
+        const auto at = posFact(d2, j == i ? p.gap[j] : p.fs[j]);
+        if (!at) return nullptr;
+        idx.push_back(cx.P.size() + *at);
+      }
+      t->cs.push_back({static_cast<std::uint64_t>(c), idx});
+      c *= p.top[i];
+    }
+  }
+  if (lhs != combination(caseFacts(cx.P, d2, cx.aFactors), t->cs)) return nullptr;
+  std::shared_ptr<const CaseTreeC> r = t;
+  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+    (*it)->pos = r;
+    r = *it;
+  }
+  return r;
+}
+
+/// A leaf with every term of `A` telescoped, else with the needed ones only: with large
+/// coefficients the solver finds no small weights for terms that the comparison does not need
+/// (`2000 <= 2000 + max(0, 3520528500 (n - k)) + ...`, TPDB `CPU2006_analyse_other`).
+std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
+  if (auto t = constantLeaf(cx, dec)) return t;
+  if (auto t = leafWith(cx, dec, false)) return t;
+  const std::string why = cx.why;
+  const std::optional<Lin> rest = cx.rest;
+  if (auto t = leafWith(cx, dec, true)) return t;
+  // last, products of three factors or more: also any one premise times the signs (`n g^2 = g^3`
+  // from `n = g`; `i g^2 <= (m - 1) g^2` from `i < m`)
+  std::size_t deg = 0;
+  for (const PPotC* p : {&cx.A, &cx.B})
+    for (const auto& [q, fs] : p->ts) deg = std::max(deg, fs.size());
+  if (deg >= 3) {
+    gPremProducts = true;
+    auto t = leafWith(cx, dec, false);
+    gPremProducts = false;
+    if (t) return t;
+  }
+  cx.why = why, cx.rest = rest;
+  return nullptr;
 }
 
 /// The premises and signs of a case rounded over the integers: `g p' + c <= 0`, `g` the gcd of the
@@ -999,6 +1091,49 @@ Pot flatten(const std::vector<Lin>& mults, const Pot& A) {
   h.ex.clear();
   for (const auto& t : toPP(mults, h).ts) r.po.push_back(t);
   return r;
+}
+
+/// The least integer `k` with `p |- e <= k`, for `e` over program and logical variables
+/// (the logical variables numbered after the program variables); none if `e` has no largest value.
+std::optional<std::int64_t> supOf(const Assn& p, const Lin& e) {
+  std::size_t n = e.sv.size();
+  for (const Lin& c : p) n = std::max(n, c.sv.size());
+  auto flat = [&](const Lin& l) {
+    Vec v = l.sv;
+    v.resize(n, 0);
+    v.insert(v.end(), l.lv.begin(), l.lv.end());
+    return v;
+  };
+  Assn q;
+  for (const Lin& c : p) q.push_back(Lin{flat(c), {}, c.c});
+  return upperBound(q, PExp{flat(e), e.c});
+}
+
+std::shared_ptr<const CaseTreeC> withPremises(const std::shared_ptr<const CaseTreeC>& t, const Assn& from,
+                                              const Assn& to, std::uint64_t more) {
+  if (!t || to.size() < from.size()) return nullptr;
+  std::vector<std::size_t> at;
+  for (const Lin& p : from) {
+    const auto it = std::find_if(to.begin(), to.end(), [&](const Lin& o) { return sameLin(o, p); });
+    if (it == to.end()) return nullptr;
+    at.push_back(static_cast<std::size_t>(it - to.begin()));
+  }
+  std::function<std::shared_ptr<const CaseTreeC>(const CaseTreeC&)> again =
+      [&](const CaseTreeC& o) -> std::shared_ptr<const CaseTreeC> {
+    auto r = std::make_shared<CaseTreeC>(o);
+    // (the signs, the atoms' facts and the quotients' come after the premises)
+    for (auto& [c, idx] : r->cs)
+      for (std::size_t& i : idx) i = i < at.size() ? at[i] : i + (to.size() - from.size());
+    if (o.kind == CaseTreeC::Leaf && more != 0) {
+      std::uint64_t c = 0;
+      if (!o.big.empty() || __builtin_mul_overflow(o.n, more, &c)) return nullptr;
+      r->cs.push_back({c, {}});
+    }
+    for (auto* side : {&r->pos, &r->neg})
+      if (*side && !(*side = again(**side))) return nullptr;
+    return r;
+  };
+  return again(*t);
 }
 
 std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,

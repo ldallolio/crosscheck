@@ -33,3 +33,12 @@ CROSSCHECK_REALTIME void toward(CROSSCHECK_RANGE(-1000, 1000) int x) {
     else x++;
   }
 }
+// two nested loops over four ranges: without the ranges a bound with a product, whose number is proved
+// without a search among the products of the ranges (which took hours for TPDB `jama_ex6`, one loop
+// deeper); the lower of it and the bound found with the ranges is kept
+CROSSCHECK_REALTIME void grid(CROSSCHECK_RANGE(-1000, 1000) int a, CROSSCHECK_RANGE(-1000, 1000) int b,
+                              CROSSCHECK_RANGE(-1000, 1000) int c, CROSSCHECK_RANGE(-1000, 1000) int d) {
+  for (int i = a; i <= b; i++)
+    for (int j = c; j <= d; j++) {
+    }
+}
