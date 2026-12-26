@@ -494,4 +494,19 @@ theorem exPolyCmp_checks : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 1) exPolyA [
 /-- Refused: passing `2 max(0, m)` for an iteration that frees only `max(0, m)`. -/
 theorem exPolyCmp_rejected : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 2) exPolyA [] [] exTree = false := by decide
 
+/-- `q · d ≤ x` for `q = ⌊x / d⌋`, `x ≥ 0`, `d ≥ 1` (`x`, `d`, `q` the variables 0, 1, 2): the
+    products of a quotient and its denominator (`quotFacts`). -/
+def exQuotTree : CaseTree :=
+  .fix ⟨[1], [], 0⟩ true 1 0 [(1, [0])] (.fix ⟨[0, 0, 1], [], 0⟩ true 1 0 [(1, [5])]
+    (.fix ⟨[0, 1], [], 0⟩ true 1 0 [(1, [1]), (1, [])] (.leaf 1 0 [(1, [6]), (1, [8])])))
+
+theorem exQuot_checks : polyCheck [⟨[-1], [], 0⟩, ⟨[0, -1], [], 1⟩] 0
+    ⟨0, [(1, [⟨[0, 0, 1], [], 0⟩, ⟨[0, 1], [], 0⟩])]⟩ ⟨0, [(1, [⟨[1], [], 0⟩])]⟩
+    [⟨2, ⟨[1], [], 0⟩, ⟨[0, 1], [], 0⟩⟩] [] exQuotTree = true := by decide
+
+/-- Not when `q` is any variable. -/
+theorem exQuot_rejected : polyCheck [⟨[-1], [], 0⟩, ⟨[0, -1], [], 1⟩] 0
+    ⟨0, [(1, [⟨[0, 0, 1], [], 0⟩, ⟨[0, 1], [], 0⟩])]⟩ ⟨0, [(1, [⟨[1], [], 0⟩])]⟩
+    [] [] exQuotTree = false := by decide
+
 end ImperativeOptimization.Checker
