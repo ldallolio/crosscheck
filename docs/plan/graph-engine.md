@@ -843,3 +843,15 @@ Results, all accepted: `fft_bit_reduct` 394,194,920 to 10,377,331, `twoNests` 26
 `butterflies` 149,327 (40,409,615). The last solves the whole nest: 10 rounds of about 512 inner
 steps of cost 7. `marks` (the sieve's loops) 197,490 (280,136): the harmonic sum would need the
 logarithm of the outer counter times `n`, a product of a logarithm that potentials do not have.
+
+**Limits of these retries (2026-12-26).** The first version doubled the CPU time of the kernels, and
+TPDB `analyse_other` with ranges no longer finished within an hour. Nearly all of it was a few linear
+programs on which HiGHS breaks down numerically (up to 10 s per iteration, for minutes, answer
+`Unknown`), while every retry that helped had its large programs end as optimal or infeasible. So a
+retry (`WideScope`) ends: when a program of 5,000 unknowns or more fails numerically before its
+iteration limit; when its programs together have used 1.5e11 iterations times nonzeros (the most
+expensive useful one, `nested_loop`, uses 1.36e11); when ten of its linear searches were stopped by
+the clock. `CROSSCHECK_WIDE_WORK` changes the work, `CROSSCHECK_LP_VERBOSE=1` prints HiGHS's log.
+
+**Known higher bound.** TPDB `xdr3dfcoord` with ranges: 3,022,003, against 1,019,003 before the
+node `whileSz` was retired (the range run had not been repeated then). Not caused by the quotients.
