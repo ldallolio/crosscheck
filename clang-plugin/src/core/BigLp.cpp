@@ -389,7 +389,7 @@ BigLp::Result BigLp::solveScaled(long iterations, double seconds, std::vector<do
     for (int k = start_[i]; k < start_[i + 1]; ++k)
       lp.a_matrix_.value_[static_cast<std::size_t>(k)] *= r[i] * c[static_cast<std::size_t>(index_[static_cast<std::size_t>(k)])];
   Highs h;
-  h.setOptionValue("output_flag", false);
+  h.setOptionValue("output_flag", std::getenv("CROSSCHECK_LP_VERBOSE") != nullptr);  // (debugging: HiGHS's log)
   h.setOptionValue("threads", 1);
   h.setOptionValue("solver", "simplex");
   h.setOptionValue("presolve", "off");

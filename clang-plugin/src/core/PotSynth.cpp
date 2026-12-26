@@ -1844,6 +1844,14 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
   return k;
 }
 
+/// What a linear program of a `WideScope` used, taken from what is left (all of it after a numerical
+/// failure of a large one).
+void chargeWide(const BigLp& lp, BigLp::Result res, long used, long iterLimit) {
+  if (!gWide) return;
+  gWideWork -= static_cast<double>(used) * static_cast<double>(lp.nonzeros());
+  if (res == BigLp::Result::Unknown && used < iterLimit && lp.vars() >= kWideLarge) gWideWork = 0;
+}
+
 /// `lp.solve(...)`, or the answer of the same solve made before in the current `RefitCacheScope`.
 BigLp::Result solveCached(const BigLp& lp, long iterLimit, double seconds, std::vector<double>* x, long* iters,
                           bool* stopped, bool retry, bool* reused, bool interior = false) {
@@ -1872,6 +1880,7 @@ BigLp::Result solveCached(const BigLp& lp, long iterLimit, double seconds, std::
                                      : lp.solve(iterLimit, seconds, &xs, &used, &stop, retry);
   // (a solve stopped by the clock too: analyse_other's 204-shape program ran to the clock three
   // times in one certificate, about 600 s CPU)
+  chargeWide(lp, res, used, iterLimit);
   if (use) {
     if (gRefitCache.nonzeros + lp.nonzeros() > kRefitCacheNonzeros) gRefitCache.clear();
     gRefitCache.solved.emplace(key, RefitSolved{lp, iterLimit, retry, res, xs, used, stop, seconds, interior});
@@ -1897,6 +1906,10 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   auto termOnly = [](const std::vector<Lin>& fs, const std::vector<std::size_t>& xs) {
     return std::all_of(fs.begin(), fs.end(), [&](const Lin& f) { return onlyInXs(f, xs); });
   };
+  if (gWide && gWideWork <= 0) {
+    if (why) *why = "the search gave up";
+    return std::nullopt;
+  }
   // the program (`RefitBuilt`), built here or reused
   const auto t0 = std::chrono::steady_clock::now();
   std::vector<std::vector<Lin>> shapes;
@@ -2908,6 +2921,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // and at most `kFlowWork` iterations times rows: analyse_other's 204-shape program (107,497 rows)
   // ran to the clock, 1,204 s, at 112,815 iterations without an answer; deep1's 87-shape program
   // (32,755 rows) needs 62,564 of its 122,000
+  if (gWide)  // (of the whole retry, `WideScope`)
+    iterLimit = std::min<long>(iterLimit, static_cast<long>(std::max(0.0, gWideWork) / std::max<std::size_t>(lp.nonzeros(), 1)));
   if (gMatchTerms) {
     iterLimit = std::min<long>(kRefitIterations, static_cast<long>(kFlowWork / std::max<std::size_t>(lp.rows(), 1)));
     if (const char* d = std::getenv("CROSSCHECK_MATCH_ITERS")) iterLimit = std::atol(d);
@@ -3136,7 +3151,10 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         std::vector<double> x2;
         long it2 = 0;
         bool st2 = false;
-        again = l2.solveScaled(iterLimit, kRefitSeconds, &x2, &it2, &st2);
+        const long lim = gWide ? std::min<long>(iterLimit, static_cast<long>(std::max(0.0, gWideWork) / std::max<std::size_t>(l2.nonzeros(), 1))) : iterLimit;
+        if (lim <= 0) break;
+        again = l2.solveScaled(lim, kRefitSeconds, &x2, &it2, &st2);
+        chargeWide(l2, again, it2, lim);
         if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
           std::fprintf(stderr, "REFIT %zu product coefficients held at multiples of 1/20%s: %s, %ld iterations\n", held.size(), up ? " (up)" : "",
                        again == BigLp::Result::Optimal ? "optimal" : again == BigLp::Result::Infeasible ? "no solution" : "unknown", it2);
@@ -4819,6 +4837,7 @@ std::optional<LSolution> unpack(const std::string& text) {
 
 std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>(bool&)>& search, bool& none) {
   none = false;
+  if (gWide && gWideStops <= 0) return std::nullopt;
   int fd[2];
   if (pipe(fd) != 0) return std::nullopt;
   const pid_t child = fork();
@@ -4869,7 +4888,7 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
   int status = 0;
   while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
   }
-  if (WIFSIGNALED(status)) noteClockStop(__LINE__);
+  if (WIFSIGNALED(status)) noteClockStop(__LINE__), --gWideStops;
   if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1' && (!WIFEXITED(status) || WEXITSTATUS(status) != 0))
     std::fprintf(stderr, "[lin] search process: %s %d\n", WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;

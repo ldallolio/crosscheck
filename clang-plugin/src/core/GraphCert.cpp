@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -1174,6 +1175,9 @@ constexpr std::size_t kStrideCells = 14;  ///< the quotients of a function
 // the retry of nests of three loops or more with the large product programs (`WideScope`): in it
 // (`gDeep`), and when there is such a nest (`gHasDeep`)
 thread_local bool gDeep = false, gHasDeep = false;
+/// Of all the linear programs of such a retry: iterations times nonzeros (`WideScope`; TPDB
+/// nested_loop needs 1.36e11, the others at most 2.9e10).
+constexpr double kWideWork = 1.5e11;
 constexpr std::uint64_t kPartUnits = 201600;  ///< the divisor of the parts in these retries
 }  // namespace
 
@@ -1190,6 +1194,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
   gHasStride = gHasDeep = false;
+  const std::clock_t start = std::clock();
   // (debugging: only the retries below)
   const char* onlyS = std::getenv("CROSSCHECK_STRIDE_ONLY");
   const char* onlyD = std::getenv("CROSSCHECK_DEEP_ONLY");
@@ -1212,17 +1217,24 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   auto retry = [&](bool& mode, const char* name) {
     std::string whyS;
     std::optional<GraphCertResult> q;
+    double spent = 0;
+    const std::clock_t t0 = std::clock();
     {
       RefitCacheScope refitCache;
       LargeNestScope large;
-      WideScope wide;
+      const char* ww = std::getenv("CROSSCHECK_WIDE_WORK");
+      const double work = ww ? std::atof(ww) : kWideWork;
+      WideScope wide(work);
       mode = true;
       q = graphCertificateOnce(jsource, pre, hints, contracts, &whyS, arrays, nullptr);
       mode = false;
+      spent = work - gWideWork;
     }
     const bool lower = q && lowerThan(*q, r);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
-      std::fprintf(stderr, "[graph] %s: %s\n", name, !q ? whyS.c_str() : lower ? "kept" : "not lower");
+      std::fprintf(stderr, "[graph] %s: %s; work %.3g, %.0f s CPU (the search before: %.0f s)\n", name,
+                   !q ? whyS.c_str() : lower ? "kept" : "not lower", spent,
+                   static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC, static_cast<double>(t0 - start) / CLOCKS_PER_SEC);
     if (lower) r = std::move(q);
   };
   // a loop that steps by a variable amount (`for (i = m; i <= n; i += level)`): again with the

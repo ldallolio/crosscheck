@@ -25,6 +25,8 @@ namespace crosscheck::cert {
 
 thread_local bool gEqProducts = false;
 thread_local bool gWide = false;
+thread_local double gWideWork = 0;
+thread_local int gWideStops = 0;
 static thread_local bool gPremProducts = false;  ///< a leaf's last attempt: also any one premise times signs
 
 namespace {

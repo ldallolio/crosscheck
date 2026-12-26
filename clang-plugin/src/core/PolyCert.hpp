@@ -43,10 +43,22 @@ struct EqProductsScope {
 /// retries on deep nests; always with quotients): products of three facts in the proofs, chosen by a
 /// linear program, exact weights of any size, answers solved with room and rounded.
 extern thread_local bool gWide;
+/// All its linear programs together may use `work` iterations times nonzeros (`gWideWork`: what is
+/// left), so that a retry that finds nothing ends after a time that does not depend on the machine.
+/// A numerical failure of a large one (`kWideLarge`) spends all of it: the simplex then makes an
+/// iteration in up to ten seconds, and no such retry found anything afterwards (TPDB NO_04 with
+/// input ranges: 4,719 s, most of it in such solves). `gWideStops`: how many more linear searches
+/// may be stopped by their clock before the retry makes none (TACLeBench `fft_bit_reduct` finds its
+/// potential after six or seven).
+extern thread_local double gWideWork;
+extern thread_local int gWideStops;
+constexpr std::size_t kWideLarge = 5000;
 struct WideScope {
   bool old = gWide;
-  WideScope() { gWide = true; }
-  ~WideScope() { gWide = old; }
+  double oldWork = gWideWork;
+  int oldStops = gWideStops;
+  explicit WideScope(double work) { gWide = true, gWideWork = work, gWideStops = 10; }
+  ~WideScope() { gWide = old, gWideWork = oldWork, gWideStops = oldStops; }
   WideScope(const WideScope&) = delete;
   WideScope& operator=(const WideScope&) = delete;
 };
