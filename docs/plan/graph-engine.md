@@ -853,5 +853,16 @@ iteration limit; when its programs together have used 1.5e11 iterations times no
 expensive useful one, `nested_loop`, uses 1.36e11); when ten of its linear searches were stopped by
 the clock. `CROSSCHECK_WIDE_WORK` changes the work, `CROSSCHECK_LP_VERBOSE=1` prints HiGHS's log.
 
-**Known higher bound.** TPDB `xdr3dfcoord` with ranges: 3,022,003, against 1,019,003 before the
-node `whileSz` was retired (the range run had not been repeated then). Not caused by the quotients.
+## Inputs with ranges (2026-12-26)
+
+TPDB `xdr3dfcoord` (an inner loop that moves the outer counter on) had `8 + 19 size` without ranges
+and, with both inputs in `[-1000, 1000]`, 3,022,003 (1,019,003 until the node `whileSz` was retired,
+through its hints). Evaluated at the ends of the ranges, the bounds found without them were lower for
+47 of about 260 functions. Two causes, neither particular to a program:
+- the constant limits mislead the search, which then minimizes one number. It now runs again without
+  them, and its certificate is moved under the full precondition: only the entry's weakenings and the
+  number are proved again, so the checker is unchanged. `xdr3dfcoord` 19,008; `Podelski-Rybalchenko
+  VMCAI2004-Ex1` 83,996,004 to 38,008; numbers for `Amir-Minimum` and `MenloPark`, which had none.
+- a number was the sum of the terms' largest values, though `max(0, x)` and `max(0, -x)` are never
+  large together. It is now the largest value of the sum (over every set of at most six terms), tried
+  first. `Fig8a` 30,003 to 6,016 with both.

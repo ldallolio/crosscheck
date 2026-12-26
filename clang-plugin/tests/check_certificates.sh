@@ -777,6 +777,33 @@ for m in down bound quot noden; do
   if "$checker" "$out/glm_$m.json" | grep -q '^ACCEPTED'; then echo "logarithm mutation $m accepted"; exit 1; fi
 done
 
+# Inputs with ranges (input_ranges.cpp): bounds over the inputs with their numbers under the ranges.
+# Must be rejected: the number lowered, the ranges taken out of the precondition.
+"$tool" --all --opt=minic --opt=pot-certificates="$out/rng.pot.json" \
+  --opt=graph-certificates="$out/g_rng.json" "$(dirname "$0")/certificates/input_ranges.cpp" -- -std=c++20 -I"$inc" "$@" \
+  >/dev/null 2>&1 || true
+"$checker" "$out/g_rng.json" >"$out/g_rng.chk" || { cat "$out/g_rng.chk"; echo "a graph certificate of input_ranges.cpp rejected"; exit 1; }
+python3 - "$out" <<'PY'
+import copy, json, re, sys
+out = sys.argv[1]
+chk = open(f"{out}/g_rng.chk").read()
+for f, limit in (("advance", 25000), ("toward", 7100)):
+    m = re.search(rf"^ACCEPTED {f}: graph certificate .*at most (\d+)", chk, re.M)
+    if not m or int(m.group(1)) > limit:
+        sys.exit(f"{f}: no graph certificate at most {limit}:\n{chk}")
+d = json.load(open(f"{out}/g_rng.json"))
+c0 = next(c for c in d["certificates"] if c["function"] == "advance")
+low, free = copy.deepcopy(c0), copy.deepcopy(c0)
+low["numeric"]["bound"] = int(low["numeric"]["bound"]) - 1
+free["pre"] = [e for e in free["pre"] if abs(int(e.get("c", 0))) < 1000]
+assert len(free["pre"]) < len(c0["pre"])
+for name, c in (("low", low), ("free", free)):
+    json.dump({**d, "certificates": [c]}, open(f"{out}/g_rng_{name}.json", "w"))
+PY
+for m in low free; do
+  if "$checker" "$out/g_rng_$m.json" | grep -q '^ACCEPTED'; then echo "input range mutation $m accepted"; exit 1; fi
+done
+
 # Quotients by a variable (Lean `Cell.den`, `QuotRule`, `quotFacts`): the functions of strides.cpp,
 # far below what a constant step gives. Must be rejected: the bound lowered, the rule of one step
 # claiming one more iteration, a quotient's denominator or numerator changed, the quotients taken for

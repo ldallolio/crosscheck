@@ -6362,6 +6362,8 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
 
 namespace {
 
+Lin lgComb(const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k);  // `ka a + kc c + k`, below
+
 /// The least integer `k` with `p |- e <= k`, for `e` over program and logical variables
 /// (the logical variables numbered after the program variables); none if `e` has no largest value.
 std::optional<std::int64_t> supOf(const Assn& p, const Lin& e) {
@@ -6391,6 +6393,45 @@ std::optional<std::uint64_t> supPot(const Assn& p, const Pot& B) {
     if (t > kNumericMax) return std::nullopt;
   }
   return static_cast<std::uint64_t>(t);
+}
+
+constexpr std::size_t kJointTerms = 6;  ///< terms whose largest sum is found over every set of them
+
+/// The largest value of the sum of `q * max(0, e)` over the terms `(q, e)` under `p`: that of the sum of
+/// the `q e` of some set of them (terms that are never large together, as `x` and `-x`, count once);
+/// `each`, the sum of the terms' own largest values, when there are too many or a number does not fit.
+std::uint64_t supSum(const Assn& p, const std::vector<std::pair<std::uint64_t, Lin>>& ts, std::uint64_t each) {
+  std::vector<std::pair<std::int64_t, Lin>> open;  // the terms that are positive somewhere
+  std::uint64_t fixed = 0;
+  for (const auto& [q, e] : ts) {
+    if (!q) continue;
+    const std::optional<std::int64_t> u = supOf(p, e);
+    if (!u) return each;
+    if (*u <= 0) continue;
+    const bool constant = std::all_of(e.sv.begin(), e.sv.end(), [](std::int64_t c) { return c == 0; }) &&
+                          std::all_of(e.lv.begin(), e.lv.end(), [](std::int64_t c) { return c == 0; });
+    if (constant) {
+      fixed += q * static_cast<std::uint64_t>(e.c);
+      continue;
+    }
+    if (q > (std::uint64_t(1) << 40)) return each;
+    for (const auto* v : {&e.sv, &e.lv})
+      for (const std::int64_t c : *v)
+        if (c > (std::int64_t(1) << 20) || c < -(std::int64_t(1) << 20)) return each;
+    if (e.c > (std::int64_t(1) << 20) || e.c < -(std::int64_t(1) << 20)) return each;
+    open.push_back({static_cast<std::int64_t>(q), e});
+  }
+  if (open.size() < 2 || open.size() > kJointTerms) return each;
+  std::uint64_t best = 0;
+  for (std::size_t set = 1; set < (std::size_t(1) << open.size()); ++set) {
+    Lin e;
+    for (std::size_t i = 0; i < open.size(); ++i)
+      if (set >> i & 1) e = lgComb(e, 1, open[i].second, open[i].first, 0);
+    const std::optional<std::int64_t> u = supOf(p, e);
+    if (!u) return each;
+    if (*u > 0) best = std::max(best, static_cast<std::uint64_t>(*u));
+  }
+  return std::min(each, fixed + best);
 }
 
 /// `B <= N` under `p` (Lean `potLeT p 0 B ⟨N, []⟩`): a tree of cases.
@@ -6551,12 +6592,23 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
     }
     if (N > (static_cast<unsigned __int128>(1) << 62)) return std::nullopt;
     const std::uint64_t n = static_cast<std::uint64_t>(N);
-    PPotC K;
-    K.k = n;
-    std::shared_ptr<const CaseTreeC> t = polyCertificate(pre, 0, toPP({}, A), K);
-    if (!t) return std::nullopt;
-    qc.poly = t;
-    return std::make_pair(n, std::move(qc));
+    // first the terms of one factor at the largest value of their sum
+    std::vector<std::pair<std::uint64_t, Lin>> linear;
+    std::uint64_t each = 0;
+    for (const Lin& e : A.es) linear.push_back({1, e});
+    for (const auto& [q, fs] : A.po)
+      if (fs.size() == 1) linear.push_back({q, fs[0]});
+    for (const auto& [q, e] : linear) each += q * *top(e);
+    for (const std::uint64_t m : {n - each + supSum(pre, linear, each), n}) {
+      PPotC K;
+      K.k = m;
+      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(pre, 0, toPP({}, A), K)) {
+        qc.poly = t;
+        return std::make_pair(m, std::move(qc));
+      }
+      if (m == n) break;
+    }
+    return std::nullopt;
   }
   // An exponential term `b^max(0, e) p`: at most `b^E p` where the precondition gives `e <= E`
   // (Lean `split _ (some (E, _))`), `b^E` at most a million; a term with `p = 0` is `0`.
@@ -6586,11 +6638,16 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
   base.es.insert(base.es.end(), released.es.begin(), released.es.end());  // Lean `exRelB`
   const std::optional<std::uint64_t> N = supPot(pre, base);
   if (!N) return std::nullopt;
-  std::shared_ptr<const CaseTreeC> c = belowConstant(pre, base, *N);
+  std::uint64_t n = *N;
+  std::vector<std::pair<std::uint64_t, Lin>> linear;
+  for (const Lin& e : base.es) linear.push_back({1, e});
+  n = base.k + supSum(pre, linear, *N - base.k);
+  std::shared_ptr<const CaseTreeC> c = belowConstant(pre, base, n);
+  if (!c && n != *N) n = *N, c = belowConstant(pre, base, n);
   if (!c) return std::nullopt;
   if (qc.ex.empty()) qc.poly = c;  // no exponential term: the comparison as polynomials
   else qc.base = c;
-  return std::make_pair(*N, std::move(qc));
+  return std::make_pair(n, std::move(qc));
 }
 
 }  // namespace crosscheck::cert

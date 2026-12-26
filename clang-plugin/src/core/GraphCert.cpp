@@ -1175,6 +1175,8 @@ constexpr std::size_t kStrideCells = 14;  ///< the quotients of a function
 // the retry of nests of three loops or more with the large product programs (`WideScope`): in it
 // (`gDeep`), and when there is such a nest (`gHasDeep`)
 thread_local bool gDeep = false, gHasDeep = false;
+// whether the graph searched last has a loop
+thread_local bool gHasLoop = false;
 /// Of all the linear programs of such a retry: iterations times nonzeros (`WideScope`; TPDB
 /// nested_loop needs 1.36e11, the others at most 2.9e10).
 constexpr double kWideWork = 1.5e11;
@@ -1189,11 +1191,62 @@ static std::optional<GraphCertResult> graphCertificateSearch(const std::string& 
                                                              const std::vector<std::optional<CallSummary>>& contracts,
                                                              std::string* why, const ArraysC* arrays, const RecCtxC* rec);
 
+namespace {
+/// Whether `e <= 0` only gives one variable a constant limit of 2 or more (an input's range; the signs
+/// and the equality of a parameter with its logical variable are kept).
+bool isRangeFact(const Lin& e) {
+  std::size_t n = 0;
+  for (const auto* v : {&e.sv, &e.lv})
+    for (const std::int64_t q : *v) n += q != 0;
+  return n == 1 && (e.c > 1 || e.c < -1);
+}
+
+/// The certificate `q`, found from a precondition whose facts all follow from `pre`, as a certificate
+/// from `pre`: every leaf of the entry's tree is a weakening (Lean `leafOk`), whose premises are proved
+/// from `pre` instead, and the number is that of `q`'s bound under `pre`. None if some part has no proof
+/// (or `q` has arrays, whose facts these proofs would need).
+std::optional<GraphCertResult> underPrecondition(GraphCertResult q, const Assn& pre) {
+  if (q.arrays) return std::nullopt;
+  const auto nb = numericBound(pre, q.cert.bound);
+  if (!nb) return std::nullopt;
+  // a divisor `d`: the number `N` with `bound <= d N`, the slack added to the bound
+  const std::uint64_t d = q.cert.scale, N = nb->first / d + (nb->first % d != 0);
+  if (N > (std::uint64_t(1) << 62) / d) return std::nullopt;
+  q.cert.bound.k += d * N - nb->first;
+  q.numeric = numericBound(pre, q.cert.bound);
+  if (!q.numeric || q.numeric->first != d * N) return std::nullopt;
+  q.numeric->first = N;
+  std::function<std::shared_ptr<const GTreeC>(const std::shared_ptr<const GTreeC>&)> again =
+      [&](const std::shared_ptr<const GTreeC>& t) -> std::shared_ptr<const GTreeC> {
+    if (!t) return nullptr;
+    auto u = std::make_shared<GTreeC>(*t);
+    if (t->kind == GTreeC::Split) {
+      u->t = again(t->t);
+      u->f = again(t->f);
+      return u->t && u->f ? u : nullptr;
+    }
+    if (!t->cert || t->cert->kind != PNode::Weaken) return nullptr;
+    PNode n = *t->cert;
+    std::optional<std::vector<Farkas>> ps = farkasAll(pre, n.pre);
+    std::optional<QCert> c = potLeCert(pre, 0, n.pot, q.cert.bound);
+    if (!ps || !c) return nullptr;
+    n.certsPre = std::move(*ps);
+    n.cert = std::move(*c);
+    u->cert = std::make_shared<const PNode>(std::move(n));
+    return u;
+  };
+  q.cert.entry = again(q.cert.entry);
+  if (!q.cert.entry) return std::nullopt;
+  q.cert.pre = pre;
+  return q;
+}
+}  // namespace
+
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
-  gHasStride = gHasDeep = false;
+  gHasStride = gHasDeep = gHasLoop = false;
   const std::clock_t start = std::clock();
   // (debugging: only the retries below)
   const char* onlyS = std::getenv("CROSSCHECK_STRIDE_ONLY");
@@ -1214,6 +1267,32 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     }
     return strict;
   };
+  // The inputs' ranges mislead the search (it minimizes one number, and the constant limits offer
+  // cheaper-looking terms than the inputs): again without them, the number then proved under them.
+  // Kept when lower.
+  if (!rec && (!arrays || arrays->empty()) && !onlyS && !onlyD && gHasLoop && !std::getenv("CROSSCHECK_NO_RANGE_FREE")) {
+    Assn weaker;
+    for (const Lin& e : pre)
+      if (!isRangeFact(e)) weaker.push_back(e);
+    if (weaker.size() < pre.size()) {
+      const std::clock_t t0 = std::clock();
+      const bool stride = gHasStride, deep = gHasDeep;
+      std::string whyF;
+      std::optional<GraphCertResult> q = graphCertificateSearch(jsource, weaker, hints, contracts, &whyF, arrays, rec);
+      gHasStride = stride, gHasDeep = deep;
+      if (q) {
+        q = underPrecondition(std::move(*q), pre);
+        if (!q) whyF = "no number under the ranges";
+      }
+      const bool lower = q && lowerThan(*q, r);
+      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[graph] without the ranges: %s (%llu against %llu); %.0f s CPU (the search before: %.0f s)\n",
+                     !q ? whyF.c_str() : lower ? "kept" : "not lower", q ? (unsigned long long)q->numeric->first : 0ull,
+                     r && r->numeric ? (unsigned long long)r->numeric->first : 0ull,
+                     static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC, static_cast<double>(t0 - start) / CLOCKS_PER_SEC);
+      if (lower) r = std::move(q);
+    }
+  }
   auto retry = [&](bool& mode, const char* name) {
     std::string whyS;
     std::optional<GraphCertResult> q;
@@ -1401,6 +1480,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   // the loops around each edge (0: none), by nesting: the components of the graph, then those of
   // each component without its head (the node entered from outside), and so on (Bourdoncle)
   std::vector<int> edgeDepth(gb.es.size(), 0);
+  for (const std::size_t n : sccSize) gHasLoop = gHasLoop || n > 1;
   std::vector<int> edgeLoop(gb.es.size(), -1);  // the innermost loop of each edge (index in `loopNodes`)
   std::vector<std::vector<bool>> loopNodes;     // the nodes of each loop, its head included
   {
