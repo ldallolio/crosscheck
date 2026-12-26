@@ -41,6 +41,7 @@ def PCmd.toCmd : PCmd → Cmd ℕ Env
   | .frame xs _ _ _ _ _ c => Cmd.frame (restore xs) c.toCmd
   | .read w x a e _ => Cmd.atom w (fun s t => t = Function.update s x (s (arrCode a (e.eval s))))
   | .arrFact _ _ _ _ _ => Cmd.skip
+  | .quotFact _ _ => Cmd.skip
   | .dead _ c => c.toCmd
   | .weaken _ _ _ _ _ _ _ _ c => c.toCmd
 
@@ -196,7 +197,7 @@ theorem ppVal_toPP (A : QPot) (hA : A.ex = []) (hL : A.lg = []) (ρ s : Env) :
 theorem potLeT_sound {P : List Lin} {w : ℕ} {B A : Pot} {t : CaseTree}
     (h : potLeT P w B A t = true) {ρ s : Env} (hP : holds P ρ s) :
     w + potVal B ρ s ≤ potVal A ρ s := by
-  have := polyCheck_sound hP t [] (fun d hd => by simp at hd) h
+  have := polyCheck_sound hP (quotsOk_nil ρ s) t [] (fun d hd => by simp at hd) h
   simp only [Pot.toPP] at this
   rw [ppVal_toPP _ rfl rfl, ppVal_toPP _ rfl rfl] at this
   simpa [qVal, exVal, tsVal, lgVal] using this
@@ -290,15 +291,15 @@ theorem qLeExp_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
   simp only [qVal, potVal]
   omega
 
-theorem qLe0_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
-    (h : qLe0 P w B A c = true) (hBl : B.lg = []) (hAl : A.lg = []) {ρ s : Env} (hP : holds P ρ s) :
-    w + qVal B ρ s ≤ qVal A ρ s := by
+theorem qLe0_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert} {qs : List Quot}
+    (h : qLe0 P w B A c qs = true) (hBl : B.lg = []) (hAl : A.lg = []) {ρ s : Env} (hP : holds P ρ s)
+    (hq : QuotsOk qs ρ s) : w + qVal B ρ s ≤ qVal A ρ s := by
   unfold qLe0 at h
   cases hc : c.poly with
   | some tree =>
     simp only [hc, Bool.and_eq_true, List.isEmpty_iff] at h
     obtain ⟨⟨hB, hA⟩, ht⟩ := h
-    have := polyCheck_sound hP tree [] (fun d hd => by simp at hd) ht
+    have := polyCheck_sound hP hq tree [] (fun d hd => by simp at hd) ht
     rwa [ppVal_toPP B hB hBl, ppVal_toPP A hA hAl] at this
   | none =>
     simp only [hc, Bool.and_eq_true, List.isEmpty_iff] at h
@@ -514,13 +515,14 @@ theorem lgLe_sound {P : List Lin} {ρ s : Env} (hP : holds P ρ s) :
 
 /-- **Comparison of potentials** (Paper I `prop:pot-poly`, `prop:pot-exp`, with logarithmic terms):
     the logarithmic terms (`lgLe`), then the rest (`qLe0`). -/
-theorem qLe_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
-    (h : qLe P w B A c = true) {ρ s : Env} (hP : holds P ρ s) :
+theorem qLeQ_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert} {qs : List Quot}
+    (h : qLe P w B A c qs = true) {ρ s : Env} (hP : holds P ρ s)
+    (hq : QuotsOk qs ρ s) :
     w + qVal B ρ s ≤ qVal A ρ s := by
   unfold qLe at h
   simp only [Bool.and_eq_true] at h
   have hl := lgLe_sound hP B.lg A.lg c.lg h.1
-  have h0 := qLe0_sound h.2 rfl rfl hP
+  have h0 := qLe0_sound h.2 rfl rfl hP hq
   have hn : lgVal ([] : List LgTerm) ρ s = 0 := by simp [lgVal]
   simp only [qVal, potVal, hn] at h0
   simp only [qVal, potVal]
@@ -588,17 +590,23 @@ theorem holds_cons_iff (e : Lin) (A : List Lin) (ρ s : Env) :
     · exact h1
     · exact h2 x hx
 
-theorem exitAll_sound {P : List Lin} {w : ℕ} {B A : QPot} {ρ s : Env} (hP : holds P ρ s) :
-    ∀ (gs : List PExp) (cs : List QCert), exitAll P w B A gs cs = true →
+theorem exitAll_sound {P : List Lin} {w : ℕ} {B A : QPot} {qs : List Quot} {ρ s : Env}
+    (hP : holds P ρ s) (hq : QuotsOk qs ρ s) :
+    ∀ (gs : List PExp) (cs : List QCert), exitAll P w B A gs cs qs = true →
       gs.all (fun e => decide (e.eval s ≤ 0)) = false → w + qVal B ρ s ≤ qVal A ρ s
   | [], _, _, h => by simp at h
   | _ :: _, [], h, _ => by simp [exitAll] at h
   | g :: gs, c :: cs, h, hg => by
     simp only [exitAll, Bool.and_eq_true] at h
     by_cases h0 : g.eval s ≤ 0
-    · refine exitAll_sound hP gs cs h.2 ?_
+    · refine exitAll_sound hP hq gs cs h.2 ?_
       simpa [h0] using hg
-    · exact qLe_sound h.1 ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hP⟩)
+    · exact qLeQ_sound h.1 ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval]; omega, hP⟩) hq
+
+/-- `qLeQ_sound` without quotients. -/
+theorem qLe_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
+    (h : qLe P w B A c = true) {ρ s : Env} (hP : holds P ρ s) :
+    w + qVal B ρ s ≤ qVal A ρ s := qLeQ_sound h hP (quotsOk_nil ρ s)
 
 /-- The else branch of an equality test: the precondition and the sign of `g` it gives. -/
 theorem holds_eqElse {P : List Lin} {g : PExp} {sgn : Option Bool} {cert : ℕ × List ℕ}
@@ -735,10 +743,15 @@ variable of a cell holds its element of `M` at its index in `s`. -/
 /-- The valuation holds the arrays `M`. -/
 def ArrAgree (M : ℕ → ℤ → ℤ) (s : Env) : Prop := ∀ a j, s (arrCode a j) = M a j
 
-/-- The valuation seen by assertions: the variable of a cell holds its element of `M`. -/
+/-- The value of a cell: its element of `M`, or its quotient. -/
+def Cell.val (M : ℕ → ℤ → ℤ) (c : Cell) (s : Env) : ℤ :=
+  if c.den.isSome then max 0 (c.idx.eval s) / max 1 (c.denE.eval s) else M c.arr (c.idx.eval s)
+
+/-- The valuation seen by assertions: the variable of a cell holds its element of `M` or its
+    quotient. -/
 def view (M : ℕ → ℤ → ℤ) (cs : List Cell) (s : Env) : Env := fun v =>
   match cs.find? (fun c => c.code == v) with
-  | some c => M c.arr (c.idx.eval s)
+  | some c => c.val M s
   | none => s v
 
 /-- The slots of an array property at the index `j`: `j`, then its elements. -/
@@ -791,7 +804,7 @@ theorem find_code {cs : List Cell} (hnd : (cs.map Cell.code).Nodup) {c : Cell} (
       simp [hd, ih hnd.2 hc']
 
 theorem view_cell (M : ℕ → ℤ → ℤ) {cs : List Cell} (hnd : (cs.map Cell.code).Nodup) {c : Cell}
-    (hc : c ∈ cs) (s : Env) : view M cs s c.code = M c.arr (c.idx.eval s) := by
+    (hc : c ∈ cs) (s : Env) : view M cs s c.code = c.val M s := by
   simp only [view, find_code hnd hc]
 
 theorem view_none {M : ℕ → ℤ → ℤ} {cs : List Cell} {s : Env} {v : ℕ}
@@ -848,7 +861,7 @@ theorem PExp.same_eval {a b : PExp} (h : a.same b = true) (s : Env) : a.eval s =
   linarith [h.2]
 
 theorem mem_dep {ac : ACtx} {x : ℕ} {c : Cell} :
-    c ∈ ac.dep x ↔ c ∈ ac.cells ∧ coeff c.idx.sv x ≠ 0 := by
+    c ∈ ac.dep x ↔ c ∈ ac.cells ∧ (coeff c.idx.sv x ≠ 0 ∨ coeff c.denE.sv x ≠ 0) := by
   simp [ACtx.dep, List.mem_filter]
 
 /-- A form that depends on `x` neither directly nor through a cell keeps its value in the view
@@ -874,8 +887,11 @@ theorem eval_view_update_free {ac : ACtx} {x : ℕ} {e : Lin} (h : e.freeA ac x 
       simp only [view, hf]
       have hnd : coeff c.idx.sv x = 0 := by
         by_contra hne
-        exact hi (by rw [← hci]; exact h.2 c (mem_dep.mpr ⟨hc, hne⟩))
-      rw [PExp.eval_update, hnd]; simp
+        exact hi (by rw [← hci]; exact h.2 c (mem_dep.mpr ⟨hc, Or.inl hne⟩))
+      have hnd' : coeff c.denE.sv x = 0 := by
+        by_contra hne
+        exact hi (by rw [← hci]; exact h.2 c (mem_dep.mpr ⟨hc, Or.inr hne⟩))
+      simp only [Cell.val, PExp.eval_update, hnd, hnd', zero_mul, add_zero]
   simp only [Lin.eval, hd]
 
 /-- Valuations that agree outside the distinct points `D`: the value differs by the
@@ -961,8 +977,11 @@ theorem eval_substA {ac : ACtx} (hwf : ac.wf = true) {x : ℕ} (hx : ac.isCell x
       simp only [view, hf]
       have h0 : coeff c.idx.sv x = 0 := by
         by_contra hne
-        exact hi (List.mem_map.mpr ⟨c, mem_dep.mpr ⟨hc, hne⟩, hci⟩)
-      rw [PExp.eval_update, h0]; simp
+        exact hi (List.mem_map.mpr ⟨c, mem_dep.mpr ⟨hc, Or.inl hne⟩, hci⟩)
+      have h0' : coeff c.denE.sv x = 0 := by
+        by_contra hne
+        exact hi (List.mem_map.mpr ⟨c, mem_dep.mpr ⟨hc, Or.inr hne⟩, hci⟩)
+      simp only [Cell.val, PExp.eval_update, h0, h0', zero_mul, add_zero]
   rw [eval_patch e ρ _ hDnd τ (Function.update σ x v) hagree, List.map_map]
   congr 2
   refine List.map_congr_left (fun c hc => ?_)
@@ -977,17 +996,22 @@ theorem eval_substA {ac : ACtx} (hwf : ac.wf = true) {x : ℕ} (hx : ac.isCell x
   have e1 : Function.update σ x v c.code = σ c.code := Function.update_of_ne (hxσ c hcm) _ _
   have e2 : Function.update σ x v p.code = σ p.code := Function.update_of_ne (hxσ p hpm) _ _
   have e3 : τ c.code = σ p.code := by
-    rw [hτ, view_cell M hnd hcm, hσ, view_cell M hnd hpm, hpp.1]
-    congr 1
-    -- the index of `c` after the assignment is the index of `p` before it
-    have i1 : c.idx.eval (Function.update s x v) = c.idx.eval (Function.update σ x v) := by
-      simp only [PExp.eval]
-      congr 1
-      refine dot_noCell (hidx c hcm) (fun i hi => ?_)
-      by_cases hix : i = x
-      · subst hix; simp
-      · rw [Function.update_of_ne hix, Function.update_of_ne hix, hσ, view_none hi]
-    rw [i1, hv, ← PExp.subst_eval, PExp.same_eval hpp.2, PExp.eval_view (hidx p hpm)]
+    rw [hτ, view_cell M hnd hcm, hσ, view_cell M hnd hpm]
+    -- a form without cells after the assignment is its substitution before it
+    have hsub : ∀ (f : PExp), ac.noCell f.sv = true → ∀ (g : PExp), ac.noCell g.sv = true →
+        (f.subst x a).same g = true → f.eval (Function.update s x v) = g.eval s := by
+      intro f hf g hg hfg
+      have i1 : f.eval (Function.update s x v) = f.eval (Function.update σ x v) := by
+        simp only [PExp.eval]
+        congr 1
+        refine dot_noCell hf (fun i hi => ?_)
+        by_cases hix : i = x
+        · subst hix; simp
+        · rw [Function.update_of_ne hix, Function.update_of_ne hix, hσ, view_none hi]
+      rw [i1, hv, ← PExp.subst_eval, PExp.same_eval hfg, PExp.eval_view hg]
+    have n1 := hidx c hcm
+    have n2 := hidx p hpm
+    simp only [Cell.val, hsub _ n1.1 _ n2.1 hpp.1.1.2, hsub _ n1.2 _ n2.2 hpp.2, hpp.1.2, hpp.1.1.1]
   rw [e1, e2, e3]
 
 theorem posSum_mapL {f : Lin → Lin} {p : Lin → Bool} {es : List Lin} (h : es.all p = true)
@@ -1065,15 +1089,25 @@ theorem eval_view_frame {ac : ACtx} {xs : List ℕ} {e : Lin}
       have hc := List.mem_of_find?_eq_some hf
       have hci : c.code = i := by simpa using List.find?_some hf
       simp only [view, hf]
-      congr 1
-      simp only [PExp.eval]
-      congr 1
-      apply dot_congr
-      intro k
-      by_cases hk : coeff c.idx.sv k = 0
-      · exact Or.inl hk
-      right
-      exact ht k (fun hx => hi (by rw [← hci]; exact (hfree k hx).2 c (mem_dep.mpr ⟨hc, hk⟩)))
+      have h1 : c.idx.eval t = c.idx.eval s := by
+        simp only [PExp.eval]
+        congr 1
+        apply dot_congr
+        intro k
+        by_cases hk : coeff c.idx.sv k = 0
+        · exact Or.inl hk
+        right
+        exact ht k (fun hx => hi (by rw [← hci]; exact (hfree k hx).2 c (mem_dep.mpr ⟨hc, Or.inl hk⟩)))
+      have h2 : c.denE.eval t = c.denE.eval s := by
+        simp only [PExp.eval]
+        congr 1
+        apply dot_congr
+        intro k
+        by_cases hk : coeff c.denE.sv k = 0
+        · exact Or.inl hk
+        right
+        exact ht k (fun hx => hi (by rw [← hci]; exact (hfree k hx).2 c (mem_dep.mpr ⟨hc, Or.inr hk⟩)))
+      simp only [Cell.val, h1, h2]
   simp only [Lin.eval, hd]
 
 theorem holds_frameOfA {ac : ACtx} {xs : List ℕ} {P : List Lin} {M : ℕ → ℤ → ℤ} {ρ s t : Env}
@@ -1135,12 +1169,153 @@ theorem slots_env {ac : ACtx} (hnd : (ac.cells.map Cell.code).Nodup) {pr : ArrPr
         rwa [List.getElem_zip, hao] at this
       obtain ⟨c, hc, hcond⟩ := List.any_eq_true.mp (hall _ hz)
       simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-      obtain ⟨⟨hcode, harr⟩, hsame⟩ := hcond
+      obtain ⟨⟨⟨hden, hcode⟩, harr⟩, hsame⟩ := hcond
       have : instEnv (slotExps t cs) (view M ac.cells s) (m + 1) = view M ac.cells s cs[m] := by
         simp [instEnv, slotExps, List.getElem?_eq_getElem hm', PExp.eval, dot_unit]
-      rw [this, ← hcode, view_cell M hnd hc, harr, PExp.same_eval hsame]
+      rw [this, ← hcode, view_cell M hnd hc, Cell.val, ite_eq_right (by simpa using hden), harr, PExp.same_eval hsame]
       simp only [PExp.eval]
       ring_nf
+
+/-- In the view, the variables of the quotient cells hold their quotients. -/
+theorem quots_view {ac : ACtx} (hwf : ac.wf = true) (ρ : Env) (M : ℕ → ℤ → ℤ) (s : Env) :
+    QuotsOk ac.quots ρ (view M ac.cells s) := by
+  intro z hz
+  simp only [ACtx.wf, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hwf
+  obtain ⟨hnd, hidx⟩ := hwf
+  simp only [ACtx.quots, List.mem_filterMap, Option.map_eq_some_iff] at hz
+  obtain ⟨c, hc, d, hd, rfl⟩ := hz
+  have hn := hidx c hc
+  have hdE : c.denE = d := by simp [Cell.denE, hd]
+  rw [hdE] at hn
+  simp only [PExp.toLin_eval]
+  rw [view_cell M hnd hc, PExp.eval_view hn.1, PExp.eval_view hn.2]
+  simp [Cell.val, hd, Cell.denE]
+
+theorem Lin.var_eval (v : ℕ) (ρ s : Env) : (Lin.var v).eval ρ s = s v := by
+  simp [Lin.var, Lin.eval, dot_unit, dot]
+
+theorem ACtx.quot_mem {ac : ACtx} {c : ℕ} {z : Quot} (h : ac.quot c = some z) : z ∈ ac.quots :=
+  List.mem_of_find?_eq_some h
+
+/-- **Soundness of the facts about quotients.** -/
+theorem QuotRule.fact_sound {ac : ACtx} {P : List Lin} {r : QuotRule} {f : Lin}
+    (h : r.fact ac P = some f) {ρ s : Env} (hP : holds P ρ s) (hq : QuotsOk ac.quots ρ s) :
+    f.eval ρ s ≤ 0 := by
+  cases r with
+  | nonneg c =>
+    simp only [QuotRule.fact, Option.map_eq_some_iff] at h
+    obtain ⟨z, hz, rfl⟩ := h
+    rw [Lin.smul_eval, Lin.var_eval, hq z (ACtx.quot_mem hz)]
+    have : 0 ≤ max 0 (z.e.eval ρ s) / max 1 (z.d.eval ρ s) :=
+      Int.ediv_nonneg (le_max_left _ _) (by have := le_max_left 1 (z.d.eval ρ s); omega)
+    linarith
+  | le c c' a k c₁ c₂ c₃ c₄ =>
+    simp only [QuotRule.fact] at h
+    split at h
+    · next z y hz hy =>
+      split at h
+      · next hc =>
+        simp only [Bool.and_eq_true] at hc
+        obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hc
+        have h1 := entails1_sound h1 hP
+        have h2 := entails1_sound h2 hP
+        have h3 := entails1_sound h3 hP
+        have h4 := entails1_sound h4 hP
+        have hvz := hq z (ACtx.quot_mem hz)
+        have hvy := hq y (ACtx.quot_mem hy)
+        simp only [Option.some.injEq] at h
+        subst h
+        simp only [Lin.add_eval, Lin.smul_eval, Lin.var_eval, Lin.const_eval] at h1 h2 h3 h4 ⊢
+        set X := max 0 (z.e.eval ρ s) with hX
+        set D := max 1 (z.d.eval ρ s) with hD
+        have hD1 : 1 ≤ D := le_max_left _ _
+        have hDd : z.d.eval ρ s ≤ D := le_max_right _ _
+        have hX0 : 0 ≤ X := le_max_left _ _
+        have hqz : s z.q * D ≤ X := by rw [hvz]; exact Int.ediv_mul_le _ (by omega)
+        have hz0 : 0 ≤ s z.q := by rw [hvz]; exact Int.ediv_nonneg hX0 (by omega)
+        have hd1 : 1 ≤ y.d.eval ρ s := by linarith
+        have hXy : X + (k : ℤ) * y.d.eval ρ s ≤ y.e.eval ρ s := by
+          rcases max_choice 0 (z.e.eval ρ s) with hm | hm <;> rw [hX, hm] <;> linarith
+        have hy0 : 0 ≤ y.e.eval ρ s := by
+          have : 0 ≤ (k : ℤ) * y.d.eval ρ s := by positivity
+          linarith
+        have key : ((a : ℤ) * s z.q + k) * y.d.eval ρ s ≤ y.e.eval ρ s := by
+          have : s z.q * ((a : ℤ) * y.d.eval ρ s) ≤ s z.q * D :=
+            mul_le_mul_of_nonneg_left (by linarith) hz0
+          nlinarith
+        have : (a : ℤ) * s z.q + k ≤ s y.q := by
+          rw [hvy, max_eq_right hy0, max_eq_right hd1]
+          exact (Int.le_ediv_iff_mul_le (by omega)).mpr key
+        linarith
+      · simp at h
+    · simp at h
+  | ub c k c₁ =>
+    simp only [QuotRule.fact] at h
+    split at h
+    · next z hz =>
+      split at h
+      · next h1 =>
+        have h1 := entails1_sound h1 hP
+        have hvz := hq z (ACtx.quot_mem hz)
+        simp only [Option.some.injEq] at h
+        subst h
+        simp only [Lin.add_eval, Lin.smul_eval, Lin.var_eval, Lin.const_eval] at h1 ⊢
+        have hlt : max 0 (z.e.eval ρ s) < ((k : ℤ) + 1) * max 1 (z.d.eval ρ s) := by
+          have a1 := le_max_left 1 (z.d.eval ρ s)
+          have a2 := le_max_right 1 (z.d.eval ρ s)
+          have hk : (0 : ℤ) ≤ (k : ℤ) + 1 := by positivity
+          have a3 := mul_le_mul_of_nonneg_left a2 hk
+          have a4 := mul_le_mul_of_nonneg_left a1 hk
+          have hk' : (1 : ℤ) ≤ (k : ℤ) + 1 := by omega
+          exact max_lt (by linarith) (by linarith)
+        have : s z.q < (k : ℤ) + 1 := by
+          rw [hvz]
+          exact Int.ediv_lt_of_lt_mul (by have := le_max_left 1 (z.d.eval ρ s); omega) hlt
+        linarith
+      · simp at h
+    · simp at h
+  | mul c a c₁ c₂ =>
+    simp only [QuotRule.fact] at h
+    split at h
+    · next z hz =>
+      split at h
+      · next hc =>
+        simp only [Bool.and_eq_true] at hc
+        have h1 := entails1_sound hc.1 hP
+        have h2 := entails1_sound hc.2 hP
+        have hvz := hq z (ACtx.quot_mem hz)
+        simp only [Option.some.injEq] at h
+        subst h
+        simp only [Lin.add_eval, Lin.smul_eval, Lin.var_eval, Lin.const_eval] at h1 h2 ⊢
+        rw [max_eq_right (by linarith)] at hvz
+        have a1 := le_max_left 1 (z.d.eval ρ s)
+        have a2 := le_max_right 1 (z.d.eval ρ s)
+        have hz0 : 0 ≤ s z.q := by rw [hvz]; exact Int.ediv_nonneg (by linarith) (by omega)
+        have hqz : s z.q * max 1 (z.d.eval ρ s) ≤ z.e.eval ρ s := by
+          rw [hvz]; exact Int.ediv_mul_le _ (by omega)
+        have := mul_le_mul_of_nonneg_left (show (a : ℤ) ≤ max 1 (z.d.eval ρ s) by linarith) hz0
+        linarith
+      · simp at h
+    · simp at h
+
+theorem quotFactsOf_sound {ac : ACtx} {P : List Lin} {ρ s : Env} (hP : holds P ρ s)
+    (hq : QuotsOk ac.quots ρ s) :
+    ∀ (rs : List QuotRule) (F : List Lin), quotFactsOf ac P rs = some F → holds F ρ s
+  | [], F, h => by
+    simp only [quotFactsOf, Option.some.injEq] at h
+    subst h
+    intro e he; simp at he
+  | r :: rs, F, h => by
+    simp only [quotFactsOf] at h
+    split at h
+    · next f G hf hG =>
+      simp only [Option.some.injEq] at h
+      subst h
+      intro e he
+      rcases List.mem_cons.mp he with rfl | he
+      · exact QuotRule.fact_sound hf hP hq
+      · exact quotFactsOf_sound hP hq rs G hG e he
+    · simp at h
 
 /-- **Soundness of certificates with potentials and arrays**, with a function that may call
     itself (`self`): the callees' summaries are needed only at the valuations where the checker
@@ -1162,7 +1337,7 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
     intro P A Q B h ρ M _ _
     simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
     obtain ⟨rfl, hle⟩ := h
-    exact validPot_conseq (fun s hs => ⟨hs, by have := qLe_sound hle hs.2; omega⟩)
+    exact validPot_conseq (fun s hs => ⟨hs, by have := qLeQ_sound hle hs.2 (quots_view hwf ρ M _); omega⟩)
       (validPot_skip _ _) (fun t ht => ⟨ht, le_refl _⟩)
   | assign w x a cert =>
     intro P A Q B h ρ M _ _
@@ -1175,7 +1350,7 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
     refine ⟨⟨hs.1.update hx _, fun e he => ?_⟩, ?_⟩
     · have := hs.2 (e.substA ac x a) (List.mem_map.mpr ⟨e, he, rfl⟩)
       rwa [eval_substA hwf hxc a (hQok e he) M ρ s hv] at this
-    · have := qLe_sound hle hs.2
+    · have := qLeQ_sound hle hs.2 (quots_view hwf ρ M _)
       rwa [qVal_mapL hBok (fun e he => eval_substA hwf hxc a he M ρ s hv)] at this
   | havoc w x cert =>
     intro P A Q B h ρ M _ _
@@ -1186,7 +1361,7 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
     obtain ⟨v, rfl⟩ := ht
     refine ⟨⟨hs.1.update hx _, fun e he => ?_⟩, ?_⟩
     · rw [eval_view_update_free (hQx e he)]; exact hs.2 e he
-    · have := qLe_sound hle hs.2
+    · have := qLeQ_sound hle hs.2 (quots_view hwf ρ M _)
       rwa [qVal_congrL hBx (fun e he => eval_view_update_free he M ρ s v)]
   | seq c₁ mid midPot c₂ ih₁ ih₂ =>
     intro P A Q B h ρ M hΓ hpre
@@ -1213,10 +1388,10 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
       simp only [decide_eq_false_iff_not, not_le] at this
       exact ⟨by omega, hs.1.2⟩
     · simp only [decide_eq_true_eq] at hb
-      exact qLe_sound hl₁ ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval, gv]; exact hb, hs.2⟩)
+      exact qLeQ_sound hl₁ ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval, gv]; exact hb, hs.2⟩) (quots_view hwf ρ M _)
     · simp only [decide_eq_false_iff_not, not_le] at hb
-      exact qLe_sound hl₂
-        ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval, gv]; omega, hs.2⟩)
+      exact qLeQ_sound hl₂
+        ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval, gv]; omega, hs.2⟩) (quots_view hwf ρ M _)
   | «while» w g Ab certTest certExit body ih =>
     intro P A Q B h ρ M hΓ hpre
     simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -1231,10 +1406,10 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
       exact ⟨by simpa using hs.2, hs.1.2⟩
     · intro s hs hg'
       simp only [decide_eq_true_eq] at hg'
-      exact qLe_sound ht ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval, gv]; exact hg', hs.2⟩)
+      exact qLeQ_sound ht ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.toLin_eval, gv]; exact hg', hs.2⟩) (quots_view hwf ρ M _)
     · intro s hs hg'
       simp only [decide_eq_false_iff_not, not_le] at hg'
-      exact qLe_sound he ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval, gv]; omega, hs.2⟩)
+      exact qLeQ_sound he ((holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval, gv]; omega, hs.2⟩) (quots_view hwf ρ M _)
     · obtain ⟨hI, hg'⟩ := h
       simp only [decide_eq_false_iff_not, not_le] at hg'
       exact ⟨hI.1, (holds_cons_iff _ _ _ _).mpr ⟨by rw [PExp.negLin_eval, gv]; omega, hI.2⟩⟩
@@ -1253,7 +1428,7 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
         simp only [List.all_eq_true, decide_eq_true_eq] at hcs'
         rw [PExp.toLin_eval, PExp.eval_view (hcs g hg)]; exact hcs' g hg
     refine ⟨⟨hs.1.update hx _, hQ⟩, ?_⟩
-    have := qLe_sound hle hQ
+    have := qLeQ_sound hle hQ (quots_view hwf ρ M _)
     rwa [qVal_congrL hAx (fun e he => eval_view_update_free he M ρ s v)] at this
   | assume w cs cert =>
     intro P A Q B h ρ M _ _
@@ -1268,7 +1443,7 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
       · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp he
         simp only [List.all_eq_true, decide_eq_true_eq] at hcs'
         rw [PExp.toLin_eval, PExp.eval_view (hcs g hg)]; exact hcs' g hg
-    exact ⟨⟨hs.1, hQ⟩, qLe_sound hle hQ⟩
+    exact ⟨⟨hs.1, hQ⟩, qLeQ_sound hle hQ (quots_view hwf ρ M _)⟩
   | whileAnd w gs Ab certTest certsExit body ih =>
     intro P A Q B h ρ M hΓ hpre
     simp only [checkPotR, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -1295,8 +1470,8 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
       (validPot_while (Ab := fun s => qVal Ab ρ (view M ac.cells s))
         (validPot_conseq (fun s hs => ⟨⟨hs.1.1, hG s hs.1.2 hs.2⟩, le_refl _⟩)
           (ih _ _ _ _ hb ρ M hΓ hpre) (fun t h => ⟨h, le_refl _⟩))
-        (fun s hs hg => qLe_sound ht (hG s hs.2 hg))
-        (fun s hs hg => exitAll_sound hs.2 gs certsExit he (by rw [hE]; exact hg)))
+        (fun s hs hg => qLeQ_sound ht (hG s hs.2 hg) (quots_view hwf ρ M _))
+        (fun s hs hg => exitAll_sound hs.2 (quots_view hwf ρ M s) gs certsExit he (by rw [hE]; exact hg)))
       (fun t h => ⟨h.1, le_refl _⟩)
   | iteEq w g sgn sgnCert A₁ A₂ cert₁ cert₂ c₁ c₂ ih₁ ih₂ =>
     intro P A Q B h ρ M hΓ hpre
@@ -1341,11 +1516,11 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
     · simp only [decide_eq_true_eq] at hb
       by_cases h0 : 0 ≤ g.eval s
       · simp only [h0, ↓reduceIte]
-        exact qLe_sound hl₁ (pre₁ s hP.2 hb h0)
+        exact qLeQ_sound hl₁ (pre₁ s hP.2 hb h0) (quots_view hwf ρ M _)
       · simp only [h0, ↓reduceIte]
-        exact qLe_sound hl₂ (pre₂ s hP.2 (by omega))
+        exact qLeQ_sound hl₂ (pre₂ s hP.2 (by omega)) (quots_view hwf ρ M _)
     · simp only [decide_eq_false_iff_not] at hb
-      exact qLe_sound hl₂ (pre₂ s hP.2 (by omega))
+      exact qLeQ_sound hl₂ (pre₂ s hP.2 (by omega)) (quots_view hwf ρ M _)
   | call w f inst preCerts cert =>
     intro P A Q B h ρ M hΓ _ s hs
     simp only [checkPotR] at h
@@ -1358,7 +1533,7 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
         intro e he
         have := entailsAll_sound hpreC hs.2 e he
         rwa [Lin.eval_view (hgc e he)] at this
-      have hA := qLe_sound hle hs.2
+      have hA := qLeQ_sound hle hs.2 (quots_view hwf ρ M _)
       rw [qVal_addLg, qVal_addCall, instEnv_view hinst] at hA
       have hcost : F.cost (instEnv (instX F inst) s) = F.bound.eval (instEnv (instX F inst) s) +
           (F.lgb.map (fun t => t.1 * Nat.log 2 (instEnv (instX F inst) s t.2).toNat)).sum := rfl
@@ -1398,7 +1573,7 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
     simp only [List.all_eq_true, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hxs
     have Hc := ih P A₀ Q₀ B₀ hc ρ M hΓ hpre s hs
     beta_reduce at Hc
-    have hA := qLe_sound hle hs.2
+    have hA := qLeQ_sound hle hs.2 (quots_view hwf ρ M _)
     rw [qVal_add] at hA
     -- on the variables `xs`, which are no cells, the view is the valuation
     have hxv : ∀ (u : Env), ∀ x ∈ xs, view M ac.cells u x = u x :=
@@ -1446,11 +1621,12 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
       have hu : PExp.eval ⟨unit k.code, 0⟩ (view M ac.cells s) = view M ac.cells s k.code := by
         simp [PExp.eval, dot_unit]
       have hv : s (arrCode arr (e.eval s)) = PExp.eval ⟨unit k.code, 0⟩ (view M ac.cells s) := by
-        rw [hs.1 arr (e.eval s), hu, view_cell M hnd hkm, hkp.1, PExp.same_eval hkp.2]
+        rw [hs.1 arr (e.eval s), hu, view_cell M hnd hkm, Cell.val, ite_eq_right (by simpa using hkp.1.1), hkp.1.2,
+          PExp.same_eval hkp.2]
       refine ⟨⟨hs.1.update hx _, fun e' he' => ?_⟩, ?_⟩
       · have := hs.2 (e'.substA ac x _) (List.mem_map.mpr ⟨e', he', rfl⟩)
         rwa [eval_substA hwf hxc _ (hQok e' he') M ρ s hv] at this
-      · have := qLe_sound hle hs.2
+      · have := qLeQ_sound hle hs.2 (quots_view hwf ρ M _)
         rwa [qVal_mapL hBok (fun e' he' => eval_substA hwf hxc _ he' M ρ s hv)] at this
     · next hk =>
       simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
@@ -1459,7 +1635,7 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
       subst ht
       refine ⟨⟨hs.1.update hx _, fun e' he' => ?_⟩, ?_⟩
       · rw [eval_view_update_free (hQx e' he')]; exact hs.2 e' he'
-      · have := qLe_sound hle hs.2
+      · have := qLeQ_sound hle hs.2 (quots_view hwf ρ M _)
         rwa [qVal_congrL hBx (fun e' he' => eval_view_update_free he' M ρ s _)]
   | arrFact i t cs certs cert =>
     intro P A Q B h ρ M _ hpre
@@ -1485,7 +1661,24 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
           rwa [Lin.slots_eval, henv] at this
       refine validPot_conseq (fun s hs => ⟨⟨hs.1, hQ s hs.1 hs.2⟩, ?_⟩) (validPot_skip _ _)
         (fun t ht => ⟨ht, le_refl _⟩)
-      have := qLe_sound hle (hQ s hs.1 hs.2)
+      have := qLeQ_sound hle (hQ s hs.1 hs.2) (quots_view hwf ρ M _)
+      omega
+    · simp at h
+  | quotFact rs cert =>
+    intro P A Q B h ρ M _ _
+    simp only [checkPotR] at h
+    split at h
+    · next F hF =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨rfl, hle⟩ := h
+      have hQ : ∀ s, holds P ρ (view M ac.cells s) → holds (P ++ F) ρ (view M ac.cells s) := by
+        intro s hP e he
+        rcases List.mem_append.mp he with he | he
+        · exact hP e he
+        · exact quotFactsOf_sound hP (quots_view hwf ρ M s) rs F hF e he
+      refine validPot_conseq (fun s hs => ⟨⟨hs.1, hQ s hs.2⟩, ?_⟩) (validPot_skip _ _)
+        (fun t ht => ⟨ht, le_refl _⟩)
+      have := qLeQ_sound hle (hQ s hs.2) (quots_view hwf ρ M _)
       omega
     · simp at h
   | dead cert c _ =>
@@ -1498,9 +1691,9 @@ theorem checkPotA_sound (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)} 
     simp only [checkPotR, Bool.and_eq_true] at h
     obtain ⟨⟨⟨⟨hP, hA⟩, hc⟩, hQ⟩, hB⟩ := h
     exact validPot_conseq
-      (fun s hs => ⟨⟨hs.1, entailsAll_sound hP hs.2⟩, by have := qLe_sound hA hs.2; omega⟩)
+      (fun s hs => ⟨⟨hs.1, entailsAll_sound hP hs.2⟩, by have := qLeQ_sound hA hs.2 (quots_view hwf ρ M _); omega⟩)
       (ih _ _ _ _ hc ρ M hΓ hpre)
-      (fun t ht => ⟨⟨ht.1, entailsAll_sound hQ ht.2⟩, by have := qLe_sound hB ht.2; omega⟩)
+      (fun t ht => ⟨⟨ht.1, entailsAll_sound hQ ht.2⟩, by have := qLeQ_sound hB ht.2 (quots_view hwf ρ M _); omega⟩)
 
 /-- **Soundness of certificates with potentials**, with a function that may call itself
     (`self`), without arrays. -/

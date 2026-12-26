@@ -63,7 +63,8 @@ struct SymPot {
 /// the same cases, and in each a sum, with unknown nonnegative weights, of products of one fact
 /// and a piece of a term, equal to `A - w - B` (the terms of `A` with a factor not known
 /// nonnegative left out). False (with the reason in `why`) when the cases cannot be listed.
+/// With `margin`, `w + margin + B <= A`: room for rounding the answer.
 bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A,
-                     std::string* why = nullptr);
+                     std::string* why = nullptr, double margin = 0);
 
 }  // namespace crosscheck::cert

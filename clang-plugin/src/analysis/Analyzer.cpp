@@ -9997,7 +9997,7 @@ Report Analyzer::run() {
     if (!g || !g->numeric) return out;
     const std::string name = gj->name + "@" + std::to_string(++ctxCount[gj->name]);
     ctxJson[name] = cert::graphCertificateJson(name, certNames_, g->cert, *gj->source, usedOf(g->calls, {}), g->numeric,
-                                               gj->arrays.get(), std::nullopt);
+                                               g->arrays ? g->arrays.get() : gj->arrays.get(), std::nullopt);
     out = std::make_pair(name, cert::CallSummary{spre, cert::SB(g->numeric->first), potContracts[k]->mods});
     return out;
   };
@@ -10123,7 +10123,7 @@ Report Analyzer::run() {
             }
             report.graphCertificates.push_back(cert::graphCertificateJson(
                 f.name, certNames_, g->cert, rf ? *rf->source : *f.source, used, g->numeric,
-                rf ? nullptr : f.arrays.get(), rj));
+                rf ? nullptr : g->arrays ? g->arrays.get() : f.arrays.get(), rj));
             text = "bound " + cert::potString(g->cert.bound, certNames_, potGhosts_[f.name]) +
                    (g->cert.scale == 1 ? std::string() : " / " + std::to_string(g->cert.scale)) + " (" +
                    std::to_string(g->copies) + " node copies, " + std::to_string(g->edges) + " edges)";

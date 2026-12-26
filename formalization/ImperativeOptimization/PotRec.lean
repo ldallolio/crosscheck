@@ -102,6 +102,9 @@ theorem checkPotR_frame (Φ : ℕ → Cmd ℕ Env) {Γ : List (Option FunCert)}
   | arrFact _ _ _ _ _ =>
     intro _ _ _ _ _ _ _ s t n _ he x _
     cases he; rfl
+  | quotFact _ _ =>
+    intro _ _ _ _ _ _ _ s t n _ he x _
+    cases he; rfl
   | seq c₁ mid midPot c₂ ih₁ ih₂ =>
     intro P A Q B h ρ hΓ s t n hs he x hx
     simp only [checkPotR, Bool.and_eq_true] at h

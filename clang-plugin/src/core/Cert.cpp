@@ -259,6 +259,56 @@ Assn eliminateA(const ArraysC& ac, const Assn& p, std::size_t x) {
   return eliminate(q, x);
 }
 
+namespace {
+const CellC* quotCell(const ArraysC& ac, std::size_t v) {
+  for (const CellC& c : ac.cells)
+    if (c.arr == kQuotArr && c.code == v) return &c;
+  return nullptr;
+}
+// Lean `Lin.smul`, `Lin.add`, `Lin.const`, `Lin.var`, `PExp.toLin` (the checker compares the facts as written)
+Lin qSmul(std::int64_t k, const Lin& e) { return Lin{vsmul(k, e.sv), vsmul(k, e.lv), k * e.c}; }
+Lin qAdd(const Lin& a, const Lin& b) { return Lin{vadd(a.sv, b.sv), vadd(a.lv, b.lv), a.c + b.c}; }
+Lin qConst(std::int64_t k) { return Lin{{}, {}, k}; }
+Lin qVar(std::size_t v) { return Lin{unitVec(v), {}, 0}; }
+Lin qLin(const PExp& e) { return Lin{e.sv, {}, e.c}; }
+}  // namespace
+
+std::optional<QuotRuleC> proveQuot(const ArraysC& ac, const Assn& P, QuotRuleC r) {
+  const CellC* z = quotCell(ac, r.c);
+  if (!z) return std::nullopt;
+  std::vector<Lin> goals;
+  switch (r.kind) {
+    case QuotRuleC::NonNeg: break;
+    case QuotRuleC::Le: {
+      const CellC* y = quotCell(ac, r.c2);
+      if (!y) return std::nullopt;
+      const Lin d = qLin(y->den), e = qLin(y->idx);
+      goals = {qAdd(qSmul(r.a, d), qSmul(-1, qLin(z->den))), qAdd(qAdd(qLin(z->idx), qSmul(r.k, d)), qSmul(-1, e)),
+               qAdd(qSmul(r.k, d), qSmul(-1, e)), qAdd(qConst(1), qSmul(-1, d))};
+      break;
+    }
+    case QuotRuleC::Ub: goals = {qAdd(qAdd(qLin(z->idx), qConst(1)), qSmul(-(r.k + 1), qLin(z->den)))}; break;
+    case QuotRuleC::Mul: goals = {qAdd(qConst(r.a), qSmul(-1, qLin(z->den))), qSmul(-1, qLin(z->idx))}; break;
+  }
+  r.certs.clear();
+  for (const Lin& g : goals) {
+    std::optional<Farkas> f = farkas(P, g);
+    if (!f) return std::nullopt;
+    r.certs.push_back(*f);
+  }
+  return r;
+}
+
+Lin quotFactLin(const ArraysC& ac, const QuotRuleC& r) {
+  switch (r.kind) {
+    case QuotRuleC::NonNeg: return qSmul(-1, qVar(r.c));
+    case QuotRuleC::Le: return qAdd(qAdd(qSmul(r.a, qVar(r.c)), qConst(r.k)), qSmul(-1, qVar(r.c2)));
+    case QuotRuleC::Ub: return qAdd(qVar(r.c), qConst(-r.k));
+    case QuotRuleC::Mul: break;
+  }
+  return qAdd(qSmul(r.a, qVar(r.c)), qSmul(-1, qLin(quotCell(ac, r.c)->idx)));
+}
+
 Lin slotsLin(const Lin& f, const std::vector<PExp>& sl) {
   // Lean `instLv`: the coefficients paired with the expressions, the rest dropped
   Vec sv;
@@ -632,6 +682,7 @@ std::vector<std::size_t> writes(const Node& n, const std::vector<std::vector<std
       case Node::Read: out.push_back(m.x); break;
       case Node::Skip:
       case Node::ArrFact:
+      case Node::QuotFact:
       case Node::Assume: break;
     }
   };
@@ -1462,6 +1513,7 @@ std::string node(const Node& n) {
       return "{\"node\":\"read\",\"w\":" + std::to_string(n.w) + ",\"x\":" + std::to_string(n.x) +
              ",\"a\":" + std::to_string(n.arr) + ",\"e\":" + pexp(n.a) + "}";
     case Node::ArrFact: return "{\"node\":\"arrFact-not-in-program-certificates\"}";
+    case Node::QuotFact: return "{\"node\":\"quotFact-not-in-program-certificates\"}";
     case Node::Skip: return "{\"node\":\"skip\"}";
     case Node::Assign:
       return "{\"node\":\"assign\",\"w\":" + u(n.w) + ",\"x\":" + u(n.x) + ",\"a\":" + pexp(n.a) + "}";
@@ -1821,6 +1873,23 @@ std::string potNodeJson(const PNode& n) {
       return "{\"node\":\"arrFact\",\"i\":" + std::to_string(n.arr) + ",\"t\":" + pexp(n.a) +
              ",\"cells\":" + cs + "],\"certs\":" + fks(n.preCerts) + ",\"cert\":" + pc(n.cert) + "}";
     }
+    case PNode::QuotFact: {
+      std::string rs;
+      for (const QuotRuleC& r : n.rules) {
+        rs += std::string(rs.empty() ? "" : ",") + "{\"rule\":\"";
+        switch (r.kind) {
+          case QuotRuleC::NonNeg: rs += "nonneg\",\"q\":" + std::to_string(r.c); break;
+          case QuotRuleC::Le:
+            rs += "le\",\"q\":" + std::to_string(r.c) + ",\"q2\":" + std::to_string(r.c2) + ",\"a\":" + std::to_string(r.a) +
+                  ",\"k\":" + std::to_string(r.k) + ",\"certs\":" + fks(r.certs);
+            break;
+          case QuotRuleC::Ub: rs += "ub\",\"q\":" + std::to_string(r.c) + ",\"k\":" + std::to_string(r.k) + ",\"certs\":" + fks(r.certs); break;
+          case QuotRuleC::Mul: rs += "mul\",\"q\":" + std::to_string(r.c) + ",\"a\":" + std::to_string(r.a) + ",\"certs\":" + fks(r.certs); break;
+        }
+        rs += "}";
+      }
+      return "{\"node\":\"quotFact\",\"rules\":[" + rs + "],\"cert\":" + pc(n.cert) + "}";
+    }
     case PNode::Weaken:
       return "{\"node\":\"weaken\",\"pre\":" + assn(n.pre) + ",\"pot\":" + potj(n.pot) + ",\"post\":" +
              assn(n.post) + ",\"potAfter\":" + potj(n.potAfter) + ",\"certsPre\":" + fks(n.certsPre) +
@@ -1877,8 +1946,9 @@ static std::string arraysJson(const ArraysC* arrays) {
     as += "],\"cells\":[";
     for (std::size_t i = 0; i < arrays->cells.size(); ++i) {
       const CellC& c = arrays->cells[i];
-      as += std::string(i ? "," : "") + "{\"code\":" + std::to_string(c.code) + ",\"arr\":" +
-            std::to_string(c.arr) + ",\"idx\":" + pexp(c.idx) + "}";
+      as += std::string(i ? "," : "") + "{\"code\":" + std::to_string(c.code) +
+            (c.arr == kQuotArr ? std::string() : ",\"arr\":" + std::to_string(c.arr)) + ",\"idx\":" + pexp(c.idx) +
+            (c.arr == kQuotArr ? ",\"den\":" + pexp(c.den) : std::string()) + "}";
     }
     as += "],\"properties\":[";
     for (std::size_t i = 0; i < arrays->pres.size(); ++i) {

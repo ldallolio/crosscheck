@@ -338,11 +338,60 @@ theorem aPoly_eval (A : PPot) (ρ s : Env) :
   rw [aPoly, Poly.eval_add, Poly.eval_const, aPolyFrom_eval ρ s _ A.ts 0 (fun i _ => by simp [atomVals])]
   simp [ppVal]
 
-theorem caseFacts_nonneg {P : List Lin} {A : PPot} {dec : List (Lin × Bool)} {ρ s : Env}
-    (hP : holds P ρ s) (hc : Consistent dec ρ s) :
-    ∀ g ∈ caseFacts P A dec, 0 ≤ g.eval (valOf ρ s (atomVals A ρ s)) := by
+/-- The variables of the quotients `qs` hold their values. -/
+def QuotsOk (qs : List Quot) (ρ s : Env) : Prop :=
+  ∀ z ∈ qs, s z.q = max 0 (z.e.eval ρ s) / max 1 (z.d.eval ρ s)
+
+theorem quotsOk_nil (ρ s : Env) : QuotsOk [] ρ s := fun z hz => by simp at hz
+
+theorem decPos_sound {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec ρ s) {e : Lin}
+    (h : decPos dec e = true) : 0 ≤ e.eval ρ s := by
+  simp only [decPos, List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨d, hd, h2, rfl⟩ := h
+  exact (hc d hd).1 h2
+
+theorem quotFacts_nonneg {qs : List Quot} {dec : List (Lin × Bool)} {ρ s : Env}
+    (hc : Consistent dec ρ s) (hq : QuotsOk qs ρ s) (atoms : ℕ → ℤ) :
+    ∀ g ∈ quotFacts dec qs, 0 ≤ g.eval (valOf ρ s atoms) := by
   intro g hg
-  simp only [caseFacts, List.mem_append, List.mem_map, decFacts, sgnPoly, atomFacts, List.mem_flatMap] at hg
+  rw [quotFacts, List.mem_append] at hg
+  rcases hg with hg | hg
+  · obtain ⟨z, hz, rfl⟩ := List.mem_map.mp hg
+    have h0 : 0 ≤ s z.q := by
+      rw [hq z hz]
+      exact Int.ediv_nonneg (le_max_left _ _) (by have := le_max_left 1 (z.d.eval ρ s); omega)
+    simpa [Poly.eval_cons, Poly.eval_nil, monoEval, valOf_prog] using h0
+  simp only [List.mem_flatMap] at hg
+  obtain ⟨z, hz, hg⟩ := hg
+  have hv := hq z hz
+  have hqv : (Poly.mul [([progCode z.q], 1)] z.d.toPoly).eval (valOf ρ s atoms) =
+      s z.q * z.d.eval ρ s := by
+    rw [Poly.eval_mul, Lin.eval_toPoly']
+    simp [Poly.eval_cons, Poly.eval_nil, monoEval, valOf_prog]
+  by_cases he : decPos dec z.e = true
+  · have he0 := decPos_sound hc he
+    simp only [he, ite_true] at hg
+    rw [max_eq_right he0] at hv
+    have hD : 1 ≤ max 1 (z.d.eval ρ s) := le_max_left _ _
+    have hq0 : 0 ≤ s z.q := by rw [hv]; exact Int.ediv_nonneg he0 (by omega)
+    have hle : s z.q * max 1 (z.d.eval ρ s) ≤ z.e.eval ρ s := by
+      rw [hv]; exact Int.ediv_mul_le _ (by omega)
+    simp only [List.mem_singleton] at hg
+    subst hg
+    rw [Poly.eval_sub, hqv, Lin.eval_toPoly']
+    have := mul_le_mul_of_nonneg_left (le_max_right 1 (z.d.eval ρ s)) hq0
+    linarith
+  · simp [he] at hg
+
+theorem caseFacts_nonneg {P : List Lin} {A : PPot} {dec : List (Lin × Bool)} {qs : List Quot} {ρ s : Env}
+    (hP : holds P ρ s) (hc : Consistent dec ρ s) (hq : QuotsOk qs ρ s) :
+    ∀ g ∈ caseFacts P A dec qs, 0 ≤ g.eval (valOf ρ s (atomVals A ρ s)) := by
+  intro g hg
+  rw [caseFacts, List.mem_append] at hg
+  rcases hg with hg | hg
+  swap
+  · exact quotFacts_nonneg hc hq _ g hg
+  simp only [List.mem_append, List.mem_map, decFacts, sgnPoly, atomFacts, List.mem_flatMap] at hg
   rcases hg with (⟨e, he, rfl⟩ | ⟨d, hd, rfl⟩) | ⟨⟨a, j⟩, hj, hg⟩
   · rw [Lin.eval_toPoly', Lin.smul_eval]; have := hP e he; linarith
   · have := hc d hd
@@ -365,39 +414,40 @@ theorem caseFacts_nonneg {P : List Lin} {A : PPot} {dec : List (Lin × Bool)} {�
       have := Int.self_le_toNat (a.eval ρ s); linarith
 
 /-- **Soundness of the comparison of polynomial potentials.** -/
-theorem polyCheck_sound {P : List Lin} {w : ℕ} {B A : PPot} {ρ s : Env} (hP : holds P ρ s) :
+theorem polyCheck_sound {P : List Lin} {w : ℕ} {B A : PPot} {qs : List Quot} {ρ s : Env}
+    (hP : holds P ρ s) (hq : QuotsOk qs ρ s) :
     ∀ (tree : CaseTree) (dec : List (Lin × Bool)), Consistent dec ρ s →
-      polyCheck P w B A dec tree = true → w + ppVal B ρ s ≤ ppVal A ρ s
+      polyCheck P w B A qs dec tree = true → w + ppVal B ρ s ≤ ppVal A ρ s
   | .leaf n r cs, dec, hc, h => by
     simp only [polyCheck] at h
     cases hb : bPoly dec B with
     | none => simp [hb] at h
     | some bp =>
       rw [hb] at h
-      have := handelman_sound h (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc)
+      have := handelman_sound h (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc hq)
       rw [Poly.eval_sub, Poly.eval_sub, Poly.eval_const, aPoly_eval, bPoly_eval hc _ B hb] at this
       omega
   | .dead n r cs, dec, hc, h => by
     simp only [polyCheck] at h
-    have := handelman_sound h (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc)
+    have := handelman_sound h (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc hq)
     rw [Poly.eval_const] at this; omega
   | .split e t f, dec, hc, h => by
     simp only [polyCheck, Bool.and_eq_true] at h
     by_cases he : 0 ≤ e.eval ρ s
-    · refine polyCheck_sound hP t _ ?_ h.1
+    · refine polyCheck_sound hP hq t _ ?_ h.1
       intro d hd
       rcases List.mem_cons.mp hd with rfl | hd
       · exact ⟨fun _ => he, fun h' => by simp at h'⟩
       · exact hc d hd
-    · refine polyCheck_sound hP f _ ?_ h.2
+    · refine polyCheck_sound hP hq f _ ?_ h.2
       intro d hd
       rcases List.mem_cons.mp hd with rfl | hd
       · exact ⟨fun h' => by simp at h', fun _ => by simp only; omega⟩
       · exact hc d hd
   | .fix e b n r cs t, dec, hc, h => by
     simp only [polyCheck, Bool.and_eq_true] at h
-    have hs := handelman_sound h.1 (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc)
-    refine polyCheck_sound hP t _ ?_ h.2
+    have hs := handelman_sound h.1 (valOf ρ s (atomVals A ρ s)) (caseFacts_nonneg hP hc hq)
+    refine polyCheck_sound hP hq t _ ?_ h.2
     intro d hd
     rcases List.mem_cons.mp hd with rfl | hd
     · cases b with
@@ -439,9 +489,9 @@ def exTree : CaseTree :=
     (.split exM (.leaf 1 0 [(1, [4, 5]), (1, [0, 6]), (1, [6])]) (.leaf 1 0 [(1, [3, 5])]))
     (.split exM (.leaf 1 0 [(1, [4, 5]), (1, [0, 5]), (1, [6])]) (.leaf 1 0 [(1, [3, 5])]))
 
-theorem exPolyCmp_checks : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 1) exPolyA [] exTree = true := by decide
+theorem exPolyCmp_checks : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 1) exPolyA [] [] exTree = true := by decide
 
 /-- Refused: passing `2 max(0, m)` for an iteration that frees only `max(0, m)`. -/
-theorem exPolyCmp_rejected : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 2) exPolyA [] exTree = false := by decide
+theorem exPolyCmp_rejected : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 2) exPolyA [] [] exTree = false := by decide
 
 end ImperativeOptimization.Checker

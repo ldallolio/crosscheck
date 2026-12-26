@@ -161,19 +161,37 @@ inductive CaseTree where
   | fix (e : Lin) (s : Bool) (n r : Nat) (cs : List (Nat × List Nat)) (t : CaseTree)
   deriving Repr
 
-/-- The facts at a case: the premises (`e ≤ 0` as `-e ≥ 0`), the decided signs, the atoms'. -/
-def caseFacts (P : List Lin) (A : PPot) (dec : List (Lin × Bool)) : List Poly :=
-  P.map (fun e => (e.smul (-1)).toPoly) ++ decFacts dec ++ atomFacts A
+/-- A quotient that the comparison may use: the program variable `q` holds
+    `⌊max(0, e) / max(1, d)⌋` (a quotient cell, `Cell.den`). -/
+structure Quot where
+  q : Nat
+  e : Lin
+  d : Lin
+  deriving DecidableEq, Repr
 
-/-- Under `P`, `w + B ≤ A` for polynomial potentials. -/
-def polyCheck (P : List Lin) (w : Nat) (B A : PPot) : List (Lin × Bool) → CaseTree → Bool
+/-- `e ≥ 0` is decided in the case. -/
+def decPos (dec : List (Lin × Bool)) (e : Lin) : Bool := dec.any (fun d => d.2 && decide (d.1 = e))
+
+/-- What a case says of the quotients: `q ≥ 0` for each, then, where `e ≥ 0` is decided,
+    `e - q d ≥ 0`, a product of two variables, which no constraint states. -/
+def quotFacts (dec : List (Lin × Bool)) (qs : List Quot) : List Poly :=
+  qs.map (fun z => [([progCode z.q], 1)]) ++ qs.flatMap fun z =>
+    if decPos dec z.e then [Poly.sub z.e.toPoly (Poly.mul [([progCode z.q], 1)] z.d.toPoly)] else []
+
+/-- The facts at a case: the premises (`e ≤ 0` as `-e ≥ 0`), the decided signs, the atoms', the
+    quotients'. -/
+def caseFacts (P : List Lin) (A : PPot) (dec : List (Lin × Bool)) (qs : List Quot) : List Poly :=
+  P.map (fun e => (e.smul (-1)).toPoly) ++ decFacts dec ++ atomFacts A ++ quotFacts dec qs
+
+/-- Under `P`, `w + B ≤ A` for polynomial potentials, some variables being the quotients `qs`. -/
+def polyCheck (P : List Lin) (w : Nat) (B A : PPot) (qs : List Quot) : List (Lin × Bool) → CaseTree → Bool
   | dec, .leaf n r cs =>
       match bPoly dec B with
-      | some bp => handelmanOk (caseFacts P A dec) (Poly.sub (Poly.sub (aPoly A) (Poly.const w)) bp) n r cs
+      | some bp => handelmanOk (caseFacts P A dec qs) (Poly.sub (Poly.sub (aPoly A) (Poly.const w)) bp) n r cs
       | none => false
-  | dec, .dead n r cs => handelmanOk (caseFacts P A dec) (Poly.const (-1)) n r cs
-  | dec, .split e t f => polyCheck P w B A ((e, true) :: dec) t && polyCheck P w B A ((e, false) :: dec) f
+  | dec, .dead n r cs => handelmanOk (caseFacts P A dec qs) (Poly.const (-1)) n r cs
+  | dec, .split e t f => polyCheck P w B A qs ((e, true) :: dec) t && polyCheck P w B A qs ((e, false) :: dec) f
   | dec, .fix e s n r cs t =>
-      handelmanOk (caseFacts P A dec) (sgnPoly (e, s)) n r cs && polyCheck P w B A ((e, s) :: dec) t
+      handelmanOk (caseFacts P A dec qs) (sgnPoly (e, s)) n r cs && polyCheck P w B A qs ((e, s) :: dec) t
 
 end ImperativeOptimization.Checker

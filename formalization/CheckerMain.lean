@@ -1091,6 +1091,25 @@ def parsePot (j : Json) : Except String QPot := do
     | .error _ => pure []
   pure ⟨← parsePot1 j, ex, po, lg⟩
 
+/-- A fact about quotients: `{"rule": "nonneg" | "le" | "ub" | "mul", ...}`. -/
+def parseQuotRule (j : Json) : Except String QuotRule := do
+  match (← strField j "rule") with
+  | "nonneg" => pure (.nonneg (← getNat j "q"))
+  | "le" => do
+      match (← parseArr j "certs" parseFarkas) with
+      | [c₁, c₂, c₃, c₄] => pure (.le (← getNat j "q") (← getNat j "q2") (← getNat j "a") (← getNat j "k") c₁ c₂ c₃ c₄)
+      | _ => throw "quotFact le: four certificates expected"
+  | "ub" => do
+      match (← parseArr j "certs" parseFarkas) with
+      | [c₁] => pure (.ub (← getNat j "q") (← getNat j "k") c₁)
+      | _ => throw "quotFact ub: one certificate expected"
+  | "mul" => do
+      match (← parseArr j "certs" parseFarkas) with
+      | [c₁, c₂] => pure (.mul (← getNat j "q") (← getNat j "a") c₁ c₂)
+      | _ => throw "quotFact mul: two certificates expected"
+  | r => throw s!"unknown rule {r}"
+
+
 partial def parsePCmd (j : Json) : Except String PCmd := do
   let node ← match (← field j "node").getStr? with
     | .ok s => pure s
@@ -1135,6 +1154,7 @@ partial def parsePCmd (j : Json) : Except String PCmd := do
   | "arrFact" => pure (.arrFact (← getNat j "i") (← parsePExp (← field j "t"))
       (← natList (← field j "cells") "cells") (← parseArr j "certs" parseFarkas)
       (← parsePotCert (← field j "cert")))
+  | "quotFact" => pure (.quotFact (← parseArr j "rules" parseQuotRule) (← parsePotCert (← field j "cert")))
   | "frame" => pure (.frame (← natList (← field j "xs") "xs") (← parseArr j "post" parseLin)
       (← parsePot (← field j "pot")) (← parsePot (← field j "potAfter")) (← parsePot (← field j "kept"))
       (← parsePotCert (← field j "cert")) (← parsePCmd (← field j "c")))
@@ -1174,9 +1194,12 @@ structure PotCertificate where
   arrays : ACtx
   arrayNames : List String
 
-/-- `{"code": v, "arr": a, "idx": expression}`. -/
+/-- `{"code": v, "arr": a, "idx": expression}`, or, for a quotient, `{"code": v, "idx": expression,
+    "den": expression}`. -/
 def parseCell (j : Json) : Except String Cell := do
-  pure ⟨← getNat j "code", ← getNat j "arr", ← parsePExp (← field j "idx")⟩
+  match j.getObjVal? "den" with
+  | .ok d => do pure ⟨← getNat j "code", 0, ← parsePExp (← field j "idx"), some (← parsePExp d)⟩
+  | .error _ => pure ⟨← getNat j "code", ← getNat j "arr", ← parsePExp (← field j "idx"), none⟩
 
 /-- `{"elems": [[array, offset], ...], "guards": [...], "fact": ...}`. -/
 def parseArrPre (j : Json) : Except String ArrPre := do

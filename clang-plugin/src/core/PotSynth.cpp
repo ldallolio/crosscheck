@@ -51,8 +51,17 @@ std::optional<LgCertC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Li
 bool realArrays() {
   if (gArrays)
     for (const CellC& c : gArrays->cells)
-      if (c.arr != kLogArr) return true;
+      if (c.arr != kLogArr && c.arr != kQuotArr) return true;
   return false;
+}
+/// Whether the search has quotients (Lean `Cell.den`): the retry of graph certificates for loops
+/// that step by a variable amount.
+bool quotMode() { return gArrays && gArrays->hasQuot(); }
+/// `substOk`, but for the quotients: where one has no partner its coefficient is 0 (`zeroSv`).
+bool substOkT(const Lin& e, std::size_t x, const PExp& a) {
+  for (const CellC& c : depCells(*gArrays, x))
+    if (c.arr != kQuotArr && c.code < e.sv.size() && e.sv[c.code] != 0 && !partnerCell(*gArrays, x, a, c)) return false;
+  return true;
 }
 /// The logarithm cell whose variable is `v`, if `v` is one.
 const CellC* logCellOf(std::size_t v) {
@@ -201,6 +210,7 @@ struct Skel {
   Assn entP, entQ;  // Weaken: the assertions that entail `pre` and the postcondition
   Assn postQ;       // Weaken: the postcondition to entail
   Assn deadP;
+  std::vector<QuotRuleC> rules;  // QuotFact
   std::unique_ptr<Skel> c1, c2;
   std::shared_ptr<const PNode> plain;  // Dead: the program, unchecked
 };
@@ -290,7 +300,7 @@ struct Builder {
       case Node::Weaken: p.kind = PNode::Weaken; p.pre = n.pre; p.post = n.post; break;
       case Node::Dead: p.kind = PNode::Dead; break;
       case Node::Read: p.kind = PNode::Read; p.w = n.w; p.x = n.x; p.a = n.a; p.arr = n.arr; break;
-      case Node::ArrFact: return nullptr;
+      case Node::ArrFact: case Node::QuotFact: return nullptr;
       default: return nullptr;
     }
     if (n.kind == Node::Weaken || n.kind == Node::Dead) {
@@ -321,7 +331,16 @@ struct Builder {
       case Node::Assign:
         s->kind = PNode::Assign; s->w = n.w; s->x = n.x; s->a = n.a;
         assigns.push_back({n.x, n.a});
+        // a quotient without a cell for what it was before the assignment: not in the potential after it
+        if (gArrays)
+          for (const CellC& c : depCells(*gArrays, n.x))
+            if (c.arr == kQuotArr && !partnerCell(*gArrays, n.x, n.a, c)) zeroSv.push_back({B, c.code});
         s->ob1 = ob(P, n.w, Term{B, true, n.x, n.a}, Term{A});
+        return s;
+      case Node::QuotFact:
+        s->kind = PNode::QuotFact; s->rules = n.rules;
+        s->ob1 = ob(Q, 0, Term{B}, Term{A});
+        obs[s->ob1].cut = true;
         return s;
       case Node::Read: {
         // with the cell of the element: an assignment of that cell; without: an unknown value
@@ -586,7 +605,7 @@ struct Builder {
         static const char* names[] = {"skip", "assign", "havoc", "havocC", "seq", "ite", "iteEq", "while",
                                       "whileAnd", "whileLog", "whileGrow", "whileUp", "whileNe",
                                       "whileNeD", "whileOr", "whileCase", "assume", "weaken", "dead", "call", "whileCases",
-                                      "frame", "read", "arrFact"};
+                                      "frame", "read", "arrFact", "quotFact"};
         return fail(std::string("node '") + names[n.kind] + "' not yet in certificates with potentials");
       }
     }
@@ -695,6 +714,8 @@ constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an eme
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::size_t kPlainCasesLight = 900;  ///< with signs split before matching (`gOpenBeforeMatch`)
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
+constexpr double kQuotWork = 6e10;               ///< of a product search with quotients (few functions): iterations times nonzeros
+constexpr std::size_t kQuotTerms = 16;           ///< terms of the product search with quotients (no products of two terms, only the chosen ones)
 constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
 constexpr std::size_t kOpenBeforeMatch = 0;      ///< graph: open signs split as cases before matching terms
 constexpr std::size_t kOpenBeforeMatchLight = 2; ///< the same in the light attempts (copies by signs, refinement)
@@ -720,6 +741,8 @@ thread_local bool gLoopConsts = false;            ///< graph, the refinement for
 thread_local bool gDominance = false;             ///< graph, the second refinement: payment by larger terms (`DominanceScope`)
 thread_local const std::vector<std::vector<Lin>>* gNestShapes = nullptr;  ///< graph: products of summed loop counts (`NestShapesScope`)
 thread_local const std::vector<std::pair<Lin, Lin>>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
+thread_local double gMargin = 0;                  ///< `refitQ`: room for rounding in every comparison
+thread_local std::int64_t gMarginDen = 0;         ///< and the denominator it is rounded to
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gMatchTerms = false;  ///< `refit`: unchanged terms matched first (its fallback)
@@ -796,6 +819,7 @@ std::optional<std::vector<Pot>> solve(const Builder& b, int A0, int Bz, std::siz
     else def[o.A.slot] = -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  if (quotMode()) def[A0] = -1;  // (the entry has no quotient: its own unknown, paid by their facts)
   for (int s = 0; s < b.slots; ++s) {  // no cycle of definitions
     std::set<int> seen;
     for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
@@ -1045,6 +1069,7 @@ std::optional<QSolution> solveQ(const Builder& b, int A0, int Bz, std::size_t n,
     def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  if (quotMode()) def[A0] = -1;  // (the entry has no quotient: its own unknown, paid by their facts)
   for (int s = 0; s < b.slots; ++s) {
     std::set<int> seen;
     for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
@@ -1358,8 +1383,8 @@ bool provedAll(const Builder& b, const std::vector<Pot>& v, std::uint64_t scale 
     std::string pw;
     if (!polyCertificate(o.prem, o.w * scale, toPP({}, Bv), toPP({}, v[o.A.slot]), &pw)) {
       if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
-        std::fprintf(stderr, "PROVEDALL fails (scale %llu, w %llu): %s\n", (unsigned long long)scale,
-                     (unsigned long long)o.w, pw.c_str());
+        std::fprintf(stderr, "PROVEDALL fails (comparison %zu, scale %llu, w %llu): %s\n",
+                     static_cast<std::size_t>(&o - b.obs.data()), (unsigned long long)scale, (unsigned long long)o.w, pw.c_str());
       return false;
     }
   }
@@ -1779,7 +1804,7 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     for (const auto& [q, e] : o.extra) num(static_cast<std::int64_t>(q)), lin(e);
     num(static_cast<std::int64_t>(o.extra2.size()));
     for (const auto& [q, e1, e2] : o.extra2) num(static_cast<std::int64_t>(q)), lin(e1), lin(e2);
-    num(o.keptFrom), num(o.cut), num(static_cast<std::int64_t>(o.premN));
+    num(o.keptFrom), num(o.cut), num(static_cast<std::int64_t>(o.premN)), num(std::llround(gMargin * 1e6));
   }
   num(static_cast<std::int64_t>(b.frames.size()));
   for (const Builder::FrameC& f : b.frames) {
@@ -1834,6 +1859,7 @@ BigLp::Result solveCached(const BigLp& lp, long iterLimit, double seconds, std::
   long used = 0;
   bool stop = false;
   const BigLp::Result res = interior ? lp.solveInterior(iterLimit, seconds, &xs, &used, &stop)
+                                     : quotMode() ? lp.solveScaled(iterLimit, seconds, &xs, &used, &stop)
                                      : lp.solve(iterLimit, seconds, &xs, &used, &stop, retry);
   // (a solve stopped by the clock too: analyse_other's 204-shape program ran to the clock three
   // times in one certificate, about 600 s CPU)
@@ -2481,6 +2507,25 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   };
   // 0: built; 1: no program; 2: a comparison without a certificate of the form searched (then
   // `matchedAgain`); `*bwhy` set (`wrote`) when `polyConstraints` gave the reason
+  // with quotients, the premises that the others imply left out (every premise multiplies the
+  // pieces of every term, and the quotients' facts add tens of them); the certificates use them all
+  std::vector<std::pair<Assn, Assn>> reduced;
+  auto withoutImplied = [&](const Assn& p) -> Assn {
+    for (const auto& [a, r] : reduced)
+      if (a == p) return r;
+    Assn r = p;
+    for (const CellC& c : gArrays->cells)  // (a quotient at least 0 is known to every comparison)
+      if (c.arr == kQuotArr) r.push_back(Lin{vsmul(-1, unitVec(c.code)), {}, 0});
+    const std::size_t extra = r.size() - p.size();
+    for (std::size_t i = p.size(); i-- > 0;) {
+      Assn rest = r;
+      rest.erase(rest.begin() + static_cast<long>(i));
+      if (farkas(rest, r[i])) r = std::move(rest);
+    }
+    r.resize(r.size() - extra);
+    reduced.emplace_back(p, r);
+    return r;
+  };
   auto buildProgram = [&](std::string* bwhy, bool& wrote) -> int {
   // the shapes: lists of factors
   auto addShape = [&](std::vector<Lin> fs) {
@@ -2499,6 +2544,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  if (quotMode()) def[A0] = -1;  // (the entry has no quotient: its own unknown, paid by their facts)
   for (int s = 0; s < b.slots; ++s) {
     std::set<int> seen;
     for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
@@ -2511,6 +2557,16 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     for (const Lin& e : o.prem)
       for (std::size_t x = 0; x < e.sv.size(); ++x)
         if (e.sv[x] != 0) defined[o.A.slot].insert(x);
+  // a quotient has a value where its variables have one (its facts are not at every slot)
+  if (quotMode())
+    for (std::set<std::size_t>& ds : defined)
+      for (const CellC& c : gArrays->cells) {
+        if (c.arr != kQuotArr) continue;
+        bool all = true;
+        for (const PExp* e : {&c.idx, &c.den})
+          for (std::size_t x = 0; x < e->sv.size() && all; ++x) all = e->sv[x] == 0 || ds.count(x);
+        if (all) ds.insert(c.code);
+      }
   auto meaningful = [&](int s, const std::vector<Lin>& fs) {
     for (const Lin& f : fs)
       for (std::size_t x = 0; x < f.sv.size(); ++x)
@@ -2561,7 +2617,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       for (const std::vector<Lin>& fs : multisets(p)) note(fs);
     // products of two terms (`pairs`): a potential that shrinks with the loops' own variables,
     // such as the triangle `x (x + 1) / 2` of a nest whose inner loop runs up to the outer counter
-    if (pairs)
+    if (pairs && !quotMode())  // (with quotients only the chosen products, `gNestShapes`)
       for (std::size_t i = 0; i < terms.size(); ++i)
         for (std::size_t j = i; j < terms.size(); ++j)
           if (meaningful(s, {terms[i], terms[j]})) note({terms[i], terms[j]});
@@ -2667,7 +2723,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       }
       continue;
     }
-    if (!polyConstraints(lp, o.prem, o.w, B, A, bwhy)) return wrote = true, 2;
+    if (!polyConstraints(lp, quotMode() ? withoutImplied(o.prem) : o.prem, o.w, B, A, bwhy, gMargin)) return wrote = true, 2;
     static const bool fullSize = std::getenv("CROSSCHECK_REFIT_SIZE") != nullptr;  // debugging: the whole size
     if (!fullSize && lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) break;
   }
@@ -2743,7 +2799,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     }
   // a large program: first the comparisons at sample points (`sampleCheck`); no solution there, none here
   static const bool noSample = std::getenv("CROSSCHECK_NO_SAMPLE") != nullptr;
-  if (!noSample && lp.vars() >= kSampleMinVars) {
+  // (not with quotients: the points know nothing of `q d <= e`)
+  if (!noSample && !quotMode() && lp.vars() >= kSampleMinVars) {
     std::vector<SymPot> Bs;
     Bs.reserve(b.obs.size());
     for (std::size_t k = 0; k < b.obs.size(); ++k) Bs.push_back(smallerOf(k));
@@ -2819,7 +2876,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     iterLimit = std::min<long>(iterLimit, static_cast<long>(gRefitWorkLeft / std::max<std::size_t>(lp.vars(), 1)));
   const bool bigNest = nestUsed && lp.vars() > kPairWeights;  // limited by work (`kNestWork`)
   if (bigNest && !gMatchTerms)
-    iterLimit = std::min<long>(iterLimit, static_cast<long>(kNestWork / std::max<std::size_t>(lp.nonzeros(), 1)));
+    iterLimit = std::min<long>(quotMode() ? kRefitIterations : iterLimit,
+                               static_cast<long>((quotMode() ? kQuotWork : kNestWork) / std::max<std::size_t>(lp.nonzeros(), 1)));
   // a program by flows (far smaller than the one by cases it replaces): the iterations of any
   // program, not the work of one that size (measuring how many it needs; `CROSSCHECK_MATCH_ITERS`)
   // and at most `kFlowWork` iterations times rows: analyse_other's 204-shape program (107,497 rows)
@@ -2840,7 +2898,8 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // (a program by flows: the clock four times later, so that its iterations decide even on a loaded
   // machine: at 200,000 iterations such a program takes up to about 300 s alone)
   const BigLp::Result res = solveCached(lp, iterLimit, gMatchTerms ? 4 * kRefitSeconds : kRefitSeconds, &x, &iters, &stopped,
-                                        !bigNest || gMatchTerms, &reused, gMatchTerms && lp.vars() >= kInteriorVars);
+                                        !bigNest || gMatchTerms, &reused,
+                                        gMatchTerms && lp.vars() >= kInteriorVars);
   if (gRefitWorkLeft >= 0)
     gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.vars()));
   if (stopped) noteClockStop(__LINE__);
@@ -3028,6 +3087,27 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     }
     return D;
   };
+  // (`refitQ`: solved with room for rounding, every coefficient goes to the nearest multiple of
+  // 1 / `gMarginDen`; the caller proves the comparisons)
+  if (gMargin > 0) {
+    std::vector<Pot> out;
+    auto near = [&](const LinX& e) { return std::llround(std::max(0.0, valueOf(e)) * static_cast<double>(gMarginDen)); };
+    for (int s = 0; s < b.slots; ++s) {
+      Pot pt;
+      if (valueOf(sl[s].k) > 1e12) return std::nullopt;
+      pt.k = static_cast<std::uint64_t>(near(sl[s].k));
+      for (const SymTerm& t : sl[s].ts) {
+        if (valueOf(t.q) > 1e9) return std::nullopt;
+        const std::int64_t q = near(t.q);
+        if (q <= 0) continue;
+        if (t.fs.size() == 1) pt.es.push_back(linOf(vsmul(q, t.fs[0].sv), vsmul(q, t.fs[0].lv), q * t.fs[0].c));
+        else pt.po.push_back({static_cast<std::uint64_t>(q), t.fs});
+      }
+      out.push_back(std::move(pt));
+    }
+    if (scaleOut) *scaleOut = static_cast<std::uint64_t>(gMarginDen);
+    return out;
+  }
   const std::optional<std::int64_t> D0 = denominator();
   if (!D0) {
     if (why) *why = "a coefficient out of range";
@@ -3140,6 +3220,33 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   }
   if (scaleOut && D > 1) *scaleOut = static_cast<std::uint64_t>(D);
   return build(false);
+}
+
+/// `refit` with quotients: when the answer has no small common denominator or a comparison misses
+/// after rounding, solved again with a little room in every comparison, the coefficients rounded to
+/// a fixed denominator (more room or a finer one where products of large values multiply the
+/// rounding), kept when all are proved.
+std::optional<std::vector<Pot>> refitQ(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
+                                       const std::vector<Lin>& terms, const std::vector<Lin>& mults, std::size_t deg,
+                                       std::string* why, bool pairs, const Assn* pre, std::uint64_t* scaleOut) {
+  std::optional<std::vector<Pot>> r = refit(b, A0, Bz, known, terms, mults, deg, why, pairs, pre, scaleOut);
+  if (!quotMode() || !scaleOut) return r;
+  if (r ? provedOrRepaired(b, *r, *scaleOut) : !(why && *why == "a coefficient out of range")) return r;
+  for (const auto& [m, den] : {std::pair<double, std::int64_t>{0.25, 20160}, {1, 5040}, {3, 720}}) {
+    gMargin = m, gMarginDen = den;
+    std::uint64_t sc = 1;
+    std::string w;
+    std::optional<std::vector<Pot>> q = refit(b, A0, Bz, known, terms, mults, deg, &w, pairs, pre, &sc);
+    gMargin = 0, gMarginDen = 0;
+    const bool ok = q && provedAll(b, *q, sc);
+    if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "REFIT with room %g over %lld: %s\n", m, (long long)den, !q ? w.c_str() : ok ? "proved" : "not proved");
+    if (ok) {
+      *scaleOut = sc;
+      return q;
+    }
+  }
+  return std::nullopt;
 }
 
 /// The linear search of graph certificates by HiGHS (`BigLp`) instead of Z3: the constraints and
@@ -3298,6 +3405,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  if (quotMode()) def[A0] = -1;  // (the entry has no quotient: its own unknown, paid by their facts)
   if (gFixedSlots)
     for (const auto& [fs, fp] : *gFixedSlots)
       if (fs >= 0 && fs < b.slots) def[fs] = -1;
@@ -4228,6 +4336,7 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
     def[o.A.slot] = ++uses[o.A.slot] == 1 && o.A.slot != Bz && o.A.slot != o.B.slot && o.extra.empty() && o.extra2.empty() && o.keptFrom < 0 && !o.cut ? static_cast<int>(k) : -1;
   }
   for (const auto& zs : b.zeroSv) def[zs.first] = -1;
+  if (quotMode()) def[A0] = -1;  // (the entry has no quotient: its own unknown, paid by their facts)
   for (int s = 0; s < b.slots; ++s) {
     std::set<int> seen;
     for (int t = s; def[t] >= 0; t = b.obs[def[t]].B.slot)
@@ -4929,7 +5038,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     }
     if (gArrays)
       for (const auto& [x, a] : b.assigns)
-        if (!substOk(*gArrays, t, x, a)) {
+        if (!substOkT(t, x, a)) {
           if (const char* d = std::getenv("CROSSCHECK_ARR_DEBUG"); d && *d == '1')
             std::fprintf(stderr, "[arr] term %s left out: no partner for x%zu\n", linString(t, {}).c_str(), x);
           return;
@@ -4992,7 +5101,12 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   // (the refinement for precision) each loop term less one, inside the loop after its test: the test
   // edge pays an iteration from the term (`3 - f` after `f < 4` below `4 - f`), not the constant
   if (gLoopConsts)
-    for (const Lin& t : b.loopTerms) addTerm(Lin{t.sv, t.lv, t.c - 1}, true);
+    for (const Lin& t : b.loopTerms) {
+      bool quot = false;  // (not a quotient less one)
+      if (quotMode())
+        for (const CellC& c : gArrays->cells) quot = quot || (c.arr == kQuotArr && at(t.sv, c.code) != 0);
+      if (!quot) addTerm(Lin{t.sv, t.lv, t.c - 1}, true);
+    }
   for (std::size_t k = 0, end = base.size(); k < end; ++k)
     for (const auto& [x, a] : b.assigns)
       if (at(base[k].sv, x) != 0) addTerm(substT(base[k], x, a));
@@ -5064,7 +5178,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   // and the cells at a constant index: a fixed element of an array the function does not write
   if (gArrays)
     for (const CellC& c : gArrays->cells)
-      if (std::all_of(c.idx.sv.begin(), c.idx.sv.end(), [](std::int64_t v) { return v == 0; })) known.insert(c.code);
+      if (c.arr != kQuotArr && std::all_of(c.idx.sv.begin(), c.idx.sv.end(), [](std::int64_t v) { return v == 0; })) known.insert(c.code);
   std::vector<Lin> params;
   // a recursive function with variables defined from its parameters (`hi - lo`): those first
   if (rec && rec->rankDef) {
@@ -5144,7 +5258,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           for (const Lin& q : small)
             if (q.sv == t.sv && q.lv == t.lv) return;
           for (const auto& [x, a] : b.assigns)
-            if (!substOk(*gArrays, t, x, a)) return;
+            if (!substOkT(t, x, a)) return;
           small.push_back(t);
         };
         for (const Lin& t : b.loopTerms) put(t);
@@ -5351,7 +5465,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       std::vector<Lin> pterms;
       auto addP = [&](const Lin& t0) {
         const Lin t = linOf(t0.sv, t0.lv, t0.c);
-        if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= kTerms) return;
+        if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= (quotMode() ? kQuotTerms : kTerms)) return;
         for (const Lin& q : pterms)
           if (q.sv == t.sv && q.lv == t.lv && q.c == t.c) return;
         pterms.push_back(t);
@@ -5375,10 +5489,27 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         pterms0 = std::move(u);
       }
       // with products of two terms: every term of the linear searches (`base`)
+      // (with quotients the loops' terms, and each less one: an assignment has a potential of its own
+      // before and after it, so the terms it makes are never chosen)
+      if (quotMode())
+        for (const int less : {0, 1})
+          for (const Lin& t0 : b.loopTerms) {
+            Lin t = t0;
+            if (gConstVars)
+              for (const auto& [x, v] : *gConstVars)
+                if (x < t.sv.size() && t.sv[x] != 0) t.c += t.sv[x] * v, t.sv[x] = 0;
+            bool quot = false;
+            for (const CellC& c : gArrays->cells) quot = quot || (c.arr == kQuotArr && at(t.sv, c.code) != 0);
+            t.c -= less;
+            if (!(quot && less)) addP(t);
+          }
+      if (quotMode())
+        for (std::size_t c : b.ownLogs) addP(Lin{unitVec(c), {}, 0});
+      if (!quotMode())
       for (const Lin& t : base) addP(t);
       // the loops' tests after each assignment, also those that differ only by a constant
       // (`n - i - 1` after `i++`: a triangle is `t (t - 1) / 2`, a product of the two)
-      for (std::size_t k = 0, end = b.loopTerms.size(); k < end; ++k)
+      for (std::size_t k = 0, end = quotMode() ? 0 : b.loopTerms.size(); k < end; ++k)
         for (const auto& [x, a] : b.assigns)
           if (at(b.loopTerms[k].sv, x) != 0) addP(substT(b.loopTerms[k], x, a));
       if (cands.size() > kPolyMults) cands.resize(kPolyMults);
@@ -5412,8 +5543,8 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         // none), then with them (often too large). With both, the one whose comparisons are all
         // proved; with both proved, the smaller number; else the second.
         std::uint64_t vScale = 1, wScale = 1;
-        std::optional<std::vector<Pot>> v = refit(b, A0, Bz, known, pterms, {}, 0, &rwhy, true, &P0, &vScale);
-        if (std::optional<std::vector<Pot>> w = refit(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &wScale)) {
+        std::optional<std::vector<Pot>> v = refitQ(b, A0, Bz, known, pterms, {}, 0, &rwhy, true, &P0, &vScale);
+        if (std::optional<std::vector<Pot>> w = refitQ(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &wScale)) {
           // the first only when it has a number and is proved, unless the second is proved too
           // and has a smaller number
           bool first = false;
@@ -5874,6 +6005,10 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         p.arr = s.f; p.cells = s.xs; p.preCerts = s.preCerts;
         p.cert = potCert(s.ob1);
         break;
+      case PNode::QuotFact:
+        p.rules = s.rules;
+        p.cert = potCert(s.ob1);
+        break;
       case PNode::Dead: {
         if (auto f = farkas(s.deadP, Lin{{}, {}, 1})) p.deadCert = *f;
         else if (err.empty()) err = "dead code not shown dead";
@@ -5927,6 +6062,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     for (int i = 0; i < nslots; ++i) potsOut->push_back(flatL(val[i]));
   Pot entryPot = flatL(val[A0]);
   if (!err.empty()) {
+    if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') std::fprintf(stderr, "POTCERT %s\n", err.c_str());
     if (why) *why = err;
     return std::nullopt;
   }
@@ -6146,7 +6282,7 @@ bool potReadable(const Node& n) {
   switch (n.kind) {
     case Node::Skip: case Node::Assign: case Node::Havoc: case Node::HavocC: case Node::Assume:
     case Node::Seq: case Node::Ite: case Node::IteEq: case Node::While: case Node::WhileAnd:
-    case Node::Weaken: case Node::Dead: case Node::Call: case Node::Frame: case Node::Read: case Node::ArrFact:
+    case Node::Weaken: case Node::Dead: case Node::Call: case Node::Frame: case Node::Read: case Node::ArrFact: case Node::QuotFact:
       return (!n.c1 || potReadable(*n.c1)) && (!n.c2 || potReadable(*n.c2));
     default:
       return false;

@@ -197,7 +197,7 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   if (h.passModel(lp) != HighsStatus::kOk) return Result::Unknown;
   // debugging (`CROSSCHECK_LP_MPS=DIR`): programs of at least 50,000 columns written to DIR as MPS
   // files (`lpN.mps`), to be solved apart with other settings
-  if (const char* d = std::getenv("CROSSCHECK_LP_MPS"); d && *d && lo_.size() >= 50000) {
+  if (const char* d = std::getenv("CROSSCHECK_LP_MPS"); d && *d && lo_.size() >= (std::getenv("CROSSCHECK_LP_MPS_MIN") ? std::strtoul(std::getenv("CROSSCHECK_LP_MPS_MIN"), nullptr, 10) : 50000)) {
     static int n = 0;
     const std::string f = std::string(d) + "/lp" + std::to_string(n++) + ".mps";
     h.writeModel(f);
@@ -341,6 +341,86 @@ BigLp::Result BigLp::solveInterior(long iterations, double seconds, std::vector<
     return Result::Optimal;
   }
   return Result::Unknown;
+}
+
+BigLp::Result BigLp::solveScaled(long iterations, double seconds, std::vector<double>* x, long* used, bool* stopped) const {
+  if (used) *used = 0;
+  if (stopped) *stopped = false;
+  const std::size_t n = lo_.size(), m = rowLo_.size();
+  std::vector<double> r(m, 0), c(n, 0);  // the logarithms of the factors
+  std::vector<std::size_t> rn(m, 0), cn(n, 0);
+  std::vector<double> l(value_.size());
+  for (std::size_t i = 0; i < m; ++i)
+    for (int k = start_[i]; k < start_[i + 1]; ++k) {
+      const std::size_t q = static_cast<std::size_t>(k);
+      l[q] = value_[q] == 0 ? 0 : std::log2(std::abs(value_[q]));
+      ++rn[i], ++cn[static_cast<std::size_t>(index_[q])];
+    }
+  for (int round = 0; round < 20; ++round) {
+    for (std::size_t i = 0; i < m; ++i) {
+      double s = 0;
+      for (int k = start_[i]; k < start_[i + 1]; ++k) s += l[static_cast<std::size_t>(k)] + c[static_cast<std::size_t>(index_[static_cast<std::size_t>(k)])];
+      r[i] = rn[i] ? -s / static_cast<double>(rn[i]) : 0;
+    }
+    std::vector<double> s(n, 0);
+    for (std::size_t i = 0; i < m; ++i)
+      for (int k = start_[i]; k < start_[i + 1]; ++k) s[static_cast<std::size_t>(index_[static_cast<std::size_t>(k)])] += l[static_cast<std::size_t>(k)] + r[i];
+    for (std::size_t j = 0; j < n; ++j) c[j] = cn[j] ? -s[j] / static_cast<double>(cn[j]) : 0;
+  }
+  for (double& v : r) v = std::exp2(std::round(v));
+  for (double& v : c) v = std::exp2(std::round(v));
+  HighsLp lp;
+  lp.num_col_ = static_cast<HighsInt>(n);
+  lp.num_row_ = static_cast<HighsInt>(m);
+  lp.col_cost_ = cost_;
+  lp.col_lower_ = lo_;
+  lp.col_upper_ = hi_;
+  lp.row_lower_ = rowLo_;
+  lp.row_upper_ = rowHi_;
+  for (std::size_t j = 0; j < n; ++j) lp.col_cost_[j] *= c[j], lp.col_lower_[j] /= c[j], lp.col_upper_[j] /= c[j];
+  for (std::size_t i = 0; i < m; ++i) lp.row_lower_[i] *= r[i], lp.row_upper_[i] *= r[i];
+  lp.a_matrix_.format_ = MatrixFormat::kRowwise;
+  lp.a_matrix_.num_col_ = lp.num_col_;
+  lp.a_matrix_.num_row_ = lp.num_row_;
+  lp.a_matrix_.start_.assign(start_.begin(), start_.end());
+  lp.a_matrix_.index_.assign(index_.begin(), index_.end());
+  lp.a_matrix_.value_ = value_;
+  for (std::size_t i = 0; i < m; ++i)
+    for (int k = start_[i]; k < start_[i + 1]; ++k)
+      lp.a_matrix_.value_[static_cast<std::size_t>(k)] *= r[i] * c[static_cast<std::size_t>(index_[static_cast<std::size_t>(k)])];
+  Highs h;
+  h.setOptionValue("output_flag", false);
+  h.setOptionValue("threads", 1);
+  h.setOptionValue("solver", "simplex");
+  h.setOptionValue("presolve", "off");
+  // (a small program: the products of one proof, whose choice must be exact)
+  if (n < 5000) h.setOptionValue("primal_feasibility_tolerance", 1e-10), h.setOptionValue("dual_feasibility_tolerance", 1e-10);
+  h.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(iterations));
+  h.setOptionValue("time_limit", seconds);
+  if (h.passModel(lp) == HighsStatus::kError || h.run() == HighsStatus::kError) return Result::Unknown;
+  const HighsModelStatus st = h.getModelStatus();
+  if (used) *used = std::max<long>(0, static_cast<long>(h.getInfo().simplex_iteration_count));
+  if (stopped) *stopped = st == HighsModelStatus::kTimeLimit;
+  if (const char* d = std::getenv("CROSSCHECK_LP_STATUS"); d && *d == '1')
+    std::fprintf(stderr, "[lp] scaled, %zu columns, %zu rows: %s, %ld iterations, cost %.8g\n", n, m, h.modelStatusToString(st).c_str(),
+                 static_cast<long>(h.getInfo().simplex_iteration_count), h.getInfo().objective_function_value);
+  if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
+  if (st != HighsModelStatus::kOptimal) return Result::Unknown;
+  if (x) {
+    *x = h.getSolution().col_value;
+    for (std::size_t j = 0; j < n; ++j) (*x)[j] *= c[j];
+    if (const char* d = std::getenv("CROSSCHECK_LP_STATUS"); d && *d == '1') {
+      double worst = 0;
+      for (std::size_t i = 0; i < m; ++i) {
+        double s = 0;
+        for (int k = start_[i]; k < start_[i + 1]; ++k)
+          s += value_[static_cast<std::size_t>(k)] * (*x)[static_cast<std::size_t>(index_[static_cast<std::size_t>(k)])];
+        worst = std::max({worst, rowLo_[i] - s, s - rowHi_[i]});
+      }
+      std::fprintf(stderr, "[lp] scaled: rows missed by at most %g\n", worst);
+    }
+  }
+  return Result::Optimal;
 }
 
 }  // namespace crosscheck::cert

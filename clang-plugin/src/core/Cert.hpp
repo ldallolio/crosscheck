@@ -98,10 +98,13 @@ struct CellC {
   std::size_t code = 0;
   std::size_t arr = 0;
   PExp idx;
-  /// The denominator of a logarithm cell of the search (`log2 (idx / den)`); `1` for the cells of
-  /// arrays, which therefore move as their index does.
+  /// The denominator of a quotient (`arr == kQuotArr`: the cell stands for `floor(max(0, idx) /
+  /// max(1, den))`, Lean `Cell.den`), or of a logarithm cell of the search (`log2 (idx / den)`); `1`
+  /// for the cells of arrays, which therefore move as their index does.
   PExp den{{}, 1};
 };
+/// The array number that marks a quotient.
+inline constexpr std::size_t kQuotArr = static_cast<std::size_t>(-3);
 /// A property assumed of the arrays for every index `j` (Lean `ArrPre`): slot 0 of the program
 /// variables of `guards` and `fact` is `j`, slot `i + 1` the element `j + elems[i].second` of the
 /// array `elems[i].first`; their logical variables are the function's.
@@ -116,6 +119,11 @@ struct ArraysC {
   std::vector<CellC> cells;
   std::vector<ArrPreC> pres;
   bool empty() const { return cells.empty() && pres.empty(); }
+  bool hasQuot() const {
+    for (const CellC& c : cells)
+      if (c.arr == kQuotArr) return true;
+    return false;
+  }
   /// The index mentions no cell (an index of a cell must not: Lean `ACtx.wf`).
   bool noCellIndex(const PExp& i) const {
     for (const CellC& c : cells)
@@ -212,11 +220,24 @@ struct CaseBody {
   std::vector<Lin> F;
 };
 
+/// A fact about quotients (Lean `QuotRule`): `NonNeg` `0 <= c`; `Le` `a c + k <= c2`; `Ub` `c <= k`;
+/// `Mul` `a c <= numerator of c`; with the Farkas certificates of its conditions.
+struct QuotRuleC {
+  enum Kind { NonNeg, Le, Ub, Mul } kind = NonNeg;
+  std::size_t c = 0, c2 = 0;
+  std::int64_t a = 0, k = 0;
+  std::vector<Farkas> certs;
+};
+/// The rule with its certificates under `P`, if its conditions are proved.
+std::optional<QuotRuleC> proveQuot(const ArraysC& ac, const Assn& P, QuotRuleC r);
+/// The fact it gives (Lean `QuotRule.fact`).
+Lin quotFactLin(const ArraysC& ac, const QuotRuleC& r);
+
 /// A node of the Lean type `ACmd`. The kinds `WhileNe`, `WhileNeD`, `WhileOr` and `WhileCase`
 /// are the generator's own: since 2026-12-06 the checker has one node for loops with cases,
 /// `whileP`, and the JSON writer turns each of them into it (`asWhileP` in `Cert.cpp`).
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases, Frame, Read, ArrFact } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases, Frame, Read, ArrFact, QuotFact } kind = Skip;
   /// Frame (certificates with potentials only, Lean `PCmd.frame`): `c1`, then the variables
   /// `keep` put back; `mid` is what is known after `c1`, `post` after the frame.
   std::vector<std::size_t> keep;
@@ -279,6 +300,7 @@ struct Node {
   /// `preCerts`; `post` is the assertion with the fact added. Certificates with potentials only.
   std::size_t arr = 0;
   std::vector<std::size_t> cells;
+  std::vector<QuotRuleC> rules;  ///< QuotFact (Lean `quotFact`)
 };
 
 /// The bound of a `while` node with a constant entry bound `k`: `floor(k/d) * (w + Wb) + w`
@@ -488,7 +510,7 @@ std::vector<PExp> instX(const CallSummary& F, const std::vector<PExp>& inst);
 
 /// A node of a certificate with potentials (Lean `PCmd`).
 struct PNode {
-  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Call, Weaken, Dead, Frame, Read, ArrFact } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Assume, Seq, Ite, IteEq, While, WhileAnd, Call, Weaken, Dead, Frame, Read, ArrFact, QuotFact } kind = Skip;
   std::uint64_t w = 0;
   std::size_t x = 0;
   PExp a;                ///< Assign
@@ -519,6 +541,7 @@ struct PNode {
   /// guards proved by `preCerts`.
   std::size_t arr = 0;
   std::vector<std::size_t> cells;
+  std::vector<QuotRuleC> rules;  ///< QuotFact (Lean `quotFact`)
 };
 
 std::string potNodeJson(const PNode& n);

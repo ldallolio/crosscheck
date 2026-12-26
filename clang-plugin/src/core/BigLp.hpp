@@ -86,6 +86,12 @@ class BigLp {
   static constexpr long kInteriorCost = 100;
   Result solveInterior(long iterations, double seconds, std::vector<double>* x, long* used, bool* stopped) const;
 
+  /// The simplex without presolve on the program with its rows and columns scaled by powers of two to
+  /// entries near 1 in the geometric mean (a program whose entries span 1 to 10^7 made HiGHS stop
+  /// with an error, with its own scaling and by every method). For bounds 0 and infinity on the
+  /// variables; limits and answer as in `solve`.
+  Result solveScaled(long iterations, double seconds, std::vector<double>* x, long* used, bool* stopped) const;
+
  private:
   std::vector<double> lo_, hi_, cost_;
   std::vector<char> integer_;

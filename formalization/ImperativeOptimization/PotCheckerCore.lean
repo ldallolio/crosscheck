@@ -127,7 +127,7 @@ def Pot.toPP (A : Pot) : PPot := QPot.toPP ⟨A, [], [], []⟩
 
 /-- Under `P`, `w + B ≤ A` for potentials `k + Σ max(0, e)`, by a tree of cases (`polyCheck`). -/
 def potLeT (P : List Lin) (w : Nat) (B A : Pot) (t : CaseTree) : Bool :=
-  polyCheck P w B.toPP A.toPP [] t
+  polyCheck P w B.toPP A.toPP [] [] t
 
 /-- How the `j`-th exponential term of `B` is compared with the `j`-th of `A`.
     `cmp step ce c1 cp`: the same base `b ≥ 1`; `e_B ≤ e_A` (`step` false) or `e_B ≤ e_A - 1`
@@ -224,9 +224,9 @@ def qLeExp (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
 /-- Under `P`, `w + B ≤ A`: the whole potentials as polynomials (`c.poly`; without exponential
     terms), or the exponential terms and the linear parts (`B` without polynomial terms; those of
     `A` are left out, as they are at least `0`). -/
-def qLe0 (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
+def qLe0 (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) (qs : List Quot := []) : Bool :=
   match c.poly with
-  | some tree => B.ex.isEmpty && A.ex.isEmpty && polyCheck P w B.toPP A.toPP [] tree
+  | some tree => B.ex.isEmpty && A.ex.isEmpty && polyCheck P w B.toPP A.toPP qs [] tree
   | none => B.po.isEmpty && qLeExp P w B A c
 
 /-- The logarithmic term `0`. -/
@@ -266,10 +266,10 @@ def lgLe (P : List Lin) : List LgTerm → List LgTerm → List LgCert → Bool �
       (r.1 && s.1, r.2.1 + s.2.1, r.2.2 + s.2.2)
 
 /-- Under `P`, `w + B ≤ A`: the logarithmic terms of `B` against those of `A` (`lgLe`), what they
-    free added to `A`'s constant, then the rest (`qLe0`). -/
-def qLe (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) : Bool :=
+    free added to `A`'s constant, then the rest (`qLe0`); some variables may be the quotients `qs`. -/
+def qLe (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) (qs : List Quot := []) : Bool :=
   let r := lgLe P B.lg A.lg c.lg
-  r.1 && qLe0 P w ⟨⟨B.base.k + r.2.2, B.base.es⟩, B.ex, B.po, []⟩ ⟨⟨A.base.k + r.2.1, A.base.es⟩, A.ex, A.po, []⟩ c
+  r.1 && qLe0 P w ⟨⟨B.base.k + r.2.2, B.base.es⟩, B.ex, B.po, []⟩ ⟨⟨A.base.k + r.2.1, A.base.es⟩, A.ex, A.po, []⟩ c qs
 
 /-! ### Arrays
 
@@ -282,12 +282,19 @@ before it (its *partner*). Properties of the arrays for every index (`ArrPre`, a
 function) are used at given indices. This is the instantiation of universally quantified array
 properties at index terms. -/
 
-/-- A cell: the variable `code` stands for the element `idx` of the array `arr`. -/
+/-- A cell: the variable `code` stands for the element `idx` of the array `arr`, or, with a
+    denominator `den = some d`, for the quotient `⌊max(0, idx) / max(1, d)⌋` (`arr` unused): what is
+    left of a loop that steps a counter by a variable amount `d`. A quotient is a value of the
+    program's variables, so nothing is assumed about it; `QuotRule` gives the facts it satisfies. -/
 structure Cell where
   code : Nat
   arr : Nat
   idx : PExp
+  den : Option PExp := none
   deriving DecidableEq, Repr
+
+/-- The denominator (`1` for the element of an array). -/
+def Cell.denE (c : Cell) : PExp := c.den.getD ⟨[], 1⟩
 
 /-- A property assumed of the arrays for every index `j`: if the `guards` hold, so does `fact`.
     Both are constraints whose program-variable slot `0` is `j` and slot `i + 1` the element
@@ -316,10 +323,15 @@ def ACtx.noCell (ac : ACtx) (l : List Int) : Bool := ac.cells.all (fun c => coef
 
 /-- Distinct variables, and indices that mention no cell. -/
 def ACtx.wf (ac : ACtx) : Bool :=
-  decide ((ac.cells.map Cell.code).Nodup) && ac.cells.all (fun c => ac.noCell c.idx.sv)
+  decide ((ac.cells.map Cell.code).Nodup) && ac.cells.all (fun c => ac.noCell c.idx.sv && ac.noCell c.denE.sv)
 
-/-- The cells whose index mentions `x`. -/
-def ACtx.dep (ac : ACtx) (x : Nat) : List Cell := ac.cells.filter (fun c => coeff c.idx.sv x != 0)
+/-- The cells whose index (or denominator) mentions `x`. -/
+def ACtx.dep (ac : ACtx) (x : Nat) : List Cell :=
+  ac.cells.filter (fun c => coeff c.idx.sv x != 0 || coeff c.denE.sv x != 0)
+
+/-- The quotients among the cells. -/
+def ACtx.quots (ac : ACtx) : List Quot :=
+  ac.cells.filterMap (fun c => c.den.map (fun d => ⟨c.code, c.idx.toLin, d.toLin⟩))
 
 /-- `e[a/x]` for expressions. -/
 def PExp.subst (e : PExp) (x : Nat) (a : PExp) : PExp :=
@@ -330,9 +342,10 @@ def PExp.subst (e : PExp) (x : Nat) (a : PExp) : PExp :=
 def PExp.same (a b : PExp) : Bool := isZero (vadd a.sv (vsmul (-1) b.sv)) && a.c == b.c
 
 /-- After `x := a`, the cell `c` holds what its partner held before: the cell of the same array
-    whose index is `c`'s with `a` for `x`. -/
+    whose index (and denominator) is `c`'s with `a` for `x`. -/
 def ACtx.partner (ac : ACtx) (x : Nat) (a : PExp) (c : Cell) : Option Cell :=
-  ac.cells.find? (fun p => p.arr == c.arr && (c.idx.subst x a).same p.idx)
+  ac.cells.find? (fun p => p.arr == c.arr && (c.idx.subst x a).same p.idx &&
+    p.den.isSome == c.den.isSome && (c.denE.subst x a).same p.denE)
 
 /-- `e` with `k` added to the coefficient of `p` and taken from that of `c`. -/
 def Lin.move (e : Lin) (c p : Nat) (k : Int) : Lin :=
@@ -385,7 +398,62 @@ def slotExps (t : PExp) (cs : List Nat) : List PExp := t :: cs.map (fun k => ⟨
 def slotsOk (ac : ACtx) (pr : ArrPre) (t : PExp) (cs : List Nat) : Bool :=
   decide (cs.length = pr.elems.length) &&
     (cs.zip pr.elems).all (fun ko => ac.cells.any (fun c =>
-      c.code == ko.1 && c.arr == ko.2.1 && c.idx.same ⟨t.sv, t.c + ko.2.2⟩))
+      c.den.isNone && c.code == ko.1 && c.arr == ko.2.1 && c.idx.same ⟨t.sv, t.c + ko.2.2⟩))
+
+/-- `e` as a constraint expression. -/
+def Lin.var (v : Nat) : Lin := ⟨unit v, [], 0⟩
+
+/-- The facts about quotients: linear ones, added to an assertion (their products with other
+    values are `quotFacts` of the comparison). For a cell `c`, `x`, `d` are its numerator and its
+    denominator.
+    - `nonneg c`: `0 ≤ c`;
+    - `le c c' a k`: `a c + k ≤ c'`, from `a d ≤ d_c`, `x_c + k d ≤ x`, `k d ≤ x` and `1 ≤ d`, with
+      `x`, `d` those of `c'` (one step of the counter: `a = 1`, `k = 1`; a denominator that
+      doubles: `a = 2`, `k = 0`; a constant below a quotient: `a = 0`);
+    - `ub c k`: `c ≤ k`, from `x + 1 ≤ (k + 1) d`;
+    - `mul c a`: `a c ≤ x`, from `a ≤ d` and `0 ≤ x`. -/
+inductive QuotRule where
+  | nonneg (c : Nat)
+  | le (c c' a k : Nat) (c₁ c₂ c₃ c₄ : Nat × List Nat)
+  | ub (c k : Nat) (c₁ : Nat × List Nat)
+  | mul (c a : Nat) (c₁ c₂ : Nat × List Nat)
+  deriving Repr
+
+/-- The quotient of the variable `c`. -/
+def ACtx.quot (ac : ACtx) (c : Nat) : Option Quot := ac.quots.find? (fun z => z.q == c)
+
+/-- The fact that a rule gives under `P`, if its certificates are right. -/
+def QuotRule.fact (ac : ACtx) (P : List Lin) : QuotRule → Option Lin
+  | .nonneg c => (ac.quot c).map (fun z => (Lin.var z.q).smul (-1))
+  | .le c c' a k c₁ c₂ c₃ c₄ =>
+      match ac.quot c, ac.quot c' with
+      | some z, some y =>
+          if entails1 P ((y.d.smul a).add (z.d.smul (-1))) c₁ &&
+              entails1 P ((z.e.add (y.d.smul k)).add (y.e.smul (-1))) c₂ &&
+              entails1 P ((y.d.smul k).add (y.e.smul (-1))) c₃ &&
+              entails1 P ((Lin.const 1).add (y.d.smul (-1))) c₄ then
+            some ((((Lin.var z.q).smul a).add (Lin.const k)).add ((Lin.var y.q).smul (-1)))
+          else none
+      | _, _ => none
+  | .ub c k c₁ =>
+      match ac.quot c with
+      | some z =>
+          if entails1 P ((z.e.add (Lin.const 1)).add (z.d.smul (-(k + 1 : Int)))) c₁ then
+            some ((Lin.var z.q).add (Lin.const (-(k : Int)))) else none
+      | none => none
+  | .mul c a c₁ c₂ =>
+      match ac.quot c with
+      | some z =>
+          if entails1 P ((Lin.const a).add (z.d.smul (-1))) c₁ && entails1 P (z.e.smul (-1)) c₂ then
+            some (((Lin.var z.q).smul a).add (z.e.smul (-1))) else none
+      | none => none
+
+/-- The facts of several rules, each under `P`. -/
+def quotFactsOf (ac : ACtx) (P : List Lin) : List QuotRule → Option (List Lin)
+  | [] => some []
+  | r :: rs => match r.fact ac P, quotFactsOf ac P rs with
+      | some f, some F => some (f :: F)
+      | _, _ => none
 
 /-- A program annotated with assertions and potentials. -/
 inductive PCmd where
@@ -431,6 +499,9 @@ inductive PCmd where
       guards proved by `certs`: the fact is added to the assertion (no cost, no command); as
       `skip`, the potential after it at most the one before (`cert`). -/
   | arrFact (i : Nat) (t : PExp) (cs : List Nat) (certs : List (Nat × List Nat)) (cert : QCert) : PCmd
+  /-- Facts about quotients added to the assertion (`QuotRule`; no cost, no command); as `skip`,
+      the potential after them at most the one before (`cert`). -/
+  | quotFact (rs : List QuotRule) (cert : QCert) : PCmd
   /-- Dead code: the precondition implies `1 ≤ 0`. -/
   | dead (cert : Nat × List Nat) (c : PCmd) : PCmd
   /-- Consequence: a stronger precondition with more potential, a weaker postcondition with
@@ -459,6 +530,7 @@ def PCmd.erase : PCmd → ACmd
   | .frame xs _ _ _ _ _ c => .frame xs c.erase
   | .read w x a e _ => .read w x a e
   | .arrFact _ _ _ _ _ => .skip
+  | .quotFact _ _ => .skip
   | .dead _ c => c.erase
   | .weaken _ _ _ _ _ _ _ _ c => c.erase
 
@@ -483,6 +555,7 @@ def PCmd.scaleW (d : Nat) : PCmd → PCmd
   | .frame xs Q A₀ B₀ K cert c => .frame xs Q A₀ B₀ K cert (c.scaleW d)
   | .read w x a e c => .read (d * w) x a e c
   | .arrFact i t cs certs c => .arrFact i t cs certs c
+  | .quotFact rs c => .quotFact rs c
   | .dead k c => .dead k (c.scaleW d)
   | .weaken P A Q B kP kA kQ kB c => .weaken P A Q B kP kA kQ kB (c.scaleW d)
 
@@ -515,10 +588,12 @@ def QPot.addLg (B : QPot) (lgb : List (Nat × Nat)) (inst : List PExp) : QPot :=
   ⟨B.base, B.ex, B.po, B.lg ++ lgb.map (fun t => ⟨t.1, argLin inst t.2, Lin.const 1⟩)⟩
 
 /-- `qLe` under `P` and the negation of each test. -/
-def exitAll (P : List Lin) (w : Nat) (B A : QPot) : List PExp → List QCert → Bool
+def exitAll (P : List Lin) (w : Nat) (B A : QPot) (gs : List PExp) (cs : List QCert)
+    (qs : List Quot := []) : Bool :=
+  match gs, cs with
   | [], _ => true
   | _ :: _, [] => false
-  | g :: gs, c :: cs => qLe (g.negLin :: P) w B A c && exitAll P w B A gs cs
+  | g :: gs, c :: cs => qLe (g.negLin :: P) w B A c qs && exitAll P w B A gs cs qs
 
 /-- `1 - rk ≤ 0`: the rank of the caller (over logical variables only) is at least `1` where it
     calls a function of its recursive group. -/
@@ -559,6 +634,7 @@ def PCmd.writes (Γ : List (Option FunCert)) : PCmd → List Nat
   | .frame xs _ _ _ _ _ c => (c.writes Γ).filter (fun x => !decide (x ∈ xs))
   | .read _ x _ _ _ => [x]
   | .arrFact _ _ _ _ _ => []
+  | .quotFact _ _ => []
   | .dead _ c => c.writes Γ
   | .weaken _ _ _ _ _ _ _ _ c => c.writes Γ
 
@@ -571,39 +647,39 @@ def PCmd.writes (Γ : List (Option FunCert)) : PCmd → List Nat
     arguments mention none. -/
 def checkPotR (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (P : List Lin)
     (A : QPot) : PCmd → List Lin → QPot → Bool
-  | .skip cert, Q, B => decide (P = Q) && qLe P 0 B A cert
+  | .skip cert, Q, B => decide (P = Q) && qLe P 0 B A cert ac.quots
   | .assign w x a cert, Q, B =>
       decide (x < arrBase) && !ac.isCell x && ac.noCell a.sv &&
         Q.all (Lin.substOk ac x a) && B.allL (Lin.substOk ac x a) &&
-        decide (P = Q.map (Lin.substA ac x a)) && qLe P w (B.mapL (Lin.substA ac x a)) A cert
+        decide (P = Q.map (Lin.substA ac x a)) && qLe P w (B.mapL (Lin.substA ac x a)) A cert ac.quots
   | .havoc w x cert, Q, B =>
       decide (x < arrBase) && !ac.isCell x && decide (P = Q) && Q.all (Lin.freeA ac x) &&
-        B.allL (Lin.freeA ac x) && qLe P w B A cert
+        B.allL (Lin.freeA ac x) && qLe P w B A cert ac.quots
   | .seq c₁ mid midPot c₂, Q, B =>
       checkPotR ac self Γ P A c₁ mid midPot && checkPotR ac self Γ mid midPot c₂ Q B
   | .ite w g A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
       ac.noCell g.sv &&
         checkPotR ac self Γ (g.toLin :: P) A₁ c₁ Q B && checkPotR ac self Γ (g.negLin :: P) A₂ c₂ Q B &&
-        qLe (g.toLin :: P) w A₁ A cert₁ && qLe (g.negLin :: P) w A₂ A cert₂
+        qLe (g.toLin :: P) w A₁ A cert₁ ac.quots && qLe (g.negLin :: P) w A₂ A cert₂ ac.quots
   | .while w g Ab certTest certExit body, Q, B =>
       ac.noCell g.sv &&
         decide (Q = g.negLin :: P) && checkPotR ac self Γ (g.toLin :: P) Ab body P A &&
-        qLe (g.toLin :: P) w Ab A certTest && qLe (g.negLin :: P) w B A certExit
+        qLe (g.toLin :: P) w Ab A certTest ac.quots && qLe (g.negLin :: P) w B A certExit ac.quots
   | .havocC w x cs cert, Q, B =>
       decide (x < arrBase) && !ac.isCell x && cs.all (fun g => ac.noCell g.sv) &&
         decide (Q = P ++ cs.map PExp.toLin) && P.all (Lin.freeA ac x) &&
-        A.allL (Lin.freeA ac x) && qLe Q w B A cert
+        A.allL (Lin.freeA ac x) && qLe Q w B A cert ac.quots
   | .assume w cs cert, Q, B =>
-      cs.all (fun g => ac.noCell g.sv) && decide (Q = P ++ cs.map PExp.toLin) && qLe Q w B A cert
+      cs.all (fun g => ac.noCell g.sv) && decide (Q = P ++ cs.map PExp.toLin) && qLe Q w B A cert ac.quots
   | .whileAnd w gs Ab certTest certsExit body, Q, B =>
       gs.all (fun g => ac.noCell g.sv) &&
         decide (Q = P) && checkPotR ac self Γ (gs.map PExp.toLin ++ P) Ab body P A &&
-        qLe (gs.map PExp.toLin ++ P) w Ab A certTest && exitAll P w B A gs certsExit
+        qLe (gs.map PExp.toLin ++ P) w Ab A certTest ac.quots && exitAll P w B A gs certsExit ac.quots
   | .iteEq w g sgn sgnCert A₁ A₂ cert₁ cert₂ c₁ c₂, Q, B =>
       ac.noCell g.sv &&
         eqSignOk P g sgn sgnCert && checkPotR ac self Γ (nonnegLin g :: g.toLin :: P) A₁ c₁ Q B &&
         checkPotR ac self Γ (eqElse g sgn ++ P) A₂ c₂ Q B &&
-        qLe (nonnegLin g :: g.toLin :: P) w A₁ A cert₁ && qLe (eqElse g sgn ++ P) w A₂ A cert₂
+        qLe (nonnegLin g :: g.toLin :: P) w A₁ A cert₁ ac.quots && qLe (eqElse g sgn ++ P) w A₂ A cert₂ ac.quots
   | .call w f inst preCerts cert, Q, B => match Γ[f]? with
       | some (some F) =>
           (instX F inst).all (fun a => ac.noCell a.sv) &&
@@ -613,7 +689,7 @@ def checkPotR (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (P
           entailsAll P (F.pre.map (fun e => e.inst (instX F inst)) ++ rankGoals self f (instX F inst))
             preCerts &&
           decide (Q = frameOfA ac F.mods P) && F.mods.all (fun x => B.allL (Lin.freeA ac x)) &&
-          qLe P w ((B.addCall F.bound (instX F inst)).addLg F.lgb (instX F inst)) A cert
+          qLe P w ((B.addCall F.bound (instX F inst)).addLg F.lgb (instX F inst)) A cert ac.quots
       | _ => false
   -- after the frame, the facts of `c`'s postcondition that do not mention `xs`, and the facts
   -- known before over `xs` only; the potential left by `c` must not mention `xs`, and the part
@@ -622,27 +698,30 @@ def checkPotR (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (P
       xs.all (fun x => decide (x < arrBase) && !ac.isCell x) &&
         checkPotR ac self Γ P A₀ c Q₀ B₀ && xs.all (fun x => B₀.allL (Lin.freeA ac x)) &&
         K.onlyIn xs && decide (Q = frameOfA ac xs Q₀ ++ keptOf xs P) && decide (B = B₀.add K) &&
-        qLe P 0 (A₀.add K) A cert
+        qLe P 0 (A₀.add K) A cert ac.quots
   -- `x := a[e]`: with the cell of `a[e]`, an assignment of that cell; without, an unknown value
   | .read w x arr e cert, Q, B =>
       decide (x < arrBase) && !ac.isCell x && ac.noCell e.sv &&
-        match ac.cells.find? (fun c => c.arr == arr && c.idx.same e) with
+        match ac.cells.find? (fun c => c.den.isNone && c.arr == arr && c.idx.same e) with
         | some k =>
             let a : PExp := ⟨unit k.code, 0⟩
             Q.all (Lin.substOk ac x a) && B.allL (Lin.substOk ac x a) &&
-              decide (P = Q.map (Lin.substA ac x a)) && qLe P w (B.mapL (Lin.substA ac x a)) A cert
+              decide (P = Q.map (Lin.substA ac x a)) && qLe P w (B.mapL (Lin.substA ac x a)) A cert ac.quots
         | none =>
-            decide (P = Q) && Q.all (Lin.freeA ac x) && B.allL (Lin.freeA ac x) && qLe P w B A cert
+            decide (P = Q) && Q.all (Lin.freeA ac x) && B.allL (Lin.freeA ac x) && qLe P w B A cert ac.quots
   | .arrFact i t cs certs cert, Q, B => match ac.pres[i]? with
       | some pr =>
           ac.noCell t.sv && slotsOk ac pr t cs &&
             entailsAll P (pr.guards.map (fun g => g.slots (slotExps t cs))) certs &&
-            decide (Q = P ++ [pr.fact.slots (slotExps t cs)]) && qLe Q 0 B A cert
+            decide (Q = P ++ [pr.fact.slots (slotExps t cs)]) && qLe Q 0 B A cert ac.quots
+      | none => false
+  | .quotFact rs cert, Q, B => match quotFactsOf ac P rs with
+      | some F => decide (Q = P ++ F) && qLe Q 0 B A cert ac.quots
       | none => false
   | .dead cert _, _, _ => entails1 P ⟨[], [], 1⟩ cert
   | .weaken P' A' Q' B' certsP certA certsQ certB c, Q, B =>
-      entailsAll P P' certsP && qLe P 0 A' A certA && checkPotR ac self Γ P' A' c Q' B' &&
-        entailsAll Q' Q certsQ && qLe Q' 0 B B' certB
+      entailsAll P P' certsP && qLe P 0 A' A certA ac.quots && checkPotR ac self Γ P' A' c Q' B' &&
+        entailsAll Q' Q certsQ && qLe Q' 0 B B' certB ac.quots
 
 /-- The terms `a · max(0, γⱼ)` of a symbolic bound, from `γ_j0` on. -/
 def coT : List Nat → Nat → List (Nat × List Lin)

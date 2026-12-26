@@ -46,13 +46,13 @@ theorem leafOk_sound {c : ACmd} {L : List PExp} :
   | .skip _, h | .assign _ _ _ _, h | .havoc _ _ _, h | .ite _ _ _ _ _ _ _ _, h
   | .while _ _ _ _ _ _, h | .havocC _ _ _ _, h | .assume _ _ _, h | .whileAnd _ _ _ _ _ _, h
   | .iteEq _ _ _ _ _ _ _ _ _ _, h | .call _ _ _ _ _, h | .frame _ _ _ _ _ _ _, h
-  | .read _ _ _ _ _, h | .arrFact _ _ _ _ _, h | .dead _ _, h => by simp [leafOk] at h
+  | .read _ _ _ _ _, h | .arrFact _ _ _ _ _, h | .quotFact _ _, h | .dead _ _, h => by simp [leafOk] at h
   | .seq _ _ _ (.skip _), h | .seq _ _ _ (.assign _ _ _ _), h | .seq _ _ _ (.havoc _ _ _), h
   | .seq _ _ _ (.seq _ _ _ _), h | .seq _ _ _ (.ite _ _ _ _ _ _ _ _), h
   | .seq _ _ _ (.while _ _ _ _ _ _), h | .seq _ _ _ (.havocC _ _ _ _), h
   | .seq _ _ _ (.whileAnd _ _ _ _ _ _), h | .seq _ _ _ (.iteEq _ _ _ _ _ _ _ _ _ _), h
   | .seq _ _ _ (.call _ _ _ _ _), h | .seq _ _ _ (.frame _ _ _ _ _ _ _), h
-  | .seq _ _ _ (.read _ _ _ _ _), h | .seq _ _ _ (.arrFact _ _ _ _ _), h
+  | .seq _ _ _ (.read _ _ _ _ _), h | .seq _ _ _ (.arrFact _ _ _ _ _), h | .seq _ _ _ (.quotFact _ _), h
   | .seq _ _ _ (.dead _ _), h | .seq _ _ _ (.weaken _ _ _ _ _ _ _ _ _), h => by simp [leafOk] at h
   | .seq _ _ _ (.assume (w + 1) _ _), h => by simp [leafOk] at h
 

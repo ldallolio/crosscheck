@@ -714,6 +714,8 @@ void varsOf(const Node& n, std::size_t& top) {
   if (n.c2) varsOf(*n.c2, top);
 }
 
+std::optional<std::int64_t> supLin(const Assn& p, const Lin& e);  // below
+
 struct Annot {
   NodeP node;
   Assn post;
@@ -726,6 +728,86 @@ struct Annotator {
   std::size_t fresh;
   std::string why;
   const ArraysC* arrays = nullptr;  ///< the arrays the function reads (Lean `ACtx`), if any
+  bool quots = false;  ///< the facts of the quotients added along the edges (the search's edges, not the invariants')
+
+  /// The facts of the quotients under `P` (Lean `quotFact`), those over variables that `P` says
+  /// something of: signs, constant limits, `a q <= numerator`, and one quotient against another
+  /// of the same denominator or numerator. None if there is no fact.
+  std::optional<Annot> quotFacts(const Assn& P) {
+    std::set<std::size_t> seen;
+    for (const Lin& e : P)
+      for (std::size_t i = 0; i < e.sv.size(); ++i)
+        if (e.sv[i] != 0) seen.insert(i);
+    std::vector<const CellC*> cs;
+    for (const CellC& c : arrays->cells) {
+      if (c.arr != kQuotArr) continue;
+      bool ok = true;
+      for (const PExp* e : {&c.idx, &c.den})
+        for (std::size_t i = 0; i < e->sv.size(); ++i) ok = ok && (e->sv[i] == 0 || seen.count(i));
+      if (ok) cs.push_back(&c);
+    }
+    std::vector<QuotRuleC> rules;
+    auto add = [&](QuotRuleC r) {
+      std::optional<QuotRuleC> p = proveQuot(*arrays, P, std::move(r));
+      if (p) rules.push_back(std::move(*p));
+      return p.has_value();
+    };
+    for (const CellC* c : cs) {
+      add({QuotRuleC::NonNeg, c->code, 0, 0, 0, {}});
+      const std::optional<std::int64_t> hi = supLin(P, Lin{c->idx.sv, {}, c->idx.c}), lo = supLin(P, Lin{vsmul(-1, c->den.sv), {}, -c->den.c});
+      const std::int64_t d = lo ? std::max<std::int64_t>(1, -*lo) : 1;  // the denominator is at least `d`
+      if (!add({QuotRuleC::Ub, c->code, 0, 0, 0, {}}) && hi) add({QuotRuleC::Ub, c->code, 0, 0, std::max<std::int64_t>(0, *hi) / d, {}});
+      if (lo && -*lo >= 1) add({QuotRuleC::Mul, c->code, 0, d, 0, {}});
+    }
+    auto same = [](const PExp& a, const PExp& b) {
+      for (std::size_t i = 0; i < std::max(a.sv.size(), b.sv.size()); ++i)
+        if (coeff(a.sv, i) != coeff(b.sv, i)) return false;
+      return a.c == b.c;
+    };
+    for (const CellC* c : cs)
+      for (const CellC* e : cs) {
+        if (c == e) continue;
+        const bool sd = same(c->den, e->den), sn = same(c->idx, e->idx);
+        if (!sd && !sn) continue;
+        if (sd) add({QuotRuleC::Le, c->code, e->code, 1, 1, {}}) || add({QuotRuleC::Le, c->code, e->code, 1, 0, {}});
+        else add({QuotRuleC::Le, c->code, e->code, 2, 0, {}}) || add({QuotRuleC::Le, c->code, e->code, 1, 0, {}});
+      }
+    if (rules.empty()) return std::nullopt;
+    Node n;
+    n.kind = Node::QuotFact;
+    Assn post = P;
+    for (const QuotRuleC& r : rules) post.push_back(quotFactLin(*arrays, r));
+    n.rules = std::move(rules);
+    n.post = post;
+    return Annot{mk(n), post};
+  }
+  static Annot seqOf(const Annot& a, const Annot& b) {
+    Node s;
+    s.kind = Node::Seq;
+    s.mid = a.post;
+    s.c1 = a.node;
+    s.c2 = b.node;
+    return Annot{mk(s), b.post};
+  }
+  /// `run` with the quotients' facts before the command, and after an assignment
+  std::optional<Annot> runQuots(const NodeP& c, const Assn& P0) {
+    Assn P;  // the facts of the quotients are found again at each point
+    for (const Lin& e : P0) {
+      bool cell = false;
+      for (const CellC& k : arrays->cells) cell = cell || (k.arr == kQuotArr && coeff(e.sv, k.code) != 0);
+      if (!cell) P.push_back(e);
+    }
+    const bool writes = c->kind == Node::Assign || c->kind == Node::Havoc || c->kind == Node::HavocC || c->kind == Node::Read;
+    std::optional<Annot> before = quotFacts(P0.size() == P.size() ? P : P0);
+    if (P0.size() != P.size()) before.reset();  // (known already: after an assignment)
+    const Assn& at = before ? before->post : P0;
+    std::optional<Annot> a = run1(c, writes ? P : at);
+    if (!a) return std::nullopt;
+    if (before) a = seqOf(*before, *a);
+    if (writes)
+      if (std::optional<Annot> after = quotFacts(a->post)) a = seqOf(*a, *after);
+    return a;
+  }
 
   /// `P` without the cells whose index mentions `x` (they hold other elements once `x` changes)
   Assn forgetCells(const Assn& P, std::size_t x) const {
@@ -850,6 +932,11 @@ struct Annotator {
   }
 
   std::optional<Annot> run(const NodeP& c, const Assn& P) {
+    if (quots && arrays && arrays->hasQuot() && c->kind != Node::Seq && c->kind != Node::Ite && c->kind != Node::Frame)
+      return runQuots(c, P);
+    return run1(c, P);
+  }
+  std::optional<Annot> run1(const NodeP& c, const Assn& P) {
     const Node& n = *c;
     switch (n.kind) {
       case Node::Skip: return Annot{c, P};
@@ -1027,7 +1114,7 @@ std::optional<std::set<std::size_t>> writesOf(const Node& n, const std::vector<s
   std::set<std::size_t> w;
   std::function<bool(const Node&)> go = [&](const Node& c) -> bool {
     switch (c.kind) {
-      case Node::Skip: case Node::Assume: case Node::ArrFact: return true;
+      case Node::Skip: case Node::Assume: case Node::ArrFact: case Node::QuotFact: return true;
       case Node::Assign: case Node::Havoc: case Node::HavocC: case Node::Read: w.insert(c.x); return true;
       case Node::Seq: case Node::Ite: return (!c.c1 || go(*c.c1)) && (!c.c2 || go(*c.c2));
       case Node::Call:
@@ -1079,16 +1166,66 @@ thread_local bool gSizeTerms = false, gHasSize = false;
 // the last attempt with size terms: the relational candidates take no room from the others; set when
 // the cap left candidates out
 thread_local bool gMoreCands = false, gCandsCut = false;
+// quotients (`stride`, below): in the retry for loops that step by a variable amount only (`gStride`),
+// when there is one (`gHasStride`)
+thread_local bool gStride = false, gHasStride = false;
+constexpr std::size_t kStrideCells = 14;  ///< the quotients of a function
 }  // namespace
 
 std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                     const std::vector<std::optional<CallSummary>>& contracts,
                                                     std::string* why, const ArraysC* arrays, const RecCtxC* rec);
 
+static std::optional<GraphCertResult> graphCertificateSearch(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                             const std::vector<std::optional<CallSummary>>& contracts,
+                                                             std::string* why, const ArraysC* arrays, const RecCtxC* rec);
+
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
+  gHasStride = false;
+  const char* only = std::getenv("CROSSCHECK_STRIDE_ONLY");  // (debugging: only the retry below)
+  std::optional<GraphCertResult> r;
+  if (only) gHasStride = true;
+  else r = graphCertificateSearch(jsource, pre, hints, contracts, why, arrays, rec);
+  // a loop that steps by a variable amount (`for (i = m; i <= n; i += level)`): again with the
+  // quotients `floor(e / d)` that count its iterations (Lean `Cell.den`), kept when lower
+  if (!gHasStride || rec || std::getenv("CROSSCHECK_NO_STRIDE")) return r;
+  std::string whyS;
+  std::optional<GraphCertResult> q;
+  {
+    RefitCacheScope refitCache;
+    LargeNestScope large;
+    gStride = true;
+    q = graphCertificateOnce(jsource, pre, hints, contracts, &whyS, arrays, nullptr);
+    gStride = false;
+  }
+  bool lower = q.has_value() && !r;
+  if (q && r) {
+    if (r->numeric && q->numeric) lower = q->numeric->first < r->numeric->first;
+    else {
+      lower = true;
+      bool strict = false;
+      for (const long double v : {10.0L, 100.0L, 1000.0L}) {
+        const std::optional<long double> a = potAt(r->cert.bound, v), b = potAt(q->cert.bound, v);
+        if (!a || !b) { lower = false; break; }
+        const long double x = *a / static_cast<long double>(r->cert.scale), y = *b / static_cast<long double>(q->cert.scale);
+        lower = lower && y <= x, strict = strict || y < x;
+      }
+      lower = lower && strict;
+    }
+  }
+  if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+    std::fprintf(stderr, "[graph] with quotients: %s\n", !q ? whyS.c_str() : lower ? "kept" : "not lower");
+  if (lower) return q;
+  return r;
+}
+
+static std::optional<GraphCertResult> graphCertificateSearch(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                             const std::vector<std::optional<CallSummary>>& contracts,
+                                                             std::string* why, const ArraysC* arrays,
+                                                             const RecCtxC* rec) {
   // first with the candidates of the edges of one command; when that finds no certificate and the
   // steps inside sequences give new relational candidates, the whole search again with them; then,
   // when there are size terms, again with them
@@ -1158,7 +1295,9 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   const std::uint64_t stops0 = searchClockStops();  // (the refinement's costlier attempts need none)
   // while it runs, substitutions and eliminations follow the cells (`cert::ArraysScope`), and the
   // potentials' search reads the arrays (`synthesizeSegments`)
-  ArraysScope arraysScope(arrays);
+  std::shared_ptr<ArraysC> own;  // the arrays with the quotients (`gStride`)
+  std::optional<ArraysScope> arraysScope;
+  arraysScope.emplace(arrays);
   auto fail = [&](const std::string& w) -> std::optional<GraphCertResult> {
     if (why) *why = w;
     return std::nullopt;
@@ -1300,6 +1439,120 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   for (const GEdgeC& e : gb.es) varsOf(*e.cmd, top);
   if (arrays)
     for (const CellC& k : arrays->cells) top = std::max(top, k.code + 1);
+  // Loops that step by a variable amount (`gStride`): a test `g <= 0` of a loop whose assignment
+  // `x = a` raises `g` by `d`, not a constant, leaves `floor((d - g) / d)` iterations (`i <= n`,
+  // `i += level`: `floor((n - i + level) / level)`); a quotient cell for it, and for what it was before
+  // each assignment that reaches it (`i = m`, `m = 1`, `level = 2 max`: what each round of the
+  // loops around it costs), as long as its variables have a value that is used there.
+  std::vector<std::size_t> strideCells;  // the quotients, but those just after a step of a loop
+  std::vector<int> strideLoops;          // the loops that step so (index in `loopNodes`)
+  {
+    std::function<void(const NodeP&, std::vector<const Node*>&)> parts = [&](const NodeP& n, std::vector<const Node*>& o) {
+      if (!n) return;
+      if (n->kind == Node::Seq) parts(n->c1, o), parts(n->c2, o);
+      else o.push_back(n.get());
+    };
+    auto trim = [](PExp e) {
+      while (!e.sv.empty() && e.sv.back() == 0) e.sv.pop_back();
+      return e;
+    };
+    auto substE = [&](const PExp& e, std::size_t x, const PExp& a) {
+      const std::int64_t k = coeff(e.sv, x);
+      return trim(PExp{vadd(e.sv, vsmul(k, vadd(a.sv, vsmul(-1, unitVec(x))))), e.c + k * a.c});
+    };
+    struct Q { PExp e, d; int depth; bool stepped; std::size_t code; };
+    std::vector<Q> qs;
+    for (std::size_t i = 0; i < E; ++i) {
+      if (edgeLoop[i] < 0 || !reached[gb.es[i].src]) continue;
+      std::vector<const Node*> ps;
+      parts(gb.es[i].cmd, ps);
+      for (const Node* a : ps) {
+        if (a->kind != Node::Assign) continue;
+        for (std::size_t t = 0; t < E; ++t) {
+          if (edgeLoop[t] != edgeLoop[i] || gb.es[t].cmd->kind != Node::Assume || !reached[gb.es[t].src]) continue;
+          for (const PExp& g : gb.es[t].cmd->gs) {
+            if (coeff(g.sv, a->x) == 0) continue;
+            const PExp ga = substE(g, a->x, a->a);
+            const PExp d = trim(PExp{vadd(ga.sv, vsmul(-1, g.sv)), ga.c - g.c});  // the step of `g`
+            if (d.sv.empty() || coeff(d.sv, a->x) != 0) continue;
+            const PExp e = trim(PExp{vadd(d.sv, vsmul(-1, g.sv)), d.c - g.c});
+            if (std::none_of(qs.begin(), qs.end(), [&](const Q& q) { return q.e.sv == e.sv && q.e.c == e.c && q.d.sv == d.sv && q.d.c == d.c; }))
+              qs.push_back(Q{e, d, 0, false, 0});
+            if (std::find(strideLoops.begin(), strideLoops.end(), edgeLoop[i]) == strideLoops.end()) strideLoops.push_back(edgeLoop[i]);
+          }
+        }
+      }
+    }
+    if (!qs.empty()) gHasStride = true;
+    if (gStride && !qs.empty()) {
+      // the variables used later, at each node (their value matters there)
+      std::vector<std::set<std::size_t>> live(N);
+      auto back = [&](const Node& n, std::set<std::size_t>& L) {
+        if (n.kind == Node::Assign || n.kind == Node::Havoc || n.kind == Node::HavocC || n.kind == Node::Read) L.erase(n.x);
+        auto use = [&](const PExp& e) {
+          for (std::size_t k = 0; k < e.sv.size(); ++k)
+            if (e.sv[k] != 0) L.insert(k);
+        };
+        if (n.kind != Node::Havoc && n.kind != Node::HavocC) use(n.a);
+        for (const PExp& e : n.gs) use(e);
+        for (const PExp& e : n.inst) use(e);
+      };
+      for (bool more = true; more;) {
+        more = false;
+        for (std::size_t i = 0; i < E; ++i) {
+          std::set<std::size_t> L = live[gb.es[i].dst];
+          std::vector<const Node*> ps;
+          parts(gb.es[i].cmd, ps);
+          for (auto it = ps.rbegin(); it != ps.rend(); ++it) back(**it, L);
+          for (std::size_t x : L) more = live[gb.es[i].src].insert(x).second || more;
+        }
+      }
+      for (std::size_t k = 0; k < qs.size() && qs.size() < kStrideCells; ++k) {
+        if (qs[k].depth >= 3 || qs[k].stepped) continue;
+        for (std::size_t i = 0; i < E && qs.size() < kStrideCells; ++i) {
+          if (!reached[gb.es[i].src]) continue;
+          std::set<std::size_t> L = live[gb.es[i].dst];
+          std::vector<const Node*> ps;
+          parts(gb.es[i].cmd, ps);
+          for (auto it = ps.rbegin(); it != ps.rend(); ++it) {
+            const Node& a = **it;
+            const Q q = qs[k];
+            bool all = a.kind == Node::Assign && (coeff(q.e.sv, a.x) != 0 || coeff(q.d.sv, a.x) != 0);
+            for (const PExp* e : {&q.e, &q.d})
+              for (std::size_t v = 0; v < e->sv.size() && all; ++v) all = e->sv[v] == 0 || L.count(v);
+            if (all) {
+              const PExp e = substE(q.e, a.x, a.a), d = substE(q.d, a.x, a.a);
+              const bool step = coeff(a.a.sv, a.x) != 0;
+              auto it2 = std::find_if(qs.begin(), qs.end(), [&](const Q& p) { return p.e.sv == e.sv && p.e.c == e.c && p.d.sv == d.sv && p.d.c == d.c; });
+              if (it2 != qs.end()) it2->stepped = it2->stepped && step;
+              else qs.push_back(Q{e, d, q.depth + 1, step, 0});
+            }
+            back(a, L);
+          }
+        }
+      }
+      own = std::make_shared<ArraysC>(arrays ? *arrays : ArraysC{});
+      for (Q& q : qs) {
+        q.code = top++;
+        own->cells.push_back(CellC{q.code, kQuotArr, q.e, q.d});
+        if (!q.stepped) strideCells.push_back(q.code);
+        if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && (*d == '1' || *d == '2'))
+          std::fprintf(stderr, "[graph] quotient x%zu = %s / %s%s\n", q.code, linString(toLin(q.e), {}).c_str(),
+                       linString(toLin(q.d), {}).c_str(), q.stepped ? " (after a step)" : "");
+      }
+      arrays = own.get();
+      arraysScope.reset();
+      arraysScope.emplace(arrays);
+    }
+  }
+  // an edge that leaves a loop around its source (loops with a cycle: those that some edge is in)
+  auto leavesLoop = [&](const GEdgeC& e) {
+    std::set<int> loops(edgeLoop.begin(), edgeLoop.end());
+    for (int L : loops)
+      if (L >= 0 && loopNodes[static_cast<std::size_t>(L)][e.src] && !loopNodes[static_cast<std::size_t>(L)][e.dst]) return true;
+    return false;
+  };
+  if (gStride && !own) return fail("no loop that steps by a variable amount");
   Annotator an{contracts, top + 1, {}, arrays};
 
   // the candidate rules read the graph step by step: an edge whose command is a sequence (the
@@ -1849,7 +2102,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     // (graphs of at most `kQuotNodes` nodes: in a larger one the cell adds proofs to every
     // obligation of attempts that cost tens of seconds; TACLeBench `cosf` 73 s -> 125 s)
     for (const GEdgeC& e : gb.es) {
-      if (N > kQuotNodes) break;
+      if (N > kQuotNodes && !gStride) break;
       if (e.cmd->kind != Node::Assign || !reached[e.src] || sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
       std::size_t x = e.cmd->x;
       std::int64_t m = timesOf(e, x);
@@ -1920,6 +2173,8 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       for (std::size_t k = 0; k < gb.es.size() && !nest; ++k)
         nest = scc[gb.es[k].src] == scc[t.src] && edgeDepth[k] > edgeDepth[ti];
       if (!nest) continue;
+      // (with quotients, only a test that stays in its loop, not an inner loop's exit)
+      if (gStride && leavesLoop(t)) continue;
       for (const PExp& g : t.cmd->gs)
         for (std::size_t x = 0; x < g.sv.size(); ++x) {
           if (g.sv[x] != 1) continue;  // `x - n <= 0`: x below a limit
@@ -2548,7 +2803,11 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       }
       return ls;
     };
-    std::vector<LeafInfo> entryLeaves = leavesOf(nSkip(), pre, pre, 0, 0);
+    struct QuotsOn { Annotator& a; explicit QuotsOn(Annotator& b, bool on) : a(b) { a.quots = on; } ~QuotsOn() { a.quots = false; } } quotsOn(an, own != nullptr);
+    // (with quotients, their facts at the entry too: the potential there has none, its number needs it)
+    std::optional<Annot> entryAt;
+    if (own) entryAt = an.run(nSkip(), pre);
+    std::vector<LeafInfo> entryLeaves = entryAt ? leavesOf(entryAt->node, entryAt->post, pre, 0, 0) : leavesOf(nSkip(), pre, pre, 0, 0);
     struct CopyEdge {
       std::size_t copy, edge;
       std::vector<LeafInfo> ls;
@@ -2760,6 +3019,10 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
               for (std::size_t x = 0; x < g.sv.size(); ++x)
                 if (g.sv[x] != 0) tv.insert(x);
           }
+          for (int S : strideLoops)  // (the quotients, in a part with a loop that they count)
+            for (std::size_t sl = 2; sl < L + 2; ++sl)
+              if (in[sl] && static_cast<int>(sl) != to && copyOfSlot[sl] < C && loopNodes[static_cast<std::size_t>(S)][srcOf[copyOfSlot[sl]]])
+                tv.insert(strideCells.begin(), strideCells.end());
           // what is left of the part's tests and of the others', with the constants folded as the
           // terms are: not a term of another part's test unless it is one of this part's too
           // (`2049 - i` of `i <= n` here, not `2047 - i` of the loop before, `i < n - 1`, which
@@ -3106,6 +3369,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       g.copies.push_back(GCopyC{idx[ce.copy], edgeNo(ce.edge), tree(ce.ls, gb.es[ce.edge].dst, 0, 0)});
     for (const auto& [u, sgi] : exits) g.exits.push_back({idx[u], r->progs[sgi]});
     res.numeric = r->numeric;
+    res.arrays = own;
     res.calls = r->calls;
     res.copies = L;
     res.edges = E;
@@ -3481,6 +3745,124 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   };
   // the products of summed loop counts (`nestShapes`) in every search with products: the cost of
   // a nest whose inner counts depend on the outer counters, a triangle or more
+  if (gStride) {
+    // the products: each quotient times the guard of a loop around the one that it counts (and the
+    // guard with what one iteration takes from it): the rounds left times the cost of one
+    std::vector<std::vector<Lin>> shapes;
+    std::vector<Lin> guards;
+    auto sameLinear = [](const Lin& a, const Lin& b) {
+      for (std::size_t i = 0; i < std::max(a.sv.size(), b.sv.size()); ++i)
+        if (coeff(a.sv, i) != coeff(b.sv, i)) return false;
+      return true;
+    };
+    auto put = [](std::vector<Lin>& v, Lin t) {
+      while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+      if (!t.sv.empty() && std::find(v.begin(), v.end(), t) == v.end()) v.push_back(t);
+    };
+    for (std::size_t i = 0; i < E; ++i) {
+      if (gb.es[i].cmd->kind != Node::Assume || !reached[gb.es[i].src] || edgeLoop[i] < 0) continue;
+      const std::size_t O = static_cast<std::size_t>(edgeLoop[i]);
+      bool around = false;
+      for (int S : strideLoops) {
+        bool in = static_cast<std::size_t>(S) != O;
+        for (std::size_t u = 0; u < N && in; ++u) in = !loopNodes[static_cast<std::size_t>(S)][u] || loopNodes[O][u];
+        around = around || in;
+      }
+      if (!around || !loopNodes[O][gb.es[i].dst] || gb.es[i].dst == gb.es[i].src) continue;
+      bool leaves = false;  // (a guard: another edge from the test leaves the loop)
+      for (std::size_t k = 0; k < E && !leaves; ++k) leaves = gb.es[k].src == gb.es[i].src && !loopNodes[O][gb.es[k].dst];
+      if (!leaves) continue;
+      for (const PExp& g : gb.es[i].cmd->gs) {
+        Lin t{vsmul(-1, g.sv), {}, 1 - g.c};
+        for (const auto& [x, v] : consts)
+          if (x < t.sv.size() && t.sv[x] != 0) t.c += t.sv[x] * v, t.sv[x] = 0;
+        put(guards, t);
+        put(guards, Lin{t.sv, t.lv, t.c - 1});  // the rounds left after this one, inside it
+        for (const Lin& w : fallTerms)
+          if (sameLinear(w, t)) put(guards, w);
+      }
+    }
+    for (std::size_t c : strideCells)
+      for (const Lin& g : guards) {
+        std::vector<Lin> fs{Lin{unitVec(c), {}, 0}, g};
+        std::sort(fs.begin(), fs.end(), [](const Lin& a, const Lin& b) { return std::tie(a.sv, a.lv, a.c) < std::tie(b.sv, b.lv, b.c); });
+        shapes.push_back(std::move(fs));
+      }
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+      for (const Lin& g : guards) std::fprintf(stderr, "[graph] quotients times %s\n", linString(g, {}).c_str());
+    // in the components with such a loop, no term of a test that leaves its loop (fewer signs, fewer
+    // cases): the quotients, the guards and the limits of geometric steps are what the nest needs
+    {
+      auto gapOf = [&](const PExp& g) {
+        Lin t{vsmul(-1, g.sv), {}, 1 - g.c};
+        for (const auto& [x, v] : consts)
+          if (x < t.sv.size() && t.sv[x] != 0) t.c += t.sv[x] * v, t.sv[x] = 0;
+        while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+        return t;
+      };
+      std::set<std::size_t> comps;
+      for (int S : strideLoops)
+        for (std::size_t u = 0; u < N; ++u)
+          if (loopNodes[static_cast<std::size_t>(S)][u]) comps.insert(scc[u]);
+      std::vector<Lin> leave, stay;
+      for (std::size_t i = 0; i < E; ++i) {
+        if (gb.es[i].cmd->kind != Node::Assume || !reached[gb.es[i].src] || edgeLoop[i] < 0) continue;
+        const bool stays = !leavesLoop(gb.es[i]) || !comps.count(scc[gb.es[i].src]);
+        for (const PExp& g : gb.es[i].cmd->gs) (stays ? stay : leave).push_back(gapOf(g));
+      }
+      auto drop = [&](Lin t) {
+        while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+        return std::find(leave.begin(), leave.end(), t) != leave.end() && std::find(stay.begin(), stay.end(), t) == stay.end();
+      };
+      std::vector<Lin> lt;
+      std::vector<int> ld;
+      for (std::size_t i = 0; i < loopTerms.size(); ++i)
+        if (!drop(loopTerms[i])) lt.push_back(loopTerms[i]), ld.push_back(i < loopDepths.size() ? loopDepths[i] : 0);
+      loopTerms = std::move(lt), loopDepths = std::move(ld);
+      testTerms.erase(std::remove_if(testTerms.begin(), testTerms.end(), drop), testTerms.end());
+    }
+    std::vector<Lin> ql;
+    for (std::size_t c : strideCells) ql.push_back(Lin{unitVec(c), {}, 0});
+    loopTerms.insert(loopTerms.begin(), ql.begin(), ql.end());
+    loopDepths.insert(loopDepths.begin(), ql.size(), 0);
+    NestShapesScope strideShapes(shapes);
+    // the logarithms of a doubled value under a limit that its loop does not change (`max` up to `n`,
+    // not `m` up to `max`): each one's cells add facts to every comparison
+    std::vector<std::pair<Lin, Lin>> strideLogs;
+    for (const auto& l : logTerms) {
+      std::set<std::size_t> loops;
+      for (std::size_t x = 0; x < l.second.sv.size(); ++x)
+        if (l.second.sv[x] != 0)
+          for (const GEdgeC& e : gb.es)
+            if (e.cmd->kind == Node::Assign && e.cmd->x == x && sccSize[scc[e.src]] > 1 && scc[e.src] == scc[e.dst]) loops.insert(scc[e.src]);
+      bool fixed = !loops.empty();
+      for (const GEdgeC& e : gb.es) {
+        if (!reached[e.src] || scc[e.src] != scc[e.dst] || !loops.count(scc[e.src])) continue;
+        const std::optional<std::set<std::size_t>> w = writesOf(*e.cmd, contracts);
+        for (std::size_t x = 0; x < l.first.sv.size() && fixed; ++x) fixed = l.first.sv[x] == 0 || (w && !w->count(x));
+      }
+      if (fixed) strideLogs.push_back(l);
+    }
+    std::optional<GraphCertResult> best;
+    for (const bool logs : {true, false}) {
+      if (logs && strideLogs.empty()) continue;
+      std::optional<LogTermsScope> ls;
+      if (logs) ls.emplace(strideLogs);
+      std::optional<LoopConstsScope> lc;
+      lc.emplace();
+      withFall = true;
+      std::string w;
+      std::optional<GraphCertResult> r = attempt(none, w, false);
+      withFall = false;
+      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[graph] with quotients%s: %s\n", logs ? " and logarithms" : "",
+                     !r ? w.c_str() : r->numeric ? std::to_string(r->numeric->first).c_str() : "found");
+      if (r && (!best || betterThan(*best, *r))) best = std::move(r);
+      if (!r) w0 = w;
+    }
+    if (best) return best;
+    return fail(w0);
+  }
   NestShapesScope nestScope(nestShapes);
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;

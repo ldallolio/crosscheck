@@ -9,6 +9,7 @@
 #define CROSSCHECK_CORE_GRAPHCERT_HPP
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -24,6 +25,8 @@ struct GraphCertResult {
   std::optional<std::pair<std::uint64_t, QCert>> numeric;
   std::set<std::size_t> calls;  ///< the functions called (numbers of `contracts`)
   std::size_t copies = 0, edges = 0;
+  /// The function's arrays with the quotients that the certificate uses (none: the arrays given).
+  std::shared_ptr<const ArraysC> arrays;
 };
 
 /// A graph certificate for the function whose mini-C source with jumps is `jsource` (the JSON

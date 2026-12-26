@@ -11,6 +11,7 @@
 #include <z3++.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -95,9 +96,20 @@ constexpr std::size_t kRefitLeaves = 64;
 constexpr std::int64_t kMaxScale = 1000000;
 /// The largest whole-number weight (products of ranges up to a thousand need more than a million).
 constexpr std::int64_t kMaxWhole = 1000000000000;
+/// The largest scale of a proof over chosen products (128-bit identities, facts up to about 10^7 each).
+constexpr std::int64_t kMaxChosen = 4000000000000000000;
 
 /// The signs decided in a case, most recent first (Lean's list `dec`).
 using Dec = std::vector<std::pair<Lin, bool>>;
+
+/// The variables of the quotients, in the checker's order (Lean `ACtx.quots`).
+std::vector<std::size_t> quotVars() {
+  std::vector<std::size_t> r;
+  if (const ArraysC* ac = currentArrays())
+    for (const CellC& c : ac->cells)
+      if (c.arr == kQuotArr) r.push_back(c.code);
+  return r;
+}
 
 /// Lean `caseFacts`: the premises (`-p` for `p <= 0`), the signs, the atoms' facts.
 std::vector<Poly> caseFacts(const Assn& P, const Dec& dec, const std::vector<Lin>& aFactors) {
@@ -108,13 +120,39 @@ std::vector<Poly> caseFacts(const Assn& P, const Dec& dec, const std::vector<Lin
     fs.push_back(var(atomCode(j)));
     fs.push_back(add(var(atomCode(j)), linPoly(aFactors[j]), -1));
   }
+  // Lean `quotFacts`: `q >= 0` for each quotient, then `e - q d >= 0` for those whose numerator is
+  // decided nonnegative
+  for (std::size_t q : quotVars()) fs.push_back(var(progCode(q)));
+  if (const ArraysC* ac = currentArrays())
+    for (const CellC& c : ac->cells) {
+      if (c.arr != kQuotArr) continue;
+      const Lin e{c.idx.sv, {}, c.idx.c};
+      if (std::any_of(dec.begin(), dec.end(), [&](const auto& d) { return d.second && d.first.sv == e.sv && d.first.lv.empty() && d.first.c == e.c; }))
+        fs.push_back(add(linPoly(e), mul(var(progCode(c.code)), linPoly(Lin{c.den.sv, {}, c.den.c})), -1));
+    }
   return fs;
 }
 
-/// The premises of a case as `p <= 0` (for Farkas certificates): the premises, then the signs.
+/// The numerators of the quotients that the factors `order` mention, to be decided too (`caseFacts`).
+void addNumerators(std::vector<Lin>& order) {
+  const ArraysC* ac = currentArrays();
+  if (!ac || !ac->hasQuot()) return;
+  const std::size_t n = order.size();
+  for (const CellC& c : ac->cells) {
+    if (c.arr != kQuotArr) continue;
+    bool used = false;
+    for (std::size_t i = 0; i < n && !used; ++i) used = c.code < order[i].sv.size() && order[i].sv[c.code] != 0;
+    const Lin e{c.idx.sv, {}, c.idx.c};
+    if (used && std::none_of(order.begin(), order.end(), [&](const Lin& o) { return sameLin(o, e); })) order.push_back(e);
+  }
+}
+
+/// The premises of a case as `p <= 0` (for Farkas certificates): the premises, the signs, and the
+/// quotients' (`-q <= 0`).
 Assn casePremises(const Assn& P, const Dec& dec) {
   Assn q = P;
   for (const auto& [e, b] : dec) q.push_back(b ? negLin(e) : e);
+  for (std::size_t v : quotVars()) q.push_back(Lin{vsmul(-1, unitVec(v)), {}, 0});
   return q;
 }
 
@@ -154,6 +192,12 @@ struct Ctx {
   std::optional<Lin> rest;  // the last leaf's rest, when linear
 };
 
+/// The index among the facts (`caseFacts`) of the premise `i` of a case (`casePremises`): the
+/// quotients' come after the atoms.
+std::size_t factOf(const Ctx& cx, const Dec& dec, std::size_t i) {
+  return i < cx.P.size() + dec.size() ? i : i + 2 * cx.aFactors.size();
+}
+
 /// A dead case: a Farkas certificate of `1 <= 0` from the premises gives `n (-1) = sum lambda (-p)`.
 std::shared_ptr<const CaseTreeC> deadLeaf(const Ctx& cx, const Dec& dec) {
   const Assn q = casePremises(cx.P, dec);
@@ -164,7 +208,7 @@ std::shared_ptr<const CaseTreeC> deadLeaf(const Ctx& cx, const Dec& dec) {
   __int128 n = 0;
   for (std::size_t i = 0; i < f->lam.size() && i < q.size(); ++i) {
     if (f->lam[i] == 0) continue;
-    t->cs.push_back({f->lam[i], {i}});
+    t->cs.push_back({f->lam[i], {factOf(cx, dec, i)}});
     n += static_cast<__int128>(f->lam[i]) * q[i].c;
   }
   if (n < 1) return nullptr;
@@ -188,7 +232,7 @@ std::optional<LinCert> linCert(const Ctx& cx, const Dec& dec, const Lin& f) {
   LinCert c;
   c.n = fk->mu;
   for (std::size_t i = 0; i < fk->lam.size() && i < q.size(); ++i)
-    if (fk->lam[i] != 0) c.cs.push_back({fk->lam[i], {i}});
+    if (fk->lam[i] != 0) c.cs.push_back({fk->lam[i], {factOf(cx, dec, i)}});
   const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
   Poly d;  // n f - sum: a constant
   for (const auto& [m, v] : linPoly(f)) addTo(d, m, v * static_cast<__int128>(c.n));
@@ -343,14 +387,18 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
       }
     }
   // `rest = sum c * product of facts` over the premises and the signs (no atom)
-  const std::size_t nF = nP + nD, d = std::max<std::size_t>(degree(rest), 1);
+  // (and the quotients' facts, after the atoms', used as the signs are)
+  std::vector<std::size_t> F;
+  for (std::size_t i = 0; i < nP + nD; ++i) F.push_back(i);
+  for (std::size_t i = atom0 + 2 * cx.aFactors.size(); i < facts.size(); ++i) F.push_back(i);
+  const std::size_t nF = F.size(), d = std::max<std::size_t>(degree(rest), 1);
   std::vector<std::vector<std::size_t>> prods{{}};
   std::function<void(std::vector<std::size_t>&, std::size_t, std::size_t, bool)> gen =
       [&](std::vector<std::size_t>& cur, std::size_t from, std::size_t left, bool signsOnly) {
         if (prods.size() > kMaxProducts) return;
         for (std::size_t i = from; i < nF && prods.size() <= kMaxProducts; ++i) {
           if (signsOnly && i < nP) continue;
-          cur.push_back(i);
+          cur.push_back(F[i]);
           prods.push_back(cur);
           if (left > 1) gen(cur, i, left - 1, signsOnly);
           cur.pop_back();
@@ -390,16 +438,120 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
       }
     }
   }
-  std::vector<Poly> pp;
-  std::map<Mono, std::vector<std::pair<std::size_t, __int128>>> rows;
-  for (std::size_t i = 0; i < prods.size(); ++i) {
-    Poly p = constant(1);
-    for (std::size_t j : prods[i]) p = mul(p, facts[j]);
-    for (const auto& [m, c] : p) rows[m].push_back({i, c});
-    pp.push_back(std::move(p));
+  // with quotients also each fact times two others: the search multiplies the facts by the factors of
+  // each of its candidate terms (`polyConstraints`), of which only those with a coefficient are left
+  // here. The two: the quotients mentioned, the premises over the comparison's variables, and its
+  // factors, with small coefficients only (the potentials' rounded ones make the weights' fractions
+  // too large).
+  auto sizeOf = [&](std::size_t f) {
+    double b = 1;
+    for (const auto& [m, c] : facts[f]) b = std::max(b, std::abs(static_cast<double>(c)));
+    return b;
+  };
+  if (!quotVars().empty()) {
+    std::set<std::size_t> vars;
+    for (const auto* side : {&cx.B.ts, &cx.A.ts})
+      for (const auto& [q, fs] : *side)
+        for (const Lin& f : fs)
+          for (std::size_t x = 0; x < f.sv.size(); ++x)
+            if (f.sv[x] != 0) vars.insert(x);
+    std::vector<std::size_t> L;
+    const std::vector<std::size_t> qv = quotVars();
+    for (std::size_t k = 0; k < qv.size(); ++k)
+      if (vars.count(qv[k])) L.push_back(atom0 + 2 * cx.aFactors.size() + k);
+    auto add = [&](std::size_t f) {
+      if (L.size() >= 9 || sizeOf(f) > 5000 || facts[f].size() < 2) return;
+      for (std::size_t g : L)
+        if (facts[g] == facts[f]) return;
+      L.push_back(f);
+    };
+    for (std::size_t i = 0; i < nP; ++i) {
+      bool in = !cx.P[i].sv.empty();
+      for (std::size_t x = 0; x < cx.P[i].sv.size(); ++x) in = in && (cx.P[i].sv[x] == 0 || (vars.count(x) && std::find(qv.begin(), qv.end(), x) == qv.end()));
+      if (in) add(i);
+    }
+    for (std::size_t i = nP; i < nP + nD; ++i) add(i);
+    std::set<std::vector<std::size_t>> all;
+    for (std::vector<std::size_t> p : prods) std::sort(p.begin(), p.end()), all.insert(std::move(p));
+    for (std::size_t a = 0; a < L.size(); ++a)
+      for (std::size_t c = a; c < L.size(); ++c)
+        for (std::size_t f : F) {
+          std::vector<std::size_t> p{L[a], L[c], f};
+          std::sort(p.begin(), p.end());
+          if (all.size() < 2 * kMaxProducts) all.insert(std::move(p));
+        }
+    prods.assign(all.begin(), all.end());
   }
-  for (const auto& [m, c] : rest) rows[m];
-  rows[{}];
+  std::map<Mono, std::vector<std::pair<std::size_t, __int128>>> rows;
+  auto makeRows = [&] {
+    rows.clear();
+    for (std::size_t i = 0; i < prods.size(); ++i) {
+      Poly p = constant(1);
+      for (std::size_t j : prods[i]) p = mul(p, facts[j]);
+      for (const auto& [m, c] : p) rows[m].push_back({i, c});
+    }
+    for (const auto& [m, c] : rest) rows[m];
+    rows[{}];
+  };
+  makeRows();
+  // With quotients (their facts give many products): the products that an answer in floating point
+  // uses, and the exact weights over those alone (Z3 over all of them stops at its work limit).
+  const std::vector<std::vector<std::size_t>> every = prods;
+  const bool chosen = !quotVars().empty() && prods.size() > 40;
+  // the products used by an answer over `from` (none without an answer)
+  using Prods = std::vector<std::vector<std::size_t>>;
+  // (`style`: the order of preference, when the exact weights over an earlier choice did not fit)
+  auto choose = [&](const Prods& from, int style) -> std::optional<Prods> {
+    prods = from;
+    makeRows();
+    // (rows and columns scaled to entries of at most 1: the coefficients span nine orders of magnitude)
+    std::vector<double> col(prods.size(), 1);
+    std::map<Mono, double> row;
+    for (int round = 0; round < 4; ++round) {
+      for (const auto& [m, cs] : rows) {
+        double b = 0;
+        for (const auto& [i, c] : cs) b = std::max(b, std::abs(static_cast<double>(c)) * col[i]);
+        row[m] = b > 0 ? 1 / b : 1;
+      }
+      std::vector<double> b(prods.size(), 0);
+      for (const auto& [m, cs] : rows)
+        for (const auto& [i, c] : cs) b[i] = std::max(b[i], std::abs(static_cast<double>(c)) * row[m]);
+      for (std::size_t i = 0; i < prods.size(); ++i) col[i] = b[i] > 0 ? 1 / b[i] : 1;
+    }
+    double big = 1e-300;
+    for (const auto& [m, c] : rest) big = std::max(big, std::abs(static_cast<double>(c)) * row[m]);
+    BigLp lp;
+    std::vector<int> cv;
+    for (std::size_t i = 0; i < prods.size(); ++i) {
+      double cost = 1;  // few factors, of small coefficients
+      for (std::size_t f : prods[i]) cost += 1 + std::log2(sizeOf(f)) * (sizeOf(f) > 5000 ? 10 : 1);
+      if (style == 1) cost = static_cast<double>(1 + prods[i].size());
+      if (style == 2 && prods[i].size() > 2) cost *= 100;
+      if (style == 3) cost = 1 + static_cast<double>((i * 7919) % 97);
+      if (style == 4) cost = 1 + static_cast<double>((i * 104729) % 89);
+      cv.push_back(lp.var()), lp.setCost(cv.back(), cost);
+    }
+    for (const auto& [m, cs] : rows) {
+      LinX e;
+      for (const auto& [i, c] : cs)  // (HiGHS refuses a model with entries below 1e-9)
+        if (const double v = static_cast<double>(c) * col[i] * row[m]; std::abs(v) > 1e-8) e.c[cv[i]] += v;
+      auto it = rest.find(m);
+      e.k = -(it == rest.end() ? 0.0 : static_cast<double>(it->second) * row[m]) / big;
+      lp.eq(e);
+    }
+    std::vector<double> x;
+    long its = 0;
+    bool stopped = false;
+    BigLp::Result found = lp.solveScaled(20000, 30, &x, &its, &stopped);
+    if (found == BigLp::Result::Unknown) found = lp.solve(20000, 30, &x);
+    if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1' && found != BigLp::Result::Optimal)
+      std::fprintf(stderr, "POLYCERT products chosen: %s of %zu\n", found == BigLp::Result::Infeasible ? "no solution" : "unknown", prods.size());
+    if (found != BigLp::Result::Optimal) return std::nullopt;
+    Prods keep;
+    for (std::size_t i = 0; i < prods.size(); ++i)
+      if (prods[i].empty() || x[static_cast<std::size_t>(cv[i])] > 1e-12) keep.push_back(prods[i]);
+    return keep;
+  };
   // The weights: whole numbers first (no slack; small numbers, as most identities have them),
   // then rationals with a slack below 1 (Lean `handelmanOk`'s `r`, divided by `n`), scaled to
   // whole numbers.
@@ -442,11 +594,33 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
       if (m.empty()) rhs = rhs + slack;
       sol.add(sum == rhs);
     }
-    if (z3limits::check(sol) != z3::sat) {
+    const z3::check_result found = z3limits::check(sol);
+    if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); chosen && d && *d == '1' && found != z3::sat)
+      std::fprintf(stderr, "POLYCERT %s weights over %zu of %zu products: %s\n", whole ? "whole" : "rational", prods.size(), every.size(),
+                   found == z3::unsat ? "none" : "work limit");
+    if (found != z3::sat) {
       cx.why = "a case without a certificate";
       return false;
     }
     z3::model md = sol.get_model();
+    if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); chosen && d && *d == '1') {
+      std::string t;
+      for (std::size_t i = 0; i < cv.size(); ++i) {
+        const z3::expr v = md.eval(cv[i], true);
+        if (z3::eq(v, whole ? ctx.int_val(0) : ctx.real_val(0))) continue;
+        std::string u;
+        for (std::size_t f : prods[i]) {
+          u += "(";
+          for (const auto& [m, c] : facts[f]) {
+            u += (c < 0 ? "-" : "+") + std::to_string(static_cast<long long>(c < 0 ? -c : c));
+            for (std::size_t q : m) u += (q % 3 == 0 ? "x" : q % 3 == 1 ? "g" : "t") + std::to_string(q / 3);
+          }
+          u += ")";
+        }
+        t += "\n    " + v.to_string() + " " + u;
+      }
+      std::fprintf(stderr, "POLYCERT weights over %zu products:%s\n", prods.size(), t.c_str());
+    }
     val.clear();
     n = 1;
     std::vector<z3::expr> all = cv;
@@ -460,12 +634,47 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
         return cx.why = "a weight out of range", false;
       }
       val.push_back({a, d});
+      if (d > kMaxChosen) return cx.why = "a weight out of range", false;
+      if (static_cast<__int128>(n / std::gcd(n, d)) * d > kMaxChosen) return cx.why = "a weight out of range", false;
       n = std::lcm(n, d);
-      if (n > kMaxScale) return cx.why = "a weight out of range", false;
+      if (n > (chosen ? kMaxChosen : kMaxScale)) return cx.why = "a weight out of range", false;
     }
+    if (chosen)  // (the weights as written, 64 bits: else another choice of products)
+      for (const auto& [a, d] : val)
+        if (static_cast<__int128>(a) * (n / d) > static_cast<__int128>(UINT64_MAX)) return cx.why = "a weight out of range", false;
     return true;
   };
-  if (!solve(true) && !solve(false)) return nullptr;
+  if (!chosen) {
+    if (!solve(true) && !solve(false)) return nullptr;
+  } else {
+    // first without the facts of large coefficients (the potentials' factors, rounded: they make the
+    // weights' fractions too large), then with them; each with the products chosen, then also with
+    // every fact alone (the solver's tolerance leaves out what balances the last units); last, all
+    Prods small;
+    for (const auto& p : every)
+      if (std::all_of(p.begin(), p.end(), [&](std::size_t f) { return sizeOf(f) <= 5000; })) small.push_back(p);
+    bool ok = false;
+    for (const Prods* from : std::initializer_list<const Prods*>{&small, &every}) {
+      if (ok || (from == &every && small.size() == every.size())) break;
+      for (int style = 0; style < 5 && !ok; ++style) {
+      const std::optional<Prods> c = choose(*from, style);
+      if (!c) break;
+      std::set<std::vector<std::size_t>> more(c->begin(), c->end());
+      for (const auto& p : *from)
+        if (p.size() <= 1) more.insert(p);
+      for (const Prods& t : std::vector<Prods>{*c, Prods(more.begin(), more.end())}) {
+        prods = t;
+        makeRows();
+        if (solve(false) || solve(true)) { ok = true; break; }
+      }
+      }
+    }
+    if (!ok) {
+      prods = every;
+      makeRows();
+      if (!solve(false)) return nullptr;
+    }
+  }
   auto t = std::make_shared<CaseTreeC>();
   t->kind = CaseTreeC::Leaf;
   t->n = static_cast<std::uint64_t>(n);
@@ -733,6 +942,7 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
     for (const Lin& f : t.second) addOrder(f);
   for (const auto& t : A.ts)
     for (const Lin& f : t.second) addOrder(f);
+  addNumerators(order);
   std::shared_ptr<const CaseTreeC> t = build(cx, {}, order, 0);
   if (!t && why) *why = cx.why;
   // `CROSSCHECK_POLY_DEBUG=1`: what a failed comparison was made of
@@ -767,7 +977,7 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
 }
 
 bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A,
-                     std::string* why) {
+                     std::string* why, double margin) {
   // the factors, as `polyCertificate` orders them, with the potentials' coefficients left out
   PPotC pb, pa;
   for (const SymTerm& t : B.ts) pb.ts.push_back({1, t.fs});
@@ -786,10 +996,18 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
       for (const Lin& f : t.second) addOrder(f);
       deg = std::max(deg, t.second.size());
     }
+  addNumerators(order);
   // every factor split or proved, as `polyCertificate` does (a term of `A` counts in a case only
   // if its factors are known nonnegative there)
   std::vector<Dec> leaves;
   if (!leavesOf(cx, {}, order, order.size(), 0, leaves)) {
+    // (debugging, `CROSSCHECK_POLY_DEBUG=1`: the factors whose sign is open)
+    if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
+      std::string t;
+      for (const Lin& e : order)
+        if (!fixSign(cx, {}, e, true) && !fixSign(cx, {}, e, false)) t += " (" + linString(e, {}) + ")";
+      std::fprintf(stderr, "OPENSIGNS %zu factors, open:%s\n", order.size(), t.c_str());
+    }
     if (why) *why = cx.why;
     return false;
   }
@@ -798,7 +1016,7 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
     // exact; `A`'s terms whose factors are all known nonnegative as the product of the factors
     // (the rest of `A` is at least 0: left out, as the telescoping of `polyCertificate` leaves it)
     std::map<Mono, LinX> rest;
-    rest[{}].add(A.k).add(B.k, -1).k -= static_cast<double>(w);
+    rest[{}].add(A.k).add(B.k, -1).k -= static_cast<double>(w) + margin;
     for (const SymTerm& t : B.ts) {
       Poly p = constant(1);
       bool zeroTerm = false;
