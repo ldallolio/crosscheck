@@ -808,3 +808,38 @@ its certificate.
 `CROSSCHECK_REFIT_WHY_FILTER=N` finds a set of comparisons in the way when HiGHS gives no ray.
 Measured and set aside: the flow rules of branch
 `flow-rules` (pools paying multi-factor terms, debits bounded by premises) change nothing there.
+
+## Quotients by a variable, and deep nests in large programs (2026-12-26)
+
+**Quotients.** A loop `for (i = m; i <= n; i += level)` runs `floor((n - i + level) / level)` more
+times. The product of the rounds left and of that quotient is what a round of an FFT costs, and
+`q level <= n` turns it back into `n / 4` per round. Neither engine could write it: both paid the
+smallest step (4) in every round. Lean: a cell (as an array's element) may stand for the
+quotient of two expressions (`Cell.den`), so it moves with assignments as cells do
+(`eval_substA`); four linear facts (`QuotRule`: one step of the counter, a denominator that
+doubles, constant limits), and `q >= 0`, `e - q d >= 0` in polynomial comparisons (`quotFacts`).
+Nothing is assumed: a quotient is a value of the program's variables. Prior work read so far:
+Chatterjee, Fu and Goharshady (CAV 2017, TOPLAS 2019) have quotients by constants and logarithms
+as atoms of measure functions, with Farkas and Handelman; quotients by a variable were not found in
+two searches (to be searched properly before anything goes into a paper).
+
+Search (`gStride`, a retry of functions with a loop whose step is a variable that the loop does not
+change; kept when lower): the cells of the quotient and of what it was before the assignments that
+reach it, the products of each with the guards around it (and these less one), one logarithm.
+
+**What made these programs solvable**, then used for cubic nests too (`gWide`, `WideScope`):
+- HiGHS stops with an error on programs whose entries span 1 to 10^7, by every method; scaled to a
+  geometric mean of 1 and without presolve they solve in seconds (`BigLp::solveScaled`);
+- premises that the others imply are left out of the search program (they multiply every term);
+- answers whose fractions have no common denominator: solved with room (0.25 per comparison), the
+  coefficients of products rounded first to 1/20 and held, the rest solved again, then all rounded
+  to 1/201,600 (a tiny coefficient of a product, 0.0239, cost 52 units when rounded last);
+- the proofs: products of three facts, those a linear program picks (first without the
+  potentials' own large coefficients), exact weights by Z3 over these alone, written in full when
+  beyond 64 bits (`CaseTreeC::big`; the checker reads integers of any size).
+
+Results, all accepted: `fft_bit_reduct` 394,194,920 to 10,377,331, `twoNests` 26,357 to 8,277,
+`ludcmp_test` 22,459,584 to 4,192,683; tests `strides.cpp`: `round1` 28,668 (11,020,803 before),
+`butterflies` 149,327 (40,409,615). The last solves the whole nest: 10 rounds of about 512 inner
+steps of cost 7. `marks` (the sieve's loops) 197,490 (280,136): the harmonic sum would need the
+logarithm of the outer counter times `n`, a product of a logarithm that potentials do not have.

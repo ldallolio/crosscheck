@@ -43,13 +43,17 @@ offers a later loop's guard at its counter's start (`nrestp`) times the counting
 certificate with a bound as low or lower; TPDB `size11` first needed assumptions in the source
 (`MStmt.assume`), since the exporter refused functions with a `CROSSCHECK_ASSUME`.
 
-**A2. Amortisation (keeps `whileGeo`, `whileUp`).** `fft_bit_reduct` (402,530,240 against
-271,351,275), `twoNests`, `ludcmp_main` (4,199 against 3,474), `insertion`. Neither engine has
-general amortisation; the nodes have two special forms (`triOk`, `whileUp`). The general form is
-a potential of the outer loop that pays the inner loop's total over all outer rounds, which the
-checker already accepts (polynomial potentials); the search must offer it. Candidate: step B3
-(summation) with the inner count expressed in what the outer loop has consumed.
-Exit: the four functions at or below the older bounds.
+**A2. Amortisation (keeps `whileGeo`, `whileUp`; the four functions done on 2026-12-26).** Two
+different causes were behind it (details in `graph-engine.md`):
+- a loop that steps by a variable amount (`i += level`, the FFT): its iterations are a quotient by
+  a variable, which no potential could express. Potentials now have quotient cells
+  (`Cell.den`): `fft_bit_reduct` at most 10,377,331 (the older engine 271,351,275), `twoNests`
+  8,277 (24,111);
+- cubic nests (`ludcmp_test`): the products were known, but the programs too large to solve, their
+  answers lost to rounding, and their proofs beyond 64-bit weights. With these three removed,
+  4,192,683 (11,713,849), and 2,084 in its context, for `ludcmp_main` (3,474).
+Next for the nodes: the functions where another certificate is still lower by a unit or a few
+(`doubling` 66 against 65, `halvingInLoop` 2,681 against 2,654), then A5.
 
 **A3. Constants (keeps `while`, `whileAnd`, `whileP`).** About 17 functions whose graph bound is
 higher by a constant factor or a few units (`heapsort` `42 + 42 size` against about `6 size`,
