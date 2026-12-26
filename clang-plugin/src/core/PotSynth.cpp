@@ -714,6 +714,7 @@ constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an eme
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::size_t kPlainCasesLight = 900;  ///< with signs split before matching (`gOpenBeforeMatch`)
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
+constexpr std::size_t kQuotLargeObs = 200;      ///< comparisons from which a product search with quotients is solved with room at once
 constexpr double kQuotWork = 6e10;               ///< of a product search with quotients (few functions): iterations times nonzeros
 constexpr std::size_t kQuotTerms = 16;           ///< terms of the product search with quotients (no products of two terms, only the chosen ones)
 constexpr std::size_t kTerms = 8;                 ///< candidate terms of the linear search
@@ -3090,6 +3091,38 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // (`refitQ`: solved with room for rounding, every coefficient goes to the nearest multiple of
   // 1 / `gMarginDen`; the caller proves the comparisons)
   if (gMargin > 0) {
+    // First the coefficients of the products, whose rounding is multiplied by their large values: to
+    // multiples of 1/20, held there while the others are solved again (nearest, else upwards).
+    {
+      std::vector<std::pair<int, double>> held;
+      std::set<int> seen;
+      for (int s = 0; s < b.slots; ++s)
+        for (const SymTerm& t : sl[s].ts) {
+          std::size_t vf = 0;
+          for (const Lin& f : t.fs) vf += !std::all_of(f.sv.begin(), f.sv.end(), [](std::int64_t v) { return v == 0; }) ||
+                                          !std::all_of(f.lv.begin(), f.lv.end(), [](std::int64_t v) { return v == 0; });
+          if (vf < 2) continue;
+          for (const auto& [c, m] : t.q.c)
+            if (seen.insert(c).second) held.push_back({c, x[static_cast<std::size_t>(c)]});
+        }
+      BigLp::Result again = BigLp::Result::Unknown;
+      for (const bool up : {false, true}) {
+        BigLp l2 = lp;
+        for (const auto& [c, v] : held) l2.fix(c, (up ? std::ceil(v * 20 - 1e-6) : std::round(v * 20)) / 20);
+        std::vector<double> x2;
+        long it2 = 0;
+        bool st2 = false;
+        again = l2.solveScaled(iterLimit, kRefitSeconds, &x2, &it2, &st2);
+        if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
+          std::fprintf(stderr, "REFIT %zu product coefficients held at multiples of 1/20%s: %s, %ld iterations\n", held.size(), up ? " (up)" : "",
+                       again == BigLp::Result::Optimal ? "optimal" : again == BigLp::Result::Infeasible ? "no solution" : "unknown", it2);
+        if (again == BigLp::Result::Optimal) { x = std::move(x2); break; }
+      }
+      if (again != BigLp::Result::Optimal) {
+        if (why) *why = "no answer with the products' coefficients rounded";
+        return std::nullopt;
+      }
+    }
     std::vector<Pot> out;
     auto near = [&](const LinX& e) { return std::llround(std::max(0.0, valueOf(e)) * static_cast<double>(gMarginDen)); };
     for (int s = 0; s < b.slots; ++s) {
@@ -3229,10 +3262,14 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
 std::optional<std::vector<Pot>> refitQ(const Builder& b, int A0, int Bz, const std::set<std::size_t>& known,
                                        const std::vector<Lin>& terms, const std::vector<Lin>& mults, std::size_t deg,
                                        std::string* why, bool pairs, const Assn* pre, std::uint64_t* scaleOut) {
-  std::optional<std::vector<Pot>> r = refit(b, A0, Bz, known, terms, mults, deg, why, pairs, pre, scaleOut);
+  // (large programs: at once with room, each solve takes tens of seconds)
+  const bool large = quotMode() && scaleOut && b.obs.size() >= kQuotLargeObs;
+  std::optional<std::vector<Pot>> r;
+  if (!large) r = refit(b, A0, Bz, known, terms, mults, deg, why, pairs, pre, scaleOut);
+  else if (why) *why = "a coefficient out of range";
   if (!quotMode() || !scaleOut) return r;
   if (r ? provedOrRepaired(b, *r, *scaleOut) : !(why && *why == "a coefficient out of range")) return r;
-  for (const auto& [m, den] : {std::pair<double, std::int64_t>{0.25, 20160}, {1, 5040}, {3, 720}}) {
+  for (const auto& [m, den] : {std::pair<double, std::int64_t>{0.25, 201600}, {2, 100800}}) {
     gMargin = m, gMarginDen = den;
     std::uint64_t sc = 1;
     std::string w;
@@ -3727,6 +3764,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           for (std::size_t p = 0; p < prem.size(); ++p)
             if (f(prem[p]) != 0) r = r + lam[p] * R_(f(prem[p]));
           if (cst) {
+            // (with quotients, a part whose end is given in fixed units: room for rounding its answer)
+            if (c == 0 && quotMode() && gFixedSlots && gWeightUnits > 1) g = g + ctx.real_val("1/20");
             g = g + Bc.k + matchedK - Ac.k + (c == 0 ? R_(static_cast<std::int64_t>(o.w)) : ds[k][c - 1]);
             addG(g <= r);
           }
@@ -5544,7 +5583,8 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         // proved; with both proved, the smaller number; else the second.
         std::uint64_t vScale = 1, wScale = 1;
         std::optional<std::vector<Pot>> v = refitQ(b, A0, Bz, known, pterms, {}, 0, &rwhy, true, &P0, &vScale);
-        if (std::optional<std::vector<Pot>> w = refitQ(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &wScale)) {
+        // (with quotients and no multiplier, the same program)
+        if (std::optional<std::vector<Pot>> w = quotMode() && cands.empty() ? std::nullopt : refitQ(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &wScale)) {
           // the first only when it has a number and is proved, unless the second is proved too
           // and has a smaller number
           bool first = false;
@@ -5567,7 +5607,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           else if (std::optional<std::vector<Pot>> w3 = refit(b, A0, Bz, known, pterms, altCands, degA, &rwhy, true, &P0, &wScale))
             v = std::move(w3), vScale = wScale;
         }
-        if (val.empty()) {
+        if (val.empty() && !(quotMode() && v)) {  // (with quotients: proved, `refitQ`)
           // with nothing found before: the search without products of two terms as before (used
           // at once), unless the products give a smaller number; the products otherwise kept for
           // after the searches below (`polyFallback`), which may find a linear potential
@@ -6026,8 +6066,42 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     LSolution u;
     u.val = std::move(val);
     u.scale = scale;
-    if (!inUnits(u)) {
-      if (why) *why = "a divisor that does not divide the one asked";
+    bool fits = inUnits(u);
+    // with quotients (the part after this one rounded to a fixed denominator): every coefficient to
+    // the nearest multiple of 1 / units, else upwards, when every comparison is proved again
+    if (!fits && quotMode() && std::all_of(u.val.begin(), u.val.end(), [](const Pot& p) {
+          return p.hi.empty() && p.mo.empty() && p.ex.empty() && p.po.empty() && p.lg.empty(); }))
+      for (const bool up : {false, true}) {
+        auto conv = [&](std::uint64_t v) {
+          const unsigned __int128 a = static_cast<unsigned __int128>(v) * gWeightUnits;
+          return static_cast<std::int64_t>((a + (up ? u.scale - 1 : u.scale / 2)) / u.scale);
+        };
+        std::vector<Pot> w;
+        for (std::size_t s = 0; s < u.val.size(); ++s) {
+          if (gFixedSlots && gFixedSlots->count(static_cast<int>(s))) {  // given: exact
+            Pot g = gFixedSlots->at(static_cast<int>(s));
+            for (const LgTermC& t : g.lg)
+              if (const auto c = logCellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c})) g.es.push_back(Lin{vsmul(static_cast<std::int64_t>(t.q), unitVec(*c)), {}, 0});
+            g.lg.clear();
+            w.push_back(std::move(g));
+            continue;
+          }
+          Pot p;
+          p.k = static_cast<std::uint64_t>(conv(u.val[s].k));
+          for (const Lin& e : u.val[s].es) {
+            const auto [g, l] = primitive(e);
+            if (const std::int64_t q = conv(static_cast<std::uint64_t>(g)); q > 0) p.es.push_back(linOf(vsmul(q, l.sv), vsmul(q, l.lv), q * l.c));
+          }
+          w.push_back(std::move(p));
+        }
+        if (provedOrRepaired(b, w, gWeightUnits)) {
+          u.val = std::move(w), u.scale = gWeightUnits, fits = true;
+          lweights.clear();
+          break;
+        }
+      }
+    if (!fits) {
+      if (why) *why = "a divisor (" + std::to_string(u.scale) + ") that does not divide the one asked (" + std::to_string(gWeightUnits) + ")";
       return std::nullopt;
     }
     val = std::move(u.val);

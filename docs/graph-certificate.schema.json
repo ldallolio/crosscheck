@@ -44,7 +44,7 @@
         "arrays": {"type": "object", "description": "the arrays the function reads (Lean GraphCert.arrays, an ACtx): cells and assumed properties, as in certificates with potentials; absent = none",
           "properties": {
             "names": {"type": "array", "items": {"type": "string"}},
-            "cells": {"type": "array", "items": {"type": "object", "properties": {"code": {"type": "integer", "minimum": 0}, "arr": {"type": "integer", "minimum": 0}, "idx": {"$ref": "#/$defs/PExp"}}, "required": ["code", "arr", "idx"], "additionalProperties": false}},
+            "cells": {"type": "array", "items": {"type": "object", "properties": {"code": {"type": "integer", "minimum": 0}, "arr": {"type": "integer", "minimum": 0}, "idx": {"$ref": "#/$defs/PExp"}, "den": {"$ref": "#/$defs/PExp", "description": "a quotient floor(max(0, idx) / max(1, den)) instead of an array's element (Lean Cell.den)"}}, "required": ["code", "idx"], "oneOf": [{"required": ["arr"]}, {"required": ["den"]}], "additionalProperties": false}},
             "properties": {"type": "array", "items": {"type": "object", "properties": {"elems": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}}, "guards": {"type": "array", "items": {"$ref": "#/$defs/Lin"}}, "fact": {"$ref": "#/$defs/Lin"}}, "required": ["elems", "guards", "fact"], "additionalProperties": false}}
           },
           "required": ["cells", "properties"], "additionalProperties": false},

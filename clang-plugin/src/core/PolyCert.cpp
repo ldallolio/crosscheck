@@ -271,6 +271,21 @@ std::optional<Lin> polyLin(const Poly& p) {
   return e;
 }
 
+/// Whole numbers at least 0 of any size, as decimal digits (the weights of a proof, which the checker
+/// reads in full): the product is all that is needed.
+std::string bigMul(const std::string& a, const std::string& b) {
+  std::vector<int> r(a.size() + b.size(), 0);
+  for (std::size_t i = a.size(); i-- > 0;)
+    for (std::size_t j = b.size(); j-- > 0;) {
+      const int v = (a[i] - '0') * (b[j] - '0') + r[i + j + 1];
+      r[i + j + 1] = v % 10, r[i + j] += v / 10;
+    }
+  std::string s;
+  for (int d : r)
+    if (!s.empty() || d != 0) s += static_cast<char>('0' + d);
+  return s.empty() ? "0" : s;
+}
+
 /// A leaf: the terms of `A` telescoped against the atoms' facts, then what is left: by the
 /// checker's Farkas certificates when it is linear, else by a linear program over products of
 /// facts, a polynomial in the program's and the logical variables.
@@ -391,6 +406,26 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
   std::vector<std::size_t> F;
   for (std::size_t i = 0; i < nP + nD; ++i) F.push_back(i);
   for (std::size_t i = atom0 + 2 * cx.aFactors.size(); i < facts.size(); ++i) F.push_back(i);
+  // with quotients, only the facts linked to what is left by a chain of shared variables (not the
+  // facts among the logarithms, which cancelled out)
+  if (!quotVars().empty()) {
+    std::set<std::size_t> linked;
+    for (const auto& [m, c] : rest) linked.insert(m.begin(), m.end());
+    auto touches = [&](std::size_t i) {
+      for (const auto& [m, c] : facts[i])
+        for (std::size_t v : m)
+          if (linked.count(v)) return true;
+      return false;
+    };
+    for (bool more = true; more;) {
+      more = false;
+      for (std::size_t i : F)
+        if (touches(i))
+          for (const auto& [m, c] : facts[i])
+            for (std::size_t v : m) more = linked.insert(v).second || more;
+    }
+    F.erase(std::remove_if(F.begin(), F.end(), [&](std::size_t i) { return !touches(i); }), F.end());
+  }
   const std::size_t nF = F.size(), d = std::max<std::size_t>(degree(rest), 1);
   std::vector<std::vector<std::size_t>> prods{{}};
   std::function<void(std::vector<std::size_t>&, std::size_t, std::size_t, bool)> gen =
@@ -460,17 +495,18 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     for (std::size_t k = 0; k < qv.size(); ++k)
       if (vars.count(qv[k])) L.push_back(atom0 + 2 * cx.aFactors.size() + k);
     auto add = [&](std::size_t f) {
-      if (L.size() >= 9 || sizeOf(f) > 5000 || facts[f].size() < 2) return;
+      if (L.size() >= 11 || sizeOf(f) > 5000 || facts[f].size() < 2) return;
       for (std::size_t g : L)
         if (facts[g] == facts[f]) return;
       L.push_back(f);
     };
+    // (the signs decided in this case first: they are what sets it apart)
+    for (std::size_t i = nP; i < nP + nD; ++i) add(i);
     for (std::size_t i = 0; i < nP; ++i) {
       bool in = !cx.P[i].sv.empty();
       for (std::size_t x = 0; x < cx.P[i].sv.size(); ++x) in = in && (cx.P[i].sv[x] == 0 || (vars.count(x) && std::find(qv.begin(), qv.end(), x) == qv.end()));
       if (in) add(i);
     }
-    for (std::size_t i = nP; i < nP + nD; ++i) add(i);
     std::set<std::vector<std::size_t>> all;
     for (std::vector<std::size_t> p : prods) std::sort(p.begin(), p.end()), all.insert(std::move(p));
     for (std::size_t a = 0; a < L.size(); ++a)
@@ -500,8 +536,7 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
   const bool chosen = !quotVars().empty() && prods.size() > 40;
   // the products used by an answer over `from` (none without an answer)
   using Prods = std::vector<std::vector<std::size_t>>;
-  // (`style`: the order of preference, when the exact weights over an earlier choice did not fit)
-  auto choose = [&](const Prods& from, int style) -> std::optional<Prods> {
+  auto choose = [&](const Prods& from) -> std::optional<Prods> {
     prods = from;
     makeRows();
     // (rows and columns scaled to entries of at most 1: the coefficients span nine orders of magnitude)
@@ -525,10 +560,6 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     for (std::size_t i = 0; i < prods.size(); ++i) {
       double cost = 1;  // few factors, of small coefficients
       for (std::size_t f : prods[i]) cost += 1 + std::log2(sizeOf(f)) * (sizeOf(f) > 5000 ? 10 : 1);
-      if (style == 1) cost = static_cast<double>(1 + prods[i].size());
-      if (style == 2 && prods[i].size() > 2) cost *= 100;
-      if (style == 3) cost = 1 + static_cast<double>((i * 7919) % 97);
-      if (style == 4) cost = 1 + static_cast<double>((i * 104729) % 89);
       cv.push_back(lp.var()), lp.setCost(cv.back(), cost);
     }
     for (const auto& [m, cs] : rows) {
@@ -556,6 +587,8 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
   // then rationals with a slack below 1 (Lean `handelmanOk`'s `r`, divided by `n`), scaled to
   // whole numbers.
   std::vector<std::pair<std::int64_t, std::int64_t>> val;
+  std::vector<std::pair<std::string, std::string>> bigVal;  // (chosen products: the same, of any size)
+  bool isBig = false;
   std::int64_t n = 1;
   auto solve = [&](bool whole) -> bool {
     z3::context ctx;
@@ -625,6 +658,18 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     n = 1;
     std::vector<z3::expr> all = cv;
     all.push_back(slack);
+    if (chosen && !whole) {
+      bigVal.clear();
+      isBig = true;
+      for (const z3::expr& c : all) {
+        const z3::expr v = md.eval(c, true);
+        if (!v.is_numeral()) return cx.why = "a weight that is not a number", false;
+        bigVal.push_back({v.numerator().to_string(), v.denominator().to_string()});
+        for (const std::string* s : {&bigVal.back().first, &bigVal.back().second})
+          if (s->empty() || !std::all_of(s->begin(), s->end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
+            return cx.why = "a weight that is not a number", false;
+      }
+    }
     for (const z3::expr& c : all) {
       z3::expr v = md.eval(c, true);
       std::int64_t a = 0, d = 1;
@@ -656,23 +701,46 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     bool ok = false;
     for (const Prods* from : std::initializer_list<const Prods*>{&small, &every}) {
       if (ok || (from == &every && small.size() == every.size())) break;
-      for (int style = 0; style < 5 && !ok; ++style) {
-      const std::optional<Prods> c = choose(*from, style);
-      if (!c) break;
+      const std::optional<Prods> c = choose(*from);
+      if (!c) continue;
       std::set<std::vector<std::size_t>> more(c->begin(), c->end());
       for (const auto& p : *from)
         if (p.size() <= 1) more.insert(p);
-      for (const Prods& t : std::vector<Prods>{*c, Prods(more.begin(), more.end())}) {
+      for (const Prods& t : std::vector<Prods>{*c, Prods(more.begin(), more.end()), *from}) {
+        if (t.size() > 800) continue;  // (all of many: Z3 reaches its work limit)
         prods = t;
         makeRows();
-        if (solve(false) || solve(true)) { ok = true; break; }
-      }
+        isBig = false;
+        const bool fits = solve(false);
+        if (fits) isBig = false;
+        if (fits || isBig) { ok = true; break; }
       }
     }
-    if (!ok) {
-      prods = every;
-      makeRows();
-      if (!solve(false)) return nullptr;
+    if (!ok) return nullptr;
+    if (isBig) {
+      // over the product of the different denominators; the identity is exact by Z3's arithmetic (and
+      // the checker's, which decides)
+      std::vector<std::string> dens;
+      for (const auto& [a, d] : bigVal)
+        if (d != "1" && std::find(dens.begin(), dens.end(), d) == dens.end()) dens.push_back(d);
+      std::string N = "1";
+      for (const std::string& d : dens) N = bigMul(N, d);
+      auto over = [&](const std::pair<std::string, std::string>& v) {
+        std::string r = v.first;
+        bool skipped = v.second == "1";
+        for (const std::string& d : dens)
+          if (!skipped && d == v.second) skipped = true;
+          else r = bigMul(r, d);
+        return r;
+      };
+      auto t = std::make_shared<CaseTreeC>();
+      t->kind = CaseTreeC::Leaf;
+      t->big = {N, over(bigVal.back())};
+      for (const auto& [q, idx] : tele)
+        if (q != 0) t->cs.push_back({0, idx}), t->big.push_back(bigMul(std::to_string(q), N));
+      for (std::size_t i = 0; i < prods.size(); ++i)
+        if (bigVal[i].first != "0") t->cs.push_back({0, prods[i]}), t->big.push_back(over(bigVal[i]));
+      return t;
     }
   }
   auto t = std::make_shared<CaseTreeC>();

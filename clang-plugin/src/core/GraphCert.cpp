@@ -1475,6 +1475,15 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
             const PExp ga = substE(g, a->x, a->a);
             const PExp d = trim(PExp{vadd(ga.sv, vsmul(-1, g.sv)), ga.c - g.c});  // the step of `g`
             if (d.sv.empty() || coeff(d.sv, a->x) != 0) continue;
+            // (the step the same in every iteration: not `j -= m; m >>= 1`)
+            bool fixed = true;
+            for (std::size_t w = 0; w < E && fixed; ++w) {
+              const std::vector<bool>& in = loopNodes[static_cast<std::size_t>(edgeLoop[i])];
+              if (!in[gb.es[w].src] || !in[gb.es[w].dst] || !reached[gb.es[w].src]) continue;
+              const std::optional<std::set<std::size_t>> ws = writesOf(*gb.es[w].cmd, contracts);
+              for (std::size_t v = 0; v < d.sv.size() && fixed; ++v) fixed = d.sv[v] == 0 || (ws && !ws->count(v));
+            }
+            if (!fixed) continue;
             const PExp e = trim(PExp{vadd(d.sv, vsmul(-1, g.sv)), d.c - g.c});
             if (std::none_of(qs.begin(), qs.end(), [&](const Q& q) { return q.e.sv == e.sv && q.e.c == e.c && q.d.sv == d.sv && q.d.c == d.c; }))
               qs.push_back(Q{e, d, 0, false, 0});
@@ -3187,7 +3196,10 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
             if (in) partLogs.push_back(l);
           }
           const bool withLogs = !partLogs.empty() || !ltf.empty();
-          for (int variant = 0; variant < (withLogs ? 3 : 2); ++variant) {
+          // (with quotients, the variant with the logarithms first, the others only without it)
+          for (int vi = 0; vi < (withLogs ? 3 : 2); ++vi) {
+            const int variant = gStride && withLogs ? (vi + 2) % 3 : vi;
+            if (gStride && rq) break;
             const bool byConst = variant > 0;
             const FixedSlotsScope fs(fixed, values, q + 1 < P ? units : 1, &seenAt);
             std::optional<LoopConstsScope> lc;
@@ -3843,6 +3855,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       }
       if (fixed) strideLogs.push_back(l);
     }
+    logTerms = strideLogs;  // (the search by parts reads them)
     std::optional<GraphCertResult> best;
     for (const bool logs : {true, false}) {
       if (logs && strideLogs.empty()) continue;
@@ -3859,6 +3872,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
                      !r ? w.c_str() : r->numeric ? std::to_string(r->numeric->first).c_str() : "found");
       if (r && (!best || betterThan(*best, *r))) best = std::move(r);
       if (!r) w0 = w;
+      if (best) break;  // (without the logarithms: only when they give nothing)
     }
     if (best) return best;
     return fail(w0);

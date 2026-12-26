@@ -1679,9 +1679,11 @@ std::string pcs(const std::vector<QCert>& v) {
 }
 std::string caseTree(const CaseTreeC& t) {
   auto hm = [](const CaseTreeC& x) {
-    std::string s = "{\"n\":" + std::to_string(x.n) + (x.r ? ",\"r\":" + std::to_string(x.r) : std::string()) + ",\"cs\":[";
+    const bool big = x.big.size() == x.cs.size() + 2;
+    std::string s = "{\"n\":" + (big ? x.big[0] : std::to_string(x.n)) +
+                    (big ? ",\"r\":" + x.big[1] : x.r ? ",\"r\":" + std::to_string(x.r) : std::string()) + ",\"cs\":[";
     for (std::size_t i = 0; i < x.cs.size(); ++i) {
-      s += std::string(i ? "," : "") + "{\"c\":" + std::to_string(x.cs[i].first) + ",\"f\":[";
+      s += std::string(i ? "," : "") + "{\"c\":" + (big ? x.big[i + 2] : std::to_string(x.cs[i].first)) + ",\"f\":[";
       for (std::size_t j = 0; j < x.cs[i].second.size(); ++j) s += (j ? "," : "") + std::to_string(x.cs[i].second[j]);
       s += "]}";
     }

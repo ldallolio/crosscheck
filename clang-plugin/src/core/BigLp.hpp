@@ -41,6 +41,8 @@ class BigLp {
   static constexpr long kMipNodes = 2000;
   int var(double lo = 0, double hi = kInf, double cost = 0);
   void setCost(int v, double cost) { cost_[static_cast<std::size_t>(v)] = cost; }
+  /// `v` held at `value`.
+  void fix(int v, double value) { lo_[static_cast<std::size_t>(v)] = hi_[static_cast<std::size_t>(v)] = value; }
   /// The variable `v` takes whole values (a mixed-integer program, solved by branch and bound).
   void integer(int v) {
     integer_.resize(lo_.size(), 0);

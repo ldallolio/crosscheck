@@ -409,6 +409,8 @@ struct CaseTreeC {
   std::uint64_t n = 1;                                     ///< Leaf, Dead, Fix
   std::uint64_t r = 0;                                     ///< Leaf, Dead, Fix: the slack, below `n`
   std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>> cs;  ///< Leaf, Dead, Fix
+  /// Leaf, when they do not all fit in 64 bits: `n`, `r` and the weights of `cs` in decimal.
+  std::vector<std::string> big;
   std::shared_ptr<const CaseTreeC> pos, neg;               ///< Split; Fix: `pos`, the rest
 };
 

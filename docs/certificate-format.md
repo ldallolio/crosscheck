@@ -443,6 +443,14 @@ arrays that it does not write, such as the row starts of a sparse matrix.
     `idx` change. After `x := t`, a cell whose index mentions `x` is checked as its *partner*
     before: the cell whose index is the old one with `t` for `x` (`a[i]` after `i := i + 1` is
     `a[i + 1]` before). The partner must be among the cells.
+  - A cell `{"code", "idx", "den"}` (no `arr`) stands for the quotient
+    `floor(max(0, idx) / max(1, den))` of two expressions: the iterations left of a loop that
+    steps by a variable amount (`for (i = m; i <= n; i += level)`: `(n - i + level) / level`;
+    Lean `Cell.den`). It is a value of the program's variables, so nothing is assumed. It moves
+    with the variables of `idx` and `den` as an array's cell does. A comparison of potentials may
+    use, after its other facts, `q >= 0` for each quotient (in the order of the cells), then, for
+    each whose numerator `idx >= 0` is decided in the case, `idx - q * den >= 0` (Lean
+    `quotFacts`).
   - A *property* `{"elems", "guards", "fact"}` holds for every index `j`: if the guards hold at
     `j`, the fact holds at `j`. Slot 0 of its variables is `j`; slot `k + 1` is the element
     `j + offset` of the array of `elems[k] = [array, offset]`; its logical variables are the
@@ -452,6 +460,14 @@ arrays that it does not write, such as the row starts of a sparse matrix.
 - `{"node": "arrFact", "i", "t", "cells", "certs", "cert"}`: property `i` at the index `t`, its
   elements the `cells`, its guards proved by `certs`; the fact is added to the assertion, and
   `cert` compares the potentials as for `skip`.
+- `{"node": "quotFact", "rules", "cert"}`: facts about quotients added to the assertion (Lean
+  `QuotRule`, `QuotRule.fact_sound`), with `x`, `d` the numerator and denominator of the cell
+  named; each rule has the Farkas certificates of its conditions in `certs`:
+  - `{"rule": "nonneg", "q"}`: `0 <= q`;
+  - `{"rule": "le", "q", "q2", "a", "k", "certs"}`: `a q + k <= q2`, from `a d2 <= d`,
+    `x + k d2 <= x2`, `k d2 <= x2` and `1 <= d2` (one step of the counter: `a = 1`, `k = 1`);
+  - `{"rule": "ub", "q", "k", "certs"}`: `q <= k`, from `x + 1 <= (k + 1) d`;
+  - `{"rule": "mul", "q", "a", "certs"}`: `a q <= x`, from `a <= d` and `0 <= x`.
 
 The plugin writes these for `x = p[e]` with `p` a parameter pointing to `const` integers of
 `x`'s type; the properties come from `CROSSCHECK_FORALL` (see the plugin's README). Example:

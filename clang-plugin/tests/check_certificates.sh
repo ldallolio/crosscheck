@@ -777,6 +777,54 @@ for m in down bound quot noden; do
   if "$checker" "$out/glm_$m.json" | grep -q '^ACCEPTED'; then echo "logarithm mutation $m accepted"; exit 1; fi
 done
 
+# Quotients by a variable (Lean `Cell.den`, `QuotRule`, `quotFacts`): the functions of strides.cpp,
+# far below what a constant step gives. Must be rejected: the bound lowered, the rule of one step
+# claiming one more iteration, a quotient's denominator or numerator changed, the quotients taken for
+# elements of an array, the facts removed.
+"$tool" --all --opt=minic --opt=pot-certificates="$out/str.pot.json" \
+  --opt=graph-certificates="$out/g_str.json" "$(dirname "$0")/certificates/strides.cpp" -- -std=c++20 -I"$inc" "$@" \
+  >/dev/null 2>&1 || true
+"$checker" "$out/g_str.json" >"$out/g_str.chk" || { cat "$out/g_str.chk"; echo "a graph certificate of strides.cpp rejected"; exit 1; }
+python3 - "$out" <<'PY'
+import json, re, sys
+out = sys.argv[1]
+chk = open(f"{out}/g_str.chk").read()
+for f, limit in (("round1", 40000), ("marks", 250000), ("butterflies", 250000)):
+    m = re.search(rf"^ACCEPTED {f}: graph certificate .*at most (\d+)", chk, re.M)
+    if not m or int(m.group(1)) > limit:
+        sys.exit(f"{f}: no graph certificate at most {limit}:\n{chk}")
+d = json.load(open(f"{out}/g_str.json"))
+c0 = next(c for c in d["certificates"] if c["function"] == "round1")
+def rules(x, kind=None):
+    if isinstance(x, dict):
+        if x.get("node") == "quotFact":
+            for r in x["rules"]:
+                if kind is None or r["rule"] == kind: yield r
+        for v in x.values(): yield from rules(v, kind)
+    elif isinstance(x, list):
+        for v in x: yield from rules(v, kind)
+def low(c): c["numeric"]["bound"] -= 200
+def step(c): next(r for r in rules(c, "le") if r["k"] == 1)["k"] = 2
+def den(c): c["arrays"]["cells"][0]["den"]["c"] += 1
+def num(c): c["arrays"]["cells"][0]["idx"]["c"] += 1
+def array(c):
+    for x in c["arrays"]["cells"]: x.pop("den", None); x["arr"] = 0
+def nofacts(c):
+    def go(x):
+        if isinstance(x, dict):
+            if x.get("node") == "quotFact": x["rules"] = []
+            for v in x.values(): go(v)
+        elif isinstance(x, list):
+            for v in x: go(v)
+    go(c)
+for name, change in (("low", low), ("step", step), ("den", den), ("num", num), ("array", array), ("nofacts", nofacts)):
+    c = json.loads(json.dumps(c0)); change(c)
+    json.dump({**d, "certificates": [c]}, open(f"{out}/g_str_{name}.json", "w"))
+PY
+for m in low step den num array nofacts; do
+  if { "$checker" "$out/g_str_$m.json" || true; } | grep -q '^ACCEPTED'; then echo "quotient mutation $m accepted"; exit 1; fi
+done
+
 # Arrays in graph certificates (Lean `GraphCert.arrays`, `checkPotR` with the cells, theorem
 # `MiniC.graphValidated_sound`): spmv, rows and clearRows of arrays.cpp accepted. Must be rejected:
 # a property of the arrays removed (the bound needs `rowStart[j] <= nnz`), the arrays removed, a
