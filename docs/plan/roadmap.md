@@ -53,7 +53,7 @@ different causes were behind it (details in `graph-engine.md`):
   answers lost to rounding, and their proofs beyond 64-bit weights. With these three removed,
   4,192,683 (11,713,849), and 2,084 in its context, for `ludcmp_main` (3,474).
 Next for the nodes: the functions where another certificate is still lower by a unit or a few
-(`doubling` 66 against 65, `halvingInLoop` 2,681 against 2,654), then A5.
+(`doubling` and `halvingInLoop` closed on 2026-12-27), then A5.
 
 **A3. Constants (keeps `while`, `whileAnd`, `whileP`).** About 17 functions whose graph bound is
 higher by a constant factor or a few units (`heapsort` `42 + 42 size` against about `6 size`,

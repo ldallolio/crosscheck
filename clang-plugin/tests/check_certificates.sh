@@ -617,7 +617,7 @@ for f in graph jumps loop_tests triangular; do
     >/dev/null 2>&1 || true
   "$checker" "$out/g_$f.json" >"$out/g_$f.chk" || { cat "$out/g_$f.chk"; echo "a graph certificate of $f rejected"; exit 1; }
 done
-for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop bitReverse twoNests bsearch shiftOnly callShift stepNest; do
+for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop unevenSteps bitReverse twoNests bsearch shiftOnly callShift stepNest; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_graph.chk" || { cat "$out/g_graph.chk"; echo "$f: no graph certificate"; exit 1; }
 done
 grep -q "^ACCEPTED growingStep: graph certificate of [0-9]* node copies, bound [0-9]* + max(0, [0-9]*\*growingStep::x)\( (.*\)\?$" "$out/g_graph.chk" ||
@@ -663,8 +663,10 @@ grep "^ACCEPTED rectNest: graph certificate" "$out/g_graph.chk" | grep -qv ') \*
   { grep rectNest "$out/g_graph.chk"; echo "rectNest: not a product of two"; exit 1; }
 grep "^ACCEPTED doublingNest: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
   { grep doublingNest "$out/g_graph.chk"; echo "doublingNest: no linear graph certificate"; exit 1; }
-grep -q "^ACCEPTED halvingInLoop: graph certificate.*at most 2681$" "$out/g_graph.chk" ||
-  { grep halvingInLoop "$out/g_graph.chk"; echo "halvingInLoop: i += 2 paid twice"; exit 1; }
+grep -q "^ACCEPTED halvingInLoop: graph certificate.*at most 2654$" "$out/g_graph.chk" ||
+  { grep halvingInLoop "$out/g_graph.chk"; echo "halvingInLoop: not 50 rounds of i += 2"; exit 1; }
+grep -q "^ACCEPTED unevenSteps: graph certificate.*at most 80$" "$out/g_graph.chk" ||
+  { grep unevenSteps "$out/g_graph.chk"; echo "unevenSteps: not 3 rounds of 3"; exit 1; }
 for f in brk cont find both sw nested fallthrough cont_while clip; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_jumps.chk" || { cat "$out/g_jumps.chk"; echo "$f: no graph certificate"; exit 1; }
 done

@@ -90,8 +90,8 @@ void doublingNest(int n) {
   }
 }
 
-// a halving loop inside a loop (the bit reversal of TACLeBench fft; `101 - i` with a divisor 2, as
-// the invariant has `i <= 99`, not that i is even): the comparisons are proved
+// a halving loop inside a loop (the bit reversal of TACLeBench fft; the 50 rounds of `i` counted by
+// the quotient `(101 - i) / 2`, as the invariant has `i <= 99`, not that i is even): the comparisons are proved
 // from the assertions alone, not from the facts of the logarithms that only the search reads
 void halvingInLoop() {
   int j = 0;
@@ -100,6 +100,14 @@ void halvingInLoop() {
     while (m >= 2) m >>= 1;
     j += m;
   }
+}
+
+// steps that do not divide the range: 3 rounds of 3, counted by quotients
+int unevenSteps() {
+  int s = 0;
+  for (int i = 0; i < 10; i += 4)
+    for (int j = 0; j < 8; j += 3) s += j;
+  return s;
 }
 
 // the bit reversal of TACLeBench fft alone: where the function starts, m has no value, and the

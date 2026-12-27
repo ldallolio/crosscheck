@@ -897,8 +897,8 @@ in 10 s; before, two failures led to a third set, slightly better, after 198 s).
 
 The logarithm of a quotient is also a term before the assignment that moves it (`log2(U / (2 len))`
 before `len = 2 len`), so the costs between the test and the step are paid by its fall: `doubling` 66 to
-65, the node `whileGeo`'s bound. `halvingInLoop` (2,681 against 2,654) needs exact quotients for constant
-steps (`i += 2` counted 50.5 times): 1%, left for later.
+65, the node `whileGeo`'s bound. `halvingInLoop` (2,681 against 2,654) needed exact quotients for constant
+steps (`i += 2` counted 50.5 times): done, below.
 
 Callers use their callees' graph bounds (2026-12-27, `betterContract` in `Analyzer.cpp`): functions are
 certified callees first, and a callee's summary takes the bound of its graph certificate when that is
@@ -917,3 +917,11 @@ alone. When there are none, Z3's solution of the dual program gives a value to e
 products of negative value are the ones that could help, and the worst 20 are added; with none, there
 is no answer over all of them. The program went from more than two hours to 4 minutes, and its graph
 certificate gives 16,522,764 (the analysis: 8,016,015,013).
+
+Exact counts for constant steps (2026-12-27, `gConstStride` in `GraphCert.cpp`): the invariants do not
+say that `i` is even in `for (i = 0; i < 100; i += 2)`, so `(101 - i) / 2` counted 50.5 rounds. The
+retry with quotients now also serves loops that step by a constant of 2 or more, when no loop steps by
+a variable amount, a start is constant and the division is not exact; the checker's cells allowed
+constant denominators already. It needs the terms `q - 1` beside `q` (the rounds left after this one),
+or most of the cost stays on the linear term. `halvingInLoop` 2,681 to 2,654, the node `whileGeo`'s
+bound; test `unevenSteps` 80.

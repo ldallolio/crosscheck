@@ -1171,6 +1171,8 @@ thread_local bool gMoreCands = false, gCandsCut = false;
 // quotients (`stride`, below): in the retry for loops that step by a variable amount only (`gStride`),
 // when there is one (`gHasStride`)
 thread_local bool gStride = false, gHasStride = false;
+// (the only such loops step by a constant)
+thread_local bool gConstStride = false;
 constexpr std::size_t kStrideCells = 14;  ///< the quotients of a function
 // the retry of nests of three loops or more with the large product programs (`WideScope`): in it
 // (`gDeep`), and when there is such a nest (`gHasDeep`)
@@ -1254,7 +1256,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
-  gHasStride = gHasDeep = gHasLoop = false;
+  gHasStride = gConstStride = gHasDeep = gHasLoop = false;
   const std::clock_t start = std::clock();
   // (debugging: only the retries below)
   const char* onlyS = std::getenv("CROSSCHECK_STRIDE_ONLY");
@@ -1285,10 +1287,10 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       if (!isRangeFact(e)) weaker.push_back(e);
     if (weaker.size() < pre.size()) {
       const std::clock_t t0 = std::clock();
-      const bool stride = gHasStride, deep = gHasDeep;
+      const bool stride = gHasStride, constant = gConstStride, deep = gHasDeep;
       std::string whyF;
       std::optional<GraphCertResult> q = graphCertificateSearch(jsource, weaker, hints, contracts, &whyF, arrays, rec, r.has_value());
-      gHasStride = stride, gHasDeep = deep;
+      gHasStride = stride, gConstStride = constant, gHasDeep = deep;
       if (q) {
         q = underPrecondition(std::move(*q), pre);
         if (!q) whyF = "no number under the ranges";
@@ -1330,7 +1332,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   if (gHasStride && !rec && !std::getenv("CROSSCHECK_NO_STRIDE")) retry(gStride, "with quotients");
   // a nest of three loops or more: again part by part with the products of summed loop counts
   // (`nestShapes`) in large programs, kept when lower
-  else if (gHasDeep && !rec && !std::getenv("CROSSCHECK_NO_DEEP_NEST")) retry(gDeep, "deep nest");
+  if (gHasDeep && (!gHasStride || gConstStride) && !rec && !std::getenv("CROSSCHECK_NO_DEEP_NEST")) retry(gDeep, "deep nest");
   return r;
 }
 
@@ -1556,7 +1558,9 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   // `x = a` raises `g` by `d`, not a constant, leaves `floor((d - g) / d)` iterations (`i <= n`,
   // `i += level`: `floor((n - i + level) / level)`); a quotient cell for it, and for what it was before
   // each assignment that reaches it (`i = m`, `m = 1`, `level = 2 max`: what each round of the
-  // loops around it costs), as long as its variables have a value that is used there.
+  // loops around it costs), as long as its variables have a value that is used there. When no loop
+  // steps so, the loops that step by a constant of 2 or more (`i < 100`, `i += 2`: 50 iterations,
+  // where `101 - i` counts 50.5), when they start at a constant from which the division is not exact.
   std::vector<std::size_t> strideCells;  // the quotients, but those just after a step of a loop
   std::vector<int> strideLoops;          // the loops that step so (index in `loopNodes`)
   {
@@ -1574,7 +1578,8 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       return trim(PExp{vadd(e.sv, vsmul(k, vadd(a.sv, vsmul(-1, unitVec(x))))), e.c + k * a.c});
     };
     struct Q { PExp e, d; int depth; bool stepped; std::size_t code; };
-    std::vector<Q> qs;
+    std::vector<Q> qs, qc;
+    std::vector<int> constLoops;
     for (std::size_t i = 0; i < E; ++i) {
       if (edgeLoop[i] < 0 || !reached[gb.es[i].src]) continue;
       std::vector<const Node*> ps;
@@ -1587,7 +1592,28 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
             if (coeff(g.sv, a->x) == 0) continue;
             const PExp ga = substE(g, a->x, a->a);
             const PExp d = trim(PExp{vadd(ga.sv, vsmul(-1, g.sv)), ga.c - g.c});  // the step of `g`
-            if (d.sv.empty() || coeff(d.sv, a->x) != 0) continue;
+            if (d.sv.empty()) {
+              if (d.c < 2 || coeff(a->a.sv, a->x) != 1) continue;
+              const PExp e{vsmul(-1, g.sv), d.c - g.c};
+              bool inexact = false;
+              for (std::size_t w = 0; w < E && !inexact; ++w) {
+                if (!reached[gb.es[w].src]) continue;
+                std::vector<const Node*> starts;
+                parts(gb.es[w].cmd, starts);
+                for (const Node* b : starts) {
+                  if (b->kind != Node::Assign || b->x != a->x || std::any_of(b->a.sv.begin(), b->a.sv.end(), [](std::int64_t v) { return v != 0; })) continue;
+                  const PExp at = substE(e, a->x, b->a);
+                  inexact = inexact || (at.sv.empty() && at.c > d.c && at.c % d.c != 0);
+                }
+              }
+              if (!inexact) continue;
+              const PExp t = trim(e);
+              if (std::none_of(qc.begin(), qc.end(), [&](const Q& q) { return q.e.sv == t.sv && q.e.c == t.c && q.d.c == d.c; }))
+                qc.push_back(Q{t, d, 0, false, 0});
+              if (std::find(constLoops.begin(), constLoops.end(), edgeLoop[i]) == constLoops.end()) constLoops.push_back(edgeLoop[i]);
+              continue;
+            }
+            if (coeff(d.sv, a->x) != 0) continue;
             // (the step the same in every iteration: not `j -= m; m >>= 1`)
             bool fixed = true;
             for (std::size_t w = 0; w < E && fixed; ++w) {
@@ -1605,6 +1631,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         }
       }
     }
+    if (qs.empty() && !qc.empty()) qs = std::move(qc), strideLoops = std::move(constLoops), gConstStride = true;
     if (!qs.empty()) gHasStride = true;
     if (gStride && !qs.empty()) {
       // the variables used later, at each node (their value matters there)
@@ -3972,11 +3999,14 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     dropLeaving(strideLoops);
     std::vector<Lin> ql;
     for (std::size_t c : strideCells) ql.push_back(Lin{unitVec(c), {}, 0});
+    // (constant steps: also the rounds left after this one, so that a round's cost can be paid in parts)
+    if (gConstStride)
+      for (std::size_t c : strideCells) ql.push_back(Lin{unitVec(c), {}, -1});
     loopTerms.insert(loopTerms.begin(), ql.begin(), ql.end());
     loopDepths.insert(loopDepths.begin(), ql.size(), 0);
     NestShapesScope strideShapes(shapes);
     // the logarithms of a doubled value under a limit that its loop does not change (`max` up to `n`,
-    // not `m` up to `max`): each one's cells add facts to every comparison
+    // not `m` up to `max`): each one's cells add facts to every comparison. With constant steps: all.
     std::vector<std::pair<Lin, Lin>> strideLogs;
     for (const auto& l : logTerms) {
       std::set<std::size_t> loops;
@@ -3990,7 +4020,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         const std::optional<std::set<std::size_t>> w = writesOf(*e.cmd, contracts);
         for (std::size_t x = 0; x < l.first.sv.size() && fixed; ++x) fixed = l.first.sv[x] == 0 || (w && !w->count(x));
       }
-      if (fixed) strideLogs.push_back(l);
+      if (fixed || gConstStride) strideLogs.push_back(l);
     }
     logTerms = strideLogs;  // (the search by parts reads them)
     std::optional<GraphCertResult> best;
