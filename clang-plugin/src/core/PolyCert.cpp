@@ -292,6 +292,23 @@ std::string bigMul(const std::string& a, const std::string& b) {
   return s.empty() ? "0" : s;
 }
 
+/// A whole number in full, also beyond 64 bits.
+std::string wholeText(__int128 v) {
+  const bool neg = v < 0;
+  unsigned __int128 u = neg ? static_cast<unsigned __int128>(-(v + 1)) + 1 : static_cast<unsigned __int128>(v);
+  std::string t;
+  do t.insert(t.begin(), static_cast<char>('0' + static_cast<int>(u % 10))), u /= 10;
+  while (u != 0);
+  if (neg) t.insert(t.begin(), '-');
+  return t;
+}
+
+/// Above this many products of facts, `leafWith` finds the exact weights over a few of them, added in
+/// at most `kGenRounds` rounds of `kGenAdded`.
+constexpr std::size_t kManyProducts = 100;
+constexpr int kGenRounds = 60;
+constexpr std::size_t kGenAdded = 20;
+
 /// A leaf: the terms of `A` telescoped against the atoms' facts, then what is left: by the
 /// checker's Farkas certificates when it is linear, else by a linear program over products of
 /// facts, a polynomial in the program's and the logical variables.
@@ -542,7 +559,9 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
   const bool chosen = wideProofs() && prods.size() > 40;
   // the products used by an answer over `from` (none without an answer)
   using Prods = std::vector<std::vector<std::size_t>>;
-  auto choose = [&](const Prods& from) -> std::optional<Prods> {
+  // (`slack`: the constant may miss by less than 1, as in the exact search; `*none`: HiGHS shows that
+  // there is no answer, on the program with all its entries)
+  auto choose = [&](const Prods& from, bool slack = false, bool* none = nullptr) -> std::optional<Prods> {
     prods = from;
     makeRows();
     // (rows and columns scaled to entries of at most 1: the coefficients span nine orders of magnitude)
@@ -563,6 +582,8 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     for (const auto& [m, c] : rest) big = std::max(big, std::abs(static_cast<double>(c)) * row[m]);
     BigLp lp;
     std::vector<int> cv;
+    bool full = true;
+    const int sl = slack ? lp.var(0, 1023.0 / 1024 * row[{}] / big) : -1;
     for (std::size_t i = 0; i < prods.size(); ++i) {
       double cost = 1;  // few factors, of small coefficients
       for (std::size_t f : prods[i]) cost += 1 + std::log2(sizeOf(f)) * (sizeOf(f) > 5000 ? 10 : 1);
@@ -572,6 +593,8 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
       LinX e;
       for (const auto& [i, c] : cs)  // (HiGHS refuses a model with entries below 1e-9)
         if (const double v = static_cast<double>(c) * col[i] * row[m]; std::abs(v) > 1e-8) e.c[cv[i]] += v;
+        else full = full && v == 0;
+      if (slack && m.empty()) e.c[sl] -= 1;
       auto it = rest.find(m);
       e.k = -(it == rest.end() ? 0.0 : static_cast<double>(it->second) * row[m]) / big;
       lp.eq(e);
@@ -583,6 +606,7 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     if (found == BigLp::Result::Unknown) found = lp.solve(20000, 30, &x);
     if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1' && found != BigLp::Result::Optimal)
       std::fprintf(stderr, "POLYCERT products chosen: %s of %zu\n", found == BigLp::Result::Infeasible ? "no solution" : "unknown", prods.size());
+    if (none) *none = full && found == BigLp::Result::Infeasible;
     if (found != BigLp::Result::Optimal) return std::nullopt;
     Prods keep;
     for (std::size_t i = 0; i < prods.size(); ++i)
@@ -605,15 +629,7 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     prm.set("rlimit", 20000000u);
     sol.set(prm);
     auto num = [&](__int128 v) {
-      // in full: a coefficient beyond 64 bits is not cut
-      std::string t;
-      {
-        const bool neg = v < 0;
-        unsigned __int128 u = neg ? static_cast<unsigned __int128>(-(v + 1)) + 1 : static_cast<unsigned __int128>(v);
-        do t.insert(t.begin(), static_cast<char>('0' + static_cast<int>(u % 10))), u /= 10;
-        while (u != 0);
-        if (neg) t.insert(t.begin(), '-');
-      }
+      const std::string t = wholeText(v);
       return whole ? ctx.int_val(t.c_str()) : ctx.real_val(t.c_str());
     };
     std::vector<z3::expr> cv;
@@ -695,8 +711,88 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
         if (static_cast<__int128>(a) * (n / d) > static_cast<__int128>(UINT64_MAX)) return cx.why = "a weight out of range", false;
     return true;
   };
+  // Column generation, for many products: exact weights over a few of them; when there are none, Z3's
+  // values for the monomials (a solution of the dual program: at least 0 on each product taken, below
+  // 0 on what is to be proved) tell which other products could help; the worst of them are added.
+  // With no such product there is no answer over all of them.
+  enum class Gen { Found, None, Open };
+  auto generate = [&](const Prods& start) -> Gen {
+    std::map<std::vector<std::size_t>, std::size_t> at;
+    for (std::size_t i = 0; i < every.size(); ++i) at.emplace(every[i], i);
+    std::vector<char> in(every.size(), 0);
+    for (const auto& p : start)
+      if (auto it = at.find(p); it != at.end()) in[it->second] = 1;
+    for (std::size_t i = 0; i < every.size(); ++i)
+      if (every[i].size() <= 1) in[i] = 1;
+    prods = every;
+    makeRows();
+    std::map<Mono, std::size_t> id;
+    std::vector<std::vector<std::pair<std::size_t, __int128>>> cols(every.size());
+    for (const auto& [m, cs] : rows) {
+      const std::size_t k = id.emplace(m, id.size()).first->second;
+      for (const auto& [i, c] : cs) cols[i].push_back({k, c});
+    }
+    for (int round = 0; round < kGenRounds; ++round) {
+      std::vector<double> y(id.size(), 0);
+      {
+        z3::context ctx;
+        z3::solver sol(ctx);
+        z3::params prm(ctx);
+        z3limits::apply(prm);
+        prm.set("arith.solver", 2u);
+        prm.set("rlimit", 20000000u);
+        sol.set(prm);
+        auto num = [&](__int128 v) { return ctx.real_val(wholeText(v).c_str()); };
+        std::vector<z3::expr> yv;
+        for (std::size_t k = 0; k < id.size(); ++k) yv.push_back(ctx.real_const(("y" + std::to_string(k)).c_str()));
+        for (std::size_t i = 0; i < every.size(); ++i) {
+          if (!in[i]) continue;
+          z3::expr sum = num(0);
+          for (const auto& [k, c] : cols[i]) sum = sum + yv[k] * num(c);
+          sol.add(sum >= 0);
+        }
+        z3::expr goal = num(0);
+        for (const auto& [m, c] : rest) goal = goal + yv[id.at(m)] * num(c);
+        sol.add(goal <= -1 && goal * 1024 + yv[id.at({})] * 1023 <= -1024);
+        const z3::check_result found = z3limits::check(sol);
+        if (found == z3::unknown) return Gen::Open;
+        if (found == z3::unsat) {
+          prods.clear();
+          for (std::size_t i = 0; i < every.size(); ++i)
+            if (in[i]) prods.push_back(every[i]);
+          makeRows();
+          return solve(true) || solve(false) ? Gen::Found : Gen::Open;
+        }
+        z3::model md = sol.get_model();
+        for (std::size_t k = 0; k < y.size(); ++k) y[k] = md.eval(yv[k], true).as_double();
+      }
+      std::vector<std::pair<double, std::size_t>> worst;
+      for (std::size_t i = 0; i < every.size(); ++i) {
+        if (in[i]) continue;
+        double sum = 0, size = 0;
+        for (const auto& [k, c] : cols[i]) sum += y[k] * static_cast<double>(c), size += std::abs(y[k] * static_cast<double>(c));
+        if (sum < -1e-9 * size) worst.push_back({sum / size, i});
+      }
+      if (worst.empty()) return Gen::None;
+      std::sort(worst.begin(), worst.end());
+      for (std::size_t w = 0; w < worst.size() && w < kGenAdded; ++w) in[worst[w].second] = 1;
+    }
+    return Gen::Open;
+  };
   if (!chosen) {
-    if (!solve(true) && !solve(false)) return nullptr;
+    // many products: exact weights over a few of them (over all, Z3's fractions grow until its work
+    // limit, minutes for one case: TPDB `nested_loop` with ranges)
+    bool ok = false;
+    if (every.size() > kManyProducts) {
+      bool none = false;
+      const std::optional<Prods> c = choose(every, true, &none);
+      if (none) return cx.why = "a case without a certificate", nullptr;
+      const Gen g = generate(c ? *c : Prods{});
+      if (g == Gen::None) return cx.why = "a case without a certificate", nullptr;
+      ok = g == Gen::Found;
+      if (!ok) prods = every, makeRows();
+    }
+    if (!ok && !solve(true) && !solve(false)) return nullptr;
   } else {
     // first without the facts of large coefficients (the potentials' factors, rounded: they make the
     // weights' fractions too large), then with them; each with the products chosen, then also with

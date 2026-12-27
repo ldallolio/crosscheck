@@ -908,3 +908,12 @@ recursive group, with a postcondition, or that read arrays, and only when the ce
 is the summary's. The checker is unchanged: a contract is an assumption there, named, and the callee's
 certificate in the same file has that bound. TACLeBench `fft_main` 271,351,277 to 10,377,333; tests
 `geoSumCaller` (a number) and `catchUpCaller` (`7 + 10 m`, before a term in `m^2`).
+
+Weights over many products of facts by column generation (2026-12-27, `generate` in `leafWith`,
+`PolyCert.cpp`): one comparison of TPDB's `nested_loop` with input ranges has 741 products, and Z3's
+search for whole weights over all of them did not end (its work limit does not count the size of the
+numbers). Now, above 100 products, exact weights are searched over a few: HiGHS's choice, and each fact
+alone. When there are none, Z3's solution of the dual program gives a value to each monomial; the
+products of negative value are the ones that could help, and the worst 20 are added; with none, there
+is no answer over all of them. The program went from more than two hours to 4 minutes, and its graph
+certificate gives 16,522,764 (the analysis: 8,016,015,013).
