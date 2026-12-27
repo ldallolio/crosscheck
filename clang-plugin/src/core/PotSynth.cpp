@@ -703,6 +703,16 @@ void noteClockStop(int line) {
     }
 }
 
+/// A search that ended with an answer (a solution, or that there is none) after `seconds` of processor
+/// time, in the same log: the margin left by its clock.
+void noteSlowAnswer(double seconds) {
+  if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); f && *f && seconds >= 5)
+    if (std::FILE* out = std::fopen(f, "a")) {
+      std::fprintf(out, "slow answer %.0f s\n", seconds);
+      std::fclose(out);
+    }
+}
+
 constexpr std::uint64_t kQueryWork = 150000000, kFunctionWork = 160000000, kImproveWork = 1000000;
 constexpr std::uint64_t kLinearWork = 20000000;   ///< of each linear search
 /// Of the first step (is there a solution?) of the one with products over more than `kShortTerms`
@@ -712,7 +722,7 @@ constexpr std::uint64_t kLinearWork = 20000000;   ///< of each linear search
 constexpr std::uint64_t kLinearProductWork = 1950000;
 /// Cases (Farkas systems) of the linear search, without and with multipliers: on the four TPDB
 /// programs above these where Z3 5.1 did not answer, it obeyed no limit either.
-constexpr rlim_t kLinearSeconds = 20;             ///< of processor time: an emergency stop (successes: up to 5)
+constexpr rlim_t kLinearSeconds = 60;             ///< of processor time: an emergency stop (answers after up to 52 seen on a busy machine, where 20 lost bounds)
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::size_t kPlainCasesLight = 900;  ///< with signs split before matching (`gOpenBeforeMatch`)
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
@@ -4885,9 +4895,11 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
   }
   close(fd[0]);
   int status = 0;
-  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+  rusage used{};
+  while (wait4(child, &status, 0, &used) < 0 && errno == EINTR) {
   }
   if (WIFSIGNALED(status)) noteClockStop(__LINE__), --gWideStops;
+  if (!text.empty()) noteSlowAnswer(static_cast<double>(used.ru_utime.tv_sec + used.ru_stime.tv_sec));
   if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1' && (!WIFEXITED(status) || WEXITSTATUS(status) != 0))
     std::fprintf(stderr, "[lin] search process: %s %d\n", WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;

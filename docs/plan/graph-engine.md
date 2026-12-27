@@ -872,6 +872,11 @@ of the number, and that of the entry, searched among the products of all the fac
 for hours. The number of a bound with products is now written down from each factor's largest value
 (`constantLeaf`), and the entry's comparisons keep their proofs, the premises renumbered
 (`withPremises`). `analyse_other`: the second search made every attempt again; when there is a
-certificate already it now makes the first one only. Still open: `Piecewise` is found by a linear search
-of about 17 s whose emergency stop is 20 s of processor time (`kLinearSeconds`), so a busy machine loses
-it.
+certificate already it now makes the first one only. 
+The emergency stop of the linear search's process was too close: `Piecewise` needs an answer that takes
+about 17 s, and at 20 s (`kLinearSeconds`) a busy machine lost it, lost `Amir-Minimum` and made two other
+bounds higher (2026-12-27). It is now 60 s, and `CROSSCHECK_CLOCK_LOG` also lists the answers that took
+5 s or more (`slow answer`). On the programs that had met the stop, all four bounds are back, no bound is
+higher, and `Amir-Minimum` goes from 30,010 to 15,010, for 32% more CPU on these 43 programs (11,631 s to
+15,305 s; the load differed). The slowest answer took 52 s, and 90 searches still end at the stop, so the
+results of these programs can still depend on the machine: a limit of work is needed here (step A4).
