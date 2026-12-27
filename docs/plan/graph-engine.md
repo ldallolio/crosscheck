@@ -880,3 +880,22 @@ bounds higher (2026-12-27). It is now 60 s, and `CROSSCHECK_CLOCK_LOG` also list
 higher, and `Amir-Minimum` goes from 30,010 to 15,010, for 32% more CPU on these 43 programs (11,631 s to
 15,305 s; the load differed). The slowest answer took 52 s, and 90 searches still end at the stop, so the
 results of these programs can still depend on the machine: a limit of work is needed here (step A4).
+
+Step A4 (2026-12-27): no limit of work, but a stop no longer throws away what was found. No count of
+HiGHS or Z3 tracks their CPU time on these programs (iterations, the best: a spread of 60 to 100 times),
+so the clock stays, and:
+- the exact fractions of a linear answer are first computed from HiGHS's own basis (`BigLp::exactBasic`,
+  modular elimination, about 0.1 s), Z3 only when that fails (`CROSSCHECK_NO_EXACT_BASIS`);
+- a valid answer (coefficients rounded up) is kept while a better one is searched, and is the result when
+  the clock stops that search; branch and bound for whole coefficients keeps its best solution
+  (`kMipWork`) and leaves the search 30 s more for the fractions (`kAfterWhole`;
+  `CROSSCHECK_NO_CLOCK_FALLBACK` disables both).
+On the 38 programs that had met the stop: with the clock at 20 s (`CROSSCHECK_LINEAR_SECONDS=20`) the old
+search loses `Piecewise` and makes two bounds higher; the new one loses none. One bound is higher at any
+clock: TPDB `Fig2b` with ranges, 33,984 to 35,484 (the exact fractions succeed at the first set of terms,
+in 10 s; before, two failures led to a third set, slightly better, after 198 s).
+
+The logarithm of a quotient is also a term before the assignment that moves it (`log2(U / (2 len))`
+before `len = 2 len`), so the costs between the test and the step are paid by its fall: `doubling` 66 to
+65, the node `whileGeo`'s bound. `halvingInLoop` (2,681 against 2,654) needs exact quotients for constant
+steps (`i += 2` counted 50.5 times): 1%, left for later.

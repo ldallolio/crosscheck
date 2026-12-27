@@ -2,6 +2,7 @@
 #include "PotSynth.hpp"
 
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -703,6 +704,60 @@ void noteClockStop(int line) {
     }
 }
 
+/// The stage a linear search's process is in (`runBounded`): shared with the parent, which names it
+/// in the log when the clock stops the process. A string literal has the same address in both.
+struct StageC {
+  const char* name;
+  double since;  ///< processor time of the process at its start
+  double work;   ///< of HiGHS so far (`BigLp::progress`)
+};
+StageC*& stageCell() {
+  static StageC* p = [] {
+    void* m = mmap(nullptr, sizeof(StageC), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    return m == MAP_FAILED ? nullptr : static_cast<StageC*>(m);
+  }();
+  return p;
+}
+double cpuNow() {
+  rusage u{};
+  getrusage(RUSAGE_SELF, &u);
+  return static_cast<double>(u.ru_utime.tv_sec) + static_cast<double>(u.ru_utime.tv_usec) * 1e-6;
+}
+void stage(const char* name) {
+  if (StageC* p = stageCell()) *p = {name, cpuNow(), 0};
+}
+/// One line per stage of a second or more, with the solver's count of its work.
+void stageEnd(double work, const char* what, double least = 1) {
+  const StageC* p = stageCell();
+  if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); p && f && *f)
+    if (const double t = cpuNow() - p->since; t >= least)
+      if (std::FILE* out = std::fopen(f, "a")) {
+        std::fprintf(out, "stage %s: %.1f s, work %.4g, %s\n", p->name, t, work, what);
+        std::fclose(out);
+      }
+}
+void noteStage(double cpu, int obs) {
+  const StageC* p = stageCell();
+  if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); p && p->name && f && *f)
+    if (std::FILE* out = std::fopen(f, "a")) {
+      std::fprintf(out, "  in stage %s: %.1f s, work %.4g (%d comparisons)\n", p->name, cpu - p->since, p->work, obs);
+      std::fclose(out);
+    }
+}
+std::string sizeOf(const BigLp& lp, long n) {
+  return std::to_string(lp.vars()) + " columns, " + std::to_string(lp.rows()) + " rows, " + std::to_string(lp.nonzeros()) +
+         " nonzeros, " + std::to_string(n) + " iterations or nodes";
+}
+/// A check of a linear search by Z3, its time and resource units in the log.
+template <class S>
+z3::check_result stageCheck(const char* name, S& s) {
+  stage(name);
+  const std::uint64_t before = z3limits::used(s);
+  const z3::check_result r = z3limits::check(s);
+  stageEnd(static_cast<double>(z3limits::used(s) - before), r == z3::sat ? "sat" : r == z3::unsat ? "unsat" : "unknown");
+  return r;
+}
+
 /// A search that ended with an answer (a solution, or that there is none) after `seconds` of processor
 /// time, in the same log: the margin left by its clock.
 void noteSlowAnswer(double seconds) {
@@ -723,6 +778,16 @@ constexpr std::uint64_t kLinearProductWork = 1950000;
 /// Cases (Farkas systems) of the linear search, without and with multipliers: on the four TPDB
 /// programs above these where Z3 5.1 did not answer, it obeyed no limit either.
 constexpr rlim_t kLinearSeconds = 60;             ///< of processor time: an emergency stop (answers after up to 52 seen on a busy machine, where 20 lost bounds)
+/// The one in force: `CROSSCHECK_LINEAR_SECONDS` lowers or raises it (to see what a slower machine loses).
+rlim_t linearSeconds() {
+  static const rlim_t s = [] {
+    const char* e = std::getenv("CROSSCHECK_LINEAR_SECONDS");
+    const long v = e ? std::strtol(e, nullptr, 10) : 0;
+    return v > 0 ? static_cast<rlim_t>(v) : kLinearSeconds;
+  }();
+  return s;
+}
+constexpr rlim_t kAfterWhole = 30;                ///< more, once whole coefficients are searched: for the fractions if that search is stopped
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::size_t kPlainCasesLight = 900;  ///< with signs split before matching (`gOpenBeforeMatch`)
 constexpr std::int64_t kLarge = 100;              ///< a coefficient above which another search is tried
@@ -740,6 +805,7 @@ thread_local SignSplit gSignSplit = SignSplit::Retry;  ///< `SignSplitScope`
 thread_local const std::map<int, Pot>* gFixedSlots = nullptr;  ///< `FixedSlotsScope`
 thread_local const std::map<std::size_t, std::int64_t>* gEntryValues = nullptr;  ///< `FixedSlotsScope`
 thread_local const std::set<std::size_t>* gEntrySeen = nullptr;  ///< `FixedSlotsScope`: constrained at the entry
+constexpr double kExactBasisWork = 1e8;           ///< graph: of an exact basic solution, updates of entries
 constexpr std::int64_t kExactDivisorMax = std::int64_t(1) << 32;  ///< graph: the largest divisor of an exact solution
 constexpr long double kExactValueMax = 1e17L;  ///< graph: the largest number of a potential times its divisor
 thread_local std::uint64_t gWeightUnits = 1;  ///< `FixedSlotsScope`: the weights in units of 1/d
@@ -3449,6 +3515,10 @@ std::optional<std::pair<std::int64_t, std::int64_t>> fractionOf(double v, std::i
   return std::make_pair(p1, q1);
 }
 
+/// Set in the search process (`runBounded`): an answer the parent keeps if the clock stops the process.
+std::function<void(const LSolution&)> gInterim;
+void moreCpu(rlim_t seconds);
+
 /// `none`: set when the linear program is shown to have no solution.
 std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
                                 const std::set<std::size_t>& known, std::uint64_t& work, bool& none,
@@ -3934,6 +4004,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
   std::optional<z3::model> md;
   Z3ToLp tl;
   std::vector<double> xs;
+  BigLp::Basis basis;
   // HiGHS works in floating point: with large constants (the limits of 32-bit types) its tolerances
   // let a small multiplier hide whole units, so those programs go to Z3, exactly
   bool bigConstants = false;
@@ -3959,7 +4030,9 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     long iters = 0;
     bool stopped = false;
     // (the parts of a search by parts are small: ten times the iterations)
-    BigLp::Result res = tl.lp.solve(gFixedSlots ? 10 * kRefitIterations : kRefitIterations, kRefitSeconds, &xs, &iters, &stopped);
+    stage("highs");
+    BigLp::Result res = tl.lp.solve(gFixedSlots ? 10 * kRefitIterations : kRefitIterations, kRefitSeconds, &xs, &iters, &stopped, true, &basis);
+    if (stageCell()) stageEnd(stageCell()->work, sizeOf(tl.lp, iters).c_str());
     // fractions in the potentials: whole coefficients by branch and bound (a certificate's
     // potentials are integers; over a common denominator the bound would be multiplied by it)
     if (res == BigLp::Result::Optimal) {
@@ -3992,7 +4065,13 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         std::vector<double> xi;
         long nodes = 0;
         bool stoppedI = false;
+        stage("highs whole");
+        if (!std::getenv("CROSSCHECK_NO_CLOCK_FALLBACK")) {
+          BigLp::mipCpu = static_cast<double>(linearSeconds());
+          moreCpu(kAfterWhole);
+        }
         const BigLp::Result ri = mip.solve(kRefitIterations, kRefitSeconds, &xi, &nodes, &stoppedI);
+        if (stageCell()) stageEnd(stageCell()->work, sizeOf(mip, nodes).c_str());
         if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1')
           std::fprintf(stderr, "[lin] fractions: whole coefficients %s (%ld nodes)\n",
                        ri == BigLp::Result::Optimal ? "found" : "not found", nodes);
@@ -4076,7 +4155,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       fp.set("timeout", kClockMs);
       first.set(fp);
       for (const z3::expr& e : opt.assertions()) first.add(e);
-      const z3::check_result any = z3limits::check(first);
+      const z3::check_result any = stageCheck("z3 first", first);
       none = any == z3::unsat;
       if (any != z3::sat) return linDebug(any == z3::unsat ? "no solution" : "no answer"), std::nullopt;
     }
@@ -4086,7 +4165,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     p.set("timeout", kClockMs);
     opt.set(p);
     const std::uint64_t before = z3limits::used(opt);
-    const z3::check_result res = z3limits::check(opt);
+    const z3::check_result res = stageCheck("z3 minimize", opt);
     const std::uint64_t used = z3limits::used(opt) - before;
     if (res == z3::unknown && used < work) noteClockStop(__LINE__);
     work -= std::min(work, std::max<std::uint64_t>(used, 1));
@@ -4099,6 +4178,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       return {n, d};
     };
   }
+  stage("after solve");
   std::int64_t D = 1;
   bool bigD = false;
   auto denominators = [&](const z3::expr& e) {
@@ -4131,76 +4211,94 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       // large denominators (the floating point answer of HiGHS): the answer rounded up onto a grid
       // of small denominators, kept if every comparison is proved again with that divisor (Lean
       // `GraphCert.scale`)
-      // first the same program solved exactly (Z3's simplex over the rationals), within what is
-      // left of the work: its fractions, over their common denominator as the divisor
-      {
-        z3::optimize ex(ctx);
-        for (const z3::expr& e : opt.assertions()) ex.add(e);
-        ex.minimize(goal);
-        z3::params pe(ctx);
-        pe.set("rlimit", static_cast<unsigned>(std::max<std::uint64_t>(work, 1)));
-        pe.set("timeout", kClockMs);
-        ex.set(pe);
-        const std::uint64_t before3 = z3limits::used(ex);
-        const z3::check_result r3 = z3limits::check(ex);
-        if (r3 == z3::unknown && z3limits::used(ex) - before3 < work) noteClockStop(__LINE__);
-        work -= std::min(work, std::max<std::uint64_t>(z3limits::used(ex) - before3, 1));
-        if (r3 == z3::sat) {
-          const z3::model m3 = ex.get_model();
-          std::int64_t D3 = 1;
-          bool fine = true;
-          auto q3 = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
-            std::int64_t n = 0, d = 1;
-            if (!rationalValue(m3.eval(e, true), n, d)) fine = false;
-            return {n, d};
+      // first an exact solution of the same program, in fractions, over their common denominator as the
+      // divisor: the vertex HiGHS found, computed exactly (`BigLp::exactBasic`); if it is not usable or
+      // not proved, Z3's simplex over the rationals, within what is left of the work
+      using Frac = std::pair<std::int64_t, std::int64_t>;
+      auto withFractions = [&](const std::function<Frac(const z3::expr&, bool&)>& value, const char* from) -> std::optional<LSolution> {
+        std::int64_t D3 = 1;
+        bool fine = true;
+        auto q3 = [&](const z3::expr& e) { return value(e, fine); };
+        for (int s = 0; s < b.slots && fine; ++s) {
+          auto also = [&](std::int64_t d) {
+            const __int128 l = static_cast<__int128>(D3 / std::gcd(D3, d)) * d;
+            if (l > kExactDivisorMax) fine = false;
+            else D3 = static_cast<std::int64_t>(l);
           };
-          for (int s = 0; s < b.slots && fine; ++s) {
-            D3 = std::lcm(D3, q3(sl[s][0].k).second);
-            for (const Coef& q : sl[s][0].cs) D3 = std::lcm(D3, q3(q.q).second);
-            if (D3 > kExactDivisorMax) fine = false;
+          also(q3(sl[s][0].k).second);
+          for (const Coef& q : sl[s][0].cs) also(q3(q.q).second);
+        }
+        LSolution r;
+        // the potentials times the divisor stay well inside 64 bits (`kExactValueMax`)
+        for (int s = 0; s < b.slots && fine; ++s) {
+          auto big = [&](std::int64_t n, std::int64_t d) {
+            return static_cast<long double>(std::llabs(n)) * static_cast<long double>(D3 / d) > kExactValueMax;
+          };
+          const auto [kn0, kd0] = q3(sl[s][0].k);
+          fine = !big(kn0, kd0);
+          for (const Coef& q : sl[s][0].cs) {
+            const auto [n, d] = q3(q.q);
+            long double m = 1;
+            for (std::int64_t v : q.t.sv) m = std::max<long double>(m, std::llabs(v));
+            m = std::max<long double>(m, std::llabs(q.t.c));
+            fine = fine && static_cast<long double>(std::llabs(n)) * static_cast<long double>(D3 / d) * m <= kExactValueMax;
           }
-          LSolution r;
-          // the potentials times the divisor stay well inside 64 bits (`kExactValueMax`)
-          for (int s = 0; s < b.slots && fine; ++s) {
-            auto big = [&](std::int64_t n, std::int64_t d) {
-              return static_cast<long double>(std::llabs(n)) * static_cast<long double>(D3 / d) > kExactValueMax;
-            };
-            const auto [kn0, kd0] = q3(sl[s][0].k);
-            fine = !big(kn0, kd0);
-            for (const Coef& q : sl[s][0].cs) {
-              const auto [n, d] = q3(q.q);
-              long double m = 1;
-              for (std::int64_t v : q.t.sv) m = std::max<long double>(m, std::llabs(v));
-              m = std::max<long double>(m, std::llabs(q.t.c));
-              fine = fine && static_cast<long double>(std::llabs(n)) * static_cast<long double>(D3 / d) * m <= kExactValueMax;
+        }
+        for (int s = 0; s < b.slots && fine; ++s) {
+          Pot out;
+          const auto [kn, kd] = q3(sl[s][0].k);
+          fine = kn >= 0;
+          out.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, kn * (D3 / kd)));
+          for (const Coef& q : sl[s][0].cs) {
+            const auto [n, d] = q3(q.q);
+            if (n <= 0) continue;
+            const std::int64_t w = n * (D3 / d);
+            out.es.push_back(linOf(vsmul(w, q.t.sv), vsmul(w, q.t.lv), w * q.t.c));
+          }
+          r.val.push_back(std::move(out));
+        }
+        stage("prove exact fractions");
+        const bool proved = fine && provedAll(b, r.val, static_cast<std::uint64_t>(D3));
+        stageEnd(static_cast<double>(D3), (std::string(from) + (!fine ? ", not usable" : proved ? ", proved" : ", not proved")).c_str(), 0);
+        if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1')
+          std::fprintf(stderr, "[lin] large denominators: exact solution (%s) over %lld%s\n", from, static_cast<long long>(D3),
+                       !fine ? ", not usable" : proved ? ", proved" : ", not proved");
+        if (proved) {
+          r.scale = static_cast<std::uint64_t>(D3);
+          return r;
+        }
+        return std::nullopt;
+      };
+      if (!basis.col.empty() && !std::getenv("CROSSCHECK_NO_EXACT_BASIS")) {
+        stage("exact basis");
+        double steps = 0;
+        const auto xe = tl.lp.exactBasic(basis, kExactBasisWork, &steps);
+        stageEnd(steps, xe ? "found" : "none", 0);
+        if (xe) {
+          auto value = [&](const z3::expr& e, bool& fine) -> Frac {
+            LinX l;
+            tl.lin(e, 1, l);
+            if (l.k != std::floor(l.k) || std::fabs(l.k) > 1e15) return fine = false, Frac{0, 1};
+            __int128 n = static_cast<std::int64_t>(l.k), d = 1;
+            for (const auto& [i, c] : l.c) {
+              if (c != std::floor(c) || std::fabs(c) > 1e6) return fine = false, Frac{0, 1};
+              const auto [xn, xd] = (*xe)[static_cast<std::size_t>(i)];
+              n = n * xd + static_cast<__int128>(static_cast<std::int64_t>(c)) * xn * d;
+              d *= xd;
+              __int128 g = d, h = n < 0 ? -n : n;
+              while (h != 0) std::swap(g, h), h %= g;
+              n /= g, d /= g;
+              if (d > kExactDivisorMax || n > INT64_MAX / 2 || n < -(INT64_MAX / 2)) return fine = false, Frac{0, 1};
             }
-          }
-          for (int s = 0; s < b.slots && fine; ++s) {
-            Pot out;
-            const auto [kn, kd] = q3(sl[s][0].k);
-            fine = kn >= 0;
-            out.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, kn * (D3 / kd)));
-            for (const Coef& q : sl[s][0].cs) {
-              const auto [n, d] = q3(q.q);
-              if (n <= 0) continue;
-              const std::int64_t w = n * (D3 / d);
-              out.es.push_back(linOf(vsmul(w, q.t.sv), vsmul(w, q.t.lv), w * q.t.c));
-            }
-            r.val.push_back(std::move(out));
-          }
-          const bool proved = fine && provedAll(b, r.val, static_cast<std::uint64_t>(D3));
-          if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1')
-            std::fprintf(stderr, "[lin] large denominators: exact solution over %lld%s\n", static_cast<long long>(D3),
-                         !fine ? ", not usable" : proved ? ", proved" : ", not proved");
-          if (proved) {
-            r.scale = static_cast<std::uint64_t>(D3);
-            return r;
-          }
-        } else if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1')
-          std::fprintf(stderr, "[lin] large denominators: no exact solution (%s)\n", r3 == z3::unsat ? "none" : "no answer");
+            return {static_cast<std::int64_t>(n), static_cast<std::int64_t>(d)};
+          };
+          if (std::optional<LSolution> r = withFractions(value, "basis")) return r;
+        } else
+          linDebug("large denominators: no exact basic solution");
       }
+      std::optional<LSolution> rounded;
       for (const std::int64_t d : {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64}) {
-        if (gFixedSlots) break;  // (rounding would change the given)
+        if (gFixedSlots || rounded) break;  // (rounding would change the given)
         LSolution r;
         bool fine = true;
         for (int s = 0; s < b.slots && fine; ++s) {
@@ -4218,6 +4316,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           }
           r.val.push_back(std::move(out));
         }
+        stage("prove rounded");
         const bool provedD = fine && provedAll(b, r.val, static_cast<std::uint64_t>(d));
         if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1' && !provedD)
           std::fprintf(stderr, "[lin] large denominators: rounded up onto 1/%lld, not proved\n", static_cast<long long>(d));
@@ -4225,9 +4324,35 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           r.scale = static_cast<std::uint64_t>(d);
           if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1')
             std::fprintf(stderr, "[lin] large denominators: rounded up onto 1/%lld and proved\n", static_cast<long long>(d));
-          return r;
+          rounded = std::move(r);
         }
       }
+      // kept by the parent process if the clock stops the next step
+      if (rounded && gInterim && !std::getenv("CROSSCHECK_NO_CLOCK_FALLBACK")) gInterim(*rounded);
+      {
+        z3::optimize ex(ctx);
+        for (const z3::expr& e : opt.assertions()) ex.add(e);
+        ex.minimize(goal);
+        z3::params pe(ctx);
+        pe.set("rlimit", static_cast<unsigned>(std::max<std::uint64_t>(work, 1)));
+        pe.set("timeout", kClockMs);
+        ex.set(pe);
+        const std::uint64_t before3 = z3limits::used(ex);
+        const z3::check_result r3 = stageCheck("z3 exact fractions", ex);
+        if (r3 == z3::unknown && z3limits::used(ex) - before3 < work) noteClockStop(__LINE__);
+        work -= std::min(work, std::max<std::uint64_t>(z3limits::used(ex) - before3, 1));
+        if (r3 == z3::sat) {
+          const z3::model m3 = ex.get_model();
+          auto value = [&](const z3::expr& e, bool& fine) -> Frac {
+            std::int64_t n = 0, d = 1;
+            if (!rationalValue(m3.eval(e, true), n, d)) fine = false;
+            return {n, d};
+          };
+          if (std::optional<LSolution> r = withFractions(value, "z3")) return r;
+        } else if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1')
+          std::fprintf(stderr, "[lin] large denominators: no exact solution (%s)\n", r3 == z3::unsat ? "none" : "no answer");
+      }
+      if (rounded) return rounded;
     }
     if (bigD) {
       // whole coefficients, exactly: each coefficient equal to an integer unknown, solved again by
@@ -4246,7 +4371,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       p2.set("timeout", kClockMs);
       opt.set(p2);
       const std::uint64_t before2 = z3limits::used(opt);
-      const z3::check_result r2 = z3limits::check(opt);
+      const z3::check_result r2 = stageCheck("z3 whole", opt);
       const std::uint64_t used2 = z3limits::used(opt) - before2;
       if (r2 == z3::unknown && used2 < work) noteClockStop(__LINE__);
       work -= std::min(work, std::max<std::uint64_t>(used2, 1));
@@ -4274,6 +4399,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         }
         r.val.push_back(std::move(out));
       }
+      stage("prove whole");
       const bool proved = fine && provedAll(b, r.val);
       linDebug(proved ? "fractions too large; whole coefficients proved" : "fractions too large; whole coefficients not proved");
       if (proved) return r;
@@ -4599,7 +4725,7 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
     fp.set("timeout", kClockMs);
     first.set(fp);
     for (const z3::expr& e : opt.assertions()) first.add(e);
-    const z3::check_result any = z3limits::check(first);
+    const z3::check_result any = stageCheck("exp z3 first", first);
     none = any == z3::unsat;
     if (any != z3::sat) return linDebug(any == z3::unsat ? "no solution" : "no answer"), std::nullopt;
   }
@@ -4609,7 +4735,7 @@ std::optional<LSolution> solveE(const Builder& b, int A0, int Bz, const std::vec
   p.set("timeout", kClockMs);
   opt.set(p);
   const std::uint64_t before = z3limits::used(opt);
-  const z3::check_result res = z3limits::check(opt);
+  const z3::check_result res = stageCheck("exp z3 minimize", opt);
   const std::uint64_t used = z3limits::used(opt) - before;
   if (res == z3::unknown && used < work) noteClockStop(__LINE__);
   work -= std::min(work, std::max<std::uint64_t>(used, 1));
@@ -4844,11 +4970,29 @@ std::optional<LSolution> unpack(const std::string& text) {
   return r;
 }
 
-std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>(bool&)>& search, bool& none) {
+/// The search process may use `seconds` more of processor time.
+void moreCpu(rlim_t seconds) {
+  rlimit cpu{};
+  if (getrlimit(RLIMIT_CPU, &cpu) != 0 || cpu.rlim_cur == RLIM_INFINITY) return;
+  cpu.rlim_cur = std::min<rlim_t>(linearSeconds() + seconds, cpu.rlim_max);
+  setrlimit(RLIMIT_CPU, &cpu);
+}
+
+bool writeAll(int fd, const std::string& text) {
+  for (std::size_t done = 0; done < text.size();) {
+    const ssize_t n = write(fd, text.data() + done, text.size() - done);
+    if (n <= 0) return false;
+    done += static_cast<std::size_t>(n);
+  }
+  return true;
+}
+
+std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>(bool&)>& search, bool& none, int obs) {
   none = false;
   if (gWide && gWideStops <= 0) return std::nullopt;
   int fd[2];
   if (pipe(fd) != 0) return std::nullopt;
+  stageCell();
   const pid_t child = fork();
   if (child < 0) {
     close(fd[0]);
@@ -4857,10 +5001,18 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
   }
   if (child == 0) {
     close(fd[0]);
-    rlimit core{0, 0}, cpu{kLinearSeconds, kLinearSeconds + 1};
+    rlimit core{0, 0}, cpu{linearSeconds(), linearSeconds() + kAfterWhole + 1};
     setrlimit(RLIMIT_CORE, &core);
     setrlimit(RLIMIT_CPU, &cpu);
     signal(SIGXCPU, SIG_DFL);
+    if (StageC* p = stageCell()) BigLp::progress = &p->work;
+    // an answer to keep if the clock stops the process later, on a line of its own
+    gInterim = [&fd](const LSolution& r) {
+      LSolution c = r;
+      c.wholeLost = gWholeLost;
+      writeAll(fd[1], pack(c) + "\n");
+    };
+    stage("build");
     std::string out;
     try {
       bool shown = false;
@@ -4877,12 +5029,7 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
     } catch (...) {
       out.clear();
     }
-    for (std::size_t done = 0; done < out.size();) {
-      const ssize_t n = write(fd[1], out.data() + done, out.size() - done);
-      if (n <= 0) _exit(1);
-      done += static_cast<std::size_t>(n);
-    }
-    _exit(0);
+    _exit(writeAll(fd[1], out) ? 0 : 1);
   }
   close(fd[1]);
   std::string text;
@@ -4898,11 +5045,15 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
   rusage used{};
   while (wait4(child, &status, 0, &used) < 0 && errno == EINTR) {
   }
-  if (WIFSIGNALED(status)) noteClockStop(__LINE__), --gWideStops;
+  if (WIFSIGNALED(status)) noteClockStop(__LINE__), noteStage(static_cast<double>(used.ru_utime.tv_sec) + static_cast<double>(used.ru_utime.tv_usec) * 1e-6, obs), --gWideStops;
   if (!text.empty()) noteSlowAnswer(static_cast<double>(used.ru_utime.tv_sec + used.ru_stime.tv_sec));
   if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1' && (!WIFEXITED(status) || WEXITSTATUS(status) != 0))
     std::fprintf(stderr, "[lin] search process: %s %d\n", WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return std::nullopt;
+  const bool ended = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  if (const std::size_t line = text.rfind('\n'); line != std::string::npos)
+    text = ended && line + 1 < text.size() ? text.substr(line + 1) : text.substr(0, line);  // the final answer, or the one kept
+  else if (!ended)
+    return std::nullopt;
   none = text == "none";
   if (none) return std::nullopt;
   std::optional<LSolution> r = unpack(text);
@@ -4913,13 +5064,13 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
 std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
                                        const std::set<std::size_t>& known, std::uint64_t& work, bool& none,
                                        const std::vector<std::vector<std::size_t>>& prods = {}) {
-  return runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown, prods); }, none);
+  return runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown, prods); }, none, static_cast<int>(b.obs.size()));
 }
 
 std::optional<LSolution> solveEBounded(const Builder& b, int A0, int Bz, const std::vector<Lin>& base,
                                        const std::set<std::size_t>& known, const ExpShape& xs, std::uint64_t& work,
                                        bool& none) {
-  return runBounded([&](bool& shown) { return solveE(b, A0, Bz, base, known, xs, work, shown); }, none);
+  return runBounded([&](bool& shown) { return solveE(b, A0, Bz, base, known, xs, work, shown); }, none, static_cast<int>(b.obs.size()));
 }
 
 }  // namespace
@@ -5215,6 +5366,15 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       for (const auto& [x, a] : b.assigns)
         if (at(base[k].sv, x) == 0 && !freeA(*gArrays, base[k], x)) addTerm(substT(base[k], x, a));
   }
+  // the logarithms of quotients before each assignment that moves them (`log2(U / (2 len))` before
+  // `len = 2 len`): between the test and the step the logarithm has fallen already, so that the costs
+  // there are paid from it, not from a constant kept for them (`doubling`: one unit)
+  for (std::size_t c : ownLogs)
+    if (const CellC* q = logCellOf(c); q && !isOne(Lin{q->den.sv, {}, q->den.c})) {
+      const Lin t{unitVec(c), {}, 0};
+      for (const auto& [x, a] : b.assigns)
+        if ((at(q->idx.sv, x) != 0 || at(q->den.sv, x) != 0) && substOkT(t, x, a)) addTerm(substT(t, x, a));
+    }
   for (const Lin& t : b.invTerms) addTerm(t);
   for (const Lin& t : b.testTerms) addTerm(t);
   if (gOnlyTerms) base.clear();  // the last stage of graph certificates: these terms alone

@@ -3,11 +3,18 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <cstdint>
 #include <cstdio>
+#include <map>
+#include <numeric>
+#include <optional>
+#include <set>
+#include <utility>
 #include <cstring>
 #include <string>
 #include <vector>
 #include <cstdlib>
+#include <ctime>
 #include "BigLp.hpp"
 
 #include "Highs.h"
@@ -160,8 +167,167 @@ bool BigLp::farkasRay(long iterations, double seconds, std::vector<double>& y, s
   return ok;
 }
 
+namespace {
+BigLp::Basis basisOf(const Highs& h) {
+  BigLp::Basis b;
+  if (!h.getBasis().valid) return b;
+  auto put = [](const std::vector<HighsBasisStatus>& from, std::vector<char>& to) {
+    for (HighsBasisStatus s : from)
+      to.push_back(s == HighsBasisStatus::kBasic ? 'b' : s == HighsBasisStatus::kUpper ? 'u' : s == HighsBasisStatus::kZero ? 'z' : 'l');
+  };
+  put(h.getBasis().col_status, b.col);
+  put(h.getBasis().row_status, b.row);
+  return b;
+}
+
+using U64 = std::uint64_t;
+using U128 = unsigned __int128;
+U64 mulMod(U64 a, U64 b, U64 p) { return static_cast<U64>(static_cast<U128>(a) * b % p); }
+U64 invMod(U64 a, U64 p) {
+  U64 r = 1;
+  for (U64 e = p - 2; e > 0; e >>= 1, a = mulMod(a, a, p))
+    if (e & 1) r = mulMod(r, a, p);
+  return r;
+}
+U64 toMod(std::int64_t v, U64 p) {
+  const U64 m = static_cast<U64>(v < 0 ? -v : v) % p;
+  return v < 0 && m != 0 ? p - m : m;
+}
+
+/// The sparse square system `rows x = rhs` modulo `p`, by elimination: the pivot in a shortest row,
+/// at its column with the fewest entries. `work` counts down the updates of entries.
+std::optional<std::vector<U64>> solveMod(const std::vector<std::map<int, std::int64_t>>& rows, const std::vector<std::int64_t>& rhs,
+                                         U64 p, double& work) {
+  const std::size_t n = rows.size();
+  std::vector<std::map<int, U64>> a(n);
+  std::vector<U64> b(n);
+  std::vector<std::set<int>> inCol(n);
+  std::set<std::pair<std::size_t, int>> byLength;
+  for (std::size_t i = 0; i < n; ++i) {
+    for (const auto& [j, v] : rows[i])
+      if (const U64 m = toMod(v, p); m != 0) a[i][j] = m, inCol[static_cast<std::size_t>(j)].insert(static_cast<int>(i));
+    b[i] = toMod(rhs[i], p);
+    byLength.insert({a[i].size(), static_cast<int>(i)});
+  }
+  std::vector<std::pair<int, int>> pivots;
+  while (!byLength.empty()) {
+    const int r = byLength.begin()->second;
+    byLength.erase(byLength.begin());
+    const std::map<int, U64>& pr = a[static_cast<std::size_t>(r)];
+    if (pr.empty()) return std::nullopt;  // singular
+    int c = pr.begin()->first;
+    for (const auto& [j, v] : pr)
+      if (inCol[static_cast<std::size_t>(j)].size() < inCol[static_cast<std::size_t>(c)].size()) c = j;
+    for (const auto& [j, v] : pr) inCol[static_cast<std::size_t>(j)].erase(r);
+    const U64 inv = invMod(pr.at(c), p);
+    const std::set<int> others = inCol[static_cast<std::size_t>(c)];
+    for (int i : others) {
+      std::map<int, U64>& q = a[static_cast<std::size_t>(i)];
+      byLength.erase({q.size(), i});
+      const U64 f = p - mulMod(q.at(c), inv, p);  // (not 0: the entry is not)
+      work -= static_cast<double>(pr.size());
+      if (work < 0) return std::nullopt;
+      for (const auto& [j, v] : pr) {
+        U64& t = q[j];
+        t = static_cast<U64>((static_cast<U128>(mulMod(f, v, p)) + t) % p);
+        if (t == 0) q.erase(j), inCol[static_cast<std::size_t>(j)].erase(i);
+        else inCol[static_cast<std::size_t>(j)].insert(i);
+      }
+      U64& t = b[static_cast<std::size_t>(i)];
+      t = static_cast<U64>((static_cast<U128>(mulMod(f, b[static_cast<std::size_t>(r)], p)) + t) % p);
+      byLength.insert({q.size(), i});
+    }
+    pivots.push_back({r, c});
+  }
+  std::vector<U64> x(n, 0);
+  for (auto it = pivots.rbegin(); it != pivots.rend(); ++it) {
+    const std::map<int, U64>& pr = a[static_cast<std::size_t>(it->first)];
+    U64 s = b[static_cast<std::size_t>(it->first)];
+    for (const auto& [j, v] : pr)
+      if (j != it->second) s = static_cast<U64>((static_cast<U128>(s) + p - mulMod(v, x[static_cast<std::size_t>(j)], p)) % p);
+    x[static_cast<std::size_t>(it->second)] = mulMod(s, invMod(pr.at(it->second), p), p);
+  }
+  return x;
+}
+}  // namespace
+
+std::optional<std::vector<std::pair<std::int64_t, std::int64_t>>> BigLp::exactBasic(const Basis& basis, double work,
+                                                                                    double* used) const {
+  if (used) *used = 0;
+  if (basis.col.size() != lo_.size() || basis.row.size() != rowLo_.size()) return std::nullopt;
+  bool whole = true;
+  auto integer = [&](double v) -> std::int64_t {
+    if (!(std::fabs(v) < 9e15) || v != std::floor(v)) return whole = false, 0;
+    return static_cast<std::int64_t>(v);
+  };
+  auto boundOf = [&](char s, double lo, double hi) -> std::int64_t {
+    if (s == 'z') return 0;
+    if (s == 'u') std::swap(lo, hi);
+    return integer(std::isfinite(lo) ? lo : hi);
+  };
+  std::vector<int> at(lo_.size(), -1);
+  int n = 0;
+  std::vector<std::pair<std::int64_t, std::int64_t>> x(lo_.size(), {0, 1});
+  for (std::size_t j = 0; j < lo_.size(); ++j)
+    if (basis.col[j] == 'b') at[j] = n++;
+    else x[j].first = boundOf(basis.col[j], lo_[j], hi_[j]);
+  std::vector<std::map<int, std::int64_t>> rows;
+  std::vector<std::int64_t> rhs;
+  for (std::size_t i = 0; i < rowLo_.size(); ++i) {
+    if (basis.row[i] == 'b') continue;
+    std::map<int, std::int64_t> r;
+    __int128 b = boundOf(basis.row[i], rowLo_[i], rowHi_[i]);
+    for (int k = start_[i]; k < start_[i + 1]; ++k) {
+      const std::size_t j = static_cast<std::size_t>(index_[static_cast<std::size_t>(k)]);
+      const std::int64_t v = integer(value_[static_cast<std::size_t>(k)]);
+      if (at[j] >= 0) r[at[j]] += v;
+      else b -= static_cast<__int128>(v) * x[j].first;
+    }
+    if (b > INT64_MAX || b < -INT64_MAX) return std::nullopt;
+    rows.push_back(std::move(r));
+    rhs.push_back(static_cast<std::int64_t>(b));
+  }
+  if (!whole || rows.size() != static_cast<std::size_t>(n)) return std::nullopt;
+  constexpr U64 p1 = (U64(1) << 61) - 1, p2 = (U64(1) << 62) - 57, p3 = (U64(1) << 60) - 93;
+  const double before = work;
+  std::vector<U64> y[3];
+  const U64 ps[3] = {p1, p2, p3};
+  for (int i = 0; i < 3; ++i) {
+    std::optional<std::vector<U64>> s = solveMod(rows, rhs, ps[i], work);
+    if (used) *used = before - work;
+    if (!s) return std::nullopt;
+    y[i] = std::move(*s);
+  }
+  constexpr U128 M = static_cast<U128>(p1) * p2;
+  const U64 inv1 = invMod(p1 % p2, p2);
+  for (std::size_t j = 0; j < lo_.size(); ++j) {
+    if (at[j] < 0) continue;
+    const std::size_t i = static_cast<std::size_t>(at[j]);
+    // the residue modulo p1 p2, then the fraction (Wang's rational reconstruction)
+    const U64 a = y[0][i], d = static_cast<U64>((static_cast<U128>(y[1][i]) + p2 - a % p2) % p2);
+    const U128 u = a + static_cast<U128>(p1) * mulMod(d, inv1, p2);
+    constexpr U128 most = static_cast<U128>(1) << 81;  // (2 * most * 2^40 < M)
+    U128 r0 = M, r1 = u;
+    __int128 t0 = 0, t1 = 1;
+    while (r1 > most) {
+      const U128 q = r0 / r1;
+      const U128 r2 = r0 - q * r1;
+      const __int128 t2 = t0 - static_cast<__int128>(q) * t1;
+      r0 = r1, r1 = r2, t0 = t1, t1 = t2;
+      if (t1 > (static_cast<__int128>(1) << 40) || t1 < -(static_cast<__int128>(1) << 40)) return std::nullopt;
+    }
+    if (r1 > static_cast<U128>(INT64_MAX)) return std::nullopt;
+    const std::int64_t den = static_cast<std::int64_t>(t1 < 0 ? -t1 : t1);
+    const std::int64_t num = t1 < 0 ? -static_cast<std::int64_t>(r1) : static_cast<std::int64_t>(r1);
+    const std::int64_t g = std::gcd(num, den);
+    x[j] = {num / g, den / g};
+    if (mulMod(y[2][i], static_cast<U64>(den), p3) != toMod(num, p3)) return std::nullopt;
+  }
+  return x;
+}
+
 BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>* x, long* used,
-                           bool* stopped, bool retry) const {
+                           bool* stopped, bool retry, Basis* basis) const {
   HighsLp lp;
   lp.num_col_ = static_cast<HighsInt>(lo_.size());
   lp.num_row_ = static_cast<HighsInt>(rowLo_.size());
@@ -194,6 +360,16 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   }
   h.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(iterations));
   h.setOptionValue("time_limit", seconds);
+  const double nz = static_cast<double>(value_.size());
+  bool late = false;  // branch and bound ended by the processor time
+  h.setCallback([nz, mip, &late](int type, const std::string&, const HighsCallbackOutput* out, HighsCallbackInput* in, void*) {
+    const double w = nz * static_cast<double>(type == kCallbackMipInterrupt ? out->mip_total_lp_iterations : out->simplex_iteration_count);
+    if (progress && w > *progress) *progress = w;
+    if (!mip || !in) return;
+    if (!late && mipCpu > 0) late = static_cast<double>(std::clock()) / CLOCKS_PER_SEC > mipCpu;
+    if (late || w > kMipWork) in->user_interrupt = true;
+  });
+  h.startCallback(mip ? kCallbackMipInterrupt : kCallbackSimplexInterrupt);
   if (h.passModel(lp) != HighsStatus::kOk) return Result::Unknown;
   // debugging (`CROSSCHECK_LP_MPS=DIR`): programs of at least 50,000 columns written to DIR as MPS
   // files (`lpN.mps`), to be solved apart with other settings
@@ -251,6 +427,7 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
         if (stopped) *stopped = false;
         if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
         if (x) *x = g.getSolution().col_value;
+        if (basis) *basis = basisOf(g);
         return Result::Optimal;
       }
       if (st != HighsModelStatus::kUnknown) break;
@@ -259,14 +436,15 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
     std::fprintf(stderr, "[lp] %zu columns, %zu rows: %s, %ld iterations\n", lo_.size(), static_cast<std::size_t>(lp.num_row_),
                  h.modelStatusToString(st).c_str(), static_cast<long>(h.getInfo().simplex_iteration_count));
   if (used) *used = mip ? static_cast<long>(h.getInfo().mip_node_count) : spent;
-  if (stopped) *stopped = st == HighsModelStatus::kTimeLimit || stall;
+  if (stopped) *stopped = st == HighsModelStatus::kTimeLimit || stall || late;
   if (st == HighsModelStatus::kInfeasible) return Result::Infeasible;
   // branch and bound stopped by its node limit: the best whole solution found, if any (the callers
   // prove what they use again)
-  const bool best = mip && st != HighsModelStatus::kOptimal && st != HighsModelStatus::kTimeLimit &&
+  const bool best = mip && !late && st != HighsModelStatus::kOptimal && st != HighsModelStatus::kTimeLimit &&
                     h.getInfo().primal_solution_status == kSolutionStatusFeasible;
   if (st != HighsModelStatus::kOptimal && !best) return Result::Unknown;
   if (x) *x = h.getSolution().col_value;
+  if (basis && !mip) *basis = basisOf(h);
   return Result::Optimal;
 }
 

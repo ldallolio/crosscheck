@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <optional>
 #include <utility>
 #include <string>
 #include <vector>
@@ -39,6 +40,13 @@ class BigLp {
  public:
   static constexpr double kInf = std::numeric_limits<double>::infinity();
   static constexpr long kMipNodes = 2000;
+  /// Where `solve` writes its work so far (simplex iterations times nonzeros), if set.
+  static inline double* progress = nullptr;
+  /// Branch and bound ends after `kMipWork` simplex iterations times nonzeros, over all its nodes (a
+  /// limit that decides, like `kMipNodes`: the best whole solution found, if any), and once the
+  /// process has used `mipCpu` seconds of processor time, if set (a backstop: `*stopped`, no answer).
+  static constexpr double kMipWork = 3e9;
+  static inline double mipCpu = 0;
   int var(double lo = 0, double hi = kInf, double cost = 0);
   void setCost(int v, double cost) { cost_[static_cast<std::size_t>(v)] = cost; }
   /// `v` held at `value`.
@@ -78,8 +86,20 @@ class BigLp {
   /// iterations used in `used`. With integer variables, by branch and bound within `kMipNodes`
   /// nodes (also a limit that decides); stopped there, the best whole solution found, if any.
   /// Without `retry`, a numerical failure is not solved again (`Unknown`).
+  /// `basis`: the basis of the optimum, when the simplex gives one (not with integer variables).
+  struct Basis {
+    std::vector<char> col, row;  ///< 'b' basic, 'l'/'u' at the lower/upper bound, 'z' at zero
+  };
   Result solve(long iterations, double seconds, std::vector<double>* x, long* used = nullptr,
-               bool* stopped = nullptr, bool retry = true) const;
+               bool* stopped = nullptr, bool retry = true, Basis* basis = nullptr) const;
+  /// The basic solution of `basis` in exact fractions (numerator, denominator per variable): the
+  /// square system of its rows and columns solved modulo two primes of about 61 bits, the fractions
+  /// reconstructed (denominators up to 2^40, numerators within 64 bits) and compared modulo a third.
+  /// For programs whose numbers are whole. Nothing when a fraction is larger, the system singular,
+  /// or after `work` updates of entries (`*used`): the answer does not depend on the machine. That it
+  /// satisfies the other rows is not checked: the callers prove what they use.
+  std::optional<std::vector<std::pair<std::int64_t, std::int64_t>>> exactBasic(const Basis& basis, double work,
+                                                                              double* used = nullptr) const;
   /// For large sparse programs: the interior point method without crossover, then the simplex on the
   /// variables it leaves above a tolerance (the others fixed to 0), which gives a vertex close to the
   /// optimum; only when the interior point method reports an optimum. Limits as in
