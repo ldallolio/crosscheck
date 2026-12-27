@@ -626,6 +626,11 @@ grep -q "^ACCEPTED growingStep: graph certificate of [0-9]* node copies, bound [
 grep -q "^ACCEPTED ctxCallee@1: graph certificate" "$out/g_graph.chk" &&
   grep "^ACCEPTED ctxCaller: graph certificate" "$out/g_graph.chk" | grep -q "at most [0-9]\{1,3\} " ||
   { grep ctx "$out/g_graph.chk"; echo "ctxCaller: not certified with its callee in context"; exit 1; }
+# callees called with the bound of their graph certificate, lower than their summary: a number
+# (geoSum) and a bound in the parameter without a product (catchUp)
+grep "^ACCEPTED geoSumCaller: graph certificate" "$out/g_graph.chk" | grep -q "at most 1[0-9]\{4\} " &&
+  grep "^ACCEPTED catchUpCaller: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
+  { grep "geoSum\|catchUp" "$out/g_graph.chk"; echo "geoSumCaller, catchUpCaller: not the callees' graph bounds"; exit 1; }
 grep "^ACCEPTED twoWays: graph certificate" "$out/g_graph.chk" | grep -qv ') \* max' ||
   { grep twoWays "$out/g_graph.chk"; echo "twoWays: no linear graph certificate"; exit 1; }
 grep "^ACCEPTED meet: graph certificate" "$out/g_graph.chk" | grep -q "at most [1-4][0-9][0-9][0-9]\$" ||

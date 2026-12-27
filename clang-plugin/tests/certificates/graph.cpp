@@ -222,6 +222,24 @@ CROSSCHECK_REALTIME int ctxCallee(CROSSCHECK_RANGE(0, 1000) int n) {
 }
 CROSSCHECK_REALTIME int ctxCaller() { return ctxCallee(5); }
 
+// Callees whose graph certificate has a lower bound than their summary (TACLeBench fft_main): the
+// caller's contract is the graph's bound. A geometric sum (a number: no parameter, no context) and
+// an inner loop that continues its counter (`n`, not `n^2`: a bound in the parameter).
+CROSSCHECK_REALTIME int geoSum() {
+  int s = 0;
+  for (int len = 1; len < 1000; len <<= 1)
+    for (int j = 0; j < len; j++) s++;
+  return s;
+}
+CROSSCHECK_REALTIME int geoSumCaller() { return geoSum(); }
+CROSSCHECK_REALTIME int catchUp(int n) {
+  int k = 0;
+  for (int i = 0; i < n; i++)
+    while (k < i) k++;
+  return k;
+}
+CROSSCHECK_REALTIME int catchUpCaller(int m) { return catchUp(m); }
+
 // A direction chosen by a disequality on entry (TPDB Loopus2011_ex3): copies by both atoms of
 // `b != 0` at once decide the branch; a linear bound, no product with `b`.
 CROSSCHECK_REALTIME void twoWays(int x, int b) {

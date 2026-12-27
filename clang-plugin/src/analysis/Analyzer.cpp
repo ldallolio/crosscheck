@@ -9922,6 +9922,10 @@ Report Analyzer::run() {
   // certificate when its number is lower. The checker checks `f@i` as any certificate; the
   // contract's `mods` are those of the callee's own certificate (a frame does not depend on the
   // precondition).
+  //
+  // Callees before their callers: a function whose graph certificate has a lower bound than its
+  // summary is called with that bound from then on (`gContracts`, `betterContract` below).
+  std::vector<std::optional<cert::CallSummary>> gContracts = potContracts;
   std::map<std::pair<std::size_t, Context>, std::optional<std::pair<std::string, cert::CallSummary>>> ctxDone;
   std::map<std::string, std::string> ctxJson;  // name of a context certificate -> its JSON
   std::map<std::string, unsigned> ctxCount;
@@ -9943,7 +9947,7 @@ Report Analyzer::run() {
     for (std::size_t k : calls) {
       if (used.size() <= k) used.resize(k + 1);
       if (auto it = over.find(k); it != over.end()) used[k] = it->second;
-      else used[k] = std::make_pair(contractName(k), *potContracts[k]);
+      else used[k] = std::make_pair(contractName(k), *gContracts[k]);
     }
     return used;
   };
@@ -9990,7 +9994,7 @@ Report Analyzer::run() {
     }
     std::string why;
     std::optional<cert::GraphCertResult> g =
-        cert::graphCertificate(*gj->source, gpre, hintsOf(*gj), potContracts, &why, gj->arrays.get());
+        cert::graphCertificate(*gj->source, gpre, hintsOf(*gj), gContracts, &why, gj->arrays.get());
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
       llvm::errs() << "[graph] " << gj->name << " in a calling context: "
                    << (g ? g->numeric ? std::to_string(g->numeric->first) : std::string("no number") : why) << "\n";
@@ -10014,125 +10018,249 @@ Report Analyzer::run() {
         out.push_back({d, *cs.begin()});
     return out;
   };
-  if (!opts_.graphCertificatesPath.empty() && !opts_.potCertificatesPath.empty())
+  // the functions to certify, each after those it calls
+  using FunRef = std::pair<const std::vector<cert::FunJson>*, const cert::FunJson*>;
+  std::vector<FunRef> graphOrder;
+  if (!opts_.graphCertificatesPath.empty() && !opts_.potCertificatesPath.empty()) {
+    std::vector<FunRef> all;
+    std::map<std::string, std::vector<std::size_t>> byName;
     for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
       for (const cert::FunJson& f : *fs) {
         if (!f.body) continue;
         if (fs == &certFuns_ &&
             std::any_of(potFuns_.begin(), potFuns_.end(), [&](const cert::FunJson& q) { return q.name == f.name; }))
           continue;
-        std::string text;
-        if (!f.source) text = "no graph certificate: no source";
-        else if (fs == &potFuns_ && std::any_of(potRec_.begin(), potRec_.end(), [&](const PotRec& q) {
-                   return q.at == static_cast<std::size_t>(&f - potFuns_.data());
-                 }) && !recFound.count(f.name))
-          text = "no graph certificate: a recursive function without the summaries of its group";
-        else {
-          // a function of a recursive group: the group's summaries (found with the certificates with
-          // potentials, `recGroupSearch`) as contracts, the ranks checked at its calls of the group
-          // (Lean `MiniC.recGraph_sound`)
-          const RecFound* rf = nullptr;
-          if (fs == &potFuns_)
-            if (auto it = recFound.find(f.name); it != recFound.end()) rf = &it->second;
-          std::vector<std::optional<cert::CallSummary>> gContracts = potContracts;
-          if (rf)
-            for (const auto& [k, sm] : rf->summaries) {
-              if (gContracts.size() <= k) gContracts.resize(k + 1);
-              gContracts[k] = sm.second;
-            }
-          // candidate invariants: the loop invariants of its certificate
-          const cert::Assn hints = hintsOf(f);
-          std::string why;
-          std::optional<cert::GraphCertResult> g =
-              rf ? cert::graphCertificate(*rf->source, rf->pre, hints, gContracts, &why, nullptr, &rf->ctx)
-                 : cert::graphCertificate(*f.source, f.pre, hints, potContracts, &why, f.arrays.get());
-          // in a group: divisor 1, the bound at most the summary's (Lean `recGraphOk`)
-          std::optional<cert::RecJson> rj;
-          if (g && rf) {
-            rj = rf->rec;
-            // the summary times the divisor (Lean `FunCert.scaleB`, `SB.smul`)
-            const std::uint64_t d = g->cert.scale;
-            cert::SB sb = rf->bound;
-            sb.c *= d;
-            for (auto& c : sb.co) c *= d;
-            for (auto& t : sb.q) t.a *= d;
-            std::vector<std::pair<std::uint64_t, std::size_t>> lgb = rf->lgb;
-            for (auto& t : lgb) t.first *= d;
-            const cert::Pot cap = sbPotL(sb, lgb);
-            std::optional<cert::QCert> bc = cert::potLeCert(rf->pre, 0, g->cert.bound, cap);
-            if (!bc) {
-              if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
-                llvm::errs() << "[graph] " << f.name << ": bound " << cert::potString(g->cert.bound, certNames_, potGhosts_[f.name])
-                             << " / " << g->cert.scale << " against the summary's "
-                             << cert::potString(cap, certNames_, potGhosts_[f.name]) << "\n";
-              why = "recursive, and its graph's potential is not at most its summary's bound";
-              g.reset();
-            } else {
-              rj->boundCert = *bc;
-              g->numeric = rf->r.numeric;  // the number of the summary's bound
-            }
+        byName[f.name].push_back(all.size());
+        all.push_back({fs, &f});
+      }
+    std::vector<bool> placed(all.size(), false);
+    std::function<void(std::size_t)> place = [&](std::size_t i) {
+      if (placed[i]) return;
+      placed[i] = true;  // before its callees: a recursive group is entered once
+      std::set<std::size_t> calls;
+      std::set<const cert::Node*> seen;
+      std::function<void(const cert::Node&)> walk = [&](const cert::Node& n) {
+        if (!seen.insert(&n).second) return;
+        if (n.kind == cert::Node::Call && n.f < gContracts.size()) calls.insert(n.f);
+        if (n.c1) walk(*n.c1);
+        if (n.c2) walk(*n.c2);
+        for (const cert::CaseBody& cb : n.cases)
+          if (cb.body) walk(*cb.body);
+      };
+      walk(*all[i].second->body);
+      // and those of its source: a callee whose code is copied into the certificate is a call there
+      if (const auto& src = all[i].second->source) {
+        const std::string key = "\"f\":";
+        for (std::size_t at = src->find(key); at != std::string::npos; at = src->find(key, at + 1))
+          if (const std::size_t k = std::strtoull(src->c_str() + at + key.size(), nullptr, 10); k < gContracts.size())
+            calls.insert(k);
+      }
+      for (std::size_t k : calls)
+        if (auto it = byName.find(contractName(k)); it != byName.end())
+          for (std::size_t j : it->second) place(j);
+      graphOrder.push_back(all[i]);
+    };
+    for (std::size_t i = 0; i < all.size(); ++i) place(i);
+  }
+  // `f`'s summary with the bound of its graph certificate `g`, when that is lower: a number below a
+  // constant bound, or a bound in the parameters that is lower and that the certificate's is proved to meet.
+  // The certificate must hold wherever the summary promises it: the precondition it was made under
+  // is the summary's (but for facts over the extra variables, defined from the parameters,
+  // `slimSummary`), and it reads no array, whose properties a summary does not state.
+  auto betterSummary = [&](std::size_t k, const cert::FunJson& f, const cert::GraphCertResult& g) {
+    if (!f.post.empty() || (f.arrays && !f.arrays->cells.empty())) return;
+    const std::vector<std::size_t>* vars = nullptr;
+    for (const auto& [fd, ci] : certFunOf_)
+      if (ci.index == k) vars = &ci.ghostVars;
+    if (k >= certFuns_.size())
+      for (const auto& [fd, pc] : potCallee_)
+        if (pc.name == f.name) vars = &pc.info.ghostVars;
+    if (!vars) return;
+    cert::CallSummary& old = *gContracts[k];
+    if (!old.defs.empty() || !old.lgb.empty()) return;
+    for (const cert::Lin& e : f.pre) {
+      const bool extra = e.lv.size() > vars->size() &&
+                         std::any_of(e.lv.begin() + static_cast<std::ptrdiff_t>(vars->size()), e.lv.end(),
+                                     [](std::int64_t v) { return v != 0; });
+      if (!extra && std::find(old.pre.begin(), old.pre.end(), e) == old.pre.end()) return;
+    }
+    const bool constant = std::all_of(old.bound.co.begin(), old.bound.co.end(), [](std::uint64_t c) { return c == 0; }) &&
+                          std::all_of(old.bound.q.begin(), old.bound.q.end(), [](const cert::QT& t) { return t.a == 0; });
+    if (constant) {
+      if (g.numeric && g.numeric->first < old.bound.c) old.bound = cert::SB(g.numeric->first);
+      return;
+    }
+    std::optional<cert::SB> sb = sbAbove(g.cert.bound, *vars);
+    if (!sb) return;
+    const std::uint64_t d = std::max<std::uint64_t>(1, g.cert.scale);
+    cert::SB times = *sb;  // the summary times the divisor, at least the certificate's bound
+    auto up = [d](std::uint64_t v) { return v / d + (v % d != 0); };
+    sb->c = up(sb->c);
+    if (__builtin_mul_overflow(sb->c, d, &times.c)) return;
+    for (std::size_t j = 0; j < sb->co.size(); ++j) {
+      sb->co[j] = up(sb->co[j]);
+      if (__builtin_mul_overflow(sb->co[j], d, &times.co[j])) return;
+    }
+    if (!cert::potLeCert(f.pre, 0, g.cert.bound, sbPotC(times))) return;
+    // Lower? Both summaries hold, so this only chooses one: at every point of a grid of the
+    // parameters no higher, and lower somewhere (`10 n` against `6 n + 4 n^2`: whole numbers only);
+    // with extra variables (`-x`), whose values depend on the parameters', by proofs.
+    const std::size_t n = vars->size();
+    const bool plain = std::all_of(old.bound.co.begin() + static_cast<std::ptrdiff_t>(std::min(n, old.bound.co.size())),
+                                   old.bound.co.end(), [](std::uint64_t c) { return c == 0; }) &&
+                       std::all_of(old.bound.q.begin(), old.bound.q.end(),
+                                   [&](const cert::QT& t) { return t.a == 0 || (t.i < n && t.j < n); });
+    if (plain) {
+      auto value = [](const cert::SB& b, const std::vector<double>& v) {
+        double r = static_cast<double>(b.c);
+        for (std::size_t j = 0; j < b.co.size() && j < v.size(); ++j) r += static_cast<double>(b.co[j]) * v[j];
+        for (const cert::QT& t : b.q)
+          if (t.a) r += static_cast<double>(t.a) * v[t.i] * v[t.j];
+        return r;
+      };
+      // every parameter at `a`, but one at `b`
+      const double grid[] = {0, 1, 2, 3, 10, 100, 1000};
+      bool lower = false;
+      for (double a : grid)
+        for (double b : grid)
+          for (std::size_t i = 0; i < n; ++i) {
+            std::vector<double> v(n, a);
+            v[i] = b;
+            const double x = value(*sb, v), y = value(old.bound, v);
+            if (x > y) return;
+            lower = lower || x < y;
           }
-          // the callees' certificates in their calling contexts, kept when the number is lower
-          std::map<std::size_t, std::pair<std::string, cert::CallSummary>> over;
-          if (!rf && (!g || g->numeric)) {
-            std::map<std::size_t, std::pair<std::string, cert::CallSummary>> cand;
-            for (const auto& [d, ctx] : contextsOf(f.name))
-              if (auto ci = certFunOf_.find(d); ci != certFunOf_.end() && (!g || g->calls.count(ci->second.index)))
-                if (auto cs = ctxCert(ci->second.index, d, ctx)) cand[ci->second.index] = *cs;
-            if (!cand.empty()) {
-              std::vector<std::optional<cert::CallSummary>> cc = potContracts;
-              for (const auto& [k, cs] : cand) cc[k] = cs.second;
-              std::string why2;
-              std::optional<cert::GraphCertResult> g2 =
-                  cert::graphCertificate(*f.source, f.pre, hints, cc, &why2, f.arrays.get());
-              if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
-                llvm::errs() << "[graph] " << f.name << " with its callees in their contexts: "
-                             << (g2 ? g2->numeric ? std::to_string(g2->numeric->first) : std::string("no number") : why2)
-                             << "\n";
-              if (g2 && g2->numeric && (!g || g2->numeric->first < g->numeric->first)) {
-                g = std::move(g2);
-                for (const auto& [k, cs] : cand)
-                  if (g->calls.count(k)) over[k] = cs;
-              }
-            }
-          }
-          if (!g) {
-            text = "no graph certificate: " + why;
-          } else {
-            for (const auto& [k, cs] : over)
-              if (auto it = ctxJson.find(cs.first); it != ctxJson.end()) {
-                report.graphCertificates.push_back(it->second);
-                ctxJson.erase(it);  // once
-              }
-            std::vector<std::optional<std::pair<std::string, cert::CallSummary>>> used;
-            std::set<std::size_t> callsUsed = g->calls;
-            if (rf) callsUsed.insert(rf->calls.begin(), rf->calls.end());
-            for (std::size_t k : callsUsed) {
-              if (used.size() <= k) used.resize(k + 1);
-              if (rf)
-                if (auto it = rf->summaries.find(k); it != rf->summaries.end()) {
-                  used[k] = it->second;
-                  continue;
-                }
-              if (auto it = over.find(k); it != over.end()) {
-                used[k] = it->second;
-                continue;
-              }
-              const std::string cn = contractName(k);
-              used[k] = std::make_pair(cn, *potContracts[k]);
-            }
-            report.graphCertificates.push_back(cert::graphCertificateJson(
-                f.name, certNames_, g->cert, rf ? *rf->source : *f.source, used, g->numeric,
-                rf ? nullptr : g->arrays ? g->arrays.get() : f.arrays.get(), rj));
-            text = "bound " + cert::potString(g->cert.bound, certNames_, potGhosts_[f.name]) +
-                   (g->cert.scale == 1 ? std::string() : " / " + std::to_string(g->cert.scale)) + " (" +
-                   std::to_string(g->copies) + " node copies, " + std::to_string(g->edges) + " edges)";
-            if (g->numeric) text += ", at most " + std::to_string(g->numeric->first);
+      if (!lower) return;
+    } else if (!cert::potLeCert(old.pre, 0, sbPotC(*sb), sbPotC(old.bound)) ||
+               cert::potLeCert(old.pre, 0, sbPotC(old.bound), sbPotC(*sb))) {
+      return;
+    }
+    old.bound = *sb;
+  };
+  // its summaries: the one of its ordinary certificate and the one of its certificate with
+  // potentials (`potCallee_`), whichever its callers use
+  auto betterContract = [&](const cert::FunJson& f, const cert::GraphCertResult& g) {
+    for (const std::vector<cert::FunJson>* fs : {&certFuns_, &potFuns_})
+      if (std::count_if(fs->begin(), fs->end(), [&](const cert::FunJson& q) { return q.name == f.name; }) > 1)
+        return;  // two functions of this name (overloads)
+    for (std::size_t k = 0; k < gContracts.size(); ++k)
+      if (gContracts[k] && contractName(k) == f.name && (k >= certFuns_.size() || certFuns_[k].body)) betterSummary(k, f, g);
+  };
+  for (const auto& [fs, fp] : graphOrder) {
+    const cert::FunJson& f = *fp;
+    std::string text;
+    if (!f.source) text = "no graph certificate: no source";
+    else if (fs == &potFuns_ && std::any_of(potRec_.begin(), potRec_.end(), [&](const PotRec& q) {
+               return q.at == static_cast<std::size_t>(&f - potFuns_.data());
+             }) && !recFound.count(f.name))
+      text = "no graph certificate: a recursive function without the summaries of its group";
+    else {
+      // a function of a recursive group: the group's summaries (found with the certificates with
+      // potentials, `recGroupSearch`) as contracts, the ranks checked at its calls of the group
+      // (Lean `MiniC.recGraph_sound`)
+      const RecFound* rf = nullptr;
+      if (fs == &potFuns_)
+        if (auto it = recFound.find(f.name); it != recFound.end()) rf = &it->second;
+      std::vector<std::optional<cert::CallSummary>> rContracts = gContracts;
+      if (rf)
+        for (const auto& [k, sm] : rf->summaries) {
+          if (rContracts.size() <= k) rContracts.resize(k + 1);
+          rContracts[k] = sm.second;
+        }
+      // candidate invariants: the loop invariants of its certificate
+      const cert::Assn hints = hintsOf(f);
+      std::string why;
+      std::optional<cert::GraphCertResult> g =
+          rf ? cert::graphCertificate(*rf->source, rf->pre, hints, rContracts, &why, nullptr, &rf->ctx)
+             : cert::graphCertificate(*f.source, f.pre, hints, gContracts, &why, f.arrays.get());
+      // in a group: divisor 1, the bound at most the summary's (Lean `recGraphOk`)
+      std::optional<cert::RecJson> rj;
+      if (g && rf) {
+        rj = rf->rec;
+        // the summary times the divisor (Lean `FunCert.scaleB`, `SB.smul`)
+        const std::uint64_t d = g->cert.scale;
+        cert::SB sb = rf->bound;
+        sb.c *= d;
+        for (auto& c : sb.co) c *= d;
+        for (auto& t : sb.q) t.a *= d;
+        std::vector<std::pair<std::uint64_t, std::size_t>> lgb = rf->lgb;
+        for (auto& t : lgb) t.first *= d;
+        const cert::Pot cap = sbPotL(sb, lgb);
+        std::optional<cert::QCert> bc = cert::potLeCert(rf->pre, 0, g->cert.bound, cap);
+        if (!bc) {
+          if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+            llvm::errs() << "[graph] " << f.name << ": bound " << cert::potString(g->cert.bound, certNames_, potGhosts_[f.name])
+                         << " / " << g->cert.scale << " against the summary's "
+                         << cert::potString(cap, certNames_, potGhosts_[f.name]) << "\n";
+          why = "recursive, and its graph's potential is not at most its summary's bound";
+          g.reset();
+        } else {
+          rj->boundCert = *bc;
+          g->numeric = rf->r.numeric;  // the number of the summary's bound
+        }
+      }
+      // the callees' certificates in their calling contexts, kept when the number is lower
+      std::map<std::size_t, std::pair<std::string, cert::CallSummary>> over;
+      if (!rf && (!g || g->numeric)) {
+        std::map<std::size_t, std::pair<std::string, cert::CallSummary>> cand;
+        for (const auto& [d, ctx] : contextsOf(f.name))
+          if (auto ci = certFunOf_.find(d); ci != certFunOf_.end() && (!g || g->calls.count(ci->second.index)))
+            if (auto cs = ctxCert(ci->second.index, d, ctx)) cand[ci->second.index] = *cs;
+        if (!cand.empty()) {
+          std::vector<std::optional<cert::CallSummary>> cc = gContracts;
+          for (const auto& [k, cs] : cand) cc[k] = cs.second;
+          std::string why2;
+          std::optional<cert::GraphCertResult> g2 =
+              cert::graphCertificate(*f.source, f.pre, hints, cc, &why2, f.arrays.get());
+          if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+            llvm::errs() << "[graph] " << f.name << " with its callees in their contexts: "
+                         << (g2 ? g2->numeric ? std::to_string(g2->numeric->first) : std::string("no number") : why2)
+                         << "\n";
+          if (g2 && g2->numeric && (!g || g2->numeric->first < g->numeric->first)) {
+            g = std::move(g2);
+            for (const auto& [k, cs] : cand)
+              if (g->calls.count(k)) over[k] = cs;
           }
         }
-        for (FunctionReport& rep : report.functions)
-          if (rep.name == f.name) rep.graphCertificate = text;
       }
+      if (!g) {
+        text = "no graph certificate: " + why;
+      } else {
+        for (const auto& [k, cs] : over)
+          if (auto it = ctxJson.find(cs.first); it != ctxJson.end()) {
+            report.graphCertificates.push_back(it->second);
+            ctxJson.erase(it);  // once
+          }
+        std::vector<std::optional<std::pair<std::string, cert::CallSummary>>> used;
+        std::set<std::size_t> callsUsed = g->calls;
+        if (rf) callsUsed.insert(rf->calls.begin(), rf->calls.end());
+        for (std::size_t k : callsUsed) {
+          if (used.size() <= k) used.resize(k + 1);
+          if (rf)
+            if (auto it = rf->summaries.find(k); it != rf->summaries.end()) {
+              used[k] = it->second;
+              continue;
+            }
+          if (auto it = over.find(k); it != over.end()) {
+            used[k] = it->second;
+            continue;
+          }
+          const std::string cn = contractName(k);
+          used[k] = std::make_pair(cn, *gContracts[k]);
+        }
+        report.graphCertificates.push_back(cert::graphCertificateJson(
+            f.name, certNames_, g->cert, rf ? *rf->source : *f.source, used, g->numeric,
+            rf ? nullptr : g->arrays ? g->arrays.get() : f.arrays.get(), rj));
+        text = "bound " + cert::potString(g->cert.bound, certNames_, potGhosts_[f.name]) +
+               (g->cert.scale == 1 ? std::string() : " / " + std::to_string(g->cert.scale)) + " (" +
+               std::to_string(g->copies) + " node copies, " + std::to_string(g->edges) + " edges)";
+        if (g->numeric) text += ", at most " + std::to_string(g->numeric->first);
+        if (!rf) betterContract(f, *g);
+      }
+    }
+    for (FunctionReport& rep : report.functions)
+      if (rep.name == f.name) rep.graphCertificate = text;
+  }
   settleLoopErrors(report, defs);
   return report;
 }
