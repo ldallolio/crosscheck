@@ -791,13 +791,6 @@ struct RecSite {
 struct LoopPotential {
   std::vector<const VarDecl*> slots;
   RankingResult rank;
-  /// A logarithmic potential (Lean `whileLog`): slot `logSlot` is at least 1 at the start of
-  /// every iteration and divided by at least `logBase` by every iteration; 0: linear.
-  std::uint64_t logBase = 0;
-  std::size_t logSlot = 0;
-  /// Growing (Lean `whileGrow`): the slot is at least 1, multiplied by `logBase` or more by
-  /// every iteration, and at most a constant under the test.
-  bool grow = false;
   /// Invariants the analysis proved at the loop head, as forms over the slots
   /// (`sum_i w_i * slot_i + c <= 0`): candidates for the certificate generator, which
   /// keeps those that its own assertions prove (they are hints, not trusted).
@@ -3335,7 +3328,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
   symRank.reset();
   if (!rank && opts_.symbolic) symRank = synthesizeRanking(syms_, problem, true);
 
-  // Logarithmic potential (Lean `logloop_sound`): a variable v with v >= 1 at the start of
+  // Logarithmic potential (Lean `log_ranking_bound`): a variable v with v >= 1 at the start of
   // every iteration and b*v' <= v on every path back to the head; then at most
   // floor(log_b K) + 1 iterations, K the largest value of v on entry. The largest base
   // from 64 down to 2 that every path satisfies.
@@ -3361,7 +3354,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     }
   }
 
-  // Growing potential (Lean `growloop_sound`): v >= 1 on entry, b*v <= v' on every path back
+  // Growing potential (the same count, for `K / v`): v >= 1 on entry, b*v <= v' on every path back
   // to the head (given v >= 1 there, which then holds at every head by induction), and
   // v <= K under the test: at most floor(log_b K) + 1 iterations.
   for (std::size_t i = 0; i < slots.size(); ++i) {
@@ -3868,6 +3861,18 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
                  (!user || growp->iters <= *user);
   if (useGrow) logp.reset();
 
+  // For the certificate generator, a logarithmic potential as an affine one: a value of at least 1
+  // that is divided falls by at least 1 (`v`), one that is multiplied up to `K` rises by as much
+  // (`K + 1 - v`). The program certificate then has a linear bound; the logarithmic ones are found by
+  // the searches for potentials (graph certificates, Lean `LgTerm`).
+  auto affineOf = [&](std::size_t slot, std::int64_t weight, std::int64_t offset) {
+    RankingResult r;
+    r.weights.assign(slots.size(), Rational{0, 1});
+    r.weights[slot] = Rational{weight, 1};
+    r.offset = Rational{offset, 1};
+    return r;
+  };
+
   LoopReport lr;
   locate(lr, loc, loop->getEndLoc());
   std::uint64_t k = 0;
@@ -3878,11 +3883,8 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     lr.verified = true;
     LoopPotential lp;
     lp.slots = slots;
-    lp.rank = rank ? *rank : RankingResult{};
+    lp.rank = rank ? *rank : affineOf(growp->slot, -1, growp->cap + 1);
     lp.invs = invForms;
-    lp.logBase = growp->base;
-    lp.logSlot = growp->slot;
-    lp.grow = true;
     if (!fc.speculative) fc.potentials[loop] = lp;
     lr.potential = "log" + std::to_string(growp->base) + "(K/" + names[growp->slot] + ")";
   } else if (useLog) {
@@ -3890,10 +3892,8 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     lr.verified = true;
     LoopPotential lp;
     lp.slots = slots;
-    lp.rank = rank ? *rank : RankingResult{};
+    lp.rank = rank ? *rank : affineOf(logp->slot, 1, 0);
     lp.invs = invForms;
-    lp.logBase = logp->base;
-    lp.logSlot = logp->slot;
     if (!fc.speculative) fc.potentials[loop] = lp;
     lr.potential = "log" + std::to_string(logp->base) + "(" + names[logp->slot] + ")";
   } else if (rank && (!user || rank->bound <= *user)) {
@@ -7590,110 +7590,6 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     return seqPiece(prolog, CertPiece{mk(wn), qw, cert::SB(0)});
   }
 
-  // A logarithmic potential (Lean `whileLog`, `logloop_sound`): the body must take
-  // `pot <= gamma_j` to `b*pot <= gamma_j`; constant entry and body bounds.
-  if (lp.logBase && lp.grow) {
-    if (!exitFlags.empty() || nondet)
-      return cc.failed("logarithmic loop with an early exit or an unknown test (not in the fragment yet)"),
-             std::nullopt;
-    auto vit = cc.var.find(lp.slots.at(lp.logSlot));
-    if (vit == cc.var.end()) return cc.failed("potential over a variable outside the fragment"), std::nullopt;
-    PExp gpot{cert::unitVec(vit->second), 0};
-    std::uint64_t base = lp.logBase;
-    Assn guardInv = testLins();
-    guardInv.insert(guardInv.end(), inv.begin(), inv.end());
-    std::optional<std::int64_t> K = cert::upperBound(guardInv, gpot);
-    if (!K && cc.inDead) K = 0;
-    if (!K) return cc.failed("the growing potential has no bound under the test"), std::nullopt;
-    std::optional<Farkas> capCert = cert::farkas(guardInv, Lin{gpot.sv, {}, gpot.c - *K});
-    if (!capCert) return cc.failed("internal: growing potential bound"), std::nullopt;
-    Assn bodyPre = guardInv;
-    bodyPre.insert(bodyPre.begin(), cert::growEntry(gpot));
-    bodyPre.insert(bodyPre.begin(), cert::ghostLow(gpot, j));
-    Assn bodyPost = inv;
-    bodyPost.insert(bodyPost.begin(), cert::ghostGrow(gpot, j, base));
-    bool savedG = cc.ghostSym;
-    cc.ghostSym = false;  // the body bound must be constant
-    std::optional<CertPiece> b = runBody(bodyPre, bodyPost);
-    cc.ghostSym = savedG;
-    if (!b) return std::nullopt;
-    std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
-    if (!qc) return cc.failed("the growth of the potential could not be certified"), std::nullopt;
-    if (!b->bound.constant()) return cc.failed("logarithmic loop with a symbolic body bound"), std::nullopt;
-    if (neGuard || twoBodies) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
-    Node wn;
-    wn.kind = Node::WhileGrow;
-    wn.w = w;
-    wn.gs = gs;
-    wn.inv = inv;
-    wn.pot = gpot;
-    wn.d = base;
-    wn.k = *K;
-    wn.j = j;
-    wn.posCert = *capCert;
-    wn.b1 = b->bound;
-    wn.c1 = weaken(bodyPre, identityCerts(bodyPre), b->bound, b->post, *qc, b->node);
-    Assn pw = inv;
-    pw.insert(pw.begin(), cert::growEntry(gpot));
-    Assn qw = inv;
-    if (gs.size() == 1) qw.insert(qw.begin(), cert::negLin(gs[0]));
-    cert::SB bw(cert::logIters(base, *K) * (w + b->bound.c) + w);
-    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
-    if (!pc) return cc.failed("internal: loop entry (growing potential below 1)"), std::nullopt;
-    CertPiece piece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
-    return seqPiece(prolog, piece);
-  }
-  if (lp.logBase) {
-    if (!exitFlags.empty() || nondet)
-      return cc.failed("logarithmic loop with an early exit or an unknown test (not in the fragment yet)"),
-             std::nullopt;
-    auto vit = cc.var.find(lp.slots.at(lp.logSlot));
-    if (vit == cc.var.end()) return cc.failed("potential over a variable outside the fragment"), std::nullopt;
-    PExp lpot{cert::unitVec(vit->second), 0};
-    std::uint64_t base = lp.logBase;
-    Assn guardInv = testLins();
-    guardInv.insert(guardInv.end(), inv.begin(), inv.end());
-    std::optional<Farkas> posCert = cert::farkas(guardInv, Lin{cert::vsmul(-1, lpot.sv), {}, 1 - lpot.c});
-    if (!posCert) return cc.failed("the potential is not shown positive by the invariant"), std::nullopt;
-    std::optional<std::int64_t> k = cert::upperBound(entry, lpot);
-    if (!k && cc.inDead) k = 0;
-    if (!k) return cc.failed("the logarithmic potential is unbounded on entry"), std::nullopt;
-    Assn bodyPre = guardInv;
-    bodyPre.insert(bodyPre.begin(), cert::ghost(lpot, j, 0));
-    Assn bodyPost = inv;
-    bodyPost.insert(bodyPost.begin(), cert::ghostMul(lpot, j, base));
-    bool savedG = cc.ghostSym;
-    cc.ghostSym = false;  // the body bound must be constant
-    std::optional<CertPiece> b = runBody(bodyPre, bodyPost);
-    cc.ghostSym = savedG;
-    if (!b) return std::nullopt;
-    std::optional<std::vector<Farkas>> qc = cert::farkasAll(b->post, bodyPost);
-    if (!qc) return cc.failed("the division of the potential could not be certified"), std::nullopt;
-    if (!b->bound.constant()) return cc.failed("logarithmic loop with a symbolic body bound"), std::nullopt;
-    if (neGuard || twoBodies) return cc.failed("logarithmic loop with a disequality test"), std::nullopt;
-    Node wn;
-    wn.kind = Node::WhileLog;
-    wn.w = w;
-    wn.gs = gs;
-    wn.inv = inv;
-    wn.pot = lpot;
-    wn.d = base;
-    wn.k = *k;
-    wn.j = j;
-    wn.posCert = *posCert;
-    wn.b1 = b->bound;
-    wn.c1 = weaken(bodyPre, identityCerts(bodyPre), b->bound, b->post, *qc, b->node);
-    Assn pw = inv;
-    pw.insert(pw.begin(), Lin{lpot.sv, {}, lpot.c - *k});
-    Assn qw = inv;
-    if (gs.size() == 1) qw.insert(qw.begin(), cert::negLin(gs[0]));
-    cert::SB bw(cert::logIters(base, *k) * (w + b->bound.c) + w);
-    std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw);
-    if (!pc) return cc.failed("internal: loop entry"), std::nullopt;
-    CertPiece piece{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
-    return seqPiece(prolog, piece);
-  }
-
   // A loop with cases (Lean `whileP`): the cases are the sign combinations of the forms
   // `pwForms`, each with its own potential. With one form, the loop has been split on the
   // case of its entry (`pwStart`); with more, every case where the loop can start is bounded.
@@ -8063,54 +7959,6 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     bodyPost.insert(bodyPost.begin(), cert::ghost(potc, j, static_cast<std::int64_t>(d)));
     std::optional<CertPiece> b = runBody(bodyPre, bodyPost);
     if (!b) return std::nullopt;
-    // An inner loop from 0 to this loop's counter: its entry bound grows as the potential
-    // falls. With `gamma_j = k - pot` in the body (Lean `whileUp`), a body bound
-    // `a + c * gamma_j` has the amortised bound `upBound`; tried when the body has a loop,
-    // and compared with the other candidates by its value.
-    if (k && cc.ghostSym && bodyLoops && searchBudgetLeft()) {
-      Assn upPre = guardInv;
-      upPre.insert(upPre.begin(), cert::upHi(potc, j, *k, 0));
-      upPre.insert(upPre.begin(), cert::upLo(potc, j, *k));
-      Assn upPost = inv;
-      upPost.insert(upPost.begin(), cert::upHi(potc, j, *k, static_cast<std::int64_t>(d)));
-      std::string savedFail = cc.fail;
-      std::optional<CertPiece> ub = runBody(upPre, upPost);
-      cc.fail = savedFail;
-      if (ub && j < ub->bound.co.size() && ub->bound.co[j] != 0) {
-        bool onlyJ = true;
-        for (std::size_t g = 0; g < ub->bound.co.size(); ++g)
-          if (g != j && ub->bound.co[g] != 0) onlyJ = false;
-        std::optional<std::vector<Farkas>> qt = cert::farkasAll(ub->post, upPost);
-        std::optional<std::uint64_t> tb;
-        if (onlyJ && qt) tb = cert::upBound(*k, d, w, ub->bound.c, ub->bound.co[j]);
-        if (tb && !neGuard && !twoBodies) {
-          Node wn;
-          wn.kind = Node::WhileUp;
-          wn.w = w;
-          wn.gs = gs;
-          wn.inv = inv;
-          wn.pot = potc;
-          wn.d = d;
-          wn.k = *k;
-          wn.j = j;
-          wn.posCert = *posCert;
-          wn.b1 = ub->bound;
-          wn.c1 = weaken(upPre, identityCerts(upPre), ub->bound, ub->post, *qt, ub->node);
-          Assn pw = inv;
-          pw.insert(pw.begin(), Lin{potc.sv, {}, potc.c - *k});
-          Assn qw = inv;
-          if (gs.size() == 1) qw.insert(qw.begin(), cert::negLin(gs[0]));
-          cert::SB bw(*tb);
-          if (std::optional<std::vector<Farkas>> pc = entryProofs(cc, entry, pw)) {
-            CertPiece tp{weaken(pw, *pc, bw, qw, identityCerts(qw), mk(wn)), qw, bw};
-            if (!best || *tb < bestValue) {
-              best = seqPiece(prolog, tp);
-              bestValue = *tb;
-            }
-          }
-        }
-      }
-    }
     // A body bound `a + c * gamma_j` (inner loops bounded by this loop's potential): the
     // amortised bound (Lean `triOk`), compared below with the body lowered again without
     // such inner bounds.
@@ -9125,8 +8973,6 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
       for (const auto& [l, lp] : m)
         for (std::size_t i = 0; i < lp.slots.size() && i < lp.rank.weights.size(); ++i)
           if (lp.rank.weights[i].num != 0) fs.control.insert(lp.slots[i]);
-      for (const auto& [l2, lp2] : m)
-        if (lp2.logBase && lp2.logSlot < lp2.slots.size()) fs.control.insert(lp2.slots[lp2.logSlot]);
     };
     addSlots(fc.potentials);
     for (const auto& [key, sm] : cache_)

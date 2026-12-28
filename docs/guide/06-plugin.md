@@ -396,7 +396,7 @@ What is easy to get wrong, and why the code is as it is:
 | loop cost, branch = max | `while_cost_bound`, `condTrace_cost_le` |
 | recursion bounds | `callTree_size_le_geom`, `callTree_size_le_potential` |
 | a recursive function's certificate ⇒ it keeps its promised bound | `recGroupOk_sound`, `MiniC.recValidated_sound` |
-| **an accepted certificate** ⇒ the bound of its program | `check_sound` (incl. `geoDown_sound`, `geoUp_sound`) |
+| **an accepted certificate** ⇒ the bound of its program | `check_sound` |
 | a **validated** certificate ⇒ the bound of the mini-C source | `validated_sound` (the exporter `MiniC.cpp` is trusted instead of the generator) |
 | response time under interrupts | `response_time_bound`, `rtaHolds_sound` (inter-arrival times assumed) |
 | AST → symbolic state, invariants, cost counting | trusted C++ (tests) |
@@ -410,7 +410,7 @@ What is easy to get wrong, and why the code is as it is:
 | `core_test` (`LinExpr`, `Sat`, `Solver`, `Ranking`, `SizePotential`, `Bounds`, `Cert`) | 20 | arithmetic, entailment, intervals, potentials, the checker's vector operations, Farkas, elimination |
 | `analyzer_test`: `Loops`, `Contexts`, `Recursion`, `Cost`, `Profile`, `Contracts`, `Deadline`, `Report`, `Options`, `Certificates` | 59 | expected bounds and behaviours (incl. summaries, call nodes, library contract files) |
 | `Loops/Unsound`, `Calls/UnsoundContext`, `Unsound` (others) | 35 | must be rejected (incl. lexicographic loops whose inner counter is refilled with an unknown value or whose outer counter does not advance, a contract argument without a bound, globals reset by a callee or escaped, `volatile` limits, written fields, `--j` from 0; a deadline missed only under interrupts, a handler without a period; division on some paths only, a path that multiplies again, a possibly negative potential, doubling from 0, unsigned halved then increased) |
-| `Loops.Logarithmic*`, `Loops.Lexicographic*`, `Interrupts.ResponseTime`, `Certificates.LogarithmicLoop`, `Certificates.LexicographicLoop` | 6 | logarithmic bounds (signed, unsigned, growing), lexicographic loops (exact bounds 5100, 5000, 150), response time, `whileLog` with the `?old` copy for `x >>= k` |
+| `Loops.Logarithmic*`, `Loops.Lexicographic*`, `Interrupts.ResponseTime`, `Certificates.LogarithmicLoop`, `Certificates.LexicographicLoop` | 6 | logarithmic bounds (signed, unsigned, growing), lexicographic loops (exact bounds 5100, 5000, 150), response time, the certificate of a halving loop with the `?old` copy for `x >>= k` |
 | `Globals`, `Fields`, `Tables`, `Cost.TargetIntrinsicsAndInlineAssembly`, `Loops.PreDecrementTest` | 5 | legacy C idioms |
 | `c_annotations` | 1 | the annotations in C (`tests/c/annotations.c`) |
 | `RealTime/Profile` | 11 | forbidden constructs |

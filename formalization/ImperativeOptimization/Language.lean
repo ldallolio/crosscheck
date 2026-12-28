@@ -498,6 +498,72 @@ theorem valid_whileSum {I : S → Prop} {w : ℕ} {b : S → Bool} {c : Cmd ι S
     have h2 := infAbove_le F (show v - d ≤ X - d by linarith)
     omega
 
+/-- The cost of the last `N` iterations of a loop whose iterations cost more as the potential falls,
+    plus the final test: the `m`-th iteration from the end costs at most `w + a + c (k - m d)`. -/
+def upSum (w d a c : ℕ) (k : ℤ) : ℕ → ℕ
+  | 0 => w
+  | N + 1 => upSum w d a c k N + w + a + c * (k - ((N + 1 : ℕ) : ℤ) * d).toNat
+
+theorem upSum_ge (w d a c : ℕ) (k : ℤ) : ∀ N, w ≤ upSum w d a c k N
+  | 0 => le_refl _
+  | N + 1 => by have := upSum_ge w d a c k N; simp only [upSum]; omega
+
+theorem upSum_mono (w d a c : ℕ) (k : ℤ) : Monotone (upSum w d a c k) :=
+  monotone_nat_of_le_succ (fun N => by simp only [upSum]; omega)
+
+/-- `upSum`, doubled, in closed form when the last iteration still has `k - N d ≥ 0`:
+    `2 ((N + 1) w + N a) + c (2 N k - d N (N + 1))`. -/
+theorem upSum_closed (w d a c : ℕ) (k : ℤ) : ∀ N : ℕ, (N : ℤ) * d ≤ k →
+    2 * (upSum w d a c k N : ℤ) =
+      2 * (((N : ℤ) + 1) * w + N * a) + c * (2 * N * k - d * N * (N + 1))
+  | 0, _ => by simp [upSum]
+  | N + 1, h => by
+    have h' : (N : ℤ) * d ≤ k := by push_cast at h; nlinarith [Int.natCast_nonneg d]
+    have ih := upSum_closed w d a c k N h'
+    have ht : (((k - ((N + 1 : ℕ) : ℤ) * d).toNat : ℕ) : ℤ) = k - ((N + 1 : ℕ) : ℤ) * d :=
+      Int.toNat_of_nonneg (by linarith)
+    simp only [upSum]
+    push_cast at ht ih ⊢
+    rw [ht]
+    linear_combination ih
+
+/-- **Amortised loop rule, increasing cost** (Paper I `prop:amortised-loop`(2)): an iteration that
+    starts with the potential `v` costs at most `a + c (K - v)`, more as the potential falls; the loop
+    costs at most the sum over its at most `⌊K/d⌋` iterations. The instance of `valid_whileMono` with
+    `F X = upSum ⌊X/d⌋`. -/
+theorem valid_whileUp {I : S → Prop} {w : ℕ} {b : S → Bool} {body : Cmd ι S}
+    (V : S → ℤ) (d a c : ℕ) (K : ℤ) (hd : 0 < d)
+    (h_body : ∀ s, I s → b s = true →
+      (∀ n, Pre Φ body s n → n ≤ a + c * (K - V s).toNat) ∧
+        ∀ t n, Exec Φ body s t n → I t ∧ V t + d ≤ V s)
+    (h_pos : ∀ s, I s → b s = true → (d : ℤ) ≤ V s) :
+    Valid Φ (fun s => I s ∧ V s ≤ K) (Cmd.while w b body) (upSum w d a c K (K / (d : ℤ)).toNat)
+      (fun t => I t ∧ b t = false) := by
+  have hdZ : (0 : ℤ) < d := by exact_mod_cast hd
+  have hdne : (d : ℤ) ≠ 0 := ne_of_gt hdZ
+  refine valid_whileMono V d (fun v => a + c * (K - v).toNat) (fun X => upSum w d a c K (X / (d : ℤ)).toNat) K
+    h_body h_pos (fun X => upSum_ge w d a c K _)
+    (fun X Y h => upSum_mono w d a c K (Int.toNat_le_toNat (Int.ediv_le_ediv hdZ h))) ?_
+  intro v hv
+  have hq : v / (d : ℤ) = (v - d) / (d : ℤ) + 1 := by
+    have : v = (v - d) + 1 * (d : ℤ) := by ring
+    conv_lhs => rw [this]
+    rw [Int.add_mul_ediv_right _ _ hdne]
+  have hM : 0 ≤ (v - d) / (d : ℤ) := Int.ediv_nonneg (by linarith) hdZ.le
+  have hv1 : (v / (d : ℤ)).toNat = ((v - d) / (d : ℤ)).toNat + 1 := by omega
+  have hle : (((((v - d) / (d : ℤ)).toNat + 1 : ℕ)) : ℤ) * d ≤ v := by
+    have e : ((((v - d) / (d : ℤ)).toNat + 1 : ℕ) : ℤ) = v / (d : ℤ) := by
+      push_cast; rw [Int.toNat_of_nonneg hM]; omega
+    rw [e]; exact Int.ediv_mul_le _ hdne
+  show w + (a + c * (K - v).toNat) + upSum w d a c K ((v - d) / (d : ℤ)).toNat ≤
+    upSum w d a c K (v / (d : ℤ)).toNat
+  rw [hv1]
+  simp only [upSum]
+  have : (K - v).toNat ≤ (K - ((((v - d) / (d : ℤ)).toNat + 1 : ℕ) : ℤ) * d).toNat :=
+    Int.toNat_le_toNat (by linarith)
+  have := Nat.mul_le_mul_left c this
+  omega
+
 end WhileMono
 
 

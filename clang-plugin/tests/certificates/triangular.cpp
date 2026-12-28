@@ -80,8 +80,7 @@ CROSSCHECK_REALTIME int twoPhase(CROSSCHECK_RANGE(0, 99) int n) {
   return w;
 }
 // An inner loop from 0 to the outer counter: its entry bound grows while the outer
-// potential falls; certified with the node `whileUp` (Lean `upOk`, `uploop_sound`), in
-// whose body the logical variable is what the outer potential has lost (`k - pot`).
+// potential falls; amortised in graph certificates (Lean `polyCheck`; the rule is `valid_whileUp`).
 CROSSCHECK_REALTIME void prefix(void) {
   for (int i = 0; i < 100; i++)
     for (int j = 0; j < i; j++) a[i] += a[j];

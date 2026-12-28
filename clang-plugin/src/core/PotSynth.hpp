@@ -38,7 +38,7 @@ struct PotResult {
   std::uint64_t scale = 1;
 };
 
-/// Only nodes that `synthesizePotentials` reads (no `whileLog`, `whileUp`, ...):
+/// Only nodes that `synthesizePotentials` reads (no loops with cases, ...):
 /// otherwise the potential mode lowers the function again for it.
 bool potReadable(const Node& n);
 

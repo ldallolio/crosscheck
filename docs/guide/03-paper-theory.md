@@ -338,7 +338,7 @@ iteration": the body is checked **once**, from `pot ≤ γⱼ` to `pot + d ≤ �
 dropped by `d`). Because the check is valid for every value of `γⱼ`, the soundness proof can
 instantiate it with the actual potential of each iteration.
 
-Paper I lists ten loop forms in one table (`tab:loop-forms`), and checks them by one
+Paper I lists three loop forms (ordinary, with cases, amortised) in one table (`tab:loop-forms`), and checks them by one
 scheme: (1) the precondition is the invariant and the entry bound; (2) the postcondition is
 the invariant (plus what the failed test says, when it is one constraint); (3) in each
 **case** of the test, Farkas multipliers prove the potential positive; (4) each case's body
@@ -349,16 +349,16 @@ with its own potential (this one form covers a test with "≠", a sign that chan
 with "or", and a potential per case). When the body ends with an `if`, each branch is an
 *end* of its own: the checker checks the decrease once per branch, with what that branch
 knows, instead of first merging the two branches and losing facts. The forms also differ in their
-measure (Table `tab:measures`): logarithmic, growing, amortised, with size facts. Three of
-the forms, in Lean:
+measure (Table `tab:measures`). The ordinary form, in Lean:
 
 | Node | What is checked | Iterations | Potential used in the proof |
 |---|---|---|---|
 | `while` | `pot ≥ d` under the test; body: `pot ≤ γ` → `pot + d ≤ γ` | `⌊k/d⌋` | `pot / d` |
-| `whileGeo`, shrinking | `pot ≥ 1` under the test; body: `pot ≤ γ` → `a·pot + c ≤ γ`; `pot ≤ k` on entry | steps of `v ↦ ⌊(v − c)/a⌋` from `k` to 0 (`⌊log_a k⌋ + 1` when `c = 0`) | those steps from `pot` (`geoDown_sound`) |
-| `whileGeo`, growing | `pot ≥ 1` on entry, `pot ≤ K` under the test; body: `pot ≥ γ` → `pot ≥ a·γ + c` | steps of `v ↦ a·v + c` from 1 up to `K` | those steps from `pot` (`geoUp_sound`) |
 
-Two more nodes accept the amortised triangular nests (`triOk`, `whileUp`/`upOk`).
+The same node accepts an amortised triangular nest (`triOk`). Loops whose value shrinks or grows by a
+factor, and nests whose inner loop runs up to the outer counter, had nodes of their own until
+2026-12-28; the potentials of graph certificates (logarithmic terms, products) now cover them with no
+rule for loops at all.
 Paper I also states **size facts** as a rule of the logic: a loop of at most `N = ⌊k/d⌋`
 iterations in which `y` grows by at most `h` per iteration leaves `y ≤ y₀ + h·N`. Example:
 from `i = 0`, `y ≤ 0`, the loop `while (i ≤ 9) { i++; y += 2; }` makes at most 10
@@ -515,7 +515,7 @@ flowchart TD
 
 ## 3.10 Mechanisation and its limits (`sec:mechanization`, `sec:limitations`)
 
-The development for Paper I: about 19 300 lines of Lean 4 over mathlib, 842 theorems, no
+The development for Paper I: about 19 000 lines of Lean 4 over mathlib, 838 theorems, no
 `sorry`, only Lean's three standard axioms. Table `tab:lean` maps every statement to its
 Lean theorems; `formalization/formalization.yaml` is the same table in machine-readable
 form.

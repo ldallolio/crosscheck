@@ -571,7 +571,7 @@ INSTANTIATE_TEST_SUITE_P(
                           "CROSSCHECK_REALTIME int f(int n) { if (n < 0) return 0; return cnt(n); }"}),
     [](const ::testing::TestParamInfo<ContextRejectCase>& info) { return std::string(info.param.name); });
 
-// --- logarithmic potentials (Lean logloop_sound) -----------------------------------
+// --- logarithmic potentials (Lean log_ranking_bound) ----------------------------------
 
 TEST(Loops, LogarithmicHalving) {
   Report r = check(R"(
@@ -1551,8 +1551,9 @@ TEST(Unsound, LogNeedsAPositivePotential) {
   }
 }
 
-// The certificate of a halving loop: a whileLog node, and the facts of `n >>= 1` stated
-// over a copy of the old value (they used to mention the new n twice).
+// The certificate of a halving loop, and of one that doubles: linear bounds (the logarithmic ones are
+// those of graph certificates), and the facts of `n >>= 1` stated over a copy of the old value (they
+// used to mention the new n twice).
 TEST(Certificates, LogarithmicLoop) {
   Options o;
   ASSERT_TRUE(o.parse("certificates=unused.json"));
@@ -1562,13 +1563,24 @@ TEST(Certificates, LogarithmicLoop) {
       int k = 0;
       while (n > 0) { n >>= 1; k++; }
       return k;
+    }
+    CROSSCHECK_REALTIME int g(CROSSCHECK_RANGE(1, 1000) int n) {
+      int s = 0;
+      for (int len = 1; len < n; len <<= 1) s++;
+      return s;
     })", o);
-  const FunctionReport& f = fn(r, "f");
-  ASSERT_TRUE(f.ok);
-  EXPECT_EQ(f.certificate, "emitted");
+  for (const char* name : {"f", "g"}) {
+    const FunctionReport& f = fn(r, name);
+    ASSERT_TRUE(f.ok) << name;
+    EXPECT_LE(f.loops[0].bound, 11u) << name;
+    EXPECT_EQ(f.certificate, "emitted") << name;
+    ASSERT_TRUE(f.certificateBound.has_value()) << name;
+    EXPECT_GE(*f.certificateBound, 1000u) << name;
+  }
   ASSERT_FALSE(r.certificates.empty());
-  EXPECT_NE(r.certificates.back().find("\"whileGeo\""), std::string::npos);
-  EXPECT_NE(r.certificates.back().find("?old"), std::string::npos);
+  bool old = false;
+  for (const std::string& c : r.certificates) old = old || c.find("?old") != std::string::npos;
+  EXPECT_TRUE(old);
 }
 
 // A lexicographic loop is certified with the ordinary while node: the analysis hands its
@@ -1595,7 +1607,7 @@ TEST(Certificates, LexicographicLoop) {
 // the outer body costs a + c * gamma_j and the outer loop gets the amortised bound of the
 // checker (Lean `triOk`, `triloop_sound`): about half the analyser's product bound. A
 // square nest keeps the product bound, and so does `j < i` (the inner bound grows while
-// the outer potential decreases: not covered).
+// the outer potential decreases: only graph certificates and those with potentials cover it).
 TEST(Certificates, AmortisedTriangularNest) {
   Options o;
   ASSERT_TRUE(o.parse("certificates=unused.json"));
@@ -1621,12 +1633,11 @@ TEST(Certificates, AmortisedTriangularNest) {
   EXPECT_EQ(sq.certificate, "emitted");
   ASSERT_TRUE(sq.certificateBound.has_value());
   EXPECT_EQ(*sq.certificateBound, sq.wcet);
-  // `j < i`: amortised with the node `whileUp`.
   const FunctionReport& u = fn(r, "up");
   ASSERT_TRUE(u.ok);
   EXPECT_EQ(u.certificate, "emitted");
   ASSERT_TRUE(u.certificateBound.has_value());
-  EXPECT_LT(*u.certificateBound * 10, u.wcet * 6);
+  EXPECT_EQ(*u.certificateBound, u.wcet);
 }
 
 // Products of parameters: a nest whose two entry bounds are parameters gets a certified
@@ -1826,8 +1837,8 @@ TEST(Symbolic, PotentialNumberMeetsADeadline) {
   EXPECT_EQ(*f.potBound, 120u);
 }
 
-// The ordinary certificate of GCD3 (TPDB) with ranges uses a loop form that the search for
-// potentials does not read (`whileUp`): the function is lowered again in the potential mode.
+// GCD3 (TPDB) with ranges: a certificate with potentials (its ordinary certificate used a loop form,
+// retired since, that the search for potentials did not read, so the function was lowered again).
 TEST(Symbolic, PotentialModeWhenTheCertificateIsNotReadable) {
   Report r = check(R"(
     CROSSCHECK_REALTIME int gcd3(int x CROSSCHECK_RANGE(-1000, 1000), int y CROSSCHECK_RANGE(-1000, 1000),
@@ -1907,11 +1918,9 @@ TEST(Certificates, EmittedWithTheSameBound) {
   ASSERT_TRUE(f.ok);
   EXPECT_EQ(f.certificate, "emitted");
   ASSERT_TRUE(f.certificateBound.has_value());
-  // The nest `j < i` is amortised in the certificate (node `whileUp`), not by the analyser.
-  EXPECT_LT(*f.certificateBound, f.wcet);
+  EXPECT_EQ(*f.certificateBound, f.wcet);
   ASSERT_FALSE(r.certificates.empty());
   EXPECT_NE(r.certificates.back().find("\"while\""), std::string::npos);
-  EXPECT_NE(r.certificates.back().find("\"whileUp\""), std::string::npos);
 }
 
 TEST(Certificates, OutsideTheFragmentSaysWhy) {

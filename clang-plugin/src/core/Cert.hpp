@@ -157,14 +157,8 @@ Assn eliminatePlain(const Assn& p, std::size_t x);
 /// Lean `Lin.slots`: `f` with the expressions `sl` for its program-variable slots.
 Lin slotsLin(const Lin& f, const std::vector<PExp>& sl);
 Lin ghost(const PExp& pot, std::size_t j, std::int64_t extra);  ///< `pot - gamma_j + extra <= 0`
-Lin ghostMul(const PExp& pot, std::size_t j, std::uint64_t b);  ///< `b*pot - gamma_j <= 0` (Lean `ghostMul`)
-Lin growEntry(const PExp& pot);                                  ///< `1 - pot <= 0` (Lean `growEntry`)
-Lin ghostLow(const PExp& pot, std::size_t j);
-Lin upLo(const PExp& pot, std::size_t j, std::int64_t k);                       ///< `k - pot - gamma_j <= 0` (Lean `upLo`)
-Lin upHi(const PExp& pot, std::size_t j, std::int64_t k, std::int64_t extra);   ///< `pot + gamma_j - k + extra <= 0` (Lean `upHi`)                    ///< `gamma_j - pot <= 0` (Lean `ghostLow`)
-Lin ghostGrow(const PExp& pot, std::size_t j, std::uint64_t b);  ///< `b*gamma_j - pot <= 0` (Lean `ghostGrow`)
-/// floor(log_b n) and the iterations of a loop whose potential is divided or multiplied by b (Lean
-/// `downIters b 0 k`, `upIters b 0 k`, both equal to this count for c = 0).
+/// floor(log_b n) and the iterations of a loop whose potential, at most k at the entry, is divided by b
+/// (Lean `log_ranking_bound`; multiplied by b up to k: the same for `k / v`).
 std::uint64_t ilog(std::uint64_t b, std::uint64_t n);
 std::uint64_t logIters(std::uint64_t b, std::int64_t k);
 
@@ -238,7 +232,7 @@ Lin quotFactLin(const ArraysC& ac, const QuotRuleC& r);
 /// are the generator's own: since 2026-12-06 the checker has one node for loops with cases,
 /// `whileP`, and the JSON writer turns each of them into it (`asWhileP` in `Cert.cpp`).
 struct Node {
-  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileLog, WhileGrow, WhileUp, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases, Frame, Read, ArrFact, QuotFact } kind = Skip;
+  enum Kind { Skip, Assign, Havoc, HavocC, Seq, Ite, IteEq, While, WhileAnd, WhileNe, WhileNeD, WhileOr, WhileCase, Assume, Weaken, Dead, Call, WhileCases, Frame, Read, ArrFact, QuotFact } kind = Skip;
   /// Frame (certificates with potentials only, Lean `PCmd.frame`): `c1`, then the variables
   /// `keep` put back; `mid` is what is known after `c1`, `post` after the frame.
   std::vector<std::size_t> keep;
@@ -251,7 +245,7 @@ struct Node {
   SB b1, b2;                    // Seq, Ite: bounds of the parts; While: Wb in b1
   Assn inv;                     // While
   PExp pot;                     // While
-  std::uint64_t d = 1;          // While; WhileLog: the base b
+  std::uint64_t d = 1;          // While
   std::int64_t k = 0;           // While: constant part of the entry bound
   std::vector<std::uint64_t> kl; // While: symbolic part of the entry bound (may be empty)
   std::size_t j = 0;            // While
@@ -315,11 +309,6 @@ SB whileBound(std::int64_t k, std::uint64_t d, std::uint64_t w, const SB& wb);
 /// `N (w + a) + c (N k - d N (N-1)/2) + w` with `N = floor(k/d)`; none on overflow.
 std::optional<std::uint64_t> triBound(std::int64_t k, std::uint64_t d, std::uint64_t w,
                                       std::uint64_t a, std::uint64_t c);
-/// The bound of an amortised loop whose iterations cost more as the potential falls (Lean
-/// `upOk`, node `whileUp`): body bound `a + c * gamma_j` with `gamma_j = k - pot` before the
-/// body: `N (w + a) + c (N k - d N (N+1)/2) + w` with `N = floor(k/d)`; none on overflow.
-std::optional<std::uint64_t> upBound(std::int64_t k, std::uint64_t d, std::uint64_t w,
-                                     std::uint64_t a, std::uint64_t c);
 SB whileBoundSym(std::int64_t k, const std::vector<std::uint64_t>& kl, std::uint64_t d,
                  std::uint64_t w, std::uint64_t wb);
 

@@ -249,16 +249,6 @@ partial def parseCmd (j : Json) : Except String ACmd := do
         (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k") (← optNatList j "kl")
         (← getNat j "j") (← parseFarkas (← field j "posCert")) (← getSB j "Wb")
         (← parseCmd (← field j "body")))
-  | "whileGeo" =>
-      pure (.whileGeo (← (← field j "up").getBool?) (← getNat j "w") (← parseArr j "gs" parsePExp)
-        (← parseArr j "inv" parseLin) (← parsePExp (← field j "pot")) (← getNat j "a")
-        (← getNat j "c") (← getInt j "k") (← getNat j "j") (← parseFarkas (← field j "cert"))
-        (← getSB j "Wb") (← parseCmd (← field j "body")))
-  | "whileUp" =>
-      pure (.whileUp (← getNat j "w") (← parseArr j "gs" parsePExp) (← parseArr j "inv" parseLin)
-        (← parsePExp (← field j "pot")) (← getNat j "d") (← getInt j "k")
-        (← getNat j "j") (← parseFarkas (← field j "posCert")) (← getSB j "Wb")
-        (← parseCmd (← field j "body")))
   | "whileP" =>
       pure (.whileP (← getNat j "w")
         (← parseArr j "test" (fun v => arrOf v "a conjunction of atoms" parseAtom))
@@ -422,8 +412,7 @@ partial def assumesJ : JStmt → List (List MCond)
 partial def assumesA : ACmd → List (List PExp)
   | .assume _ cs => [cs]
   | .seq a _ _ _ b | .ite _ _ _ _ a b | .iteEq _ _ _ _ _ _ a b => assumesA a ++ assumesA b
-  | .while _ _ _ _ _ _ _ _ _ _ b | .whileAnd _ _ _ _ _ _ _ _ _ _ b | .whileGeo _ _ _ _ _ _ _ _ _ _ _ b
-  | .whileUp _ _ _ _ _ _ _ _ _ b
+  | .while _ _ _ _ _ _ _ _ _ _ b | .whileAnd _ _ _ _ _ _ _ _ _ _ b
   | .whileP _ _ _ _ _ _ _ _ _ _ _ _ _ b | .weaken _ _ _ _ _ b | .dead _ b | .frame _ b => assumesA b
   | _ => []
 
@@ -934,20 +923,6 @@ partial def showCmd (vars : List String) (ind : String) : ACmd → String
       s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
       s!"    [test cost {w}; invariant {showAssn vars inv}; potential " ++
       s!"({showAffine vars pot.sv [] pot.c})/{d} <= ({showAffine [] [] (kl.map Int.ofNat) k})/{d}; γ{j}; body bound {showSB Wb}]\n" ++
-      showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
-  | .whileGeo up w gs inv pot a c k j _ Wb body =>
-      s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
-      s!"    [test cost {w}; invariant {showAssn vars inv}; " ++
-      (if up then
-        s!"growing potential 1 <= {showAffine vars pot.sv [] pot.c} <= {k} under the test, at least {a}*p + {c} after an iteration ({upIters a c k} iterations)"
-      else
-        s!"shrinking potential {showAffine vars pot.sv [] pot.c} <= {k}, a*p' + c <= p with a = {a}, c = {c} ({downIters a c k} iterations)") ++
-      s!"; γ{j}; body bound {showSB Wb}]\n" ++
-      showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
-  | .whileUp w gs inv pot d k j _ Wb body =>
-      s!"{ind}while ({" && ".intercalate (gs.map fun g => showAffine vars g.sv [] g.c ++ " <= 0")}) \{" ++
-      s!"    [test cost {w}; invariant {showAssn vars inv}; potential " ++
-      s!"({showAffine vars pot.sv [] pot.c})/{d} <= {k}/{d}; γ{j} = {k} - ({showAffine vars pot.sv [] pot.c}); body bound {showSB Wb}]\n" ++
       showCmd vars (ind ++ "  ") body ++ s!"{ind}}\n"
   | .whileP w test inv cases d k kl j _ _ _ _ Wb body =>
       let atom := fun (a : Atom) => match a with

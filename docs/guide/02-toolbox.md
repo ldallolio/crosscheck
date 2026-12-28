@@ -120,9 +120,10 @@ loose (1000 for `x = 1000`). The real number of iterations is `⌊log₂ x⌋ + 
 also proves a **logarithmic potential** rule (`log_ranking_bound`): if a natural-number
 quantity is at least divided by `b ≥ 2` at every iteration, the loop runs at most
 `⌊log_b V⌋ + 1` times. The plugin uses it for loops that divide or multiply a counter by a
-constant (certificate node `whileGeo`). The checker's rule is a little more general: each
-iteration may also subtract a constant (`a·V' + c ≤ V`), or, for a growing value, add one
-(`V' ≥ a·V + c`, as a heap index `i = 2i + 1`).
+constant. In certificates, logarithms are *terms of a potential*: `6·log₁₀(10 n)` pays for a loop
+that divides `n` by 10, because each division takes exactly one from the logarithm of base 10
+(certificates with potentials and graph certificates; the simpler program certificates keep the
+linear bound).
 
 ![halving loop](img/log-potential.svg)
 
@@ -780,7 +781,8 @@ A function's cost depends on its inputs. The exact cost is a complicated functio
   about twice too large;
 - summing the inner bound over the outer iterations, `Σ i`, gives exactly `n(n−1)/2`
   (green) — the **amortised** bound, which Paper I proves as a rule (`prop:amortised-loop`)
-  and the checker accepts for the two triangular shapes (`triOk`, `whileUp`);
+  and the checker accepts (`triOk` for an inner loop that shrinks with the outer one; certificates with
+  potentials for both shapes);
 - a guess like `5·n` (orange) may look plausible for small `n` but crosses the dots: it is
   **not** an envelope. An envelope must dominate the exact cost for **every** input.
 

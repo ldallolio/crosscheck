@@ -231,21 +231,6 @@ def triOk (w d : Nat) (k : Int) (kl : List Nat) (j : Nat) (Wb B : SB) : Bool :=
   kl.all (· = 0) && (Wb.co.set j 0).all (· = 0) && decide (Wb.q = []) &&
     decide (triBound2 w d Wb.c (ncoeff Wb.co j) k ≤ 2 * (B.c : Int))
 
-/-- **Amortised loops, increasing cost**: twice the bound of a loop with a constant entry
-    bound `k` of `pot`, decrease `d`, test cost `w`, whose body costs at most
-    `a + c·(k - pot)` (`pot` read before the body: the cost grows as the potential falls).
-    With `N = ⌊k/d⌋`, the `m`-th iteration from the end starts with `pot ≥ m·d`, so the loop
-    costs at most `N (w + a) + c (N k - d N (N + 1) / 2) + w`; doubled. -/
-def upBound2 (w d a c : Nat) (k : Int) : Int :=
-  2 * ((((k / d).toNat : Int) + 1) * w + ((k / d).toNat : Int) * a) +
-    c * (2 * ((k / d).toNat : Int) * k - d * ((k / d).toNat : Int) * (((k / d).toNat : Int) + 1))
-
-/-- The bound condition of `whileUp`: the body bound `Wb = a + c·γⱼ` mentions only the
-    loop's logical variable `j` (there `k - pot` before the body). -/
-def upOk (w d : Nat) (k : Int) (j : Nat) (Wb B : SB) : Bool :=
-  (Wb.co.set j 0).all (· = 0) && decide (Wb.q = []) &&
-    decide (upBound2 w d Wb.c (ncoeff Wb.co j) k ≤ 2 * (B.c : Int))
-
 /-- The bound condition of the loop nodes `while` and `whileAnd`: a body bound that does
     not mention `γⱼ` (`loopBoundOk`), or the amortised bound (`triOk`). -/
 def loopOk (w d : Nat) (k : Int) (kl : List Nat) (j : Nat) (Wb B : SB) : Bool :=
@@ -354,22 +339,6 @@ inductive ACmd where
       of a conjunction is not a conjunction). -/
   | whileAnd (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat) (k : Int)
       (kl : List Nat) (j : Nat) (posCert : Nat × List Nat) (Wb : SB) (body : ACmd) : ACmd
-  /-- `while (gs₁ ≤ 0 ∧ … ∧ gsₙ ≤ 0) body` whose potential **shrinks or grows by a factor**
-      (`a ≥ 1`, `c ≥ 0`, `a ≥ 2` or `c ≥ 1`). Shrinking (`up = false`): the test implies
-      `pot ≥ 1`, each iteration gives `a·pot' + c ≤ pot`, and `pot ≤ k` on entry, so the body
-      runs at most `downIters a c k` times (`⌊log_a k⌋ + 1` for `c = 0`). Growing
-      (`up = true`): `pot ≥ 1` on entry, the test implies `pot ≤ k`, and each iteration gives
-      `a·pot + c ≤ pot'`, so at most `upIters a c k` times. `cert` proves `pot ≥ 1` (shrinking)
-      or `pot ≤ k` (growing) from the test. The body bound `Wb` must be constant. -/
-  | whileGeo (up : Bool) (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (a c : Nat)
-      (k : Int) (j : Nat) (cert : Nat × List Nat) (Wb : SB) (body : ACmd)
-  /-- `while (gs) body` with an affine potential `pot / d` bounded by the constant `k` on
-      entry, whose body may cost more as the potential falls: in the body the logical
-      variable `j` is `k - pot` (the potential read before the body), so that a body bound
-      `a + c·γⱼ` pays each iteration by what has been spent before it (an inner loop from
-      `0` to the outer counter). After the loop: as for `whileGeo`. -/
-  | whileUp (w : Nat) (gs : List PExp) (inv : List Lin) (pot : PExp) (d : Nat) (k : Int)
-      (j : Nat) (posCert : Nat × List Nat) (Wb : SB) (body : ACmd) : ACmd
   /-- `while (test) body`, **a loop with cases**: the test is a disjunction of conjunctions of
       atoms (`g ≤ 0`, `a ≠ 0`); the body starts with a tree of tests of weight 0 of shape `sh`
       that picks a case, each case (a leaf) being a `weaken` node around its own copy of the
@@ -422,47 +391,6 @@ structure FunCert where
       `a · ⌊log₂ max(1, γⱼ)⌋`; a call of a function with such terms is refused by `check`. -/
   lgb : List (Nat × Nat) := []
 
-/-- Iterations of `v ↦ ⌊(v - c) / a⌋` from `v` until `v ≤ 0`, with at most `fuel` steps. -/
-def downF : Nat → Nat → Nat → Int → Nat
-  | 0, _, _, _ => 0
-  | f + 1, a, c, v => if v ≤ 0 then 0 else downF f a c ((v - c) / a) + 1
-
-/-- The number of iterations of a loop whose potential, at most `k` on entry, becomes at most
-    `(pot - c) / a` in each iteration (`a ≥ 1`, `c ≥ 0`, `a ≥ 2` or `c ≥ 1`): logarithmic
-    for `a ≥ 2`, linear for `a = 1`. -/
-def downIters (a c : Nat) (k : Int) : Nat := downF k.toNat a c k
-
-/-- Iterations of `v ↦ a·v + c` from `v` while `v ≤ K`, with at most `fuel` steps. -/
-def upF : Nat → Nat → Nat → Int → Int → Nat
-  | 0, _, _, _, _ => 0
-  | f + 1, a, c, K, v => if K < v then 0 else upF f a c K (a * v + c) + 1
-
-/-- The number of iterations of a loop whose potential, at least `1` on entry and at most `K`
-    where the test holds, becomes at least `a·pot + c` in each iteration. -/
-def upIters (a c : Nat) (K : Int) : Nat := upF (K.toNat + 1) a c K 1
-
-/-- `a·pot + c - γⱼ ≤ 0`: after an iteration, `a` times the potential plus `c` is at most its
-    value before (the logical variable `j`). -/
-def ghostAff (pot : PExp) (j : Nat) (a c : Nat) : Lin :=
-  ⟨vsmul a pot.sv, vsmul (-1) (unit j), a * pot.c + c⟩
-
-/-- `a·γⱼ + c - pot ≤ 0`: after an iteration, the potential is at least `a` times its value
-    before it plus `c`. -/
-def ghostUp (pot : PExp) (j : Nat) (a c : Nat) : Lin :=
-  ⟨vsmul (-1) pot.sv, vsmul a (unit j), (c : Int) - pot.c⟩
-
-/-- `1 - pot ≤ 0`. -/
-def growEntry (pot : PExp) : Lin := ⟨vsmul (-1) pot.sv, [], 1 - pot.c⟩
-
-/-- `γⱼ - pot ≤ 0`: the potential is at least its value before the iteration. -/
-def ghostLow (pot : PExp) (j : Nat) : Lin := ⟨vsmul (-1) pot.sv, unit j, -pot.c⟩
-
-/-- What is known after a logarithmic loop: the negated test if there is one test. -/
-def logExit (gs : List PExp) (inv : List Lin) : List Lin :=
-  match gs with
-  | [g] => g.negLin :: inv
-  | _ => inv
-
 /-- `a ≥ 0`, as `-a ≤ 0` (the sign that the invariant of a `whileNe` loop must give). -/
 def nonnegLin (a : PExp) : Lin := ⟨vsmul (-1) a.sv, [], -a.c⟩
 
@@ -473,15 +401,6 @@ def neLin (a : PExp) : Lin := ⟨vsmul (-1) a.sv, [], 1 - a.c⟩
 def neNegLin (a : PExp) : Lin := ⟨a.sv, [], a.c + 1⟩
 
 
-
-/-- `k - pot - γⱼ ≤ 0`: the logical variable `j` is at least `k - pot`. -/
-def upLo (pot : PExp) (j : Nat) (k : Int) : Lin :=
-  ⟨vsmul (-1) pot.sv, vsmul (-1) (unit j), k - pot.c⟩
-
-/-- `pot + γⱼ - k + extra ≤ 0`: with `extra = 0`, `γⱼ` is at most `k - pot`; with
-    `extra = d`, the potential is at least `d` below its value before the iteration. -/
-def upHi (pot : PExp) (j : Nat) (k extra : Int) : Lin :=
-  ⟨pot.sv, unit j, pot.c - k + extra⟩
 
 /-- `pot - γⱼ + extra ≤ 0`, where `γⱼ` is the logical variable `j`. -/
 def ghost (pot : PExp) (j : Nat) (extra : Int) : Lin :=
@@ -509,8 +428,6 @@ def writes (fs : List FunCert) : ACmd → List Nat
   | .iteEq _ _ _ _ _ _ c₁ c₂ => writes fs c₁ ++ writes fs c₂
   | .while _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileAnd _ _ _ _ _ _ _ _ _ _ body => writes fs body
-  | .whileGeo _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
-  | .whileUp _ _ _ _ _ _ _ _ _ body => writes fs body
   | .whileP _ _ _ _ _ _ _ _ _ _ _ _ _ body => writes fs body
   | .weaken _ _ _ _ _ c => writes fs c
   | .dead _ c => writes fs c
@@ -659,30 +576,6 @@ def check (fs : List FunCert) (P : List Lin) : ACmd → SB → List Lin → Bool
       entails1 (gs.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert &&
       check fs (ghost pot j 0 :: (gs.map PExp.toLin ++ inv)) body Wb (ghost pot j d :: inv) &&
       loopOk w d k kl j Wb B
-  | .whileGeo up w gs inv pot a c k j cert Wb body, B, Q =>
-      decide (1 ≤ a) && (decide (2 ≤ a) || decide (1 ≤ c)) &&
-      decide (Q = logExit gs inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) && Wb.co.all (· = 0) && decide (Wb.q = []) &&
-      (if up then
-        decide (P = growEntry pot :: inv) &&
-        entails1 (gs.map PExp.toLin ++ inv) ⟨pot.sv, [], pot.c - k⟩ cert &&
-        check fs (ghostLow pot j :: growEntry pot :: (gs.map PExp.toLin ++ inv)) body Wb
-          (ghostUp pot j a c :: inv) &&
-        SB.le (SB.const (upIters a c k * (w + Wb.c) + w)) B
-      else
-        decide (P = entryLin pot k [] :: inv) &&
-        entails1 (gs.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], 1 - pot.c⟩ cert &&
-        check fs (ghost pot j 0 :: (gs.map PExp.toLin ++ inv)) body Wb (ghostAff pot j a c :: inv) &&
-        SB.le (SB.const (downIters a c k * (w + Wb.c) + w)) B)
-  | .whileUp w gs inv pot d k j posCert Wb body, B, Q =>
-      decide (0 < d) &&
-      decide (P = entryLin pot k [] :: inv) &&
-      decide (Q = logExit gs inv) &&
-      inv.all (fun e => decide (coeff e.lv j = 0)) &&
-      entails1 (gs.map PExp.toLin ++ inv) ⟨vsmul (-1) pot.sv, [], d - pot.c⟩ posCert &&
-      check fs (upLo pot j k :: upHi pot j k 0 :: (gs.map PExp.toLin ++ inv)) body Wb
-        (upHi pot j k d :: inv) &&
-      upOk w d k j Wb B
   | .whileP w test inv cases d k kl j entryInv E exitCerts sh Wb body, B, Q =>
       match dispPaths sh [] body with
       | none => false
