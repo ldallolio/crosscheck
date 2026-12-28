@@ -937,3 +937,8 @@ The retry of deep nests also runs without the inputs' ranges:
 `textbook_ex3` 3,998,994,019,013 to 2,000,001,354,003, within a work limit of its own (`kFreeDeepWork`:
 at that of the other retry `nested_loop` lost 3% more, 16,022,013, for 360 s, and others ran for minutes for
 nothing).
+
+A value that shrinks through a test (2026-12-28): `y = x` in a loop that tests `m x + c <= y`, `m >= 2`,
+gives the logarithm of `y` to the refinement (before, only divisions and multiplications did). TPDB Ex1.04 and
+Ex1.05: linear in `oldx` to `6 + 9 log2(oldx)`, with ranges 4,506 and 9,006 to 87 (the node `whileGeo`: 96).
+A factor of 3 still counts as 2 (base 2 logarithms): 166 against the node's 116.

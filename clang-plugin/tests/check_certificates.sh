@@ -667,6 +667,8 @@ grep -q "^ACCEPTED halvingInLoop: graph certificate.*at most 2654$" "$out/g_grap
   { grep halvingInLoop "$out/g_graph.chk"; echo "halvingInLoop: not 50 rounds of i += 2"; exit 1; }
 grep -q "^ACCEPTED unevenSteps: graph certificate.*at most 80$" "$out/g_graph.chk" ||
   { grep unevenSteps "$out/g_graph.chk"; echo "unevenSteps: not 3 rounds of 3"; exit 1; }
+grep -q "^ACCEPTED halvesByTest: graph certificate.*bound [0-9]* + 9 \* log2(max(1, halvesByTest::last))" "$out/g_graph.chk" ||
+  { grep halvesByTest "$out/g_graph.chk"; echo "halvesByTest: no logarithm"; exit 1; }
 for f in brk cont find both sw nested fallthrough cont_while clip; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_jumps.chk" || { cat "$out/g_jumps.chk"; echo "$f: no graph certificate"; exit 1; }
 done

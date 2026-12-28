@@ -110,6 +110,15 @@ int unevenSteps() {
   return s;
 }
 
+// a value that at least halves by the loop's test: a logarithm of it, for every input (TPDB
+// ChenFlurMukhopadhyay Ex1.05)
+void halvesByTest(int x, int last) {
+  while (x > 0 && 2 * x <= last) {
+    last = x;
+    x = coin();
+  }
+}
+
 // the bit reversal of TACLeBench fft alone: where the function starts, m has no value, and the
 // comparison there has terms over m whose signs nothing decides; their coefficients are 0 without
 // a case per sign, so the search with `64 - i` (the gap of `i < 63` plus what `i += 2` takes from

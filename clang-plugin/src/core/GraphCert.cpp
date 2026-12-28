@@ -2294,6 +2294,31 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         }
       }
     }
+    // a value that shrinks through a test: `y = x` in a loop that tests `m x + c <= y`, `m >= 2`,
+    // `c >= 0` (`while (x > 0 && 2 x <= y) { y = x; x = ...; }`): `log2 y`, at least one less per
+    // iteration (TPDB ChenFlurMukhopadhyay Ex1.04, Ex1.05)
+    for (const GEdgeC& e : gb.es) {
+      if (N > kQuotNodes && !gStride) break;
+      if (e.cmd->kind != Node::Assign || !reached[e.src] || sccSize[scc[e.src]] < 2 || scc[e.src] != scc[e.dst]) continue;
+      const std::size_t y = e.cmd->x;
+      std::size_t x = y, others = 0;
+      for (std::size_t i = 0; i < e.cmd->a.sv.size(); ++i)
+        if (e.cmd->a.sv[i] == 1 && x == y && i != y) x = i;
+        else if (e.cmd->a.sv[i] != 0) ++others;
+      if (x == y || others || e.cmd->a.c != 0) continue;
+      for (const GEdgeC& t : gb.es) {
+        if (t.cmd->kind != Node::Assume || !reached[t.src] || scc[t.src] != scc[e.src] || scc[t.dst] != scc[e.src]) continue;
+        for (const PExp& g : t.cmd->gs) {
+          bool halves = coeff(g.sv, y) == -1 && coeff(g.sv, x) >= 2 && g.c >= 0;
+          for (std::size_t i = 0; i < g.sv.size() && halves; ++i) halves = i == x || i == y || g.sv[i] == 0;
+          const std::pair<Lin, Lin> l{Lin{unitVec(y), {}, 0}, Lin{{}, {}, 1}};
+          if (!halves || logTerms.size() >= 6 || std::find(logTerms.begin(), logTerms.end(), l) != logTerms.end()) continue;
+          logTerms.push_back(l);
+          if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+            std::fprintf(stderr, "[graph] logarithm of a value that shrinks through a test: %s\n", linString(l.first, {}).c_str());
+        }
+      }
+    }
   }
   // and a loop's test under a geometric step `x = a x` (a >= 2; also `x = y` after
   // `y = a x` in the loop): the costs of a loop whose body costs about `x` add up to at most
