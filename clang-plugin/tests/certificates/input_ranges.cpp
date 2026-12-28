@@ -67,3 +67,14 @@ CROSSCHECK_REALTIME void fourDeep(CROSSCHECK_RANGE(-1000, 1000) int m) {
         for (int l = 1; l <= k; l++) {
         }
 }
+// steps by a variable that stays at least 73 (after TPDB Benghazi): the potential
+// over `x + 73`, at most 14 rounds (one per unit of `x`, 9,014, before)
+CROSSCHECK_REALTIME void largeSteps(CROSSCHECK_RANGE(-1000, 1000) int x) {
+  int d = 73, e = 74;
+  while (x >= 0) {
+    x -= d;
+    int old = d;
+    d = e + 1;
+    e = old + 1;
+  }
+}

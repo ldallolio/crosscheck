@@ -1962,6 +1962,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   Assn candsPairs;
   bool retryPairs = false, pairsUseless = false;
   std::map<std::size_t, Assn> firstInv;  // node -> invariant of the first attempt without copies
+  std::map<std::size_t, Assn> lastInv;   // the same of the last one (with the pairs too)
   {
     auto capped = [&](const Assn& first) {
       Assn own;
@@ -2929,6 +2930,11 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     // pairs) only if one of them is kept inside a loop where the first attempt did not imply it
     bool plain = true;
     for (const auto& p : preds) plain = plain && p.empty();
+    if (plain) {
+      lastInv.clear();
+      for (std::size_t k = 0; k < C; ++k)
+        if (live[k]) lastInv[srcOf[k]] = inv[k];
+    }
     if (!retryPairs && plain)
       for (std::size_t k = 0; k < C; ++k)
         if (live[k]) firstInv[srcOf[k]] = inv[k];
@@ -4034,10 +4040,69 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     }
     return r0;
   };
+  // Loops whose tests' gaps fall by a variable amount that the invariants found keep above a constant
+  // (`x -= d` with `d >= 73`): the gap plus the least that one iteration takes from it, less one
+  // (`x + 73` for `x >= 0`), as `fallTerms` does for constant steps; a search of its own, kept when lower
+  auto withVariableFalls = [&](GraphCertResult r0) -> GraphCertResult {
+    std::vector<Lin> terms;
+    std::vector<int> depths;
+    for (const GEdgeC& t : gb.es) {
+      if (t.cmd->kind != Node::Assume || !reached[t.src] || sccSize[scc[t.src]] < 2 || scc[t.src] != scc[t.dst]) continue;
+      for (const PExp& g : t.cmd->gs) {
+        std::int64_t d = 0;
+        bool ok = true, variable = false;
+        std::set<std::size_t> seenX;
+        for (const GEdgeC& e : gb.es) {
+          if (!reached[e.src] || scc[e.src] != scc[t.src] || scc[e.dst] != scc[t.src] || e.cmd->kind != Node::Assign) continue;
+          const std::int64_t cx = coeff(g.sv, e.cmd->x);
+          if (cx == 0) continue;
+          const auto inv = lastInv.find(e.src);
+          if (coeff(e.cmd->a.sv, e.cmd->x) != 1 || !seenX.insert(e.cmd->x).second || inv == lastInv.end()) { ok = false; break; }
+          // what the assignment adds to the gap `1 - g`, at most
+          const Lin by{vsmul(-cx, vadd(e.cmd->a.sv, vsmul(-1, unitVec(e.cmd->x)))), {}, -cx * e.cmd->a.c};
+          const bool constant = std::all_of(by.sv.begin(), by.sv.end(), [](std::int64_t v) { return v == 0; });
+          const std::optional<std::int64_t> most = constant ? std::optional<std::int64_t>(by.c) : supLin(inv->second, by);
+          if (!most || *most < -(std::int64_t(1) << 31) || *most > (std::int64_t(1) << 31)) { ok = false; break; }
+          variable = variable || !constant;
+          d += *most;
+        }
+        if (!ok || !variable || d > -2 || terms.size() >= kStepTerms) continue;
+        const Lin u{vsmul(-1, g.sv), {}, -g.c - d};
+        if (std::find(terms.begin(), terms.end(), u) != terms.end()) continue;
+        terms.push_back(u), depths.push_back(std::max(0, edgeDepth[static_cast<std::size_t>(&t - gb.es.data())] - 1));
+      }
+    }
+    if (terms.empty() || searchClockStops() != stops0) return r0;
+    const std::vector<Lin> usual = fallTerms;
+    const std::vector<int> usualDepths = fallDepths;
+    fallTerms.insert(fallTerms.begin(), terms.begin(), terms.end());
+    fallDepths.insert(fallDepths.begin(), depths.begin(), depths.end());
+    withFall = true;
+    // (also with terms paid by any larger term: `x - d + 73` by `x + 73`, with 73 of credit)
+    for (const bool larger : {false, true}) {
+      std::string w;
+      std::optional<GraphCertResult> r;
+      {
+        LoopConstsScope scope;
+        std::optional<DominanceScope> dom;
+        if (larger) dom.emplace();
+        r = attempt(none, w, true);
+      }
+      const bool lower = r && betterThan(r0, *r);
+      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+        for (const Lin& u : terms)
+          std::fprintf(stderr, "[graph] the least fall of a gap%s: %s: %s\n", larger ? ", larger terms" : "",
+                       linString(u, {}).c_str(), !r ? w.c_str() : lower ? "kept" : "not lower");
+      if (lower) r0 = std::move(*r);
+    }
+    withFall = false;
+    fallTerms = usual, fallDepths = usualDepths;
+    return r0;
+  };
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)
-  if (auto r = attempt(none, w0, withPairs != 0)) return withLargePairs(withLinear(refine(std::move(*r))));
+  if (auto r = attempt(none, w0, withPairs != 0)) return withLargePairs(withLinear(withVariableFalls(refine(std::move(*r)))));
   // the retry with size terms: the first attempt only (on functions that fail, the later ones cost)
   if (gSizeTerms) return fail(w0);
   if (pairsUseless) break;

@@ -942,3 +942,10 @@ A value that shrinks through a test (2026-12-28): `y = x` in a loop that tests `
 gives the logarithm of `y` to the refinement (before, only divisions and multiplications did). TPDB Ex1.04 and
 Ex1.05: linear in `oldx` to `6 + 9 log2(oldx)`, with ranges 4,506 and 9,006 to 87 (the node `whileGeo`: 96).
 A factor of 3 still counts as 2 (base 2 logarithms): 166 against the node's 116.
+
+Steps by a variable that stays large (2026-12-28, `withVariableFalls` in `GraphCert.cpp`): the gap of a test
+plus the least that a round takes from it, from the invariants found (`supLin`), less one: `x + 73` under
+`x -= d`, `d >= 73`. A search of its own, then again with terms paid by any larger term, kept when lower. TPDB
+Benghazi with ranges 8,366 to 138 (the older engine 131), ATVA2013-Fig1 6,010 to 271 (268); for all inputs
+`6 x` to `x` and `9 x` to `2 x` (not `x / 23`: the credits of the larger terms are whole). MenloPark
+(`2 y - z = 199` gives `y >= 99`) gets the term, but nothing lower with ranges: open.
