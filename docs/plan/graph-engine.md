@@ -956,3 +956,11 @@ two limits (`n <= m`, the difference of two tests whose written part is constant
 linear search minimizing each term's largest value under the ranges. Ten programs, none lower. Probable
 reason, to check first: with many open signs a term is paid only by terms with the same linear part, never by
 a constant, so `max(n, m)` costs `n + m` again.
+
+Where the older nodes still win (2026-12-28, runs gcov200 and gcovr200; bounds without a number compared with every
+logical variable at 1,000):
+- `whileGeo`, in 18 certificates: lower than the graph's in one, test `digits` (35 against 39: a division by 10 counts
+  as one by 8, logarithms being base 2; at worst a factor `log2 3 = 1.58`, for steps of 3);
+- `whileUp`, in 19: lower in ten, eight of them by about 0.2% (`2 n^2 + 13 n` against `2 n^2 + 9 n`: TPDB Fig1, Fig9a,
+  `jama_ex2`, `textbook_ex2`, `perfect`, `perfect1`, tests `upBy`, `divisors`), and by a factor of 2 in `textbook_ex3` and
+  its copy `fourDeep` (`2 m^4` against `m^4`: products of four loop terms).
