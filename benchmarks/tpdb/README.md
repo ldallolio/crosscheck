@@ -203,6 +203,25 @@ the other tools do not assume. Stored: `results/koat2/`, `results/cofloco/` (one
 
 ## Certificates (2026-11-14, program certificates)
 
+On 2026-12-28 (GitHub Actions run, after the nodes `whileGeo` and `whileUp` were retired): 264 of 294 with
+a program certificate (160 summaries, 104 constants), 215 validated with `--minic`, none failing, 49 not
+exported (a loop test that is not a conjunction of comparisons 29, a call in a loop test 14, an assignment in
+a loop test 3, a call in a test 2, a `do` loop with a `break` of its own 1). Programs by checker node: `while` 184,
+`whileAnd` 76, `assume` 36, `whileP` 27. The 30 without one: potential unbounded on entry 15, not shown positive
+7, decrease not proved 4, a potential per case with an early exit or an update in the test 2, a loop that no path
+enters 1, an assignment in a test 1. The five more than on 2026-12-25 are logarithmic loops outside the retired
+node's conditions, now with a linear bound.
+
+In some format **289 of the 294 are certified**, and 330 of all 553 programs (graph certificates alone: 322).
+The five others: `complex` (two versions), `nd_loop`, `CPU2006_Perl_scan_vstring`, `cBench_send_tree`.
+
+**Without ranges, 316 programs are certified for all inputs** in some format: 218 by program certificates, 302
+with those with potentials, 311 by graph certificates alone. KoAT2 or CoFloCo bound 305 (288 and 264): both sides
+283, only CrossCheck 33, only the tools 22. By class (the lowest degree of the formats): `O(1)` 18, `O(log n)` 3, `O(n)`
+219, `O(n^2)` 69, higher 7 (4 exponential). Against the lower of the two tools' degrees, on the 278 programs where
+both are known: the same on 259, lower on 11, higher on 8 (`amir1`, `Ex1.03`, `MinusBuiltIn`, `PastaB4`, `svcomp_b.04`,
+`Loopus2015_big`, `Loopus2015_original`, `CPU2006_XNU`).
+
 On 2026-12-25 (GitHub Actions run, after the node `whileSz` was retired and assumptions
 entered the mini-C source): 259 of 294 with a program certificate (159 summaries, 100
 constants), 214 validated with `--minic`, none failing, 45 not exported (a loop test that is

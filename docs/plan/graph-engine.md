@@ -979,3 +979,8 @@ The gaps of the two nodes closed (2026-12-28):
   Fig1, Fig9a, `perfect`, `perfect1`. Both new attempts run only to lower a bound found (TPDB NO_04 has
   none: 657 s); the second within 2e9 of work and 30 s: those that succeed take at most 4 s, and one stalled for
   300 s at 1.75e9 (Ex3.09).
+
+`whileGeo` and `whileUp` retired (2026-12-28). The graph search depends on the program it is given: a function whose
+certificate used one of these nodes was lowered a second time for the search for potentials, and the hints came
+from there. Without that second lowering `butterflies` went from 149,327 to 25,174,010 and `twoNests` from 8,277 to 25,990;
+it is kept for loops with a logarithmic potential (`Node::again`).

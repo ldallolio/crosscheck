@@ -9,7 +9,7 @@
 set -eu
 tool=$1; checker=$2; dirs=$3; inc=$4; shift 4
 out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$out"' EXIT
 IFS_OLD=$IFS; IFS=:
 for d in $dirs; do
   IFS=$IFS_OLD
@@ -24,6 +24,28 @@ for d in $dirs; do
 done
 IFS=$IFS_OLD
 "$checker" "$out"/*.json | tee "$out/result.txt"
+# The runs that also make graph certificates take most of the time: started here, in parallel, and
+# waited for where their output is checked (`graph_done NAME`). `graph_run NAME SOURCE [options]` writes
+# $out/gp_NAME.json and $out/g_NAME.json.
+certs=$(dirname "$0")/certificates
+graph_pids=""
+graph_run() {
+  name=$1; src=$2; opts=$3; shift 3
+  "$tool" --all $opts --opt=minic --opt=pot-certificates="$out/gp_$name.json" \
+    --opt=graph-certificates="$out/g_$name.json" "$certs/$src.cpp" -- -std=c++20 -I"$inc" "$@" >/dev/null 2>&1 &
+  graph_pids="$graph_pids $name:$!"
+}
+graph_done() {
+  for np in $graph_pids; do
+    if [ "${np%%:*}" = "$1" ]; then wait "${np#*:}" || true; fi
+  done
+}
+for f in graph jumps loop_tests triangular; do graph_run "$f" "$f" --opt=symbolic "$@"; done
+graph_run log logarithmic "" "$@"
+graph_run rng input_ranges "" "$@"
+graph_run str strides "" "$@"
+graph_run arr arrays "" "$@"
+graph_run rec recursion --opt=symbolic "$@"
 accepted=$(grep -c '^ACCEPTED' "$out/result.txt" || true)
 if grep -q '^REJECTED\|^PROGRAM.*REJECTED' "$out/result.txt"; then echo "a certificate was rejected"; exit 1; fi
 if [ "$accepted" -lt "${MIN_CERTIFICATES:-15}" ]; then echo "only $accepted certificates"; exit 1; fi
@@ -612,9 +634,7 @@ done
 # source node changed, a case tree dropped, a fact added to a copy's invariant, the source changed,
 # the divisor of meet doubled or 0.
 for f in graph jumps loop_tests triangular; do
-  "$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/g_$f.pot.json" \
-    --opt=graph-certificates="$out/g_$f.json" "$(dirname "$0")/certificates/$f.cpp" -- -std=c++20 -I"$inc" "$@" \
-    >/dev/null 2>&1 || true
+  graph_done "$f"
   "$checker" "$out/g_$f.json" >"$out/g_$f.chk" || { cat "$out/g_$f.chk"; echo "a graph certificate of $f rejected"; exit 1; }
 done
 for f in dirloop flagged sum seqLoops gcd siftAll minimum halvingInLoop unevenSteps bitReverse twoNests bsearch shiftOnly callShift stepNest; do
@@ -719,9 +739,7 @@ done
 # the logarithm of a quotient. Must be rejected: a shift `down k` one larger (frees more than the
 # division gives), a `bound m` one smaller (the number below the logarithm's largest value), the
 # shift of a `down` over denominators one larger, the denominators removed.
-"$tool" --all --opt=minic --opt=pot-certificates="$out/glog.pot.json" \
-  --opt=graph-certificates="$out/g_log.json" "$(dirname "$0")/certificates/logarithmic.cpp" -- -std=c++20 -I"$inc" "$@" \
-  >/dev/null 2>&1 || true
+graph_done log
 "$checker" "$out/g_log.json" >"$out/g_log.chk" || { cat "$out/g_log.chk"; echo "a graph certificate of logarithmic.cpp rejected"; exit 1; }
 grep -q "^ACCEPTED halvings: graph certificate.*log2(" "$out/g_log.chk" ||
   { cat "$out/g_log.chk"; echo "halvings: no logarithmic graph certificate"; exit 1; }
@@ -806,9 +824,7 @@ done
 
 # Inputs with ranges (input_ranges.cpp): bounds over the inputs with their numbers under the ranges.
 # Must be rejected: the number lowered, the ranges taken out of the precondition.
-"$tool" --all --opt=minic --opt=pot-certificates="$out/rng.pot.json" \
-  --opt=graph-certificates="$out/g_rng.json" "$(dirname "$0")/certificates/input_ranges.cpp" -- -std=c++20 -I"$inc" "$@" \
-  >/dev/null 2>&1 || true
+graph_done rng
 "$checker" "$out/g_rng.json" >"$out/g_rng.chk" || { cat "$out/g_rng.chk"; echo "a graph certificate of input_ranges.cpp rejected"; exit 1; }
 python3 - "$out" <<'PY'
 import copy, json, re, sys
@@ -836,9 +852,7 @@ done
 # far below what a constant step gives. Must be rejected: the bound lowered, the rule of one step
 # claiming one more iteration, a quotient's denominator or numerator changed, the quotients taken for
 # elements of an array, the facts removed.
-"$tool" --all --opt=minic --opt=pot-certificates="$out/str.pot.json" \
-  --opt=graph-certificates="$out/g_str.json" "$(dirname "$0")/certificates/strides.cpp" -- -std=c++20 -I"$inc" "$@" \
-  >/dev/null 2>&1 || true
+graph_done str
 "$checker" "$out/g_str.json" >"$out/g_str.chk" || { cat "$out/g_str.chk"; echo "a graph certificate of strides.cpp rejected"; exit 1; }
 python3 - "$out" <<'PY'
 import json, re, sys
@@ -884,9 +898,7 @@ done
 # `MiniC.graphValidated_sound`): spmv, rows and clearRows of arrays.cpp accepted. Must be rejected:
 # a property of the arrays removed (the bound needs `rowStart[j] <= nnz`), the arrays removed, a
 # cell moved to another index.
-"$tool" --all --opt=minic --opt=pot-certificates="$out/garr.pot.json" \
-  --opt=graph-certificates="$out/g_arr.json" "$(dirname "$0")/certificates/arrays.cpp" -- -std=c++20 -I"$inc" "$@" \
-  >/dev/null 2>&1 || true
+graph_done arr
 "$checker" "$out/g_arr.json" >"$out/g_arr.chk" || { cat "$out/g_arr.chk"; echo "a graph certificate of arrays.cpp rejected"; exit 1; }
 for f in spmv rows clearRows; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_arr.chk" || { cat "$out/g_arr.chk"; echo "$f: no graph certificate"; exit 1; }
@@ -917,9 +929,7 @@ done
 # constant), a lower summary bound, a group with a member missing (odd without even), a graph
 # bound above the summary's, and rangeSort's divisor (2: its bound is twice its summary's) changed
 # to 1 or 3.
-"$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/grec.pot.json" \
-  --opt=graph-certificates="$out/g_rec.json" "$(dirname "$0")/certificates/recursion.cpp" -- -std=c++20 -I"$inc" "$@" \
-  >/dev/null 2>&1 || true
+graph_done rec
 "$checker" "$out/g_rec.json" >"$out/g_rec.chk" || { cat "$out/g_rec.chk"; echo "a graph certificate of recursion.cpp rejected"; exit 1; }
 for f in fac sumto walk poll even odd ping pong split sorter rangeDown rangeSort splitLoop lastRound bits; do
   grep -q "^ACCEPTED $f: graph certificate.*(recursive group of" "$out/g_rec.chk" || { cat "$out/g_rec.chk"; echo "$f: no recursive graph certificate"; exit 1; }

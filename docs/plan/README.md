@@ -521,6 +521,11 @@ certify the network with exact numbers, not its floating-point computation; this
 
 ## Other directions, by expected effect on the comparisons
 
+- **`*p++` inside an expression** (found 2026-12-28): since pointers to objects are tracked as addresses (2026-12-10),
+  such an update is an assignment to a tracked variable, which the program certificates refuse; eight functions of
+  TACLeBench's sequential programs lost their certificate (`adpcm_enc` 2, `g723_enc` 5, `mpeg2` 1). Either lower the
+  update before or after the statement, as for `a = ++b`, or leave out a pointer that no test or potential reads.
+
 - **Across calls** (Infer bounds 25 more TACLeBench functions): summaries in the parameters.
 - **Machine code**: 278 of 403 kernel loops certified (Clang, both assumptions); the others are
   grouped by `benchmarks/cycles/classify_loops.py` (exit on a value returned by a call 22, on

@@ -83,17 +83,20 @@ the certificate fragment (see `docs/certificate-format.md`), and with
 checker on them and fails if one is rejected.
 
 **164 of the 165 bounded functions** get a certificate, **all accepted by the checker**
-(2026-12-01, GitHub Actions run), including the entry functions `<kernel>_main` of 12 kernels. 145 certified
+(2026-12-28, GitHub Actions run), including the entry functions `<kernel>_main` of 12 kernels. 143 certified
 bounds equal the plugin's bound and 18 are lower (15 before 2026-12-01: since the checker's
 Farkas test rounds over the integers, `binarysearch_binary_search` is certified with 202
 units instead of 384, its callers with it): forward assertions show that an expensive
 branch cannot follow an earlier test (`__kernel_cosf` and its callers, in four kernels),
 the iteration that leaves `bsort`'s loop by `break` is counted without the increment, and
-the triangular nests of `ludcmp_main` are amortised (Paper I `prop:amortised-loop`: 3,474
-instead of 4,903, and `main` 4,643 instead of 6,072), and `ludcmp_test` (a nest three deep
-over a parameter: a constant bound for all its inputs, 11,713,849, as a bound in the
-parameters would be cubic); 1 is larger (`pm_init_data`: a `?:` that calls a function in
-each arm). Not certified: an assignment inside an expression (`bitcount_bit_shifter`).
+the triangular nests of `ludcmp_main` are amortised (Paper I `prop:amortised-loop`: 3,674
+instead of 4,903, and `main` 4,843 instead of 6,072; until 2026-12-28, with the node `whileUp`, 3,474 and 4,643;
+graph certificates: 2,088 and 3,257), and `ludcmp_test` (a nest three deep
+over a parameter: a constant bound for all its inputs, 11,810,869, as a bound in the
+parameters would be cubic); 3 are larger: `pm_init_data` (a `?:` that calls a function in
+each arm), and `fft_bit_reduct` with its caller `fft_main` (a doubling loop: a linear bound in the program
+certificate since the node `whileGeo` was retired on 2026-12-28, 25,231,899,151 against 271,351,275; graph
+certificate 10,377,331). Not certified: an assignment inside an expression (`bitcount_bit_shifter`).
 `ludcmp_main` calls `ludcmp_test` with 5: the generator inlines a callee whose certified
 bound is a constant above the analyser's bound of the call in its context, and keeps the
 lower (before 2026-11-30 it used the constant summary, 11,713,853).
@@ -134,6 +137,13 @@ whose second call `isqrt_usqrt(isqrt_l, ...)` has an argument, a global, without
 so that the callee's summary could not be used, and `ludcmp_main`, whose callee's summary is
 the constant bound above); the inlined code uses the callee's own variables, so it is the
 callee's certified body, which the checker accepts for the call (`MiniC.vmatch_equiv`).
+
+Sequential and application programs, 2026-12-28 (GitHub Actions run): 222 of 263 certified, all accepted (200
+equal to the analyser's bound, 14 lower), 194 validated, none failing, 28 not exported (divisions or shifts
+outside the modelled forms 9, calls of functions without an entry 9, variables of narrow types 9, a table read 1).
+Eight functions certified on 2026-12-07 no longer are (`adpcm_enc` 2, `g723_enc` 5, `mpeg2` 1): since pointers are
+tracked as addresses (2026-12-10), `*p++` inside an expression is an assignment to a tracked variable, which the
+generator refuses there (open, `docs/plan/README.md`). The figures of 2026-12-01 to 2026-12-04:
 
 Sequential and application programs (`--category sequential --category app`, 2026-12-01):
 tables unchanged; 230 of 263 certified, all accepted (228 on 2026-11-30, with the size limit

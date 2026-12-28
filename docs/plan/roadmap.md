@@ -68,12 +68,14 @@ remaining clock becomes a work limit with a clock only as a backstop that never 
 regression; the regression fails if the clock log is not empty.
 Exit: two regression runs under different load give identical certificates.
 
-**A5. Retire.** One node at a time, smallest group first (`whileSz`, done on 2026-12-25; `whileGeo`, `whileUp`, then
-`whileP`, `whileAnd`, `while`): generator stops writing it, the regression shows nothing lost,
+**A5. Retire.** One node at a time: `whileSz` (2026-12-25), `whileGeo` and `whileUp` (2026-12-28, the author's
+decision, four TPDB programs at most 0.2% higher; a loop that halves or doubles a value has a linear bound in its program
+certificate). Next `whileP`, `whileAnd`, `while`: generator stops writing it, the regression shows nothing lost,
 then the Lean node, its soundness case, its examples, Table 1, `formalization.yaml`,
-`docs/certificate-format.md` and the schema go in the same change. Program certificates remain
-as a format only if something still needs them (contracts, the Rust front-end); decide at the
-end with figures.
+`docs/certificate-format.md` and the schema go in the same change. First the remaining gaps (`aaron3` with ranges
+without a graph certificate when last listed, MenloPark, `simple_single_2`) and the decision whether program
+certificates remain for contracts and the Rust front-end; then Papers I and II are rewritten around graph
+certificates, before any new arXiv version (agreed with the author on 2026-12-28).
 
 ## Phase B. Generalize the engine
 
