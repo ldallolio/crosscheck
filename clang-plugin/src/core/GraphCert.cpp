@@ -1082,33 +1082,29 @@ constexpr std::size_t kSplits = 6;  ///< predicates tried for the copies of a lo
 constexpr std::size_t kRefinePreds = 4;   ///< predicates of the refinement for precision, in all
 constexpr std::size_t kRefineNodes = 64;  ///< nodes copied by the refinement for precision, in all
 
-/// The value of a potential with every variable at `v`; none for terms other than `max(0, e)`,
-/// polynomial and logarithmic ones (only to choose between two certificates)
-/// `p` with every variable at `v` times its weight (`wsv` for program variables, `wlv` for logical
-/// ones, 1 where none is given).
-std::optional<long double> potAt(const Pot& p, long double v, const std::vector<long double>& wsv = {},
-                                 const std::vector<long double>& wlv = {}) {
-  if (!p.hi.empty() || !p.ex.empty() || !p.mo.empty()) return std::nullopt;
-  auto lin = [&](const Lin& e) {
-    long double r = static_cast<long double>(e.c);
-    for (std::size_t i = 0; i < e.sv.size(); ++i)
-      r += static_cast<long double>(e.sv[i]) * v * (i < wsv.size() ? wsv[i] : 1);
-    for (std::size_t i = 0; i < e.lv.size(); ++i)
-      r += static_cast<long double>(e.lv[i]) * v * (i < wlv.size() ? wlv[i] : 1);
-    return r;
+/// A bound as text (debugging): `x3` a program variable, `g0` a logical one
+std::string boundText(const Pot& p, std::uint64_t scale) {
+  auto lin = [](const Lin& e) {
+    std::string s;
+    auto add = [&](std::int64_t c, const std::string& v) {
+      if (c == 0) return;
+      s += (s.empty() ? c < 0 ? "-" : "" : c < 0 ? " - " : " + ");
+      const std::string a = std::to_string(c < 0 ? -static_cast<__int128>(c) > INT64_MAX ? INT64_MAX : -c : c);
+      s += v.empty() ? a : a == "1" ? v : a + " " + v;
+    };
+    for (std::size_t i = 0; i < e.sv.size(); ++i) add(e.sv[i], "x" + std::to_string(i));
+    for (std::size_t i = 0; i < e.lv.size(); ++i) add(e.lv[i], "g" + std::to_string(i));
+    add(e.c, "");
+    return "(" + (s.empty() ? "0" : s) + ")";
   };
-  long double r = static_cast<long double>(p.k);
-  for (const Lin& e : p.es) r += std::max<long double>(0, lin(e));
+  std::string s = std::to_string(p.k);
+  for (const Lin& e : p.es) s += " + " + lin(e);
   for (const auto& [q, ls] : p.po) {
-    long double t = static_cast<long double>(q);
-    for (const Lin& e : ls) t *= std::max<long double>(0, lin(e));
-    r += t;
+    s += " + " + std::to_string(q);
+    for (const Lin& e : ls) s += lin(e);
   }
-  for (const LgTermC& t : p.lg)
-    r += static_cast<long double>(t.q) *
-         std::floor(std::log2(std::max<long double>(1, std::floor(std::max<long double>(0, lin(t.e)) /
-                                                                      std::max<long double>(1, lin(t.d))))));
-  return r;
+  for (const LgTermC& t : p.lg) s += " + " + std::to_string(t.q) + " log(" + lin(t.e) + "/" + lin(t.d) + ")";
+  return scale == 1 ? s : "[" + s + "] / " + std::to_string(scale);
 }
 
 /// The variables a command may write: none if it may write any (a call without a summary)
@@ -1182,6 +1178,9 @@ thread_local bool gHasLoop = false;
 /// Of all the linear programs of such a retry: iterations times nonzeros (`WideScope`; TPDB
 /// nested_loop needs 1.36e11, the others at most 2.9e10).
 constexpr double kWideWork = 1.5e11;
+/// of the retry of deep nests without the inputs' ranges: `textbook_ex3` needs 3.1e9; at `kWideWork` others
+/// ran for minutes for little (`nested_loop` 360 s for 3%, `nestedLoop` 529 s for nothing)
+constexpr double kFreeDeepWork = 1e10;
 constexpr std::uint64_t kPartUnits = 201600;  ///< the divisor of the parts in these retries
 }  // namespace
 
@@ -1281,11 +1280,12 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // cheaper-looking terms than the inputs): again without them, the number then proved under them.
   // Kept when lower; only the first attempt when there is a certificate already (the later ones, for
   // functions without any, are long).
-  if (!rec && (!arrays || arrays->empty()) && !onlyS && !onlyD && gHasLoop && !std::getenv("CROSSCHECK_NO_RANGE_FREE")) {
-    Assn weaker;
-    for (const Lin& e : pre)
-      if (!isRangeFact(e)) weaker.push_back(e);
-    if (weaker.size() < pre.size()) {
+  Assn weaker;
+  for (const Lin& e : pre)
+    if (!isRangeFact(e)) weaker.push_back(e);
+  const bool rangeFree = !rec && (!arrays || arrays->empty()) && weaker.size() < pre.size() && !std::getenv("CROSSCHECK_NO_RANGE_FREE");
+  if (rangeFree && !onlyS && !onlyD && gHasLoop) {
+    {
       const std::clock_t t0 = std::clock();
       const bool stride = gHasStride, constant = gConstStride, deep = gHasDeep;
       std::string whyF;
@@ -1304,7 +1304,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       if (lower) r = std::move(q);
     }
   }
-  auto retry = [&](bool& mode, const char* name) {
+  auto retryUnder = [&](bool& mode, const char* name, const Assn& from, double limit) {
     std::string whyS;
     std::optional<GraphCertResult> q;
     double spent = 0;
@@ -1313,12 +1313,16 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
       RefitCacheScope refitCache;
       LargeNestScope large;
       const char* ww = std::getenv("CROSSCHECK_WIDE_WORK");
-      const double work = ww ? std::atof(ww) : kWideWork;
+      const double work = ww ? std::atof(ww) : limit;
       WideScope wide(work);
       mode = true;
-      q = graphCertificateOnce(jsource, pre, hints, contracts, &whyS, arrays, nullptr);
+      q = graphCertificateOnce(jsource, from, hints, contracts, &whyS, arrays, nullptr);
       mode = false;
       spent = work - gWideWork;
+    }
+    if (q && &from != &pre) {
+      q = underPrecondition(std::move(*q), pre);
+      if (!q) whyS = "no number under the ranges";
     }
     const bool lower = q && lowerThan(*q, r);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
@@ -1329,10 +1333,15 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   };
   // a loop that steps by a variable amount (`for (i = m; i <= n; i += level)`): again with the
   // quotients `floor(e / d)` that count its iterations (Lean `Cell.den`), kept when lower
-  if (gHasStride && !rec && !std::getenv("CROSSCHECK_NO_STRIDE")) retry(gStride, "with quotients");
+  if (gHasStride && !rec && !std::getenv("CROSSCHECK_NO_STRIDE")) retryUnder(gStride, "with quotients", pre, kWideWork);
   // a nest of three loops or more: again part by part with the products of summed loop counts
   // (`nestShapes`) in large programs, kept when lower
-  if (gHasDeep && (!gHasStride || gConstStride) && !rec && !std::getenv("CROSSCHECK_NO_DEEP_NEST")) retry(gDeep, "deep nest");
+  if (gHasDeep && (!gHasStride || gConstStride) && !rec && !std::getenv("CROSSCHECK_NO_DEEP_NEST")) {
+    retryUnder(gDeep, "deep nest", pre, kWideWork);
+    // without the inputs' ranges too, for the same reason as above (TPDB `textbook_ex3`, `2 m^4` where
+    // the ranges gave `4 m^4`); not the quotients, which `underPrecondition` refuses
+    if (rangeFree) retryUnder(gDeep, "deep nest, without the ranges", weaker, kFreeDeepWork);
+  }
   return r;
 }
 
@@ -3541,76 +3550,10 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   // bound is lower (the number, else with every variable at 100 and 1000)
   // whether `r`'s bound is lower than `r0`'s: the number, else with every variable at 100 and 1000
   // (a bound a few units higher on small inputs and lower in its growth is lower)
-  // Weights of the variables for comparing bounds at points where they differ: a parameter's
-  // program variable and its logical variable (`x = gamma` in the precondition) get the same one,
-  // the parameters 1, 2, 3, 1, ... in one point and 3, 2, 1, 3, ... in the other (at equal values
-  // `n - i` is 0, and a product `gamma (n - i)` costs nothing)
-  std::vector<std::pair<std::vector<long double>, std::vector<long double>>> weights;
-  {
-    std::size_t nsv = 0, nlv = 0;
-    for (const Lin& e : pre) nsv = std::max(nsv, e.sv.size()), nlv = std::max(nlv, e.lv.size());
-    std::vector<int> idSv(nsv, -1), idLv(nlv, -1);
-    int ids = 0;
-    for (const Lin& e : pre) {
-      int xs = -1, xl = -1, others = 0;
-      for (std::size_t i = 0; i < e.sv.size(); ++i)
-        if (e.sv[i] == 1 || e.sv[i] == -1) xs = xs < 0 ? static_cast<int>(i) : (++others, xs); else if (e.sv[i]) ++others;
-      for (std::size_t i = 0; i < e.lv.size(); ++i)
-        if (e.lv[i] == 1 || e.lv[i] == -1) xl = xl < 0 ? static_cast<int>(i) : (++others, xl); else if (e.lv[i]) ++others;
-      if (others || xs < 0 || xl < 0 || e.c != 0 || e.sv[static_cast<std::size_t>(xs)] != -e.lv[static_cast<std::size_t>(xl)]) continue;
-      int& a = idSv[static_cast<std::size_t>(xs)];
-      int& c = idLv[static_cast<std::size_t>(xl)];
-      if (a < 0 && c < 0) a = c = ids++;
-      else if (a < 0) a = c;
-      else if (c < 0) c = a;
-    }
-    for (int& a : idSv) if (a < 0) a = ids++;
-    for (int& c : idLv) if (c < 0) c = ids++;
-    for (const bool up : {true, false}) {
-      auto w = [&](int id) { return static_cast<long double>(up ? 1 + id % 3 : 3 - id % 3); };
-      std::vector<long double> ws, wl;
-      for (int a : idSv) ws.push_back(w(a));
-      for (int c : idLv) wl.push_back(w(c));
-      weights.push_back({ws, wl});
-    }
-  }
+  const PotWeights weights = potWeights(pre);
   auto betterThan = [&](const GraphCertResult& r0, const GraphCertResult& r) -> bool {
     if (r0.numeric && r.numeric) return r.numeric->first < r0.numeric->first;
-    bool lower = false;
-    for (const long double v : {100.0L, 1000.0L}) {
-      const std::optional<long double> a = potAt(r0.cert.bound, v), b = potAt(r.cert.bound, v);
-      if (!a || !b) return false;
-      const long double x = *a / static_cast<long double>(r0.cert.scale), y = *b / static_cast<long double>(r.cert.scale);
-      if (y > x) return false;
-      lower = lower || (v >= 1000 && y < x);
-    }
-    // also where the variables differ (only no higher there, and lower somewhere)
-    for (const auto& [ws, wl] : weights)
-      for (const long double v : {100.0L, 1000.0L}) {
-        const std::optional<long double> a = potAt(r0.cert.bound, v, ws, wl), b = potAt(r.cert.bound, v, ws, wl);
-        if (!a || !b) return false;
-        const long double x = *a / static_cast<long double>(r0.cert.scale), y = *b / static_cast<long double>(r.cert.scale);
-        if (y > x) return false;
-        lower = lower || y < x;  // (also at 100: a product that vanishes for large values, `b (3570 - 14 x)`)
-      }
-    if (lower) return true;
-    // the same everywhere there: at small values (1 and 10, and their weighted points), where terms
-    // that fall as a variable grows still count (`258 - 6 y` under `y <= 42`: 0 from 43 on; TPDB twn16)
-    for (const long double v : {1.0L, 10.0L}) {
-      const std::optional<long double> a = potAt(r0.cert.bound, v), b = potAt(r.cert.bound, v);
-      if (!a || !b) return false;
-      const long double x = *a / static_cast<long double>(r0.cert.scale), y = *b / static_cast<long double>(r.cert.scale);
-      if (y > x) return false;
-      lower = lower || y < x;
-      for (const auto& [ws, wl] : weights) {
-        const std::optional<long double> c = potAt(r0.cert.bound, v, ws, wl), d = potAt(r.cert.bound, v, ws, wl);
-        if (!c || !d) return false;
-        const long double xx = *c / static_cast<long double>(r0.cert.scale), yy = *d / static_cast<long double>(r.cert.scale);
-        if (yy > xx) return false;
-        lower = lower || yy < xx;
-      }
-    }
-    return lower;
+    return lowerAtPoints(r0.cert.bound, r0.cert.scale, r.cert.bound, r.cert.scale, weights);
   };
   // an attempt; when its linear searches took whole coefficients that cost more than their
   // fractions, again with the fractions over their common denominator (the certificate's divisor),
@@ -3619,6 +3562,8 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
                      bool light, bool relaxed = false) -> std::optional<GraphCertResult> {
     wholeLost(true);
     std::optional<GraphCertResult> r = attemptRaw(preds, awhy, light, relaxed);
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); r && d && *d == '1')
+      std::fprintf(stderr, "[graph]   bound %s\n", boundText(r->cert.bound, r->cert.scale).c_str());
     if (r && wholeLost(true)) {
       std::string wf;
       std::optional<GraphCertResult> rf;
@@ -4045,10 +3990,29 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     return fail(w0);
   }
   NestShapesScope nestScope(nestShapes);
+  // the products of two loop terms in larger programs (`LargePairsScope`), where a search refused one
+  // for its size: kept when lower than `r0`, if any
+  pairsWanted(true);
+  auto withLargePairs = [&](std::optional<GraphCertResult> r0) -> std::optional<GraphCertResult> {
+    if (!pairsWanted(true) || searchClockStops() != stops0) return r0;
+    LargePairsScope large;
+    for (const bool byConst : {false, true}) {
+      std::optional<LoopConstsScope> scope;
+      if (byConst) scope.emplace();
+      std::string w;
+      std::optional<GraphCertResult> r = attempt(none, w, true);
+      const bool lower = r && (!r0 || betterThan(*r0, *r));
+      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[graph] products in larger programs%s: %s\n", byConst ? ", loop terms by constant" : "",
+                     !r ? w.c_str() : lower ? "kept" : "not lower");
+      if (lower) r0 = std::move(r);
+    }
+    return r0;
+  };
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)
-  if (auto r = attempt(none, w0, withPairs != 0)) return withLinear(refine(std::move(*r)));
+  if (auto r = attempt(none, w0, withPairs != 0)) return withLargePairs(withLinear(refine(std::move(*r))));
   // the retry with size terms: the first attempt only (on functions that fail, the later ones cost)
   if (gSizeTerms) return fail(w0);
   if (pairsUseless) break;
@@ -4132,6 +4096,9 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     std::string w;
     if (auto r = attempt(none, w, false, true)) return r;
   }
+  cands = cands0;
+  retryPairs = false;
+  if (auto r = withLargePairs(std::nullopt)) return r;
   return fail(w0);
 }
 

@@ -794,7 +794,8 @@ python3 - "$out" <<'PY'
 import copy, json, re, sys
 out = sys.argv[1]
 chk = open(f"{out}/g_rng.chk").read()
-for f, limit in (("advance", 25000), ("toward", 7100), ("grid", 16100000)):
+for f, limit in (("advance", 25000), ("toward", 7100), ("grid", 16100000), ("upBy", 2020000),
+                 ("divisors", 2030000), ("fourDeep", 2000002000000)):
     m = re.search(rf"^ACCEPTED {f}: graph certificate .*at most (\d+)", chk, re.M)
     if not m or int(m.group(1)) > limit:
         sys.exit(f"{f}: no graph certificate at most {limit}:\n{chk}")

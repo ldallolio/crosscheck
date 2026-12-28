@@ -925,3 +925,15 @@ a variable amount, a start is constant and the division is not exact; the checke
 constant denominators already. It needs the terms `q - 1` beside `q` (the rounds left after this one),
 or most of the cost stays on the linear term. `halvingInLoop` 2,681 to 2,654, the node `whileGeo`'s
 bound; test `unevenSteps` 80.
+
+Triangles and deep nests under input ranges (2026-12-28). The products of two loop terms were refused
+above 20,000 unknowns, a limit from before the solver's current speed; graph certificates cut their
+edges at each test, so a two-loop nest exceeds it. Where a program was refused, one more attempt goes
+up to 60,000, limited by work above 20,000 (`LargePairsScope`), kept when lower: TPDB Fig9a `4 n^2` to
+`2 n^2`, `perfect` with ranges 4,007,000 to 2,017,004. (As the usual limit it raised a few bounds, run
+gcov184: an answer found earlier ended the search.) There, without numbers, a triangle is preferred
+to a rectangle when lower at sample values (`lowerAtPoints`, the comparison of the refinements).
+The retry of deep nests also runs without the inputs' ranges:
+`textbook_ex3` 3,998,994,019,013 to 2,000,001,354,003, within a work limit of its own (`kFreeDeepWork`:
+at that of the other retry `nested_loop` lost 3% more, 16,022,013, for 360 s, and others ran for minutes for
+nothing).

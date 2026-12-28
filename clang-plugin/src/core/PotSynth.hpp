@@ -49,6 +49,15 @@ bool potReadable(const Node& n);
 /// (`flatten`).
 std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& potential);
 
+/// The value of a potential with every variable at `v` times its weight (1 where none is given);
+/// none for exponential terms (only to choose between two potentials)
+std::optional<long double> potAt(const Pot& p, long double v, const std::vector<long double>& wsv = {},
+                                 const std::vector<long double>& wlv = {});
+using PotWeights = std::vector<std::pair<std::vector<long double>, std::vector<long double>>>;
+PotWeights potWeights(const Assn& pre);
+/// Whether the potential `p / d` is lower than `p0 / d0` at sample values of the variables
+bool lowerAtPoints(const Pot& p0, std::uint64_t d0, const Pot& p, std::uint64_t d, const PotWeights& weights);
+
 /// Supported nodes: skip, assignments, unknown values (with constraints), assumptions,
 /// sequences, conditionals (`ite`, `iteEq`), `while`/`whileAnd` loops, weakenings and dead code; anything else
 /// (calls without a constant contract, other loop forms) gives none, with the reason in `why`.
@@ -207,6 +216,16 @@ struct LoopConstsScope {
   LoopConstsScope(const LoopConstsScope&) = delete;
   LoopConstsScope& operator=(const LoopConstsScope&) = delete;
 };
+/// Graph certificates: while one lives, products of two loop terms also in larger programs, and
+/// preferred without numbers when lower at sample values.
+struct LargePairsScope {
+  LargePairsScope();
+  ~LargePairsScope();
+  LargePairsScope(const LargePairsScope&) = delete;
+  LargePairsScope& operator=(const LargePairsScope&) = delete;
+};
+/// Whether a search since the last reset would have been different under a `LargePairsScope`.
+bool pairsWanted(bool reset = false);
 /// Graph certificates, the refinement for precision tried again when the first gives nothing lower:
 /// while one lives, a term of unknown sign may be paid by any larger term of the larger potential,
 /// `max(0, e) <= max(0, e')` for `e <= e'` (`x - y` below `x` with `y >= 1`), not only by a term

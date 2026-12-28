@@ -42,3 +42,28 @@ CROSSCHECK_REALTIME void grid(CROSSCHECK_RANGE(-1000, 1000) int a, CROSSCHECK_RA
     for (int j = c; j <= d; j++) {
     }
 }
+// triangles whose products of two loop terms need a linear program above `kPairWeights` unknowns: an inner
+// loop stepping by a variable amount up to the outer counter (after TPDB Fig9a, Brockschmidt, Cook and
+// Fuhs 2013; a rectangle, 4,007,006, before) and one stepping down by the outer counter (after `perfect`)
+CROSSCHECK_REALTIME void upBy(CROSSCHECK_RANGE(-1000, 1000) int k, CROSSCHECK_RANGE(-1000, 1000) int n) {
+  if (k >= 1)
+    for (int i = 0; i < n; i++)
+      for (int j = 0; j <= i; j += k) {
+      }
+}
+CROSSCHECK_REALTIME void divisors(CROSSCHECK_RANGE(-1000, 1000) int x) {
+  if (x <= 1) return;
+  for (int y = x - 1; y > 0; y--) {
+    int r = x;
+    while (r >= y) r -= y;
+  }
+}
+// four nested loops: `2 m^4` found part by part without the range, `4 m^4` with it (after TPDB
+// `textbook_ex3`, ABC, Blanc, Henzinger, Hottelier and Kovacs, LPAR 2010)
+CROSSCHECK_REALTIME void fourDeep(CROSSCHECK_RANGE(-1000, 1000) int m) {
+  for (int i = 1; i <= m; i++)
+    for (int j = 1; j <= i; j++)
+      for (int k = i + 1; k <= m; k++)
+        for (int l = 1; l <= k; l++) {
+        }
+}

@@ -826,6 +826,8 @@ thread_local bool gTermCapHit = false;            ///< some term was left out by
 thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the search over these terms only
 thread_local bool gMatchTerms = false;  ///< `refit`: unchanged terms matched first (its fallback)
 thread_local bool gLargerFlows = false;          ///< graph: programs by flows up to twice `kRefitWeights`
+thread_local bool gLargePairs = false;           ///< graph: `LargePairsScope`
+thread_local bool gPairsWanted = false;          ///< graph: a search that `LargePairsScope` would change
 thread_local bool gLargeNest = false;            ///< graph: `NestShapesScope` searches up to `kRefitWeights`
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 thread_local bool gPreferFractions = false;      ///< `FractionsScope`
@@ -1412,6 +1414,12 @@ constexpr std::size_t kPairWeights = 20000;
 /// tested at sample points (`sampleCheck`), solved within `kNestWork` iterations times nonzeros
 /// (their iterations cost up to 20 ms each; 3e9: two nests followed by a triangle, test `twoPhase`, needs 2.04e9 in 3 s; at 1e10, other searches of 50,000 unknowns ran 10 s each) and, when stopped, made again without the shapes.
 constexpr std::size_t kNestWeights = 60000;
+/// The same for products of two terms alone while a `LargePairsScope` lives (graph certificates: their
+/// edges are cut at each test, so about twice the comparisons): a program above `kPairWeights` is
+/// solved within the work of `kNestWork` too (a triangle in a nest with input ranges, TPDB `perfect`:
+/// 24,574 unknowns, 0.1 s). A search of its own, kept when lower: as the usual limit, an answer found so
+/// ended the search before lower ones (TPDB `subsetdump` `3 + 26 n` to `4 + 30 n`).
+std::size_t pairWeights() { return gLargePairs ? kNestWeights : kPairWeights; }
 constexpr double kNestWork = 3e9;
 constexpr double kFlowWork = 4e9;  ///< a program by flows: iterations times rows
 // a program by flows of at least this many unknowns: the interior point method first
@@ -1913,7 +1921,7 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     num(static_cast<std::int64_t>(gNestShapes->size()));
     for (const std::vector<Lin>& fs : *gNestShapes) lins(fs);
   }
-  num(gLargeNest), num(gLargerFlows), num(gEqProducts), num(gMatchTerms);
+  num(gLargeNest), num(gLargePairs), num(gLargerFlows), num(gEqProducts), num(gMatchTerms);
   arrays(gArrays);
   arrays(currentArrays());
   return k;
@@ -1998,7 +2006,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   auto limitOf = [&]() -> std::size_t {
     // (a program by flows: twice as large, its solve limited by work, `kFlowWork`)
     if (gMatchTerms && gLargerFlows) return 2 * kRefitWeights;
-    return nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights;
+    return nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? pairWeights() : kRefitWeights;
   };
   auto sameFs = [](const std::vector<Lin>& x, const std::vector<Lin>& y) {
     return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](const Lin& a, const Lin& c) {
@@ -2838,7 +2846,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     }
     if (!polyConstraints(lp, wideMode() ? withoutImplied(o.prem) : o.prem, o.w, B, A, bwhy, gMargin)) return wrote = true, 2;
     static const bool fullSize = std::getenv("CROSSCHECK_REFIT_SIZE") != nullptr;  // debugging: the whole size
-    if (!fullSize && lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? kPairWeights : kRefitWeights)) break;
+    if (!fullSize && lp.vars() > (nestUsed ? (gLargeNest ? kRefitWeights : kNestWeights) : pairs ? pairWeights() : kRefitWeights)) break;
   }
     return 0;
   };
@@ -2895,6 +2903,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       gNestShapes = saved;
       return r;
     }
+    if (pairs && b.cutGuards) gPairsWanted = true;
     if (why) *why = "too large";
     return std::nullopt;
   }
@@ -2987,7 +2996,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
                   : kRefitIterations;
   if (gRefitWorkLeft >= 0)
     iterLimit = std::min<long>(iterLimit, static_cast<long>(gRefitWorkLeft / std::max<std::size_t>(lp.vars(), 1)));
-  const bool bigNest = nestUsed && lp.vars() > kPairWeights;  // limited by work (`kNestWork`)
+  const bool bigNest = (nestUsed || pairs) && lp.vars() > kPairWeights;  // limited by work (`kNestWork`)
   if (bigNest && !gMatchTerms)
     iterLimit = std::min<long>(wideMode() ? kRefitIterations : iterLimit,
                                static_cast<long>((wideMode() ? kQuotWork : kNestWork) / std::max<std::size_t>(lp.nonzeros(), 1)));
@@ -3115,7 +3124,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     RaySeen& r = gRays[mkey];
     if (++r.infeasible == 2 && !lp.farkasRay(iterLimit, kRefitSeconds, r.ray)) r.ray.clear();
   }
-  if (res == BigLp::Result::Unknown && bigNest) {  // again without the products of summed loop counts
+  if (res == BigLp::Result::Unknown && bigNest && nestUsed) {  // again without the products of summed loop counts
     const std::vector<std::vector<Lin>>* saved = gNestShapes;
     gNestShapes = nullptr;
     auto r = refit(b, A0, Bz, known, terms, mults, deg, why, pairs, pre, scaleOut);
@@ -5833,7 +5842,11 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           bool pairsFirst = !v0;
           if (v && v0) {
             const auto n1 = numOf((*v)[A0], vScale), n0 = numOf((*v0)[A0], v0Scale);
-            pairsFirst = n1 && n0 && *n1 < *n0 && provedOrRepaired(b, *v, vScale);
+            // without numbers (inputs without ranges), the lower at sample values: a triangle
+            // `2 x^2` below the rectangle `4 x n` (in a search of its own, kept when lower)
+            const bool below = !n1 && !n0 && lowerAtPoints((*v0)[A0], v0Scale, (*v)[A0], vScale, potWeights(P0));
+            if (below && b.cutGuards) gPairsWanted = true;
+            pairsFirst = (n1 && n0 ? *n1 < *n0 : below && gLargePairs) && provedOrRepaired(b, *v, vScale);
           }
           if (pairsFirst) polyFallback = std::move(v), fallbackScale = vScale;
           v = pairsFirst ? std::nullopt : std::move(v0);
@@ -6394,6 +6407,13 @@ bool wholeLost(bool clear) {
   if (clear) gWholeLost = false;
   return w;
 }
+LargePairsScope::LargePairsScope() { gLargePairs = true; }
+LargePairsScope::~LargePairsScope() { gLargePairs = false; }
+bool pairsWanted(bool reset) {
+  const bool w = gPairsWanted;
+  if (reset) gPairsWanted = false;
+  return w;
+}
 DominanceScope::DominanceScope() { gDominance = true; }
 DominanceScope::~DominanceScope() { gDominance = false; }
 SignSplitScope::SignSplitScope(SignSplit mode) { gSignSplit = mode; }
@@ -6717,6 +6737,110 @@ std::optional<QCert> potLeCert(const Assn& P, std::uint64_t w, Pot B, Pot A) {
   if (!qc.poly) return std::nullopt;
   return qc;
 }
+/// The value of a potential with every variable at `v`; none for terms other than `max(0, e)`,
+/// polynomial and logarithmic ones (only to choose between two certificates)
+/// `p` with every variable at `v` times its weight (`wsv` for program variables, `wlv` for logical
+/// ones, 1 where none is given).
+std::optional<long double> potAt(const Pot& p, long double v, const std::vector<long double>& wsv,
+                                 const std::vector<long double>& wlv) {
+  if (!p.hi.empty() || !p.ex.empty() || !p.mo.empty()) return std::nullopt;
+  auto lin = [&](const Lin& e) {
+    long double r = static_cast<long double>(e.c);
+    for (std::size_t i = 0; i < e.sv.size(); ++i)
+      r += static_cast<long double>(e.sv[i]) * v * (i < wsv.size() ? wsv[i] : 1);
+    for (std::size_t i = 0; i < e.lv.size(); ++i)
+      r += static_cast<long double>(e.lv[i]) * v * (i < wlv.size() ? wlv[i] : 1);
+    return r;
+  };
+  long double r = static_cast<long double>(p.k);
+  for (const Lin& e : p.es) r += std::max<long double>(0, lin(e));
+  for (const auto& [q, ls] : p.po) {
+    long double t = static_cast<long double>(q);
+    for (const Lin& e : ls) t *= std::max<long double>(0, lin(e));
+    r += t;
+  }
+  for (const LgTermC& t : p.lg)
+    r += static_cast<long double>(t.q) *
+         std::floor(std::log2(std::max<long double>(1, std::floor(std::max<long double>(0, lin(t.e)) /
+                                                                      std::max<long double>(1, lin(t.d))))));
+  return r;
+}
+
+/// Weights of the variables for comparing bounds at points where they differ: a parameter's
+/// program variable and its logical variable (`x = gamma` in the precondition) get the same one,
+/// the parameters 1, 2, 3, 1, ... in one point and 3, 2, 1, 3, ... in the other (at equal values
+/// `n - i` is 0, and a product `gamma (n - i)` costs nothing)
+PotWeights potWeights(const Assn& pre) {
+  PotWeights weights;
+  std::size_t nsv = 0, nlv = 0;
+  for (const Lin& e : pre) nsv = std::max(nsv, e.sv.size()), nlv = std::max(nlv, e.lv.size());
+  std::vector<int> idSv(nsv, -1), idLv(nlv, -1);
+  int ids = 0;
+  for (const Lin& e : pre) {
+    int xs = -1, xl = -1, others = 0;
+    for (std::size_t i = 0; i < e.sv.size(); ++i)
+      if (e.sv[i] == 1 || e.sv[i] == -1) xs = xs < 0 ? static_cast<int>(i) : (++others, xs); else if (e.sv[i]) ++others;
+    for (std::size_t i = 0; i < e.lv.size(); ++i)
+      if (e.lv[i] == 1 || e.lv[i] == -1) xl = xl < 0 ? static_cast<int>(i) : (++others, xl); else if (e.lv[i]) ++others;
+    if (others || xs < 0 || xl < 0 || e.c != 0 || e.sv[static_cast<std::size_t>(xs)] != -e.lv[static_cast<std::size_t>(xl)]) continue;
+    int& a = idSv[static_cast<std::size_t>(xs)];
+    int& c = idLv[static_cast<std::size_t>(xl)];
+    if (a < 0 && c < 0) a = c = ids++;
+    else if (a < 0) a = c;
+    else if (c < 0) c = a;
+  }
+  for (int& a : idSv) if (a < 0) a = ids++;
+  for (int& c : idLv) if (c < 0) c = ids++;
+  for (const bool up : {true, false}) {
+    auto w = [&](int id) { return static_cast<long double>(up ? 1 + id % 3 : 3 - id % 3); };
+    std::vector<long double> ws, wl;
+    for (int a : idSv) ws.push_back(w(a));
+    for (int c : idLv) wl.push_back(w(c));
+    weights.push_back({ws, wl});
+  }
+  return weights;
+}
+
+/// Whether `p / d` is lower than `p0 / d0` with every variable at 100 and 1000, and where they differ
+/// (a bound a few units higher on small inputs and lower in its growth is lower)
+bool lowerAtPoints(const Pot& p0, std::uint64_t d0, const Pot& p, std::uint64_t d, const PotWeights& weights) {
+  bool lower = false;
+  for (const long double v : {100.0L, 1000.0L}) {
+    const std::optional<long double> a = potAt(p0, v), b = potAt(p, v);
+    if (!a || !b) return false;
+    const long double x = *a / static_cast<long double>(d0), y = *b / static_cast<long double>(d);
+    if (y > x) return false;
+    lower = lower || (v >= 1000 && y < x);
+  }
+  // also where the variables differ (only no higher there, and lower somewhere)
+  for (const auto& [ws, wl] : weights)
+    for (const long double v : {100.0L, 1000.0L}) {
+      const std::optional<long double> a = potAt(p0, v, ws, wl), b = potAt(p, v, ws, wl);
+      if (!a || !b) return false;
+      const long double x = *a / static_cast<long double>(d0), y = *b / static_cast<long double>(d);
+      if (y > x) return false;
+      lower = lower || y < x;  // (also at 100: a product that vanishes for large values, `b (3570 - 14 x)`)
+    }
+  if (lower) return true;
+  // the same everywhere there: at small values (1 and 10, and their weighted points), where terms
+  // that fall as a variable grows still count (`258 - 6 y` under `y <= 42`: 0 from 43 on; TPDB twn16)
+  for (const long double v : {1.0L, 10.0L}) {
+    const std::optional<long double> a = potAt(p0, v), b = potAt(p, v);
+    if (!a || !b) return false;
+    const long double x = *a / static_cast<long double>(d0), y = *b / static_cast<long double>(d);
+    if (y > x) return false;
+    lower = lower || y < x;
+    for (const auto& [ws, wl] : weights) {
+      const std::optional<long double> e0 = potAt(p0, v, ws, wl), e = potAt(p, v, ws, wl);
+      if (!e0 || !e) return false;
+      const long double xx = *e0 / static_cast<long double>(d0), yy = *e / static_cast<long double>(d);
+      if (yy > xx) return false;
+      lower = lower || yy < xx;
+    }
+  }
+  return lower;
+}
+
 
 std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A) {
   if (!A.lg.empty()) {
