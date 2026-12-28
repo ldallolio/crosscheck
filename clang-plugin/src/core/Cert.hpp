@@ -246,6 +246,7 @@ struct Node {
   Assn inv;                     // While
   PExp pot;                     // While
   std::uint64_t d = 1;          // While
+  bool again = false;           // While, WhileAnd: the function lowered again for the search for potentials (`potReadable`)
   std::int64_t k = 0;           // While: constant part of the entry bound
   std::vector<std::uint64_t> kl; // While: symbolic part of the entry bound (may be empty)
   std::size_t j = 0;            // While

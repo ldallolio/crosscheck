@@ -6660,6 +6660,7 @@ std::shared_ptr<const CaseTreeC> belowConstant(const Assn& p, const Pot& B, std:
 }  // namespace
 
 bool potReadable(const Node& n) {
+  if (n.again) return false;
   switch (n.kind) {
     case Node::Skip: case Node::Assign: case Node::Havoc: case Node::HavocC: case Node::Assume:
     case Node::Seq: case Node::Ite: case Node::IteEq: case Node::While: case Node::WhileAnd:

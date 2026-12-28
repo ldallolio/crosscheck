@@ -791,6 +791,9 @@ struct RecSite {
 struct LoopPotential {
   std::vector<const VarDecl*> slots;
   RankingResult rank;
+  /// `rank` is an affine stand-in for a logarithmic potential, which the search for potentials may
+  /// find on the function lowered for it (`Node::again`).
+  bool logarithmic = false;
   /// Invariants the analysis proved at the loop head, as forms over the slots
   /// (`sum_i w_i * slot_i + c <= 0`): candidates for the certificate generator, which
   /// keeps those that its own assertions prove (they are hints, not trusted).
@@ -3884,6 +3887,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     LoopPotential lp;
     lp.slots = slots;
     lp.rank = rank ? *rank : affineOf(growp->slot, -1, growp->cap + 1);
+    lp.logarithmic = true;
     lp.invs = invForms;
     if (!fc.speculative) fc.potentials[loop] = lp;
     lr.potential = "log" + std::to_string(growp->base) + "(K/" + names[growp->slot] + ")";
@@ -3893,6 +3897,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     LoopPotential lp;
     lp.slots = slots;
     lp.rank = rank ? *rank : affineOf(logp->slot, 1, 0);
+    lp.logarithmic = true;
     lp.invs = invForms;
     if (!fc.speculative) fc.potentials[loop] = lp;
     lr.potential = "log" + std::to_string(logp->base) + "(" + names[logp->slot] + ")";
@@ -4889,7 +4894,8 @@ const Summary& Analyzer::analyzeFunction(const FunctionDecl* def, const Context&
     }
     // Without an ordinary certificate, the program for a certificate with potentials.
     // Also when its source cannot be written for the ordinary program (a disequality loop),
-    // and when that program has loop forms that the search for potentials does not read.
+    // when that program has loop forms that the search for potentials does not read, and when a loop's
+    // potential is logarithmic (a linear one stands for it there).
     if (!opts_.potCertificatesPath.empty() &&
         (rep.certificate != "emitted" || !certFuns_.back().source ||
          (certFuns_.back().body && !cert::potReadable(*certFuns_.back().body)))) {
@@ -7972,6 +7978,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       if (tb && !neGuard && !twoBodies) {
         Node wn;
         wn.kind = single ? Node::While : Node::WhileAnd;
+        wn.again = lp.logarithmic;
         wn.w = w;
         if (single) wn.a = gs[0];
         else wn.gs = gs;
@@ -8043,6 +8050,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
 
     Node wn;
     wn.kind = single ? Node::While : Node::WhileAnd;
+    wn.again = lp.logarithmic;
     wn.w = w;
     if (single) wn.a = gs[0];
     else wn.gs = gs;
