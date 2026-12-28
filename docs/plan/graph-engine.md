@@ -949,3 +949,10 @@ plus the least that a round takes from it, from the invariants found (`supLin`),
 Benghazi with ranges 8,366 to 138 (the older engine 131), ATVA2013-Fig1 6,010 to 271 (268); for all inputs
 `6 x` to `x` and `9 x` to `2 x` (not `x / 23`: the credits of the larger terms are whole). MenloPark
 (`2 y - z = 199` gives `y >= 99`) gets the term, but nothing lower with ranges: open.
+
+Set aside (2026-12-28), bounds that need the larger of two inputs (with ranges: TPDB `simple_single_2` 14,007
+against 8,010, and perhaps Copenhagen 10,014 against 9,014, `exmini`, `svcomp_c.07`): copies by the larger of a loop's
+two limits (`n <= m`, the difference of two tests whose written part is constant by the invariants) and the
+linear search minimizing each term's largest value under the ranges. Ten programs, none lower. Probable
+reason, to check first: with many open signs a term is paid only by terms with the same linear part, never by
+a constant, so `max(n, m)` costs `n + m` again.
