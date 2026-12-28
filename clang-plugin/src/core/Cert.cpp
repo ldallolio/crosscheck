@@ -223,7 +223,7 @@ std::optional<CellC> partnerCell(const ArraysC& ac, std::size_t x, const PExp& a
   PExp moved = substP(c.idx, x, a);
   PExp movedD = substP(c.den, x, a);
   for (const CellC& p : ac.cells)
-    if (p.arr == c.arr && sameP(moved, p.idx) && sameP(movedD, p.den)) return p;
+    if (p.arr == c.arr && p.base == c.base && sameP(moved, p.idx) && sameP(movedD, p.den)) return p;
   return std::nullopt;
 }
 
@@ -1774,7 +1774,8 @@ static std::string potj(const Pot& p) {
     s += ",\"lg\":[";
     for (std::size_t i = 0; i < p.lg.size(); ++i)
       s += std::string(i ? "," : "") + "{\"q\":" + std::to_string(p.lg[i].q) + ",\"e\":" + lin(p.lg[i].e) +
-           (isOne(p.lg[i].d) ? std::string() : ",\"d\":" + lin(trimLin(p.lg[i].d))) + "}";
+           (isOne(p.lg[i].d) ? std::string() : ",\"d\":" + lin(trimLin(p.lg[i].d))) +
+           (p.lg[i].base == 2 ? std::string() : ",\"base\":" + std::to_string(p.lg[i].base)) + "}";
     s += "]";
   }
   return s + "}";
@@ -1812,7 +1813,7 @@ std::string potString(const Pot& p, const std::vector<std::string>& names,
     for (std::size_t j = 0; j < fs.size(); ++j) s += (j ? " * " : "") + std::string("max(0, ") + linString(fs[j], names, ghosts) + ")";
   }
   for (const LgTermC& t : p.lg)
-    s += " + " + (t.q != 1 ? std::to_string(t.q) + " * " : std::string()) + "log2(" + linString(t.e, names, ghosts) +
+    s += " + " + (t.q != 1 ? std::to_string(t.q) + " * " : std::string()) + "log" + std::to_string(t.base) + "(" + linString(t.e, names, ghosts) +
          (isOne(t.d) ? std::string() : " / " + linString(t.d, names, ghosts)) + ")";
   return s;
 }

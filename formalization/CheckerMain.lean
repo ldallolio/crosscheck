@@ -1027,7 +1027,7 @@ def parseLgb (k : Json) : Except String (List (Nat × Nat)) := do
 /-- A comparison of logarithmic terms (Lean `LgCert`): `{"up": farkas, "k": k}` (optional `"d"`:
     farkas, the denominators), `{"down": [farkas, farkas], "k": k}` (optional `"b"`: the
     denominator's shift, `"d"`: [farkas, farkas], `"y"`: farkas) or `{"bound": farkas, "m": m}`,
-    with `k`, `m`, `b` at most `maxLgShift` (the checker computes `2^k`). -/
+    with `k`, `m`, `b` at most `maxLgShift` (the checker computes the base to the power `k`). -/
 def maxLgShift : Nat := 256
 
 def parseLgCert (j : Json) : Except String LgCert := do
@@ -1081,13 +1081,18 @@ def parsePot (j : Json) : Except String QPot := do
   let po ← match j.getObjVal? "po" with
     | .ok _ => parseArr j "po" fun t => do pure (← getNat t "q", ← parseArr t "fs" parseLin)
     | .error _ => pure []
-  -- logarithmic terms `{"q", "e"}` (optional `"d"`, default 1): `q · ⌊log₂ ⌊max(0, e) / max(1, d)⌋⌋`
+  -- logarithmic terms `{"q", "e"}` (optional `"d"`, default 1, and `"base"`, default 2):
+  -- `q · ⌊log_base ⌊max(0, e) / max(1, d)⌋⌋`
   let lg ← match j.getObjVal? "lg" with
     | .ok _ => parseArr j "lg" fun t => do
         let d ← match t.getObjVal? "d" with
           | .ok d => parseLin d
           | .error _ => pure (Lin.const 1)
-        pure (⟨← getNat t "q", ← parseLin (← field t "e"), d⟩ : LgTerm)
+        let base ← match t.getObjVal? "base" with
+          | .ok _ => getNat t "base"
+          | .error _ => pure 2
+        if base < 2 then throw "the base of a logarithmic term is at least 2"
+        pure (⟨← getNat t "q", ← parseLin (← field t "e"), d, base⟩ : LgTerm)
     | .error _ => pure []
   pure ⟨← parsePot1 j, ex, po, lg⟩
 
@@ -1299,8 +1304,8 @@ def showQPot (vars : List String) (P : QPot) : String :=
       t.2.map fun e => s!"max(0, {showAffine vars e.sv e.lv e.c})")
   let lgs := P.lg.map fun t =>
     (if t.q = 1 then "" else s!"{t.q} * ") ++
-      (if t.d = Lin.const 1 then s!"log2(max(1, {showAffine vars t.e.sv t.e.lv t.e.c}))"
-       else s!"log2(max(1, {showAffine vars t.e.sv t.e.lv t.e.c}) / max(1, {showAffine vars t.d.sv t.d.lv t.d.c}))")
+      (if t.d = Lin.const 1 then s!"log{t.base}(max(1, {showAffine vars t.e.sv t.e.lv t.e.c}))"
+       else s!"log{t.base}(max(1, {showAffine vars t.e.sv t.e.lv t.e.c}) / max(1, {showAffine vars t.d.sv t.d.lv t.d.c}))")
   " + ".intercalate (show1 P.base :: exs ++ pos ++ lgs)
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every

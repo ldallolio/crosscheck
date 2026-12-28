@@ -46,8 +46,20 @@ Lin substT(const Lin& e, std::size_t x, const PExp& a) {
 constexpr std::size_t kLogArr = static_cast<std::size_t>(-2);
 constexpr std::int64_t kLgDenShift = 3;  ///< the largest power of two tried on denominators
 std::optional<LgCertC> lgDown(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
-                              std::int64_t b);
-std::optional<LgCertC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k);
+                              std::int64_t b, std::int64_t base);
+std::optional<LgCertC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
+                            std::int64_t base);
+/// `base^k`, none above `2^31`, the largest that base 2 is tried with (`kLgShift`): the coefficients
+/// of the comparisons' forms, whose Farkas multipliers are computed in 64 bits (at `10^18` they
+/// overflowed in a dead branch, and the checker refused the certificate).
+std::optional<std::int64_t> powOf(std::int64_t base, std::int64_t k) {
+  std::int64_t p = 1;
+  for (; k > 0; --k) {
+    if (p > (std::int64_t(1) << 31) / base) return std::nullopt;
+    p *= base;
+  }
+  return p;
+}
 /// Whether the search has cells of arrays other than logarithms.
 bool realArrays() {
   if (gArrays)
@@ -79,12 +91,12 @@ PExp trimP(PExp e) {
   return e;
 }
 /// The logarithm cell of the quotient `e / d`, if there is one.
-std::optional<std::size_t> logCellFor(const PExp& e, const PExp& d = PExp{{}, 1}) {
+std::optional<std::size_t> logCellFor(const PExp& e, const PExp& d = PExp{{}, 1}, std::int64_t base = 2) {
   if (gArrays) {
     const PExp t = trimP(e), td = trimP(d);
     for (const CellC& c : gArrays->cells) {
       const PExp u = trimP(c.idx), ud = trimP(c.den);
-      if (c.arr == kLogArr && u.sv == t.sv && u.c == t.c && ud.sv == td.sv && ud.c == td.c) return c.code;
+      if (c.arr == kLogArr && c.base == base && u.sv == t.sv && u.c == t.c && ud.sv == td.sv && ud.c == td.c) return c.code;
     }
   }
   return std::nullopt;
@@ -110,7 +122,7 @@ bool splitLg(Pot& p) {
   for (const Lin& e : p.es) {
     std::uint64_t k = 0;
     const CellC* c = nullptr;
-    if (pure(e, k, c)) p.lg.push_back(LgTermC{k, Lin{c->idx.sv, {}, c->idx.c}, Lin{c->den.sv, {}, c->den.c}});
+    if (pure(e, k, c)) p.lg.push_back(LgTermC{k, Lin{c->idx.sv, {}, c->idx.c}, Lin{c->den.sv, {}, c->den.c}, c->base});
     else es.push_back(e);
   }
   p.es = es;
@@ -119,7 +131,7 @@ bool splitLg(Pot& p) {
     std::uint64_t k = 0;
     const CellC* c = nullptr;
     if (t.second.size() == 1 && pure(t.second[0], k, c))
-      p.lg.push_back(LgTermC{t.first * k, Lin{c->idx.sv, {}, c->idx.c}, Lin{c->den.sv, {}, c->den.c}});
+      p.lg.push_back(LgTermC{t.first * k, Lin{c->idx.sv, {}, c->idx.c}, Lin{c->den.sv, {}, c->den.c}, c->base});
     else po.push_back(t);
   }
   p.po = po;
@@ -819,7 +831,7 @@ thread_local bool gConstOver = false;             ///< graph, the last stage: th
 thread_local bool gLoopConsts = false;            ///< graph, the refinement for precision: loop terms kept by constant
 thread_local bool gDominance = false;             ///< graph, the second refinement: payment by larger terms (`DominanceScope`)
 thread_local const std::vector<std::vector<Lin>>* gNestShapes = nullptr;  ///< graph: products of summed loop counts (`NestShapesScope`)
-thread_local const std::vector<std::pair<Lin, Lin>>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
+thread_local const std::vector<LogQuot>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
 thread_local double gMargin = 0;                  ///< `refitQ`: room for rounding in every comparison
 thread_local std::int64_t gMarginDen = 0;         ///< and the denominator it is rounded to
 thread_local bool gTermCapHit = false;            ///< some term was left out by the cap
@@ -827,6 +839,8 @@ thread_local const std::vector<Lin>* gOnlyTerms = nullptr;  ///< graph: the sear
 thread_local bool gMatchTerms = false;  ///< `refit`: unchanged terms matched first (its fallback)
 thread_local bool gLargerFlows = false;          ///< graph: programs by flows up to twice `kRefitWeights`
 thread_local bool gLargePairs = false;           ///< graph: `LargePairsScope`
+thread_local bool gMoreTerms = false;            ///< graph: `LargePairsScope(true)`
+thread_local bool gTermsCut = false;             ///< graph: a search that `LargePairsScope(true)` would change
 thread_local bool gPairsWanted = false;          ///< graph: a search that `LargePairsScope` would change
 thread_local bool gLargeNest = false;            ///< graph: `NestShapesScope` searches up to `kRefitWeights`
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
@@ -1419,8 +1433,13 @@ constexpr std::size_t kNestWeights = 60000;
 /// solved within the work of `kNestWork` too (a triangle in a nest with input ranges, TPDB `perfect`:
 /// 24,574 unknowns, 0.1 s). A search of its own, kept when lower: as the usual limit, an answer found so
 /// ended the search before lower ones (TPDB `subsetdump` `3 + 26 n` to `4 + 30 n`).
-std::size_t pairWeights() { return gLargePairs ? kNestWeights : kPairWeights; }
+std::size_t pairWeights() { return gMoreTerms ? 2 * kNestWeights : gLargePairs ? kNestWeights : kPairWeights; }
 constexpr double kNestWork = 3e9;
+/// the same with more terms (`LargePairsScope(true)`): those that find a lower bound take up to 1.9e9 and
+/// 4 s; the time stops a solve that stalls (TPDB ChenFlurMukhopadhyay Ex3.09, 82,223 unknowns: 300 s within
+/// 1.75e9)
+constexpr double kMoreTermsWork = 2e9;
+constexpr double kMoreTermsSeconds = 30;
 constexpr double kFlowWork = 4e9;  ///< a program by flows: iterations times rows
 // a program by flows of at least this many unknowns: the interior point method first
 // (`BigLp::solveInterior`: analyse_other's program of 475,071 unknowns in about 80 s, where the
@@ -1865,7 +1884,7 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     num(a ? 1 : 0);
     if (!a) return;
     num(static_cast<std::int64_t>(a->cells.size()));
-    for (const CellC& c : a->cells) num(static_cast<std::int64_t>(c.code)), num(static_cast<std::int64_t>(c.arr)), pexp(c.idx), pexp(c.den);
+    for (const CellC& c : a->cells) num(static_cast<std::int64_t>(c.code)), num(static_cast<std::int64_t>(c.arr)), pexp(c.idx), pexp(c.den), num(c.base);
     num(static_cast<std::int64_t>(a->pres.size()));
     for (const ArrPreC& p : a->pres) {
       num(static_cast<std::int64_t>(p.elems.size()));
@@ -1896,7 +1915,7 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
   if (gFixedSlots)
     for (const auto& [s, p] : *gFixedSlots) {
       num(s), num(static_cast<std::int64_t>(p.k)), lins(p.es), num(static_cast<std::int64_t>(p.lg.size()));
-      for (const LgTermC& t : p.lg) num(static_cast<std::int64_t>(t.q)), lin(t.e), lin(t.d);
+      for (const LgTermC& t : p.lg) num(static_cast<std::int64_t>(t.q)), lin(t.e), lin(t.d), num(t.base);
     }
   num(static_cast<std::int64_t>(b.frames.size()));
   for (const Builder::FrameC& f : b.frames) {
@@ -1921,7 +1940,7 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     num(static_cast<std::int64_t>(gNestShapes->size()));
     for (const std::vector<Lin>& fs : *gNestShapes) lins(fs);
   }
-  num(gLargeNest), num(gLargePairs), num(gLargerFlows), num(gEqProducts), num(gMatchTerms);
+  num(gLargeNest), num(gLargePairs), num(gMoreTerms), num(gLargerFlows), num(gEqProducts), num(gMatchTerms);
   arrays(gArrays);
   arrays(currentArrays());
   return k;
@@ -2747,7 +2766,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         sl[s].ts.push_back(SymTerm{LinX(static_cast<double>(g) / u), {l}});
       }
       for (const LgTermC& t : p.lg)
-        if (const auto c = logCellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c}))
+        if (const auto c = logCellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c}, t.base))
           sl[s].ts.push_back(SymTerm{LinX(static_cast<double>(t.q) / u), {Lin{unitVec(*c), {}, 0}}});
       continue;
     }
@@ -2999,7 +3018,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   const bool bigNest = (nestUsed || pairs) && lp.vars() > kPairWeights;  // limited by work (`kNestWork`)
   if (bigNest && !gMatchTerms)
     iterLimit = std::min<long>(wideMode() ? kRefitIterations : iterLimit,
-                               static_cast<long>((wideMode() ? kQuotWork : kNestWork) / std::max<std::size_t>(lp.nonzeros(), 1)));
+                               static_cast<long>((wideMode() ? kQuotWork : gMoreTerms ? kMoreTermsWork : kNestWork) / std::max<std::size_t>(lp.nonzeros(), 1)));
   // a program by flows (far smaller than the one by cases it replaces): the iterations of any
   // program, not the work of one that size (measuring how many it needs; `CROSSCHECK_MATCH_ITERS`)
   // and at most `kFlowWork` iterations times rows: analyse_other's 204-shape program (107,497 rows)
@@ -3021,15 +3040,15 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   bool reused = false;
   // (a program by flows: the clock four times later, so that its iterations decide even on a loaded
   // machine: at 200,000 iterations such a program takes up to about 300 s alone)
-  const BigLp::Result res = solveCached(lp, iterLimit, gMatchTerms ? 4 * kRefitSeconds : kRefitSeconds, &x, &iters, &stopped,
+  const BigLp::Result res = solveCached(lp, iterLimit, gMatchTerms ? 4 * kRefitSeconds : gMoreTerms ? kMoreTermsSeconds : kRefitSeconds, &x, &iters, &stopped,
                                         !bigNest || gMatchTerms, &reused,
                                         gMatchTerms && lp.vars() >= kInteriorVars);
   if (gRefitWorkLeft >= 0)
     gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(iters) * static_cast<double>(lp.vars()));
   if (stopped) noteClockStop(__LINE__);
   if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
-    std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows; built in %.2f s, solved in %.2f s, %ld iterations: %s%s\n",
-                 nShapes, b.slots, b.obs.size(), lp.vars(), lp.rows(), buildS,
+    std::fprintf(stderr, "REFIT %zu shapes, %d slots, %zu comparisons, %zu unknowns, %zu rows, %zu nonzeros; built in %.2f s, solved in %.2f s, %ld iterations: %s%s\n",
+                 nShapes, b.slots, b.obs.size(), lp.vars(), lp.rows(), lp.nonzeros(), buildS,
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count(), iters,
                  res == BigLp::Result::Optimal ? "optimal" : res == BigLp::Result::Infeasible ? "no solution" : "unknown",
                  reused ? " (the same program solved before)" : "");
@@ -3636,7 +3655,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           // its logarithms, as their cells
           for (const LgTermC& t : fx->second.lg) {
             const std::uint64_t q = t.q;
-            const std::optional<std::size_t> cell = logCellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c});
+            const std::optional<std::size_t> cell = logCellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c}, t.base);
             if (!cell) return linDebug("a logarithm given without its cell"), std::nullopt;
             Vec v(*cell + 1, 0);
             v[*cell] = 1;
@@ -5130,22 +5149,22 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     }
     seeA(pre);
     for (const CellC& c : logAc.cells) top = std::max(top, c.code + 1);
-    auto cellFor = [&](PExp e, PExp d = PExp{{}, 1}) {
+    auto cellFor = [&](PExp e, PExp d = PExp{{}, 1}, std::int64_t base = 2) {
       e = trimP(e), d = trimP(d);
       for (const CellC& c : logAc.cells)
-        if (c.arr == kLogArr && c.idx.sv == e.sv && c.idx.c == e.c && trimP(c.den).sv == d.sv && c.den.c == d.c) return c.code;
-      logAc.cells.push_back(CellC{top, kLogArr, e, d});
+        if (c.arr == kLogArr && c.base == base && c.idx.sv == e.sv && c.idx.c == e.c && trimP(c.den).sv == d.sv && c.den.c == d.c) return c.code;
+      logAc.cells.push_back(CellC{top, kLogArr, e, d, base});
       return top++;
     };
     if (rec)
       for (const Lin& t : rec->logTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}));
     if (gLogTerms)
-      for (const auto& [t, d] : *gLogTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}, PExp{d.sv, d.c}));
+      for (const auto& [t, d, base] : *gLogTerms) ownLogs.push_back(cellFor(PExp{t.sv, t.c}, PExp{d.sv, d.c}, base));
     for (const PExp& e : callArgs) cellFor(e);
     // the logarithms of the potentials given (`FixedSlotsScope`)
     if (gFixedSlots)
       for (const auto& [fs, fp] : *gFixedSlots)
-        for (const LgTermC& t : fp.lg) ownLogs.push_back(cellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c}));
+        for (const LgTermC& t : fp.lg) ownLogs.push_back(cellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c}, t.base));
     // what each becomes before an assignment, and for quotients before a second one (a value doubled
     // through a copy: `level = 2 max; max = level`; only those: more cells, more comparisons)
     std::size_t from = 0;
@@ -5160,7 +5179,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           bool noCell = true;
           for (const CellC& d : logAc.cells)
             noCell = noCell && coeff(moved.sv, d.code) == 0 && coeff(movedD.sv, d.code) == 0;
-          if (noCell) cellFor(PExp{moved.sv, moved.c}, PExp{movedD.sv, movedD.c});
+          if (noCell) cellFor(PExp{moved.sv, moved.c}, PExp{movedD.sv, movedD.c}, c.base);
         }
       if (logAc.cells.size() == first.size()) break;
       from = first.size();
@@ -5212,11 +5231,11 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         // at most `k` where the argument is below `2^(k+1)`
         if (const std::optional<std::int64_t> u = supOf(P, el(ci))) {
           std::int64_t k = 0;
-          while (k < 62 && (std::int64_t(2) << k) <= *u) ++k;
+          for (auto p = powOf(ci.base, 1); p && *p <= *u; p = powOf(ci.base, k + 1)) ++k;
           o.prem.push_back(Lin{unitVec(ci.code), {}, -k});
         }
         for (const CellC& cj : logs) {
-          if (ci.code == cj.code) continue;
+          if (ci.code == cj.code || ci.base != cj.base) continue;
           // quotients of different values by different denominators: not compared (the pairs that
           // matter are those of one division or one doubling; each pair costs proofs in every
           // obligation and premises in every later proof)
@@ -5231,9 +5250,9 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           const std::int64_t bmax = sameD ? 0 : kLgDenShift;
           for (std::int64_t k = 6; k >= 1 && !down; --k)
             for (std::int64_t bb = 0; bb <= std::min(k, bmax) && !down; ++bb)
-              if (lgDown(P, el(ci), dl(ci), el(cj), dl(cj), k, bb)) o.prem.push_back(Lin{d.sv, {}, k}), down = true;
+              if (lgDown(P, el(ci), dl(ci), el(cj), dl(cj), k, bb, ci.base)) o.prem.push_back(Lin{d.sv, {}, k}), down = true;
           for (std::int64_t k = 0; k <= 2 && !down; ++k)
-            if (lgUp(P, el(ci), dl(ci), el(cj), dl(cj), k)) {
+            if (lgUp(P, el(ci), dl(ci), el(cj), dl(cj), k, ci.base)) {
               o.prem.push_back(Lin{d.sv, {}, -k});
               break;
             }
@@ -5729,9 +5748,15 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       std::vector<Lin> pterms;
       auto addP = [&](const Lin& t0) {
         const Lin t = linOf(t0.sv, t0.lv, t0.c);
-        if ((t.sv.empty() && t.lv.empty()) || pterms.size() >= (wideMode() ? kQuotTerms : kTerms)) return;
+        if (t.sv.empty() && t.lv.empty()) return;
         for (const Lin& q : pterms)
           if (q.sv == t.sv && q.lv == t.lv && q.c == t.c) return;
+        if (pterms.size() >= (wideMode() ? kQuotTerms : gMoreTerms ? kGraphTerms : kTerms)) {
+          // (`LargePairsScope(true)` takes more: `n - i - 1`, left out behind the tests that leave the loops,
+          // makes `n (n + 1)` of the rounds of a triangle, not `n (n + 2)`)
+          gTermsCut = gTermsCut || (b.cutGuards && !wideMode());
+          return;
+        }
         pterms.push_back(t);
       };
       // the terms of the search without products of two terms: the loops' tests and what they
@@ -6310,7 +6335,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           if (gFixedSlots && gFixedSlots->count(static_cast<int>(s))) {  // given: exact
             Pot g = gFixedSlots->at(static_cast<int>(s));
             for (const LgTermC& t : g.lg)
-              if (const auto c = logCellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c})) g.es.push_back(Lin{vsmul(static_cast<std::int64_t>(t.q), unitVec(*c)), {}, 0});
+              if (const auto c = logCellFor(PExp{t.e.sv, t.e.c}, PExp{t.d.sv, t.d.c}, t.base)) g.es.push_back(Lin{vsmul(static_cast<std::int64_t>(t.q), unitVec(*c)), {}, 0});
             g.lg.clear();
             w.push_back(std::move(g));
             continue;
@@ -6407,8 +6432,13 @@ bool wholeLost(bool clear) {
   if (clear) gWholeLost = false;
   return w;
 }
-LargePairsScope::LargePairsScope() { gLargePairs = true; }
-LargePairsScope::~LargePairsScope() { gLargePairs = false; }
+LargePairsScope::LargePairsScope(bool moreTerms) { gLargePairs = true, gMoreTerms = moreTerms; }
+LargePairsScope::~LargePairsScope() { gLargePairs = gMoreTerms = false; }
+bool termsCut(bool reset) {
+  const bool w = gTermsCut;
+  if (reset) gTermsCut = false;
+  return w;
+}
 bool pairsWanted(bool reset) {
   const bool w = gPairsWanted;
   if (reset) gPairsWanted = false;
@@ -6463,7 +6493,7 @@ SignSplitScope::~SignSplitScope() { gSignSplit = SignSplit::Retry; }
 LoopConstsScope::~LoopConstsScope() { gLoopConsts = false; }
 NestShapesScope::NestShapesScope(const std::vector<std::vector<Lin>>& shapes) { gNestShapes = &shapes; }
 NestShapesScope::~NestShapesScope() { gNestShapes = nullptr; }
-LogTermsScope::LogTermsScope(const std::vector<std::pair<Lin, Lin>>& terms) { gLogTerms = &terms; }
+LogTermsScope::LogTermsScope(const std::vector<LogQuot>& terms) { gLogTerms = &terms; }
 LogTermsScope::~LogTermsScope() { gLogTerms = nullptr; }
 
 std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
@@ -6651,9 +6681,11 @@ Lin lgComb(const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::in
 /// by `2^(k-b) x <= y`, `2^k <= y`, the denominators (`2^b dy <= dx`, `2^b <= dx`, unless `b = 0` and
 /// they are the same) and `2^k dy <= y` (unless `dy` is 1).
 std::optional<LgCertC> lgDown(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
-                              std::int64_t b) {
-  if (b < 0 || b > k || k >= 62) return std::nullopt;
-  const std::int64_t pk = std::int64_t(1) << k, pb = std::int64_t(1) << b, pa = std::int64_t(1) << (k - b);
+                              std::int64_t b, std::int64_t base) {
+  if (b < 0 || b > k) return std::nullopt;
+  const std::optional<std::int64_t> top = powOf(base, k);
+  if (!top) return std::nullopt;
+  const std::int64_t pk = *top, pb = *powOf(base, b), pa = *powOf(base, k - b);
   const bool same = sameDen(dx, dy);
   if (b > 0 && same) return std::nullopt;
   LgCertC g;
@@ -6677,11 +6709,13 @@ std::optional<LgCertC> lgDown(const Assn& P, const Lin& x, const Lin& dx, const 
 
 /// Lean `lgOne`'s `up k`: `x / dx` has a logarithm at most `k` above that of `y / dy`, by
 /// `x <= 2^k y` and `dy <= dx` (unless they are the same).
-std::optional<LgCertC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k) {
-  if (k >= 62) return std::nullopt;
+std::optional<LgCertC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
+                            std::int64_t base) {
+  const std::optional<std::int64_t> pk = powOf(base, k);
+  if (!pk) return std::nullopt;
   LgCertC g;
   g.kind = LgCertC::Up, g.k = static_cast<std::uint64_t>(k);
-  std::optional<Farkas> f1 = farkas(P, lgComb(x, 1, y, -(std::int64_t(1) << k), 0));
+  std::optional<Farkas> f1 = farkas(P, lgComb(x, 1, y, -*pk, 0));
   if (!f1) return std::nullopt;
   g.c1 = *f1;
   if (!sameDen(dx, dy)) {
@@ -6700,19 +6734,21 @@ std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<LgTermC>& B, con
     // preferred: `down` with the largest shift (frees the most), then what costs least of `up`
     // (`x <= 2^k y`) and `bound` (`x < 2^(k+1)`), `k` the smallest
     std::optional<LgCertC> g;
-    if (tB.q <= tA.q) {
+    const bool with = tB.q <= tA.q && tB.base == tA.base;
+    if (with) {
       const std::int64_t bmax = sameDen(tB.d, tA.d) ? 0 : kLgDenShift;
       for (std::int64_t k = static_cast<std::int64_t>(kLgShift); k >= 1 && !g; --k)
-        for (std::int64_t b = 0; b <= std::min(k, bmax) && !g; ++b) g = lgDown(P, tB.e, tB.d, tA.e, tA.d, k, b);
+        for (std::int64_t b = 0; b <= std::min(k, bmax) && !g; ++b) g = lgDown(P, tB.e, tB.d, tA.e, tA.d, k, b, tB.base);
       if (g) m.gain += tB.q * g->k;
     }
     for (std::uint64_t k = 0; k <= kLgShift && !g; ++k) {
-      const std::int64_t p = std::int64_t(1) << k;
-      if (std::optional<Farkas> f1 = farkas(P, lgComb(tB.e, 1, Lin{}, 0, 1 - 2 * p))) {
+      const std::optional<std::int64_t> p = powOf(tB.base, static_cast<std::int64_t>(k) + 1);
+      if (!p) break;
+      if (std::optional<Farkas> f1 = farkas(P, lgComb(tB.e, 1, Lin{}, 0, 1 - *p))) {
         g = LgCertC{};
         g->kind = LgCertC::Bound, g->k = k, g->c1 = *f1;
-      } else if (tB.q <= tA.q)
-        g = lgUp(P, tB.e, tB.d, tA.e, tA.d, static_cast<std::int64_t>(k));
+      } else if (with)
+        g = lgUp(P, tB.e, tB.d, tA.e, tA.d, static_cast<std::int64_t>(k), tB.base);
       if (g) m.cost += tB.q * k;
     }
     if (!g) return std::nullopt;
@@ -6759,10 +6795,12 @@ std::optional<long double> potAt(const Pot& p, long double v, const std::vector<
     for (const Lin& e : ls) t *= std::max<long double>(0, lin(e));
     r += t;
   }
-  for (const LgTermC& t : p.lg)
-    r += static_cast<long double>(t.q) *
-         std::floor(std::log2(std::max<long double>(1, std::floor(std::max<long double>(0, lin(t.e)) /
-                                                                      std::max<long double>(1, lin(t.d))))));
+  for (const LgTermC& t : p.lg) {
+    const long double e = std::max<long double>(0, lin(t.e)), d = std::max<long double>(1, lin(t.d)), b = static_cast<long double>(t.base);
+    std::int64_t k = 0;
+    for (long double q = std::floor(e / d); q >= b; q = std::floor(q / b)) ++k;
+    r += static_cast<long double>(t.q) * static_cast<long double>(k);
+  }
   return r;
 }
 

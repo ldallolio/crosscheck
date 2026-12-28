@@ -454,7 +454,7 @@ NodeP storeOf(std::uint64_t w, std::size_t x, std::vector<PExp> cs) {
 }
 
 /// The divisions of the function lowered last, `x = y / c` with `c >= 2` (`y` a variable): `x`, `y`
-thread_local std::vector<std::pair<std::size_t, std::size_t>> gDivs;
+thread_local std::vector<std::tuple<std::size_t, std::size_t, std::int64_t>> gDivs;
 
 NodeP divOf(std::uint64_t w, std::size_t x, int op, const PExp& y, std::int64_t c) {
   const PExp xv = unitE(x);
@@ -510,7 +510,7 @@ NodeP lower(const MStmt* s, std::string& why) {
       }
       const std::size_t t = *s->old;
       if (t == s->x || t == kChoiceVar || t == kCostVar) return why = "a division outside the fragment", nullptr;
-      if (s->op == 0 && s->c >= 2) gDivs.push_back({s->x, t});
+      if (s->op == 0 && s->c >= 2) gDivs.push_back({s->x, t, s->c});
       return nSeq(nAssign(0, t, *a), divOf(s->w, s->x, s->op, unitE(t), s->c));
     }
     case MStmt::Cost: return nHavoc(s->w, kCostVar);
@@ -1103,7 +1103,7 @@ std::string boundText(const Pot& p, std::uint64_t scale) {
     s += " + " + std::to_string(q);
     for (const Lin& e : ls) s += lin(e);
   }
-  for (const LgTermC& t : p.lg) s += " + " + std::to_string(t.q) + " log(" + lin(t.e) + "/" + lin(t.d) + ")";
+  for (const LgTermC& t : p.lg) s += " + " + std::to_string(t.q) + " log" + std::to_string(t.base) + "(" + lin(t.e) + "/" + lin(t.d) + ")";
   return scale == 1 ? s : "[" + s + "] / " + std::to_string(scale);
 }
 
@@ -1173,6 +1173,8 @@ constexpr std::size_t kStrideCells = 14;  ///< the quotients of a function
 // the retry of nests of three loops or more with the large product programs (`WideScope`): in it
 // (`gDeep`), and when there is such a nest (`gHasDeep`)
 thread_local bool gDeep = false, gHasDeep = false;
+thread_local bool gFourDeep = false;     ///< whether the function has a nest of four loops or more
+thread_local bool gMoreNest = false;     ///< the retry `gDeep` with products of four factors and more counts
 // whether the graph searched last has a loop
 thread_local bool gHasLoop = false;
 /// Of all the linear programs of such a retry: iterations times nonzeros (`WideScope`; TPDB
@@ -1181,6 +1183,8 @@ constexpr double kWideWork = 1.5e11;
 /// of the retry of deep nests without the inputs' ranges: `textbook_ex3` needs 3.1e9; at `kWideWork` others
 /// ran for minutes for little (`nested_loop` 360 s for 3%, `nestedLoop` 529 s for nothing)
 constexpr double kFreeDeepWork = 1e10;
+/// of the retry of nests of four loops with more products (`gMoreNest`; `textbook_ex3` needs 1.7e10)
+constexpr double kMoreNestWork = 4e10;
 constexpr std::uint64_t kPartUnits = 201600;  ///< the divisor of the parts in these retries
 }  // namespace
 
@@ -1255,7 +1259,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
-  gHasStride = gConstStride = gHasDeep = gHasLoop = false;
+  gHasStride = gConstStride = gHasDeep = gFourDeep = gHasLoop = false;
   const std::clock_t start = std::clock();
   // (debugging: only the retries below)
   const char* onlyS = std::getenv("CROSSCHECK_STRIDE_ONLY");
@@ -1341,6 +1345,15 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
     // without the inputs' ranges too, for the same reason as above (TPDB `textbook_ex3`, `2 m^4` where
     // the ranges gave `4 m^4`); not the quotients, which `underPrecondition` refuses
     if (rangeFree) retryUnder(gDeep, "deep nest, without the ranges", weaker, kFreeDeepWork);
+    // a nest of four loops or more: again with products of four factors and the inner counts carried out
+    // to the loops around (`textbook_ex3`: `2 m^4` to `2/3 m^4`); not in the retries above, whose programs
+    // they make too large (`ludcmp_test` 4,192,683 to 4,817,458, `nested_loop` lost)
+    // (only to lower a bound found: TPDB NO_04, whose innermost loop never ends, spent 657 s here)
+    if (gFourDeep && r) {
+      gMoreNest = true;
+      retryUnder(gDeep, "deep nest, more products", rangeFree ? weaker : pre, kMoreNestWork);
+      gMoreNest = false;
+    }
   }
   return r;
 }
@@ -1437,11 +1450,20 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   // logarithmic terms: twice what is divided by a constant, before and after (`n = n / 10`: `t = n`,
   // then `10 n <= t`; twice, so that the last division, of 1 to 0, frees a unit: `log2(2 t) >= 1`),
   // a few (the checker compares logarithmic terms by position: one per variable)
-  std::vector<std::pair<Lin, Lin>> logTerms;  // numerators and denominators
-  for (const auto& [x, t] : gDivs)
+  std::vector<LogQuot> logTerms;  // numerators and denominators
+  // the same in the base of the divisor or factor, when it is no power of two (`n = n / 10`: base 10,
+  // where base 2 counts each division as one by 8), for a search of their own
+  std::vector<LogQuot> baseLogs;
+  auto addBaseLog = [&](const Lin& e, const Lin& d, std::int64_t base) {
+    if (base < 3 || base > (std::int64_t(1) << 20) || (base & (base - 1)) == 0) return;
+    const LogQuot l{e, d, base};
+    if (baseLogs.size() < 4 && std::find(baseLogs.begin(), baseLogs.end(), l) == baseLogs.end()) baseLogs.push_back(l);
+  };
+  for (const auto& [x, t, c] : gDivs)
     for (std::size_t v : {x, t}) {
-      const std::pair<Lin, Lin> l{Lin{vsmul(2, unitVec(v)), {}, 0}, Lin{{}, {}, 1}};
+      const LogQuot l{Lin{vsmul(2, unitVec(v)), {}, 0}, Lin{{}, {}, 1}};
       if (logTerms.size() < 4 && std::find(logTerms.begin(), logTerms.end(), l) == logTerms.end()) logTerms.push_back(l);
+      addBaseLog(Lin{vsmul(c, unitVec(v)), {}, 0}, Lin{{}, {}, 1}, c);
     }
   const std::size_t E = gb.es.size(), N = gb.next;
   // the checker's number of the edge made `i`-th
@@ -2096,26 +2118,33 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     };
     std::vector<std::vector<std::size_t>> into(N);
     for (std::size_t i = 0; i < gb.es.size(); ++i) into[gb.es[i].dst].push_back(i);
-    // a loop's counts at its entry: its own terms before the assignments that lead into it (back
-    // along edges from outside it while a node has one edge in, a few steps)
+    // a term before the assignments that lead into a loop (back along edges from outside it while a
+    // node has one edge in, a few steps), one per edge into it
+    auto before = [&](std::size_t L, const Lin& t0) {
+      std::vector<Lin> r;
+      for (std::size_t i = 0; i < gb.es.size(); ++i) {
+        if (loopNodes[L][gb.es[i].src] || !loopNodes[L][gb.es[i].dst] || !reached[gb.es[i].src]) continue;
+        Lin t = t0;
+        std::size_t ei = i;
+        for (int step = 0; step < 6; ++step) {
+          std::vector<const Node*> as;
+          assignsOf(gb.es[ei].cmd, as);
+          for (auto it = as.rbegin(); it != as.rend(); ++it) t = subst(t, (*it)->x, (*it)->a);
+          const std::size_t u = gb.es[ei].src;
+          if (into[u].size() != 1) break;
+          ei = into[u][0];
+        }
+        if (t.sv != t0.sv && std::find(r.begin(), r.end(), t) == r.end()) r.push_back(t);
+      }
+      return r;
+    };
+    // a loop's counts at its entry: its own terms there
     std::vector<std::vector<Lin>> entry(NL);
     for (std::size_t L = 0; L < NL; ++L) {
       if (!isLoop[L]) continue;
       for (const Lin& t0 : own[L])
-        for (std::size_t i = 0; i < gb.es.size(); ++i) {
-          if (loopNodes[L][gb.es[i].src] || !loopNodes[L][gb.es[i].dst] || !reached[gb.es[i].src]) continue;
-          Lin t = t0;
-          std::size_t ei = i;
-          for (int step = 0; step < 6; ++step) {
-            std::vector<const Node*> as;
-            assignsOf(gb.es[ei].cmd, as);
-            for (auto it = as.rbegin(); it != as.rend(); ++it) t = subst(t, (*it)->x, (*it)->a);
-            const std::size_t u = gb.es[ei].src;
-            if (into[u].size() != 1) break;
-            ei = into[u][0];
-          }
-          if (t.sv != t0.sv && std::find(entry[L].begin(), entry[L].end(), t) == entry[L].end()) entry[L].push_back(t);
-        }
+        for (const Lin& t : before(L, t0))
+          if (std::find(entry[L].begin(), entry[L].end(), t) == entry[L].end()) entry[L].push_back(t);
     }
     const auto& inside = insideL;
     std::function<int(std::size_t)> depthBelow = [&](std::size_t L) {
@@ -2133,7 +2162,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         return std::tie(a.sv, a.lv, a.c) < std::tie(b.sv, b.lv, b.c);
       });
       if (!fs.empty() && std::find(nestShapes.begin(), nestShapes.end(), fs) == nestShapes.end() &&
-          nestShapes.size() < kNestShapes)
+          nestShapes.size() < (gDeep && gMoreNest ? 4 * kNestShapes : kNestShapes))
         nestShapes.push_back(std::move(fs));
     };
     const bool nestOff = std::getenv("CROSSCHECK_NO_NEST") != nullptr;
@@ -2145,21 +2174,43 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         if (isLoop[M] && inside(L, M)) whole = std::max(whole, depthBelow(M));
       if (whole < 3) continue;
       gHasDeep = true;
-      // at most three factors: deeper products make linear programs too large to solve
-      const int D = std::min(depthBelow(L), 3);
+      gFourDeep = gFourDeep || whole >= 4;
+      // at most three factors, four in the last retry of nests that deep (`gMoreNest`): deeper products make linear programs too
+      // large to solve
+      static const char* nd = std::getenv("CROSSCHECK_NEST_FACTORS");  // debugging
+      const int D = std::min(depthBelow(L), !(gDeep && gMoreNest) ? 3 : nd ? std::atoi(nd) : 4);
       if (D < 2) {  // an innermost loop: its count alone (the searches keep only a few terms)
         for (const Lin& t : own[L]) addShape({t});
         continue;
       }
       // the entry counts along chains of loops nested in L, at most D - 1 of them
       std::vector<std::vector<Lin>> chains{{}};
+      std::vector<std::size_t> path;  // the loops from L (left out) to the one walked
       std::function<void(std::size_t, std::vector<Lin>&)> walk = [&](std::size_t P, std::vector<Lin>& cur) {
         for (std::size_t M = 0; M < NL; ++M) {
           if (!isLoop[M] || !inside(M, P)) continue;
           bool direct = true;  // no loop between P and M
           for (std::size_t Q = 0; Q < NL && direct; ++Q) direct = !(isLoop[Q] && inside(M, Q) && inside(Q, P));
           if (!direct) continue;
-          for (const Lin& e : entry[M]) {
+          std::vector<Lin> counts = entry[M];
+          if (gDeep && gMoreNest) {
+            // the count before the loops between L and M too (`l <= k` with `k = i + 1` at the entry of
+            // k's loop: `i + 1`), and again a count around it, by which it may grow (`k` up to `m`: by
+            // `m - i`)
+            std::vector<Lin> out = entry[M];
+            for (auto q = path.rbegin(); q != path.rend(); ++q) {
+              std::vector<Lin> next;
+              for (const Lin& t : out)
+                for (const Lin& u : before(*q, t)) next.push_back(u);
+              for (const Lin& u : next)
+                if (std::find(counts.begin(), counts.end(), u) == counts.end()) counts.push_back(u);
+              if (!next.empty()) out = std::move(next);
+            }
+            for (const Lin& u : cur)
+              if (std::find(counts.begin(), counts.end(), u) == counts.end()) counts.push_back(u);
+          }
+          path.push_back(M);
+          for (const Lin& e : counts) {
             if (static_cast<int>(cur.size()) + 1 >= D) break;
             cur.push_back(e);
             chains.push_back(cur);
@@ -2167,6 +2218,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
             cur.pop_back();
           }
           walk(M, cur);  // M's count left out
+          path.pop_back();
         }
       };
       std::vector<Lin> cur;
@@ -2285,7 +2337,8 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
           if (coeff(g.sv, x) != 1) continue;
           // `g <= 0` is `x <= U`, `U = x - g`
           const Lin U{vadd(unitVec(x), vsmul(-1, g.sv)), {}, -g.c};
-          const std::pair<Lin, Lin> l{Lin{vsmul(pb, U.sv), {}, pb * U.c}, Lin{unitVec(x), {}, 0}};
+          const LogQuot l{Lin{vsmul(pb, U.sv), {}, pb * U.c}, Lin{unitVec(x), {}, 0}};
+          addBaseLog(Lin{vsmul(m, U.sv), {}, m * U.c}, Lin{unitVec(x), {}, 0}, m);
           if (logTerms.size() < 6 && std::find(logTerms.begin(), logTerms.end(), l) == logTerms.end()) {
             logTerms.push_back(l);
             if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
@@ -2312,7 +2365,8 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         for (const PExp& g : t.cmd->gs) {
           bool halves = coeff(g.sv, y) == -1 && coeff(g.sv, x) >= 2 && g.c >= 0;
           for (std::size_t i = 0; i < g.sv.size() && halves; ++i) halves = i == x || i == y || g.sv[i] == 0;
-          const std::pair<Lin, Lin> l{Lin{unitVec(y), {}, 0}, Lin{{}, {}, 1}};
+          const LogQuot l{Lin{unitVec(y), {}, 0}, Lin{{}, {}, 1}};
+          if (halves) addBaseLog(Lin{unitVec(y), {}, 0}, Lin{{}, {}, 1}, coeff(g.sv, x));
           if (!halves || logTerms.size() >= 6 || std::find(logTerms.begin(), logTerms.end(), l) != logTerms.end()) continue;
           logTerms.push_back(l);
           if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
@@ -3072,13 +3126,13 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         auto key = [](const Lin& e) { return std::make_tuple(e.sv, e.lv, e.c); };
         std::sort(x.begin(), x.end(), [&](const Lin& p, const Lin& q) { return key(p) < key(q); });
         std::sort(y.begin(), y.end(), [&](const Lin& p, const Lin& q) { return key(p) < key(q); });
-        std::vector<std::tuple<std::uint64_t, Vec, std::int64_t, Vec, std::int64_t>> u, v;
+        std::vector<std::tuple<std::uint64_t, Vec, std::int64_t, Vec, std::int64_t, std::int64_t>> u, v;
         auto trim = [](Vec w) {
           while (!w.empty() && w.back() == 0) w.pop_back();
           return w;
         };
-        for (const LgTermC& t : a.lg) u.emplace_back(t.q, trim(t.e.sv), t.e.c, trim(t.d.sv), t.d.c);
-        for (const LgTermC& t : b.lg) v.emplace_back(t.q, trim(t.e.sv), t.e.c, trim(t.d.sv), t.d.c);
+        for (const LgTermC& t : a.lg) u.emplace_back(t.q, trim(t.e.sv), t.e.c, trim(t.d.sv), t.d.c, t.base);
+        for (const LgTermC& t : b.lg) v.emplace_back(t.q, trim(t.e.sv), t.e.c, trim(t.d.sv), t.d.c, t.base);
         std::sort(u.begin(), u.end());
         std::sort(v.begin(), v.end());
         return x == y && u == v;
@@ -3162,7 +3216,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         auto showPot = [](const Pot& x) {
           std::string t = std::to_string(x.k);
           for (const Lin& e : x.es) t += " + max(0, " + linString(e, {}) + ")";
-          for (const LgTermC& g : x.lg) t += " + " + std::to_string(g.q) + " log2(" + linString(g.e, {}) + (isOne(g.d) ? "" : " / " + linString(g.d, {})) + ")";
+          for (const LgTermC& g : x.lg) t += " + " + std::to_string(g.q) + " log" + std::to_string(g.base) + "(" + linString(g.e, {}) + (isOne(g.d) ? "" : " / " + linString(g.d, {})) + ")";
           if (!x.po.empty() || !x.ex.empty() || !x.mo.empty() || !x.hi.empty()) t += " + ...";
           return t;
         };
@@ -3372,7 +3426,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
               for (std::size_t x = 0; x < g.sv.size(); ++x)
                 if (g.sv[x] != 0 && !tv.count(x)) otherVars.insert(x);
           }
-          std::vector<std::pair<Lin, Lin>> partLogs;
+          std::vector<LogQuot> partLogs;
           for (const auto& l : logTerms) {
             bool in = true;
             for (const Lin* e : {&l.first, &l.second})
@@ -3452,7 +3506,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
               auto show = [](const Pot& x) {
                 std::string t = std::to_string(x.k);
                 for (const Lin& e : x.es) t += " + max(0, " + linString(e, {}) + ")";
-                for (const LgTermC& g : x.lg) t += " + " + std::to_string(g.q) + " log2(" + linString(g.e, {}) + (isOne(g.d) ? "" : " / " + linString(g.d, {})) + ")";
+                for (const LgTermC& g : x.lg) t += " + " + std::to_string(g.q) + " log" + std::to_string(g.base) + "(" + linString(g.e, {}) + (isOne(g.d) ? "" : " / " + linString(g.d, {})) + ")";
                 if (!x.po.empty() || !x.ex.empty() || !x.mo.empty() || !x.hi.empty()) t += " + ...";
                 return t;
               };
@@ -3716,7 +3770,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     if (npreds == 0 && !loopConsts && logTerms.empty() && fallTerms.empty()) return r0;
     std::string w;
     std::optional<GraphCertResult> r;
-    const std::vector<std::pair<Lin, Lin>>* fromLogs = nullptr;  // (the logarithms' terms that gave the lower bound)
+    const std::vector<LogQuot>* fromLogs = nullptr;  // (the logarithms' terms that gave the lower bound)
     bool logsFound = false;  // (the logarithms' terms gave a certificate, lower or not)
     {
       std::optional<LoopConstsScope> scope;
@@ -3729,6 +3783,15 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         if (dbg) std::fprintf(stderr, "[graph] refinement for precision with logarithms: %s\n", rl ? "found" : wl.c_str());
         logsFound = rl.has_value();
         if (rl && (!r || betterThan(*r, *rl))) r = std::move(rl), fromLogs = &logTerms;
+      }
+      if (!baseLogs.empty()) {
+        LogTermsScope logs(baseLogs);
+        std::string wl;
+        std::optional<GraphCertResult> rl = attempt(preds, wl, true);
+        const bool better = rl && (!r || betterThan(*r, *rl));
+        if (dbg) std::fprintf(stderr, "[graph] refinement for precision with logarithms of other bases: %s\n",
+                              !rl ? wl.c_str() : better ? "kept" : "not lower");
+        if (better) r = std::move(rl), fromLogs = &baseLogs;
       }
     }
     if (!r && loopConsts && npreds > 0) r = attempt(preds, w, true);
@@ -3983,7 +4046,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     NestShapesScope strideShapes(shapes);
     // the logarithms of a doubled value under a limit that its loop does not change (`max` up to `n`,
     // not `m` up to `max`): each one's cells add facts to every comparison. With constant steps: all.
-    std::vector<std::pair<Lin, Lin>> strideLogs;
+    std::vector<LogQuot> strideLogs;
     for (const auto& l : logTerms) {
       std::set<std::size_t> loops;
       for (std::size_t x = 0; x < l.second.sv.size(); ++x)
@@ -4024,17 +4087,23 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   // the products of two loop terms in larger programs (`LargePairsScope`), where a search refused one
   // for its size: kept when lower than `r0`, if any
   pairsWanted(true);
+  termsCut(true);
   auto withLargePairs = [&](std::optional<GraphCertResult> r0) -> std::optional<GraphCertResult> {
-    if (!pairsWanted(true) || searchClockStops() != stops0) return r0;
-    LargePairsScope large;
+    const bool wanted = pairsWanted(true), cut = termsCut(true);
+    // (then with more terms, where some were left out: `n - i - 1`, without which a triangle's rounds
+    // cost `n (n + 2)`, not `n (n + 1)`; not instead, as the programs may then be too large; only to lower
+    // a bound found)
+    for (const bool more : {false, true})
     for (const bool byConst : {false, true}) {
+      if (!(more ? cut && r0 : wanted) || searchClockStops() != stops0) continue;
+      LargePairsScope large(more);
       std::optional<LoopConstsScope> scope;
       if (byConst) scope.emplace();
       std::string w;
       std::optional<GraphCertResult> r = attempt(none, w, true);
       const bool lower = r && (!r0 || betterThan(*r0, *r));
       if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
-        std::fprintf(stderr, "[graph] products in larger programs%s: %s\n", byConst ? ", loop terms by constant" : "",
+        std::fprintf(stderr, "[graph] products in larger programs%s%s: %s\n", more ? ", more terms" : "", byConst ? ", loop terms by constant" : "",
                      !r ? w.c_str() : lower ? "kept" : "not lower");
       if (lower) r0 = std::move(r);
     }

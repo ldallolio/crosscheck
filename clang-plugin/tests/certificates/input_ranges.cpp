@@ -58,7 +58,7 @@ CROSSCHECK_REALTIME void divisors(CROSSCHECK_RANGE(-1000, 1000) int x) {
     while (r >= y) r -= y;
   }
 }
-// four nested loops: `2 m^4` found part by part without the range, `4 m^4` with it (after TPDB
+// four nested loops: `m^4 / 2` found part by part without the range, `4 m^4` with it (after TPDB
 // `textbook_ex3`, ABC, Blanc, Henzinger, Hottelier and Kovacs, LPAR 2010)
 CROSSCHECK_REALTIME void fourDeep(CROSSCHECK_RANGE(-1000, 1000) int m) {
   for (int i = 1; i <= m; i++)

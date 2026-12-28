@@ -62,18 +62,20 @@ def ExpTerm.subst (t : ExpTerm) (x : Nat) (a : PExp) : ExpTerm := ⟨t.b, t.e.su
 
 def ExpTerm.free (t : ExpTerm) (x : Nat) : Bool := decide (coeff t.e.sv x = 0) && t.p.free x
 
-/-- A logarithmic term `q · ⌊log₂ ⌊max(0, e) / max(1, d)⌋⌋` (`0` when the quotient is `0`): the
-    work of a loop or function that halves `e` (`d = 1`), or that doubles `d` up to `e`. -/
+/-- A logarithmic term `q · ⌊log_base ⌊max(0, e) / max(1, d)⌋⌋` (`0` when the quotient is `0`): the
+    work of a loop or function that divides `e` by `base` (`d = 1`; base 2: halves it), or that
+    multiplies `d` by it up to `e`. -/
 structure LgTerm where
   q : Nat
   e : Lin
   d : Lin
+  base : Nat := 2
   deriving DecidableEq, Repr
 
-def LgTerm.subst (t : LgTerm) (x : Nat) (a : PExp) : LgTerm := ⟨t.q, t.e.subst x a, t.d.subst x a⟩
+def LgTerm.subst (t : LgTerm) (x : Nat) (a : PExp) : LgTerm := ⟨t.q, t.e.subst x a, t.d.subst x a, t.base⟩
 
 /-- The term with `f` applied to its two forms. -/
-def LgTerm.mapL (f : Lin → Lin) (t : LgTerm) : LgTerm := ⟨t.q, f t.e, f t.d⟩
+def LgTerm.mapL (f : Lin → Lin) (t : LgTerm) : LgTerm := ⟨t.q, f t.e, f t.d, t.base⟩
 
 /-- Two forms with the same value everywhere: their difference is shown `≤ 0` both ways without
     premises (its coefficients are `0`). -/
@@ -143,7 +145,8 @@ inductive ExCert where
 
 /-- How a logarithmic term of the smaller potential compares with the one of the larger at the same
     position (`x` and `y` their numerators, `d` and `d'` their denominators: the smaller's `x / d`,
-    the larger's `y / d'`):
+    the larger's `y / d'`; written for base 2, the same with the powers of the terms' base, at least 2
+    and the same for both):
     - `up k c cd`: `x ≤ 2^k y` and `d' ≤ d` (`cd`; `none`: the same value, `Lin.same`), its coefficient at most the
       other's: its logarithm is at most `k` more, which costs `k` times its coefficient;
     - `down k c₁ c₂ b cd cy`: `2^(k-b) x ≤ y`, `2^k ≤ y`, `2^b d' ≤ d` and `2^b ≤ d` (`cd`; `none`:
@@ -230,29 +233,33 @@ def qLe0 (P : List Lin) (w : Nat) (B A : QPot) (c : QCert) (qs : List Quot := []
   | none => B.po.isEmpty && qLeExp P w B A c
 
 /-- The logarithmic term `0`. -/
-def lgZero : LgTerm := ⟨0, Lin.const 0, Lin.const 1⟩
+def lgZero : LgTerm := ⟨0, Lin.const 0, Lin.const 1, 2⟩
 
 /-- One logarithmic term of `B` against the one of `A` at the same position: whether it is shown,
     what it frees on `A`'s side (`down`) and what it costs on `B`'s side (`up`, `bound`). -/
 def lgOne (P : List Lin) (tB tA : LgTerm) : LgCert → Bool × Nat × Nat
   | .up k c cd =>
-      (decide (tB.q ≤ tA.q) && entails1 P (tB.e.add (tA.e.smul (-(2 ^ k : Int)))) c &&
+      (decide (2 ≤ tB.base) && decide (tB.base = tA.base) &&
+        decide (tB.q ≤ tA.q) && entails1 P (tB.e.add (tA.e.smul (-((tB.base ^ k : Nat) : Int)))) c &&
         (match cd with
          | none => Lin.same tB.d tA.d
          | some c' => entails1 P (tA.d.add (tB.d.smul (-1))) c'), 0, tB.q * k)
   | .down k c₁ c₂ b cd cy =>
-      (decide (tB.q ≤ tA.q) && decide (b ≤ k) &&
-        entails1 P ((tB.e.smul (2 ^ (k - b) : Int)).add (tA.e.smul (-1))) c₁ &&
-        entails1 P ((Lin.const (2 ^ k : Int)).add (tA.e.smul (-1))) c₂ &&
+      (decide (2 ≤ tB.base) && decide (tB.base = tA.base) &&
+        decide (tB.q ≤ tA.q) && decide (b ≤ k) &&
+        entails1 P ((tB.e.smul ((tB.base ^ (k - b) : Nat) : Int)).add (tA.e.smul (-1))) c₁ &&
+        entails1 P ((Lin.const ((tB.base ^ k : Nat) : Int)).add (tA.e.smul (-1))) c₂ &&
         (match cd with
          | none => decide (b = 0) && Lin.same tB.d tA.d
          | some (d₁, d₂) =>
-             entails1 P ((tA.d.smul (2 ^ b : Int)).add (tB.d.smul (-1))) d₁ &&
-               entails1 P ((Lin.const (2 ^ b : Int)).add (tB.d.smul (-1))) d₂) &&
+             entails1 P ((tA.d.smul ((tB.base ^ b : Nat) : Int)).add (tB.d.smul (-1))) d₁ &&
+               entails1 P ((Lin.const ((tB.base ^ b : Nat) : Int)).add (tB.d.smul (-1))) d₂) &&
         (match cy with
          | none => Lin.same tA.d (Lin.const 1)
-         | some c' => entails1 P ((tA.d.smul (2 ^ k : Int)).add (tA.e.smul (-1))) c'), tB.q * k, 0)
-  | .bound m c => (entails1 P (tB.e.add (Lin.const (1 - 2 ^ (m + 1) : Int))) c, 0, tB.q * m)
+         | some c' => entails1 P ((tA.d.smul ((tB.base ^ k : Nat) : Int)).add (tA.e.smul (-1))) c'), tB.q * k, 0)
+  | .bound m c =>
+      (decide (2 ≤ tB.base) &&
+        entails1 P (tB.e.add (Lin.const (1 - ((tB.base ^ (m + 1) : Nat) : Int)))) c, 0, tB.q * m)
 
 /-- The logarithmic terms of `B` against those of `A`, one certificate per term of `B` (a missing term
     of `A` is `0`; the other terms of `A` are left out, being at least `0`): whether they are shown,
@@ -585,7 +592,7 @@ def QPot.addCall (B : QPot) (b : SB) (inst : List PExp) : QPot :=
 
 /-- `B` plus a callee's logarithmic terms `(a, j)` at the arguments `inst`. -/
 def QPot.addLg (B : QPot) (lgb : List (Nat × Nat)) (inst : List PExp) : QPot :=
-  ⟨B.base, B.ex, B.po, B.lg ++ lgb.map (fun t => ⟨t.1, argLin inst t.2, Lin.const 1⟩)⟩
+  ⟨B.base, B.ex, B.po, B.lg ++ lgb.map (fun t => ⟨t.1, argLin inst t.2, Lin.const 1, 2⟩)⟩
 
 /-- `qLe` under `P` and the negation of each test. -/
 def exitAll (P : List Lin) (w : Nat) (B A : QPot) (gs : List PExp) (cs : List QCert)
@@ -735,7 +742,7 @@ def sbPot (b : SB) : QPot :=
 /-- A summary's bound as a potential: its symbolic bound and its logarithmic terms. -/
 def funPot (F : FunCert) : QPot :=
   let p := sbPot F.bound
-  ⟨p.base, p.ex, p.po, F.lgb.map (fun t => ⟨t.1, ⟨[], unit t.2, 0⟩, Lin.const 1⟩)⟩
+  ⟨p.base, p.ex, p.po, F.lgb.map (fun t => ⟨t.1, ⟨[], unit t.2, 0⟩, Lin.const 1, 2⟩)⟩
 
 /-- The certificate of one function of a recursive group: its index, its rank, its body with its
     precondition, potentials and postcondition; `boundCert` shows the potential at the entry at

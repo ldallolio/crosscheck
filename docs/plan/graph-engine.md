@@ -964,3 +964,18 @@ logical variable at 1,000):
 - `whileUp`, in 19: lower in ten, eight of them by about 0.2% (`2 n^2 + 13 n` against `2 n^2 + 9 n`: TPDB Fig1, Fig9a,
   `jama_ex2`, `textbook_ex2`, `perfect`, `perfect1`, tests `upBy`, `divisors`), and by a factor of 2 in `textbook_ex3` and
   its copy `fourDeep` (`2 m^4` against `m^4`: products of four loop terms).
+
+The gaps of the two nodes closed (2026-12-28):
+- logarithms in any base (Lean `LgTerm.base`, `logb_mul_pow`, `logb_le_of_lt_succ_mul`): where a loop divides or
+  multiplies by a factor that is no power of two, a search with that base: `digits` 39 to 35, as the node; steps of
+  3 lower than the node's (106 against 116). Powers up to `2^31`: larger ones overflowed the multipliers of a
+  Farkas proof (the checker refused the certificate);
+- nests of four loops (`gMoreNest`): products of four factors, the inner counts before the loops between (`l <= k`
+  with `k = i + 1` at its loop's entry), and again a count around them, by which they may grow: `textbook_ex3`
+  `2 m^4` to `2/3 m^4` (the node `m^4`), 0.67e12 with ranges. An attempt of its own: in the retry of every deep nest
+  they lost `nested_loop` and raised `ludcmp_test` and `jama_ex6`;
+- the products of two terms with 12 terms where some of the 8 were left out (`LargePairsScope(true)`): the linear
+  part of a triangle, `textbook_ex2`, `jama_ex2`, `upBy`, `divisors` as the node. Still higher by at most 0.2%: TPDB
+  Fig1, Fig9a, `perfect`, `perfect1`. Both new attempts run only to lower a bound found (TPDB NO_04 has
+  none: 657 s); the second within 2e9 of work and 30 s: those that succeed take at most 4 s, and one stalled for
+  300 s at 1.75e9 (Ex3.09).

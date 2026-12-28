@@ -102,6 +102,7 @@ struct CellC {
   /// max(1, den))`, Lean `Cell.den`), or of a logarithm cell of the search (`log2 (idx / den)`); `1`
   /// for the cells of arrays, which therefore move as their index does.
   PExp den{{}, 1};
+  std::int64_t base = 2;  ///< of a logarithm cell: the logarithm's base
 };
 /// The array number that marks a quotient.
 inline constexpr std::size_t kQuotArr = static_cast<std::size_t>(-3);
@@ -417,7 +418,8 @@ struct CaseTreeC {
 /// Lean `QCert`: a comparison of potentials, as polynomials (`poly`), or, with exponential terms,
 /// one comparison per exponential term (`ex`) and the linear parts (`base`, a tree of cases).
 /// Lean `LgCert`: how one logarithmic term of the smaller potential compares with the one of the
-/// larger at the same position (`x / d` the smaller's quotient, `y / d'` the other's): `Up`
+/// larger at the same position (`x / d` the smaller's quotient, `y / d'` the other's; written for base
+/// 2, else with the powers of the terms' common base): `Up`
 /// (`x <= 2^k y`, and `d' <= d` by `d1` unless the same form: costs `k` times its coefficient),
 /// `Down` (`2^(k-b) x <= y` and `2^k <= y`; unless `b = 0` and the same form, `2^b d' <= d` and
 /// `2^b <= d` by `d1`, `d2`; unless `d' = 1`, `2^k d' <= y` by `cy`: frees `k` times its
@@ -429,11 +431,12 @@ struct LgCertC {
   std::uint64_t b = 0;
   std::optional<Farkas> d1, d2, cy;
 };
-/// Lean `LgTerm`: `q * floor(log2 floor(max(0, e) / max(1, d)))`.
+/// Lean `LgTerm`: `q * floor(log_base floor(max(0, e) / max(1, d)))`.
 struct LgTermC {
   std::uint64_t q = 0;
   Lin e;
   Lin d{{}, {}, 1};
+  std::int64_t base = 2;
   bool operator==(const LgTermC&) const = default;
 };
 /// `d` without trailing zero coefficients: the form the checker reads (it compares denominators

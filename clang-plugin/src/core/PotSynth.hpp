@@ -147,11 +147,17 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
 /// over `f`), where the first searches keep one of them; each loop term less one is a term too, and
 /// a matched term of smaller constant is credited with what it loses (`3 - f` against `4 - f` after
 /// `f < 4`).
+/// The logarithm of a quotient, `floor(log_base floor(first / second))`.
+struct LogQuot {
+  Lin first, second;
+  std::int64_t base = 2;
+  bool operator==(const LogQuot&) const = default;
+};
 /// Graph certificates: while one lives, the logarithms `log2 max(1, e)` of `terms` are candidate
 /// terms of the potentials (what loops divide by a constant, and its value before the division).
 struct LogTermsScope {
-  /// `terms`: numerators and denominators (`1` for the logarithm of a form)
-  explicit LogTermsScope(const std::vector<std::pair<Lin, Lin>>& terms);
+  /// `terms`: numerators and denominators (`1` for the logarithm of a form), and the bases
+  explicit LogTermsScope(const std::vector<LogQuot>& terms);
   ~LogTermsScope();
   LogTermsScope(const LogTermsScope&) = delete;
   LogTermsScope& operator=(const LogTermsScope&) = delete;
@@ -219,13 +225,16 @@ struct LoopConstsScope {
 /// Graph certificates: while one lives, products of two loop terms also in larger programs, and
 /// preferred without numbers when lower at sample values.
 struct LargePairsScope {
-  LargePairsScope();
+  /// `moreTerms`: with up to 12 terms instead of 8, in programs twice as large.
+  explicit LargePairsScope(bool moreTerms = false);
   ~LargePairsScope();
   LargePairsScope(const LargePairsScope&) = delete;
   LargePairsScope& operator=(const LargePairsScope&) = delete;
 };
 /// Whether a search since the last reset would have been different under a `LargePairsScope`.
 bool pairsWanted(bool reset = false);
+/// Whether a search since the last reset left out terms that `LargePairsScope(true)` takes.
+bool termsCut(bool reset = false);
 /// Graph certificates, the refinement for precision tried again when the first gives nothing lower:
 /// while one lives, a term of unknown sign may be paid by any larger term of the larger potential,
 /// `max(0, e) <= max(0, e')` for `e <= e'` (`x - y` below `x` with `y >= 1`), not only by a term

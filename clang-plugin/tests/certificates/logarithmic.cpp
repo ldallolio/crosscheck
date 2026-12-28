@@ -27,3 +27,10 @@ CROSSCHECK_REALTIME int doubling(CROSSCHECK_RANGE(1, 1000) int n) {
   for (int len = 1; len < n; len <<= 1) s++;
   return s;
 }
+
+// a factor that is no power of two: the logarithm in its own base (Lean `LgTerm.base`)
+CROSSCHECK_REALTIME int tripling(CROSSCHECK_RANGE(1, 1000) int n) {
+  int s = 0;
+  for (int len = 1; len < n; len *= 3) s++;
+  return s;
+}

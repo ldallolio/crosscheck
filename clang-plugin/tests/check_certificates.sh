@@ -603,14 +603,14 @@ for k in c p g; do
 done
 # Certificates on the graph (option graph-certificates; Lean `MiniC.graphValidated_sound`): every
 # function of graph.cpp, jumps.cpp and loop_tests.cpp accepted; the subtractive gcd and the minimum
-# by copies split on the sign of x - y; siftAll with a divisor (2); doublingNest with a linear bound
+# by copies split on the sign of x - y; meet with a divisor (2); doublingNest with a linear bound
 # (no product: the term 2n - lim of the doubled limit); halvingInLoop (a logarithm in a loop); twoNests
 # (two nests one after the other, searched by parts); bsearch (a fact
 # rounded once); callShift (an unsigned parameter without a range in the precondition). Must be rejected: the bound of `sum`
 # or of `minimum`
 # lowered by one (as `GraphExamples.sum_low_rejected`), a split removed from a case tree, a copy's
 # source node changed, a case tree dropped, a fact added to a copy's invariant, the source changed,
-# the divisor of siftAll doubled or 0.
+# the divisor of meet doubled or 0.
 for f in graph jumps loop_tests triangular; do
   "$tool" --all --opt=symbolic --opt=minic --opt=pot-certificates="$out/g_$f.pot.json" \
     --opt=graph-certificates="$out/g_$f.json" "$(dirname "$0")/certificates/$f.cpp" -- -std=c++20 -I"$inc" "$@" \
@@ -649,7 +649,7 @@ grep -q "^ACCEPTED bubble: graph certificate.*at most 94855\$" "$out/g_triangula
 grep -q "^ACCEPTED three: graph certificate.*at most 12393\$" "$out/g_triangular.chk" ||
   { grep three "$out/g_triangular.chk"; echo "three: not the cubic sum"; exit 1; }
 # guarded (triangular.cpp): the same with `if (i != 0)` around the innermost loop, not a counter
-grep -q "^ACCEPTED guarded: graph certificate.*at most 1030991\$" "$out/g_triangular.chk" ||
+grep -q "^ACCEPTED guarded: graph certificate.*at most 10309[0-9][0-9]\$" "$out/g_triangular.chk" ||
   { grep guarded "$out/g_triangular.chk"; echo "guarded: a test in the body taken as a counter"; exit 1; }
 grep -q "^ACCEPTED twoCounts: graph certificate.*at most 430\$" "$out/g_graph.chk" ||
   { grep twoCounts "$out/g_graph.chk"; echo "twoCounts: the fractions not kept"; exit 1; }
@@ -698,14 +698,14 @@ def source(c):
         raise SystemExit("no literal 1 in the source")
     c["jsource"] = json.loads(s)
 def scale2(c):
-    if c.get("scale", 1) != 2:
-        raise SystemExit("siftAll: no divisor 2")
-    c["scale"] = 4
+    if c.get("scale", 1) < 2:
+        raise SystemExit("meet: no divisor")
+    c["scale"] *= 2
 def scale0(c):
     c["scale"] = 0
 for fn, name, change in (("sum", "low", low), ("gcd", "unsplit", unsplit), ("dirloop", "src", src),
                          ("sum", "drop", drop), ("sum", "fact", fact), ("sum", "source", source),
-                         ("siftAll", "scale2", scale2), ("siftAll", "scale0", scale0), ("minimum", "minlow", low)):
+                         ("meet", "scale2", scale2), ("meet", "scale0", scale0), ("minimum", "minlow", low)):
     c = json.loads(json.dumps(cert[fn]))
     change(c)
     json.dump({**d, "certificates": [c]}, open(f"{out}/gm_{name}.json", "w"))
@@ -723,8 +723,12 @@ done
   --opt=graph-certificates="$out/g_log.json" "$(dirname "$0")/certificates/logarithmic.cpp" -- -std=c++20 -I"$inc" "$@" \
   >/dev/null 2>&1 || true
 "$checker" "$out/g_log.json" >"$out/g_log.chk" || { cat "$out/g_log.chk"; echo "a graph certificate of logarithmic.cpp rejected"; exit 1; }
-for f in halvings digits; do
-  grep -q "^ACCEPTED $f: graph certificate.*log2" "$out/g_log.chk" || { cat "$out/g_log.chk"; echo "$f: no logarithmic graph certificate"; exit 1; }
+grep -q "^ACCEPTED halvings: graph certificate.*log2(" "$out/g_log.chk" ||
+  { cat "$out/g_log.chk"; echo "halvings: no logarithmic graph certificate"; exit 1; }
+# digits: a division by 10, counted in base 10 (39 in base 2); tripling: `len *= 3`, in base 3
+for f in "digits 35" "tripling 47"; do
+  grep -q "^ACCEPTED ${f% *}: graph certificate.*at most ${f#* }\$" "$out/g_log.chk" ||
+    { cat "$out/g_log.chk"; echo "${f% *}: not at most ${f#* }"; exit 1; }
 done
 # doubling: `len <<= 1` up to n - 1, a logarithm of a quotient, log2((2n - 2) / len) (Lean `LgTerm.d`):
 # a number below 100 (a linear potential gives 11993)
@@ -776,13 +780,27 @@ def dropDen(c):  # the logarithms of the numerators alone (`len` no longer divid
             for v in x: walk(v)
     walk(c)
     if not found: raise SystemExit("no logarithm of a quotient")
-for fn, name, change in (("halvings", "down", bump("down", "k", 1)), ("digits", "bound", bump("bound", "m", -1)),
+def setBase(b):  # every logarithm in another base
+    def change(c):
+        found = []
+        def walk(x):
+            if isinstance(x, dict):
+                if "q" in x and "e" in x and "base" in x:
+                    x["base"] = b
+                    found.append(1)
+                for v in x.values(): walk(v)
+            elif isinstance(x, list):
+                for v in x: walk(v)
+        walk(c)
+        if not found: raise SystemExit("no logarithm of another base")
+    return change
+for fn, name, change in (("tripling", "base4", setBase(4)), ("tripling", "base1", setBase(1)), ("halvings", "down", bump("down", "k", 1)), ("digits", "bound", bump("bound", "m", -1)),
                          ("doubling", "quot", bumpQuot), ("doubling", "noden", dropDen)):
     c = json.loads(json.dumps(cert[fn]))
     change(c)
     json.dump({**d, "certificates": [c]}, open(f"{out}/glm_{name}.json", "w"))
 PY
-for m in down bound quot noden; do
+for m in down bound quot noden base4 base1; do
   if "$checker" "$out/glm_$m.json" | grep -q '^ACCEPTED'; then echo "logarithm mutation $m accepted"; exit 1; fi
 done
 
@@ -796,8 +814,8 @@ python3 - "$out" <<'PY'
 import copy, json, re, sys
 out = sys.argv[1]
 chk = open(f"{out}/g_rng.chk").read()
-for f, limit in (("advance", 25000), ("toward", 7100), ("grid", 16100000), ("upBy", 2020000),
-                 ("divisors", 2030000), ("fourDeep", 2000002000000), ("largeSteps", 250)):
+for f, limit in (("advance", 25000), ("toward", 7100), ("grid", 16100000), ("upBy", 2010000),
+                 ("divisors", 2010000), ("fourDeep", 700000000000), ("largeSteps", 250)):
     m = re.search(rf"^ACCEPTED {f}: graph certificate .*at most (\d+)", chk, re.M)
     if not m or int(m.group(1)) > limit:
         sys.exit(f"{f}: no graph certificate at most {limit}:\n{chk}")

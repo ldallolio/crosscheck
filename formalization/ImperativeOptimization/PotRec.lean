@@ -295,7 +295,7 @@ theorem qVal_sbPot (b : SB) (ρ s : Env) : qVal (sbPot b) ρ s = b.eval ρ := by
 /-- The potential of a summary's bound has the summary's cost. -/
 theorem qVal_funPot (F : FunCert) (ρ s : Env) : qVal (funPot F) ρ s = F.cost ρ := by
   have h := qVal_sbPot F.bound ρ s
-  have hl : lgVal (F.lgb.map (fun t => (⟨t.1, ⟨[], unit t.2, 0⟩, Lin.const 1⟩ : LgTerm))) ρ s =
+  have hl : lgVal (F.lgb.map (fun t => (⟨t.1, ⟨[], unit t.2, 0⟩, Lin.const 1, 2⟩ : LgTerm))) ρ s =
       (F.lgb.map (fun t => t.1 * Nat.log 2 (ρ t.2).toNat)).sum := by
     simp [lgVal, lgOf, Lin.eval, Lin.const, dot, dot_unit, Function.comp_def]
   simp only [qVal, funPot] at h ⊢

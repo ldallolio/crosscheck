@@ -284,9 +284,9 @@ provides, where the product of the iteration counts is a looser bound.
   `max(0, γ0) * max(0, i)` for an outer loop over `i` whose turns each pay `γ0`.
 - `"ex": [{"b": base, "e": Lin, "p": {"k", "es"}}, ...]`: terms `b^max(0, e) * p` (Lean
   `ExpTerm`, Paper I `prop:pot-exp`).
-- `"lg": [{"q": n, "e": Lin, "d": Lin}, ...]`: terms `q * floor(log2 floor(max(0, e) / max(1, d)))`
-  (Lean `LgTerm`, `QPot.lg`, Paper I `prop:pot-log`; `d` optional, `1` by default: the logarithm of
-  `e`). The plugin writes them for a function that calls itself on half of its argument (`bits`
+- `"lg": [{"q": n, "e": Lin, "d": Lin, "base": r}, ...]`: terms `q * floor(log_r floor(max(0, e) /
+  max(1, d)))` (Lean `LgTerm`, `QPot.lg`, Paper I `prop:pot-log` for base 2; `d` optional, `1` by default:
+  the logarithm of `e`; `base` optional, `2` by default, at least 2: 10 for `n = n / 10`). The plugin writes them for a function that calls itself on half of its argument (`bits`
   in `clang-plugin/tests/certificates/recursion.cpp`: `3 + 6 log2(2 n)`), for loops that divide a
   variable by a constant, and, with a denominator, for loops that multiply one up to a limit
   (`doubling` in `clang-plugin/tests/certificates/logarithmic.cpp`: `log2((2n - 2) / len)`).
@@ -321,7 +321,8 @@ Farkas certificate per sublist of the terms, Lean `potLe`):
    potentials `k + sum max(0, e)` (Lean `potLeT`).
 
 With logarithmic terms, either form has a field `"lg": [...]` (Lean `QCert.lg`, `lgLe`): one entry
-per logarithmic term `q' log2(x / d)` of `B`, compared with the term `q log2(y / d')` of `A` at the
+per logarithmic term `q' log2(x / d)` of `B` (written here for base 2; with
+another base `r`, the powers below are of `r`), compared with the term `q log2(y / d')` of `A`, of the same base, at the
 same position (a missing term is `0`), each inequality a Farkas certificate `f` under the
 assertion: `{"up": f, "k": k}` (`x <= 2^k y`, `q' <= q`, and `d' <= d` by an optional `"d": f`,
 without which `d` and `d'` must have the same value everywhere; costs `k q'`, added to `B`'s
