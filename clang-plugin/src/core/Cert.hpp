@@ -246,7 +246,7 @@ struct Node {
   Assn inv;                     // While
   PExp pot;                     // While
   std::uint64_t d = 1;          // While
-  bool again = false;           // While, WhileAnd: the function lowered again for the search for potentials (`potReadable`)
+  bool again = false;           // the function lowered again for the search for potentials (`potReadable`)
   std::int64_t k = 0;           // While: constant part of the entry bound
   std::vector<std::uint64_t> kl; // While: symbolic part of the entry bound (may be empty)
   std::size_t j = 0;            // While
@@ -310,6 +310,11 @@ SB whileBound(std::int64_t k, std::uint64_t d, std::uint64_t w, const SB& wb);
 /// `N (w + a) + c (N k - d N (N-1)/2) + w` with `N = floor(k/d)`; none on overflow.
 std::optional<std::uint64_t> triBound(std::int64_t k, std::uint64_t d, std::uint64_t w,
                                       std::uint64_t a, std::uint64_t c);
+/// The sum over the iterations of a loop that cost more as its potential falls (Lean `valid_whileUp`,
+/// `upSum_closed`): entry bound `k`, decrease `d`, test cost `w`, body bound `a + c * (k - pot)`:
+/// `N (w + a) + c (N k - d N (N+1)/2) + w` with `N = floor(k/d)`; none on overflow.
+std::optional<std::uint64_t> risingSum(std::int64_t k, std::uint64_t d, std::uint64_t w,
+                                       std::uint64_t a, std::uint64_t c);
 SB whileBoundSym(std::int64_t k, const std::vector<std::uint64_t>& kl, std::uint64_t d,
                  std::uint64_t w, std::uint64_t wb);
 

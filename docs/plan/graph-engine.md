@@ -983,4 +983,6 @@ The gaps of the two nodes closed (2026-12-28):
 `whileGeo` and `whileUp` retired (2026-12-28). The graph search depends on the program it is given: a function whose
 certificate used one of these nodes was lowered a second time for the search for potentials, and the hints came
 from there. Without that second lowering `butterflies` went from 149,327 to 25,174,010 and `twoNests` from 8,277 to 25,990;
-it is kept for loops with a logarithmic potential (`Node::again`).
+it is kept for loops with a
+logarithmic potential and for nests whose iterations cost more as the outer potential falls (`Node::again`,
+`risingSum`; `ludcmp_main` 2,088, 3,552 without).

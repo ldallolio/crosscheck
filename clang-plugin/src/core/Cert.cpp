@@ -439,6 +439,16 @@ std::optional<std::uint64_t> triBound(std::int64_t k, std::uint64_t d, std::uint
   return static_cast<std::uint64_t>(t2 / 2);
 }
 
+std::optional<std::uint64_t> risingSum(std::int64_t k, std::uint64_t d, std::uint64_t w,
+                                       std::uint64_t a, std::uint64_t c) {
+  const std::int64_t q = k >= 0 ? k / static_cast<std::int64_t>(d) : 0;
+  const __int128 N = q;
+  const __int128 t2 = 2 * ((N + 1) * static_cast<__int128>(w) + N * static_cast<__int128>(a)) +
+                      static_cast<__int128>(c) * (2 * N * k - static_cast<__int128>(d) * N * (N + 1));
+  if (t2 < 0 || t2 / 2 > static_cast<__int128>(std::numeric_limits<std::int64_t>::max())) return std::nullopt;
+  return static_cast<std::uint64_t>(t2 / 2);
+}
+
 SB whileBoundSym(std::int64_t k, const std::vector<std::uint64_t>& kl, std::uint64_t d,
                  std::uint64_t w, std::uint64_t wb) {
   auto ceilDiv = [](std::int64_t a, std::int64_t b) { return a >= 0 ? (a + b - 1) / b : -((-a) / b); };

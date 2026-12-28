@@ -7879,6 +7879,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // the first one wins a tie.
   std::optional<CertPiece> best;
   std::uint64_t bestValue = 0;
+  std::optional<std::uint64_t> rising;  // the least sum of iterations that cost more as the potential falls
   std::vector<std::uint64_t> hiVec;
   for (const auto& h : cc.gammaHi) hiVec.push_back(h ? *h : 0);
   for (const auto& [pot0, d] : potentials) {
@@ -7965,6 +7966,28 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     bodyPost.insert(bodyPost.begin(), cert::ghost(potc, j, static_cast<std::int64_t>(d)));
     std::optional<CertPiece> b = runBody(bodyPre, bodyPost);
     if (!b) return std::nullopt;
+    // An inner loop up to this loop's counter: an iteration costs more as the potential falls. Read
+    // with `gamma_j = k - pot` (what it has lost), the body's bound is `a + c * gamma_j`, and the sum over
+    // the iterations may be below the bounds of this program certificate, which has no such rule:
+    // then the function is lowered again for the search for potentials (`Node::again`), which can
+    // amortise it.
+    if (k && cc.ghostSym && bodyLoops && !opts_.potCertificatesPath.empty() && searchBudgetLeft()) {
+      Assn upPre = guardInv;
+      upPre.insert(upPre.begin(), Lin{potc.sv, cert::unitVec(j), potc.c - *k});
+      upPre.insert(upPre.begin(), Lin{cert::vsmul(-1, potc.sv), cert::vsmul(-1, cert::unitVec(j)), *k - potc.c});
+      Assn upPost = inv;
+      upPost.insert(upPost.begin(), Lin{potc.sv, cert::unitVec(j), potc.c - *k + static_cast<std::int64_t>(d)});
+      const std::string savedFail = cc.fail;
+      std::optional<CertPiece> ub = runBody(upPre, upPost);
+      cc.fail = savedFail;
+      if (ub && j < ub->bound.co.size() && ub->bound.co[j] != 0 && !neGuard && !twoBodies) {
+        bool onlyJ = true;
+        for (std::size_t g = 0; g < ub->bound.co.size(); ++g) onlyJ = onlyJ && (g == j || ub->bound.co[g] == 0);
+        if (onlyJ && cert::farkasAll(ub->post, upPost))
+          if (const auto sum = cert::risingSum(*k, d, w, ub->bound.c, ub->bound.co[j]))
+            rising = rising ? std::min(*rising, *sum) : *sum;
+      }
+    }
     // A body bound `a + c * gamma_j` (inner loops bounded by this loop's potential): the
     // amortised bound (Lean `triOk`), compared below with the body lowered again without
     // such inner bounds.
@@ -8123,7 +8146,14 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
     break;  // the first accepted extra term is the smallest for this potential
   }
   }
-  if (best) return best;
+  if (best) {
+    if (rising && *rising < bestValue && best->node) {
+      Node n = *best->node;
+      n.again = true;
+      best->node = mk(std::move(n));
+    }
+    return best;
+  }
   // the reason of the last potential that is not one of the test's comparisons
   if (prevIsTest && !mainWhy.empty()) lastWhy = mainWhy;
   if (std::getenv("CROSSCHECK_GEN_DEBUG"))
