@@ -177,6 +177,24 @@ identity over facts that include the atoms' defining inequalities. The exponenti
 logarithmic rules become derived facts about atoms instead of rules of the checker.
 Exit: `qLe` has one path; its special cases are lemmas.
 
+Proposal of 2026-12-29 (not started; from the 36 bounds, 32 of them with input ranges, where an older certificate beats
+the graph certificate):
+- *Maxima as atoms.* `max(0, e_1, ..., e_k)` in place of `max(0, e)`. A sum of `max(0, e)` with coefficients >= 0 cannot
+  equal `max(0, n, m)` (up to an affine term it is the support function of a zonotope; a triangle is none), the exact shape of
+  `simple_single_2` and `Fig1b`. Comparison of `w + max_j B_j <= max_i A_i` on a polyhedron `P`: per piece `j`, weights
+  `l_i >= 0` of sum 1 and a Farkas proof of `w + B_j <= sum l_i A_i` on `P`; complete over the rationals by Motzkin's
+  transposition theorem, and no case split (`max(2x, 2y) >= x + y`: weights 1/2, 1/2). Sums and products of maxima keep
+  the case tree.
+- *Other functions as atoms with lemmas.* `b^max(0,e)`, logarithms, quotients, array cells: a variable plus instances of
+  a fixed list of proved facts. One rule remains: a polynomial inequality from the facts.
+- *Minimum of certificates.* If `A` and `B` are potentials for the same refinement and invariants, so is `min(A, B)`; in
+  general the least of several accepted bounds holds. "Kept when lower" then keeps both when neither is lower everywhere.
+- What this does not solve: the searches. For `t16`, `AG313`, `rsd`, `local_alloc`, `aaron3`, `Ex3.05` the older
+  certificate with potentials already uses terms the graph checker has. The translated older certificates serve as the
+  test set: the new search must reach each of them.
+Prior work to read first: GUBS (max in interpretations, arXiv 1704.05586), tropical polyhedra (Allamigeon, Gaubert,
+Goubault, SAS 2008), the survey of amortised resource analysis (Hoffmann, Jost 2022).
+
 **C5. Tightness witnesses (optional).** A certificate of a lower bound: a family of runs of the
 refined graph whose cost approaches the potential (for constant bounds, one run, as the
 `ex*_tight` examples already do by hand). It would let the tool report the gap of each bound.
