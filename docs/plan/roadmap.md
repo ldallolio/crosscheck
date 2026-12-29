@@ -77,6 +77,11 @@ without a graph certificate when last listed, MenloPark, `simple_single_2`) and 
 certificates remain for contracts and the Rust front-end; then Papers I and II are rewritten around graph
 certificates, before any new arXiv version (agreed with the author on 2026-12-28).
 
+Decided by the author on 2026-12-29: the program certificates stay as a secondary format, graph certificates are the main
+result in the tool and the papers. Only the older format covers 5 TPDB programs for all inputs, 6 with ranges, and about 178
+functions of TACLeBench whose source mini-C does not describe (a graph certificate needs it): next, the mini-C export
+extended to more C (`*p++` first); the older format goes once almost nothing depends on it.
+
 ## Phase B. Generalize the engine
 
 The checker is already general (copies of nodes, polynomial, exponential and logarithmic
