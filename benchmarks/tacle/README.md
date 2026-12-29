@@ -123,14 +123,14 @@ python3 benchmarks/tacle/run_tacle.py --extra-arg=--gcc-install-dir=/usr/lib/gcc
 
 The run with certificates and validation takes about two and a half minutes.
 
-Kernels (164 certified): **159 certificates validated, none failing** (2026-12-04, GitHub
-Actions run; 156 on 2026-12-01, before calls in tests were exported) (jumps,
+Kernels (164 certified): **161 certificates validated, none failing** (2026-12-30, GitHub
+Actions run; 159 until 2026-12-28, 156 on 2026-12-01, before calls in tests were exported) (jumps,
 `switch` and `do` are exported as they are and eliminated by the checker, `MiniC.elim`);
 on 2026-12-01, 148 were validated together with every function they call; 42 contain loops (87 of the
 96 loops of the certified programs, 2026-12-25), 11 are entry functions `<kernel>_main`
 (`binarysearch`, `bsort`, `complex_updates`, `countnegative`, `fft`, `iir`, `isqrt`,
 `jfdctint`, `ludcmp`, `matrix1`, `st`; all but `isqrt` with all their callees); many of the others are small (initialisations, `*_return`). Refused by the exporter:
-calls of functions without an entry in the certificate file (5).
+calls of functions without an entry in the certificate file (3).
 `isqrt_main` and `ludcmp_main` are validated **with calls inlined** (since 2026-12-01; before,
 not validated): the generator inlined a callee while the source has a call (`isqrt_main`,
 whose second call `isqrt_usqrt(isqrt_l, ...)` has an argument, a global, without a bound,
@@ -138,9 +138,10 @@ so that the callee's summary could not be used, and `ludcmp_main`, whose callee'
 the constant bound above); the inlined code uses the callee's own variables, so it is the
 callee's certified body, which the checker accepts for the call (`MiniC.vmatch_equiv`).
 
-Sequential and application programs, 2026-12-28 (GitHub Actions run): 222 of 263 certified, all accepted (200
-equal to the analyser's bound, 14 lower), 194 validated, none failing, 28 not exported (divisions or shifts
-outside the modelled forms 9, calls of functions without an entry 9, variables of narrow types 9, a table read 1).
+Sequential and application programs, 2026-12-30 (GitHub Actions run): 222 of 263 certified, all accepted (202
+equal to the analyser's bound, 12 lower), **219 validated, none failing**, 3 not exported (calls of functions without
+an entry 2, a table read 1); on 2026-12-28, before stores into types narrower than `int`, fields read through a
+parameter and undescribed divisions were exported and functions certified callees first: 194.
 Eight functions certified on 2026-12-07 no longer are (`adpcm_enc` 2, `g723_enc` 5, `mpeg2` 1): since pointers are
 tracked as addresses (2026-12-10), `*p++` inside an expression is an assignment to a tracked variable, which the
 generator refuses there (open, `docs/plan/README.md`). The figures of 2026-12-01 to 2026-12-04:
@@ -251,12 +252,10 @@ copy in the work directory only:
 
 All 481 certificates of the run are accepted by the checker (all 476 bounded functions;
 DEBIE's `InitData_RAM` since 2026-11-29, when the generator's second attempt learned to fall
-back to size facts when the body does not prove the invariant), and **335 are validated against their source** (2026-12-04; 309 on 2026-12-01, before calls
-in tests were exported). **One not validated**:
-`Switch_SU_State`, where the generator tracks `SU_setting->SU_number` (a field read
-through a pointer) as a variable and assigns it to `self_test_SU_number`, while the
-exporter writes that read as an unknown value; the checker refuses the match, as it should
-(the bound, 25, is accepted and does not depend on the value). The five ROSACE threads share most of their
+back to size facts when the body does not prove the invariant), and **480 are validated against their source, none
+failing** (2026-12-30; 335 until 2026-12-28, before stores into types narrower than `int` were described: DEBIE
+declares most of its variables `unsigned char`). `Switch_SU_State` was not validated until then: the generator
+followed a field read through a pointer as a variable, the exporter did not. The five ROSACE threads share most of their
 functions (the filters, the control laws and the single-precision `libm`), so the
 functions are counted five times.
 
