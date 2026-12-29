@@ -212,14 +212,16 @@ a loop test 3, a call in a test 2, a `do` loop with a `break` of its own 1). Pro
 enters 1, an assignment in a test 1. The five more than on 2026-12-25 are logarithmic loops outside the retired
 node's conditions, now with a linear bound.
 
-In some format **289 of the 294 are certified**, and 331 of all 553 programs (graph certificates alone: 323).
+In some format **289 of the 294 are certified**, and 330 of all 553 programs (graph certificates alone: 322; one more,
+`counterex1a`, in some runs: its search reaches a time limit on slower machines).
 The five others: `complex` (two versions), `nd_loop`, `CPU2006_Perl_scan_vstring`, `cBench_send_tree`.
 
 **Without ranges, 316 programs are certified for all inputs** in some format: 218 by program certificates, 302
 with those with potentials, 311 by graph certificates alone. KoAT2 or CoFloCo bound 305 (288 and 264): both sides
-283, only CrossCheck 33, only the tools 22. By class (the lowest degree of the formats): `O(1)` 18, `O(log n)` 3, `O(n)`
-219, `O(n^2)` 69, higher 7 (4 exponential). Against the lower of the two tools' degrees, on the 278 programs where
-both are known: the same on 259, lower on 11, higher on 8 (`amir1`, `Ex1.03`, `MinusBuiltIn`, `PastaB4`, `svcomp_b.04`,
+283, only CrossCheck 33, only the tools 22. By class (the lowest of the formats; 2026-12-29, with maxima, logarithms times
+loop terms and the loops' measures in the graph search): `O(1)` 18, `O(log n)` 3, `O(n)` 219, `O(n log n)` 5 (`loops`,
+`PastaC1`, `LICS2004-Fig1`, `svcomp_c.01-no-inv`, `svcomp_c.01_assume`), `O(n^2)` 64, higher 7 (4 exponential). Against the lower of the two tools' degrees, on the 278 programs where
+both are known: the same on 254, lower on 16, higher on 8 (`amir1`, `Ex1.03`, `MinusBuiltIn`, `PastaB4`, `svcomp_b.04`,
 `Loopus2015_big`, `Loopus2015_original`, `CPU2006_XNU`).
 
 On 2026-12-25 (GitHub Actions run, after the node `whileSz` was retired and assumptions
