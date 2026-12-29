@@ -21,7 +21,8 @@ Runs are cut after a number of iterations (a count above the cut is still a vali
 observation of a prefix). In the `int` functions the run uses 64-bit variables and a run
 in which a value leaves the range of `int` is discarded: the analysis assumes that signed
 overflow does not happen. In the `unsigned` functions the run uses 32-bit unsigned
-variables, whose wrap-around the analysis must account for.
+variables, whose wrap-around the analysis must account for. With --narrow, every function is over one of
+`signed char`, `unsigned char`, `short`, `unsigned short` instead, run with that type (its conversions wrap).
 
 With --checker, the certificates of the file are also emitted and checked: a rejected
 certificate is reported (a generator defect, not an unsound bound) and fails the test.
@@ -66,8 +67,9 @@ typedef unsigned U;
 
 
 class Gen:
-    def __init__(self, rng):
+    def __init__(self, rng, narrow=False):
         self.rng = rng
+        self.narrow = narrow
         self.lines = []
         self.loops = []  # (function, loop id within the function, line)
         self.funcs = []  # (name, [(lo, hi)], nloops, signed)
@@ -84,13 +86,19 @@ class Gen:
         # disequality, few inputs), so that the export is compared with the C.
         self.plain = self.signed and r.random() < 0.45
         self.T = "I" if self.signed else "U"
+        self.shifts = not self.signed
+        if self.narrow:  # the run has the type itself: no value is discarded
+            self.T = r.choice(["signed char", "unsigned char", "unsigned char", "short", "unsigned short"])
+            self.signed, self.shifts = False, self.T.startswith("unsigned")
         self.name = f"f{idx}"
         np = r.randint(1, 2) if self.plain else r.randint(1, 3)
         self.ranges = []
         params = []
         for i in range(np):
-            lo = r.choice([0, 0, 1, 1, 2, -3]) if self.signed else r.choice([0, 0, 1, 2])
+            lo = r.choice([0, 0, 1, 1, 2, -3]) if self.signed or (self.narrow and not self.shifts) else r.choice([0, 0, 1, 2])
             hi = lo + (r.choice([3, 8, 20, 40]) if self.plain else r.choice([3, 8, 20, 40, 100, 1000]))
+            if self.narrow and "char" in self.T:
+                hi = min(hi, 100)
             self.ranges.append((lo, hi))
             params.append(f"CROSSCHECK_RANGE({lo}, {hi}) {self.T} p{i}")
         self.vars = [f"p{i}" for i in range(np)]
@@ -136,11 +144,11 @@ class Gen:
         if k < 0.55:
             return f"{v} = {v} / {r.choice([2, 2, 3, 4, 10])};"
         if k < 0.62:
-            return f"{v} >>= {r.choice([1, 1, 2])};" if not self.signed else f"{v} = {v} / 2;"
+            return f"{v} >>= {r.choice([1, 1, 2])};" if self.shifts else f"{v} = {v} / 2;"
         if k < 0.72:
             return f"{v} = {v} * {r.choice([2, 2, 3])};{chk}"
         if k < 0.78:
-            return f"{v} <<= 1;{chk}" if not self.signed else f"{v} = {v} * 2;{chk}"
+            return f"{v} <<= 1;{chk}" if self.shifts else f"{v} = {v} * 2;{chk}"
         if k < 0.88:
             return f"{v} = {self.operand()};"
         w = r.choice(self.vars)
@@ -177,7 +185,7 @@ class Gen:
             tail = f"{v} -= {r.choice([1, 1, 2, 3])};{chk}"
         elif shape < 0.44:  # halving
             head = f"while ({v} {r.choice(['>', '>='])} {r.choice(['0', '1', '2'])})"
-            tail = f"{v} = {v} / {r.choice([2, 2, 3, 4, 10])};" if r.random() < 0.6 or self.signed else f"{v} >>= {r.choice([1, 2])};"
+            tail = f"{v} = {v} / {r.choice([2, 2, 3, 4, 10])};" if r.random() < 0.6 or not self.shifts else f"{v} >>= {r.choice([1, 2])};"
         elif shape < 0.54:  # doubling
             head = f"for ({v} = {r.choice(['1', '1', '0', '2'])}; {v} {r.choice(['<', '<='])} {w}; {v} = {v} * {r.choice([2, 2, 3])})"
             tail = None
@@ -293,6 +301,10 @@ class MiniC:
             raise Unknown()
         if k == "not":
             return not self.cond(c["a"], st)
+        if k == "and":
+            return self.cond(c["a"], st) and self.cond(c["b"], st)
+        if k == "or":
+            return self.cond(c["a"], st) or self.cond(c["b"], st)
         a, b = self.exp(c["a"], st), self.exp(c["b"], st)
         return {"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[c["op"]]
 
@@ -318,7 +330,7 @@ class MiniC:
         elif k == "assignU":
             # In range: the value; otherwise C wraps and mini-C says nothing.
             v = self.exp(s["e"], st)
-            if not 0 <= v <= s["hi"]:
+            if not s.get("lo", 0) <= v <= s["hi"]:
                 raise Unknown()
             st[s["x"]] = v
         elif k == "div":
@@ -478,6 +490,7 @@ def main():
     ap.add_argument("--files", type=int, default=5)
     ap.add_argument("--functions", type=int, default=8)
     ap.add_argument("--cxx", default="g++")
+    ap.add_argument("--narrow", action="store_true", help="functions over types narrower than int")
     ap.add_argument("--keep", help="directory for the generated files (default: temporary)")
     a = ap.parse_args(argv)
     tmp = a.keep or tempfile.mkdtemp(prefix="fuzz-bounds-")
@@ -488,7 +501,7 @@ def main():
                  invariants=0, variants=0, annotation_failures=0)
     failures = []
     for n in range(a.files):
-        g = Gen(random.Random(a.seed * 100003 + n))
+        g = Gen(random.Random(a.seed * 100003 + n), a.narrow)
         for i in range(a.functions):
             g.function(i)
         src = os.path.join(tmp, f"fuzz_{a.seed}_{n}.cpp")

@@ -1546,6 +1546,7 @@ class Analyzer {
   // functions (checked or contracts) that calls can refer to.
   std::vector<std::string> certNames_{"?choice", "?cost"};
   std::map<std::size_t, unsigned> certUWidth_;
+  std::map<std::size_t, std::pair<std::int64_t, std::int64_t>> certNarrow_;
   std::map<const VarDecl*, std::size_t> certGlobalVar_;
   std::vector<cert::FunJson> certFuns_;
   /// Programs lowered in the potential mode (`CertCtx::potMode`), for functions without an
@@ -5145,6 +5146,13 @@ struct Analyzer::CertCtx {
   std::size_t temp() const { return names.size(); }  ///< scratch variable for eliminations
   /// Variables of unsigned type, with their width in bits.
   std::map<std::size_t, unsigned> uwidth;
+  /// Those of a type narrower than `int` (signed ones too, with their width in `uwidth`: a store reduces
+  /// the value modulo 2^width), with the limits of the type (Lean `StoreTy.within`).
+  std::map<std::size_t, std::pair<std::int64_t, std::int64_t>> narrow;
+  void noteType(std::size_t x, QualType t, const ASTContext& ctx) {
+    if (auto r = minic::narrowRange(t, ctx)) narrow[x] = *r, uwidth[x] = ctx.getIntWidth(t);
+    else if (t->isUnsignedIntegerType()) uwidth[x] = ctx.getIntWidth(t);
+  }
   /// Globals and static locals: one variable of the program certificate each, shared
   /// by every function (so that a callee's writes are in its `mods`, and the frame rule
   /// drops the caller's facts about them).
@@ -5160,13 +5168,13 @@ struct Analyzer::CertCtx {
       globalVar[key] = names.size();
       var[v] = names.size();
       QualType t = v->getType();
-      if (t->isUnsignedIntegerType()) uwidth[names.size()] = v->getASTContext().getIntWidth(t);
+      noteType(names.size(), t, v->getASTContext());
       names.push_back(v->getQualifiedNameAsString());
       return;
     }
     var[v] = names.size();
     QualType t = v->getType();
-    if (t->isUnsignedIntegerType()) uwidth[names.size()] = v->getASTContext().getIntWidth(t);
+    noteType(names.size(), t, v->getASTContext());
     names.push_back(prefix + v->getNameAsString());
   }
   bool failed(const std::string& why) {
@@ -5594,6 +5602,26 @@ std::optional<cert::PExp> Analyzer::certValueFor(CertCtx& cc, std::size_t x, con
 std::optional<Analyzer::CertPiece> Analyzer::certStore(CertCtx& cc, std::uint64_t w, std::size_t x,
                                                       const std::optional<cert::PExp>& a,
                                                       const cert::Assn& pre) {
+  if (const auto nr = cc.narrow.find(x); nr != cc.narrow.end()) {
+    const auto [lo, hi] = nr->second;
+    auto some = [&, lo = lo, hi = hi](const Assn& p) -> std::optional<CertPiece> {  // some value of the type
+      Assn frame = cert::eliminate(p, x);
+      std::optional<std::vector<Farkas>> pc = cert::farkasAll(p, frame);
+      if (!pc) return cc.failed("internal: an assignment could not be justified"), std::nullopt;
+      Node n;
+      n.kind = Node::HavocC;
+      n.w = w, n.x = x;
+      n.gs = {PExp{cert::unitVec(x), -hi}, PExp{cert::vsmul(-1, cert::unitVec(x)), lo}};
+      Assn post = frame;
+      for (const PExp& g : n.gs) post.push_back(cert::toLin(g));
+      return CertPiece{weaken(frame, *pc, w, post, identityCerts(post), mk(n)), post, w};
+    };
+    if (!a) return some(pre);
+    PExp up{a->sv, a->c - hi}, dn{cert::vsmul(-1, a->sv), lo - a->c};
+    trimP(up), trimP(dn);
+    auto storeF = [&](const Assn& p) { return certAssign(cc, w, x, a, p); };
+    return certIfThen(cc, up, 0, [&](const Assn& p) { return certIfThen(cc, dn, 0, storeF, some, p); }, some, pre);
+  }
   auto uw = cc.uwidth.find(x);
   if (uw == cc.uwidth.end() || !a) return certAssign(cc, w, x, a, pre);
   std::int64_t hi = uw->second >= 63 ? (std::int64_t(1) << 62) : ((std::int64_t(1) << uw->second) - 1);
@@ -5895,7 +5923,8 @@ std::optional<Analyzer::CertPiece> Analyzer::certStoreDivision(
   }
   if (!cv || !y || *cv < 0) return std::nullopt;
   // The stored value is the result itself: the result type must fit the variable.
-  if (!certInt(rt) || !certInt(xt) || !(ctx_.hasSameUnqualifiedType(rt, xt) || widens(rt, xt)))
+  if (!certInt(rt) || !certInt(xt) ||
+      !(ctx_.hasSameUnqualifiedType(rt, xt) || widens(rt, xt) || minic::resultFits(op, lhs, *cv, xt, ctx_)))
     return std::nullopt;
   if (op == BO_Shr && *cv >= 62) return std::nullopt;
   if ((op == BO_Div || op == BO_Rem) && *cv <= 0) return std::nullopt;
@@ -8372,7 +8401,7 @@ std::optional<Analyzer::CertFunInfo> Analyzer::contractFun(CertCtx& cc, const Fu
       const ParmVarDecl* p = fd->getParamDecl(i);
       if (!certInt(p->getType())) return std::nullopt;
       std::size_t x = cc.freshVar(F.name + "::" + (p->getName().empty() ? "arg" + std::to_string(i) : p->getNameAsString()));
-      if (p->getType()->isUnsignedIntegerType()) cc.uwidth[x] = ctx_.getIntWidth(p->getType());
+      cc.noteType(x, p->getType(), ctx_);
       std::size_t g = info.ghostVars.size();
       info.ghostVars.push_back(x);
       info.ghostParams.push_back(p);
@@ -8992,6 +9021,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   // own variables are added to them (kept only if its certificate is emitted).
   cc.names = certNames_;
   cc.uwidth = certUWidth_;
+  cc.narrow = certNarrow_;
   cc.globalVar = certGlobalVar_;
   cc.prefix = def->getQualifiedNameAsString() + "::";
   cc.potentials = &fc.potentials;
@@ -9155,6 +9185,12 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     if (it == cc.var.end()) continue;
     auto uw = cc.uwidth.find(it->second);
     if (uw == cc.uwidth.end()) continue;
+    if (const auto nr = cc.narrow.find(it->second); nr != cc.narrow.end()) {
+      for (const Lin& e : {Lin{cert::vsmul(-1, cert::unitVec(it->second)), {}, nr->second.first},
+                           Lin{cert::unitVec(it->second), {}, -nr->second.second}})
+        pre.push_back(e), big.push_back(e);
+      continue;
+    }
     Lin lo;
     lo.sv = cert::vsmul(-1, cert::unitVec(it->second));
     pre.push_back(lo);
@@ -9227,6 +9263,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
   // The variables created (also those of contracts) stay in the program's table.
   certNames_ = cc.names;
   certUWidth_ = cc.uwidth;
+  certNarrow_ = cc.narrow;
   certGlobalVar_ = cc.globalVar;
   if (!p) {
     reason = cc.fail.empty() ? "unsupported construct" : cc.fail;

@@ -294,6 +294,11 @@ if(BUILD_TESTING)
           $<TARGET_FILE:crosscheck-tool> ${CMAKE_CURRENT_SOURCE_DIR}/include
           --checker ${CROSSCHECK_CHECKER} --cxx ${CMAKE_CXX_COMPILER} --files 3 --seed 1
           -- ${CROSSCHECK_CLANG_EXTRA_FLAGS_LIST})
+      add_test(NAME random_loops_narrow_types
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz_bounds.py
+          $<TARGET_FILE:crosscheck-tool> ${CMAKE_CURRENT_SOURCE_DIR}/include
+          --checker ${CROSSCHECK_CHECKER} --cxx ${CMAKE_CXX_COMPILER} --files 3 --seed 2 --narrow
+          -- ${CROSSCHECK_CLANG_EXTRA_FLAGS_LIST})
       # Mutated certificates: rejected by the checker, or still true when run by an
       # independent interpreter (formalization/test/mutate_certificates.py).
       add_test(NAME checker_mutants_rejected_or_sound

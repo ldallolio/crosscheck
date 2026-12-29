@@ -63,17 +63,44 @@ unsigned ok_unsigned_halve(unsigned n) {
   return k;
 }
 
-/* a narrow unsigned counter is promoted to int: c + 1 is converted back, refused */
-int no_unsigned_char(void) {
+/* types narrower than int: a store converts the value to the type, which keeps it when it lies within
+   the type's limits and otherwise gives some value of the type (Lean StoreTy.within) */
+int ok_unsigned_char(void) {
   int k = 0;
   for (unsigned char c = 0; c < 10; c++) k++;
   return k;
 }
 
-/* a narrow counter: c + 1 is converted back to signed char, which may wrap in general */
-int no_char(void) {
+int ok_char(void) {
   int k = 0;
   for (signed char c = 0; c < 100; c++) k++;
+  return k;
+}
+
+int ok_narrow_params(unsigned char n, short m) {
+  int k = 0;
+  for (unsigned short i = 0; i < n; i++) k++;
+  while (m > 0) { m -= 3; k++; }
+  return k;
+}
+
+int ok_narrow_call(int n) {
+  return ok_narrow_params(n, n + 1) + ok_narrow_params(7, -1);
+}
+
+int ok_narrow_mask(unsigned short v) {
+  unsigned char low = v & 0x0F, high = v >> 8;
+  int k = 0;
+  while (low > 0) { low--; k++; }
+  while (high > 0) { high--; k++; }
+  return k;
+}
+
+/* the value stored does not fit: some value of the type, at most 255 */
+int ok_narrow_wraps(int n) {
+  unsigned char c = n;
+  int k = 0;
+  while (c > 0) { c--; k++; }
   return k;
 }
 
@@ -435,9 +462,9 @@ int ok_div_plus(int n) {
   return c;
 }
 
-/* The sum converted to a narrower type (`signed char`, 300 does not fit): not the form,
-   the stored value is unknown. */
-int no_div_plus_narrow(int y) {
+/* The sum converted to a narrower type (`signed char`, 300 does not fit): not the form, the
+   stored value is some value of the type. */
+int ok_div_plus_narrow(int y) {
   CROSSCHECK_REQUIRE(y >= 0 && y <= 400);
   signed char c = (y >> 1) + 100;
   int n = 0;

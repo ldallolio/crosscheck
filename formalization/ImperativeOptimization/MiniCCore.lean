@@ -63,6 +63,19 @@ inductive DivOp where
   | div | rem | and
   deriving Repr, DecidableEq
 
+/-- What a store into a variable does to a value, by the variable's type:
+    - `exact`: the value itself (a signed type that the integer promotions leave alone: an overflow is
+      undefined behaviour; a pointer);
+    - `upTo hi`: the value if it lies in `[0, hi]`, and an unknown value otherwise (an unsigned type at least
+      as wide as `unsigned int`: C reduces the value modulo `hi + 1`; mini-C does not say to what);
+    - `within lo hi`: the value if it lies in `[lo, hi]`, and some value of `[lo, hi]` otherwise (a type of
+      limits `lo` and `hi`, such as `char`, `short` or `uint8_t`: C converts the value to that type). -/
+inductive StoreTy where
+  | exact
+  | upTo (hi : Int)
+  | within (lo hi : Int)
+  deriving DecidableEq, Repr
+
 /-- Statements. `assign w x e` writes the tracked variable `x` (an unknown value if `e` is
     not affine); `cost w` is a statement that writes no tracked variable; the tests of
     `ite`, `while` and `for` cost `w`. A loop test is a conjunction.
@@ -73,16 +86,14 @@ inductive MStmt where
   | skip
   | assign (w x : Nat) (e : MExp)
   | divStore (w x : Nat) (op : DivOp) (y : MExp) (c : Int) (old : Option Nat)
-  /-- A store into an unsigned variable whose largest value is `hi`: `x` receives the
-      value of `e` if it lies in `[0, hi]`, and an unknown value otherwise (C reduces it
-      modulo `hi + 1`; mini-C does not say to what). -/
-  | assignU (w x : Nat) (hi : Int) (e : MExp)
-  /-- A call of the function number `f` of the program: each argument `(x, hi, e)` is
+  /-- A store into a variable of the type `ty` (`StoreTy`). -/
+  | assignU (w x : Nat) (ty : StoreTy) (e : MExp)
+  /-- A call of the function number `f` of the program: each argument `(x, ty, e)` is
       first stored (at no cost: the cost of evaluating the call is that of the statement
-      around it) into the variable `x` of the callee's parameter, as an unsigned store when
-      `hi` is given; then the callee runs. Parameters that are not tracked integers are not
+      around it) into the variable `x` of the callee's parameter, of the type `ty`;
+      then the callee runs. Parameters that are not tracked integers are not
       listed. The callee is the program of function `f` in the certificate file. -/
-  | call (f : Nat) (args : List (Nat × Option Int × MExp))
+  | call (f : Nat) (args : List (Nat × StoreTy × MExp))
   | cost (w : Nat)
   | seq (a b : MStmt)
   | ite (w : Nat) (c : MCond) (a b : MStmt)
@@ -213,17 +224,28 @@ def divOf (w x : Nat) (op : DivOp) (y : PExp) (c : Int) : ACmd :=
   let f := divFacts op x y c
   .ite 0 ⟨vsmul (-1) y.sv, -y.c⟩ noSB noSB (storeOf w x f.1) (storeOf w x f.2)
 
+/-- `lo ≤ x ≤ hi`. -/
+def rangeOf (x : Nat) (lo hi : Int) : List PExp := [⟨unit x, -hi⟩, ⟨vsmul (-1) (unit x), lo⟩]
+
+/-- The store of a value (`none`: unknown) into the variable `x` of the type `ty`. The tests of its range,
+    of weight 0, are not code of the source. -/
+def storeTy (w x : Nat) (ty : StoreTy) (a : Option PExp) : ACmd :=
+  match ty, a with
+  | .exact, some a => .assign w x a
+  | .exact, none => .havoc w x
+  | .upTo hi, some a =>
+      .ite 0 ⟨a.sv, a.c - hi⟩ noSB noSB
+        (.ite 0 (pscale (-1) a) noSB noSB (.assign w x a) (.havoc w x))
+        (.havoc w x)
+  | .upTo _, none => .havoc w x
+  | .within lo hi, some a =>
+      .ite 0 ⟨a.sv, a.c - hi⟩ noSB noSB
+        (.ite 0 ⟨vsmul (-1) a.sv, lo - a.c⟩ noSB noSB (.assign w x a) (.havocC w x (rangeOf x lo hi)))
+        (.havocC w x (rangeOf x lo hi))
+  | .within lo hi, none => .havocC w x (rangeOf x lo hi)
+
 /-- The store of one argument of a call into the callee's parameter variable. -/
-def storeArg : Nat × Option Int × MExp → ACmd
-  | (x, none, e) => match e.affine with
-      | some a => .assign 0 x a
-      | none => .havoc 0 x
-  | (x, some hi, e) => match e.affine with
-      | some a =>
-          .ite 0 ⟨a.sv, a.c - hi⟩ noSB noSB
-            (.ite 0 (pscale (-1) a) noSB noSB (.assign 0 x a) (.havoc 0 x))
-            (.havoc 0 x)
-      | none => .havoc 0 x
+def storeArg (a : Nat × StoreTy × MExp) : ACmd := storeTy 0 a.1 a.2.1 a.2.2.affine
 
 /-- **The semantics of mini-C**, as a program of the checker. `none`: not in the fragment
     (a loop test that is not a conjunction of comparisons). A `for` loop is its
@@ -236,12 +258,7 @@ def lower : MStmt → Option ACmd
   | .read w x a e => some (match e.affine with
       | some p => .read w x a p
       | none => .havoc w x)
-  | .assignU w x hi e => some (match e.affine with
-      | some a =>
-          .ite 0 ⟨a.sv, a.c - hi⟩ noSB noSB
-            (.ite 0 (pscale (-1) a) noSB noSB (.assign w x a) (.havoc w x))
-            (.havoc w x)
-      | none => .havoc w x)
+  | .assignU w x ty e => some (storeTy w x ty e.affine)
   | .call f args =>
       some (args.foldr (fun a acc => seqOf (storeArg a) acc)
         (.call 0 f (args.map (fun a => ⟨unit a.1, 0⟩)) [] [] []))

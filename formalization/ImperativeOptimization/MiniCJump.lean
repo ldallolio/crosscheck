@@ -488,24 +488,32 @@ end Quiet
 section LowerQuiet
 variable {nq : ℕ} {G W : List ℕ}
 
-theorem quiet_storeArg (hW : ∀ x ∈ W, x ∈ G) (a : ℕ × Option ℤ × MExp)
-    (ha : a.1 ∉ G) (he : ∀ x ∈ a.2.2.vars, x ∉ G) : Quiet nq G W (storeArg a).toCmd := by
-  have hx : a.1 ∉ W := fun h => ha (hW _ h)
-  obtain ⟨x, hi, e⟩ := a
-  cases hi with
-  | none =>
-    simp only [storeArg]
-    split
-    · next p hp => exact quiet_assign hx (e.affine_indep he p hp)
-    · exact quiet_havoc hx
-  | some hi =>
-    simp only [storeArg]
-    split
-    · next p hp =>
-      have ip := e.affine_indep he p hp
-      exact quiet_ite (ip.withConst _) (quiet_ite (ip.pscale _) (quiet_assign hx ip)
-        (quiet_havoc hx)) (quiet_havoc hx)
-    · exact quiet_havoc hx
+theorem quiet_rangeOf {w x : ℕ} {lo hi : ℤ} (hxG : x ∉ G) (hx : x ∉ W) :
+    Quiet nq G W (ACmd.havocC w x (rangeOf x lo hi)).toCmd := by
+  have xv : Indep G ⟨unit x, 0⟩ := Indep.var hxG
+  refine quiet_havocC hx (fun g hg => ?_)
+  simp only [rangeOf, List.mem_cons, List.mem_nil_iff, or_false] at hg
+  rcases hg with rfl | rfl
+  · exact xv.withConst _
+  · exact xv.smulSv _ _
+
+theorem quiet_storeTy {w x : ℕ} {ty : StoreTy} {a : Option PExp} (hxG : x ∉ G) (hx : x ∉ W)
+    (ha : ∀ p, a = some p → Indep G p) : Quiet nq G W (storeTy w x ty a).toCmd := by
+  cases ty <;> cases a <;> simp only [storeTy]
+  · exact quiet_havoc hx
+  · exact quiet_assign hx (ha _ rfl)
+  · exact quiet_havoc hx
+  · have ip := ha _ rfl
+    exact quiet_ite (ip.withConst _) (quiet_ite (ip.pscale _) (quiet_assign hx ip) (quiet_havoc hx))
+      (quiet_havoc hx)
+  · exact quiet_rangeOf hxG hx
+  · have ip := ha _ rfl
+    exact quiet_ite (ip.withConst _) (quiet_ite (ip.smulSv _ _) (quiet_assign hx ip) (quiet_rangeOf hxG hx))
+      (quiet_rangeOf hxG hx)
+
+theorem quiet_storeArg (hW : ∀ x ∈ W, x ∈ G) (a : ℕ × StoreTy × MExp)
+    (ha : a.1 ∉ G) (he : ∀ x ∈ a.2.2.vars, x ∉ G) : Quiet nq G W (storeArg a).toCmd :=
+  quiet_storeTy ha (fun h => ha (hW _ h)) (fun p hp => a.2.2.affine_indep he p hp)
 
 theorem quiet_storeOf {w x : ℕ} {cs : List PExp} (hx : x ∉ W) (hcs : ∀ g ∈ cs, Indep G g) :
     Quiet nq G W (storeOf w x cs).toCmd := by
@@ -538,7 +546,7 @@ theorem mem_foldr_vars {cs : List MCond} {c : MCond} {x : ℕ} (hc : c ∈ cs) (
     · left; exact hx
     · right; exact ih hc
 
-theorem mem_call_vars {args : List (ℕ × Option ℤ × MExp)} {a : ℕ × Option ℤ × MExp}
+theorem mem_call_vars {args : List (ℕ × StoreTy × MExp)} {a : ℕ × StoreTy × MExp}
     (ha : a ∈ args) (f : ℕ) :
     a.1 ∈ (MStmt.call f args).vars ∧ ∀ x ∈ a.2.2.vars, x ∈ (MStmt.call f args).vars := by
   induction args with
@@ -551,7 +559,7 @@ theorem mem_call_vars {args : List (ℕ × Option ℤ × MExp)} {a : ℕ × Opti
       exact ⟨List.mem_cons_of_mem _ (List.mem_append_right _ h1),
         fun x hx => List.mem_cons_of_mem _ (List.mem_append_right _ (h2 x hx))⟩
 
-theorem quiet_foldr (hW : ∀ x ∈ W, x ∈ G) (args : List (ℕ × Option ℤ × MExp))
+theorem quiet_foldr (hW : ∀ x ∈ W, x ∈ G) (args : List (ℕ × StoreTy × MExp))
     (hargs : ∀ a ∈ args, a.1 ∉ G ∧ ∀ x ∈ a.2.2.vars, x ∉ G) (fin : ACmd)
     (hfin : Quiet nq G W fin.toCmd) :
     Quiet nq G W (args.foldr (fun a acc => seqOf (storeArg a) acc) fin).toCmd := by
@@ -586,18 +594,12 @@ theorem lower_quiet (hW : ∀ x ∈ W, x ∈ G) (h0 : choiceVar ∉ G) (h1 : cos
     split
     · next p hp => exact quiet_read (fun h => hx (hW _ h)) (e.affine_indep he p hp) hG
     · exact quiet_havoc (fun h => hx (hW _ h))
-  | assignU w x hi e =>
+  | assignU w x ty e =>
     intro c hv _ _ h
     simp only [lower, Option.some.injEq] at h; subst h
     have hx : x ∉ G := hv x (by simp [MStmt.vars])
-    have hxW : x ∉ W := fun h => hx (hW _ h)
-    have he : ∀ y ∈ e.vars, y ∉ G := fun y hy => hv y (by simp [MStmt.vars, hy])
-    split
-    · next p hp =>
-      have ip := e.affine_indep he p hp
-      exact quiet_ite (ip.withConst _) (quiet_ite (ip.pscale _) (quiet_assign hxW ip)
-        (quiet_havoc hxW)) (quiet_havoc hxW)
-    · exact quiet_havoc hxW
+    exact quiet_storeTy hx (fun h => hx (hW _ h))
+      (fun p hp => e.affine_indep (fun y hy => hv y (by simp [MStmt.vars, hy])) p hp)
   | frame xs s ih =>
     intro c hv hcb hrd h
     simp only [lower] at h

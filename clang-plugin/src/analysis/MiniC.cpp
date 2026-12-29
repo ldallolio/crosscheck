@@ -150,8 +150,9 @@ class Exporter {
         // first call, and is exported as nothing (see `decl`).
         if (v->hasLocalStorage() && v->getDeclContext() != def) bad = "a tracked variable of another function";
         else if (v->getType().isVolatileQualified()) bad = "a volatile tracked variable";
-        else if (!signedNonBool(v->getType()) && !ex->uwidth(v->getType()) && !ptrObj(v->getType()))
-          bad = "a tracked variable that is neither a signed integer, unsigned int or wider, nor a pointer to an object";
+        else if (!signedNonBool(v->getType()) && !ex->uwidth(v->getType()) && !ptrObj(v->getType()) &&
+                 !narrowRange(v->getType(), ex->ctx_))
+          bad = "a tracked variable that is neither an integer nor a pointer to an object";
         else if (v->getType()->isReferenceType()) bad = "a reference";
         return true;
       }
@@ -548,7 +549,7 @@ class Exporter {
   /// expression's weight `w`. Conversions above the operator must keep every value.
   /// No value: not of this form (the caller exports the store as usual).
   std::optional<std::string> condStore(std::uint64_t w, std::size_t x, QualType xt, const Expr* e) const {
-    if (uwidth(xt) || !signedNonBool(xt)) return std::nullopt;
+    if (uwidth(xt) || !signedNonBool(xt) || narrowRange(xt, ctx_)) return std::nullopt;
     const Expr* y = e->IgnoreParens();
     while (const auto* ce = dyn_cast<ImplicitCastExpr>(y)) {
       CastKind k = ce->getCastKind();
@@ -584,7 +585,11 @@ class Exporter {
       std::swap(y, rhs);
       c = constant(rhs);
     }
-    if (!c || *c < 0 || !preserves(rt, xt)) return std::nullopt;
+    if (!c || *c < 0 || !(preserves(rt, xt) || resultFits(op, y, *c, xt, ctx_))) {
+      // (into a narrow type otherwise: some value of the type)
+      if (narrowRange(xt, ctx_)) return assignN(w, x, xt, other());
+      return std::nullopt;
+    }
     const char* name = nullptr;
     std::int64_t k = *c;
     switch (op) {
@@ -595,7 +600,8 @@ class Exporter {
       default: return std::nullopt;
     }
     std::string ys = exp(y);
-    if (ys.find("\"other\"") != std::string::npos) return assign(w, x, other());
+    if (ys.find("\"other\"") != std::string::npos)
+      return narrowRange(xt, ctx_) ? assignN(w, x, xt, other()) : assign(w, x, other());
     std::string s = std::string("{\"s\":\"div\",\"w\":") + unum(w) + ",\"x\":" + unum(x) + ",\"op\":\"" +
                     name + "\",\"y\":" + ys + ",\"c\":" + num(k);
     if (ys.find("{\"e\":\"var\",\"x\":" + unum(x) + "}") != std::string::npos) {
@@ -624,6 +630,13 @@ class Exporter {
   static std::string assignU(std::uint64_t w, std::size_t x, unsigned width, const std::string& e) {
     return "{\"s\":\"assignU\",\"w\":" + unum(w) + ",\"x\":" + unum(x) + ",\"hi\":" + num(uhi(width)) +
            ",\"e\":" + e + "}";
+  }
+  /// A store into a variable of a type narrower than `int` (Lean `StoreTy.within`): `e` is congruent to the value
+  /// modulo 2^width (`expMod`), which the conversion to the type keeps when it lies within its limits.
+  std::string assignN(std::uint64_t w, std::size_t x, QualType xt, const std::string& e) const {
+    const auto r = narrowRange(xt, ctx_);
+    return "{\"s\":\"assignU\",\"w\":" + unum(w) + ",\"x\":" + unum(x) + ",\"lo\":" + num(r->first) + ",\"hi\":" +
+           num(r->second) + ",\"e\":" + e + "}";
   }
   static std::string seq(const std::vector<std::string>& ss) {
     std::string s = "{\"s\":\"seq\",\"ss\":[";
@@ -1082,7 +1095,9 @@ class Exporter {
         s += first ? "" : ",";
         first = false;
         s += "{\"x\":" + unum(x);
-        if (std::optional<unsigned> uw = uwidth(pt))
+        if (const auto nr = narrowRange(pt, ctx_))
+          s += ",\"lo\":" + num(nr->first) + ",\"hi\":" + num(nr->second) + ",\"e\":" + expMod(a, ctx_.getIntWidth(pt)) + "}";
+        else if (std::optional<unsigned> uw = uwidth(pt))
           s += ",\"hi\":" + num(uhi(*uw)) + ",\"e\":" + expMod(a, *uw) + "}";
         else if (const BinaryOperator* d = signedNonBool(pt) ? divisionLike(a) : nullptr;
                  d && in_.scratch.count(d)) {
@@ -1177,6 +1192,7 @@ class Exporter {
         }
         if (describedByFacts(b->getRHS())) throw Refused{"a table read (not in the fragment yet)"};
         if (std::optional<std::string> r = readStore(w, *t, xt, b->getRHS())) return *r;
+        if (narrowRange(xt, ctx_)) return assignN(w, *t, xt, expMod(b->getRHS(), ctx_.getIntWidth(xt)));
         if (std::optional<unsigned> uw = uwidth(xt)) return assignU(w, *t, *uw, expMod(b->getRHS(), *uw));
         if (!callsDone_)
           if (std::optional<std::string> c = condStore(w, *t, xt, b->getRHS())) return *c;
@@ -1197,7 +1213,9 @@ class Exporter {
         }
         default: break;
       }
-      if (std::optional<unsigned> uw = uwidth(xt)) {
+      const bool narrow = narrowRange(xt, ctx_).has_value();
+      if (std::optional<unsigned> uw = narrow ? std::optional<unsigned>(ctx_.getIntWidth(xt)) : uwidth(xt)) {
+        auto store = [&](const std::string& e) { return narrow ? assignN(w, *t, xt, e) : assignU(w, *t, *uw, e); };
         // An unsigned x: x op= e is (x op e) modulo 2^width when the computation is not
         // done in a narrower type; the store keeps the value only if it is in range.
         const auto* cu = cast<CompoundAssignOperator>(b);
@@ -1212,11 +1230,11 @@ class Exporter {
         if (wide && b->getOpcode() == BO_ShlAssign) {
           std::optional<std::int64_t> k = constant(b->getRHS());
           if (k && *k >= 0 && *k < 62 && *k < static_cast<std::int64_t>(ctx_.getIntWidth(ct)))
-            return assignU(w, *t, *uw, "{\"e\":\"mul\",\"a\":" + self + ",\"b\":{\"e\":\"lit\",\"k\":" +
+            return store("{\"e\":\"mul\",\"a\":" + self + ",\"b\":{\"e\":\"lit\",\"k\":" +
                                           num(std::int64_t{1} << *k) + "}}");
         }
-        if (!wide || !op) return assign(w, *t, other());
-        return assignU(w, *t, *uw, std::string("{\"e\":\"") + op + "\",\"a\":" + self + ",\"b\":" +
+        if (!wide || !op) return narrow ? assignN(w, *t, xt, other()) : assign(w, *t, other());
+        return store(std::string("{\"e\":\"") + op + "\",\"a\":" + self + ",\"b\":" +
                                       expMod(b->getRHS(), *uw) + "}");
       }
       const auto* ca = cast<CompoundAssignOperator>(b);
@@ -1255,8 +1273,11 @@ class Exporter {
         return assign(w, *t, std::string("{\"e\":\"") + (u->isIncrementOp() ? "add" : "sub") +
                                  "\",\"a\":{\"e\":\"var\",\"x\":" + unum(*t) + "},\"b\":{\"e\":\"lit\",\"k\":" +
                                  num(esize(xt)) + "}}");
-      if (!unpromoted(xt)) return assign(w, *t, other());  // x + 1 converted back: may wrap
+      if (!unpromoted(xt) && !narrowRange(xt, ctx_)) return assign(w, *t, other());
       std::string self = "{\"e\":\"var\",\"x\":" + unum(*t) + "}";
+      if (narrowRange(xt, ctx_))  // x + 1, computed in `int`, converted back
+        return assignN(w, *t, xt, std::string("{\"e\":\"") + (u->isIncrementOp() ? "add" : "sub") + "\",\"a\":" + self +
+                                      ",\"b\":{\"e\":\"lit\",\"k\":1}}");
       if (std::optional<unsigned> uw = uwidth(xt))
         return assignU(w, *t, *uw, std::string("{\"e\":\"") + (u->isIncrementOp() ? "add" : "sub") +
                                       "\",\"a\":" + self + ",\"b\":{\"e\":\"lit\",\"k\":1}}");
@@ -1302,6 +1323,8 @@ class Exporter {
         if (std::optional<std::string> r = init && !withCalls ? readStore(w, *x, vd->getType(), init)
                                                               : std::nullopt)
           ss.push_back(*r);
+        else if (narrowRange(vd->getType(), ctx_))
+          ss.push_back(assignN(w, *x, vd->getType(), init ? expMod(init, ctx_.getIntWidth(vd->getType())) : other()));
         else if (std::optional<unsigned> uw = init ? uwidth(vd->getType()) : std::nullopt)
           ss.push_back(assignU(w, *x, *uw, expMod(init, *uw)));
         else if (std::optional<std::string> c = init && !withCalls ? condStore(w, *x, vd->getType(), init)
@@ -1633,4 +1656,33 @@ bool integerTest(const clang::Expr* x) {
   return x->getType()->isIntegerType() && !x->getType()->isBooleanType();
 }
 
+std::optional<std::pair<std::int64_t, std::int64_t>> narrowRange(QualType t, const ASTContext& ctx) {
+  if (t.isNull()) return std::nullopt;
+  const auto* bt = t.getCanonicalType()->getAs<BuiltinType>();
+  if (!bt) return std::nullopt;
+  switch (bt->getKind()) {
+    case BuiltinType::Char_S: case BuiltinType::SChar: case BuiltinType::Short: {
+      const unsigned w = ctx.getIntWidth(t);
+      if (w >= 32) return std::nullopt;
+      return std::make_pair(-(std::int64_t{1} << (w - 1)), (std::int64_t{1} << (w - 1)) - 1);
+    }
+    case BuiltinType::Char_U: case BuiltinType::UChar: case BuiltinType::UShort: {
+      const unsigned w = ctx.getIntWidth(t);
+      if (w >= 32) return std::nullopt;
+      return std::make_pair(std::int64_t{0}, (std::int64_t{1} << w) - 1);
+    }
+    default: return std::nullopt;
+  }
+}
+
+bool resultFits(BinaryOperatorKind op, const Expr* y, std::int64_t c, QualType xt, const ASTContext& ctx) {
+  const auto r = narrowRange(xt, ctx);
+  if (!r || c < 0) return false;
+  if (op == BO_And) return c <= r->second;
+  if (op == BO_Rem) return c >= 1 && c - 1 <= r->second;
+  if (op != BO_Div && op != BO_Shr) return false;
+  const auto yr = narrowRange(y->IgnoreParenImpCasts()->getType(), ctx);
+  if (!yr || (op == BO_Shr ? c >= 62 : c < 1)) return false;
+  return (op == BO_Shr ? yr->second >> c : yr->second / c) <= r->second;
+}
 }  // namespace crosscheck::minic

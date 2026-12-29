@@ -49,6 +49,16 @@ const clang::Expr* chainedTarget(const clang::Expr* inner);
 std::optional<std::pair<const clang::ParmVarDecl*, const clang::Expr*>>
 constElement(const clang::Expr* rhs, clang::QualType xt, const clang::ASTContext& ctx);
 
+/// The limits of a type narrower than `int` (`char`, `short` and their unsigned forms), if `t` is one: a store
+/// converts the value to the type (Lean `StoreTy.within`).
+std::optional<std::pair<std::int64_t, std::int64_t>> narrowRange(clang::QualType t, const clang::ASTContext& ctx);
+
+/// Whether the result of `y op c` (`op` in `/`, `>>`, `%`, `&`) that the facts of a division describe is a value
+/// of the narrow type `xt`: a mask or a remainder below its largest value, or a quotient of a `y` whose own
+/// type is small enough (before the promotions).
+bool resultFits(clang::BinaryOperatorKind op, const clang::Expr* y, std::int64_t c, clang::QualType xt,
+                const clang::ASTContext& ctx);
+
 /// Where a function is in the certificate file: its number, and the variables of its
 /// tracked integer parameters (the others are not listed). `plain` is false when its
 /// certificate has logical variables other than those of its parameters (option

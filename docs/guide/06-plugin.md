@@ -262,7 +262,7 @@ one table:
 | any other statement without calls | `cost w` |
 | `if`, `while`, `for` (tests `< <= > >=`, `!`, `&&` in loops) | the same |
 | `return` outside loops | `cost`; the rest of the body goes into the branches |
-| `x = y / c`, `% c`, `& c`, `>> k`; stores into `unsigned`; calls of functions of the file | `div`, `assignU`, `call` |
+| `x = y / c`, `% c`, `& c`, `>> k`; stores into `unsigned` and into types narrower than `int`; calls of functions of the file | `div`, `assignU`, `call` |
 | `break`, `continue`, `return`, `switch`, `do` | written as they are (`JStmt`, key `jsource`); the checker eliminates them (`MiniC.elim`, proved) |
 | tracked globals | ordinary variables of the certificate (assumed: nothing else writes them during the function) |
 | calls in a test | run before it when C always runs them; `if (a && f()) s` without else: `if (a) { f(); if (?) s }` |

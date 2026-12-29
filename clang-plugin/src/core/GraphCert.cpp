@@ -147,7 +147,7 @@ struct MStmt;
 using MStmtP = std::shared_ptr<const MStmt>;
 struct MArg {
   std::size_t x = 0;
-  std::optional<std::int64_t> hi;
+  std::optional<std::int64_t> hi, lo;  // (Lean `StoreTy`)
   MExpP e;
 };
 struct MStmt {
@@ -157,6 +157,7 @@ struct MStmt {
   MExpP e;
   int op = 0;  // DivStore: 0 div, 1 rem, 2 and
   std::int64_t c = 0, hi = 0;
+  std::optional<std::int64_t> lo;  // AssignU: the least value of a type narrower than `int`
   std::optional<std::size_t> old;
   std::vector<MArg> args;
   std::vector<std::size_t> xs;  // Frame: the variables put back
@@ -257,6 +258,10 @@ struct Parse {
           if (h->t != J::Num) ok = false;
           g.hi = h->n;
         }
+        if (const J* l = x.get("lo")) {
+          if (l->t != J::Num || !g.hi) ok = false;
+          g.lo = l->n;
+        }
         g.e = exp(sub(x, "e"));
         m->args.push_back(g);
       }
@@ -272,7 +277,8 @@ struct Parse {
     else if (s == "read") m->k = MStmt::Read, m->w = nat(j, "w"), m->x = nat(j, "x"), m->arr = nat(j, "a"), m->e = exp(sub(j, "e"));
     else if (s == "assume") m->k = MStmt::Assume, m->cs = conds(j, "cs");
     else if (s == "assignU")
-      m->k = MStmt::AssignU, m->w = nat(j, "w"), m->x = nat(j, "x"), m->hi = integer(j, "hi"), m->e = exp(sub(j, "e"));
+      m->k = MStmt::AssignU, m->w = nat(j, "w"), m->x = nat(j, "x"), m->hi = integer(j, "hi"), m->e = exp(sub(j, "e")),
+      m->lo = j.get("lo") ? std::optional<std::int64_t>(integer(j, "lo")) : std::nullopt;
     else if (s == "div") {
       m->k = MStmt::DivStore;
       const std::string op = str(j, "op");
@@ -468,8 +474,14 @@ NodeP divOf(std::uint64_t w, std::size_t x, int op, const PExp& y, std::int64_t 
   return nIte(0, PExp{vsmul(-1, y.sv), -y.c}, storeOf(w, x, f1), storeOf(w, x, f2));
 }
 
-NodeP storeU(std::uint64_t w, std::size_t x, std::optional<std::int64_t> hi, const MExp* e) {
+/// Lean `storeTy`.
+NodeP storeU(std::uint64_t w, std::size_t x, std::optional<std::int64_t> hi, std::optional<std::int64_t> lo, const MExp* e) {
   auto a = affine(e);
+  if (lo) {  // a type of limits `lo`, `hi`: outside them, some value of the type
+    auto some = [&] { return nHavocC(w, x, {PExp{unitVec(x), -*hi}, PExp{vsmul(-1, unitVec(x)), *lo}}); };
+    if (!a) return some();
+    return nIte(0, PExp{a->sv, a->c - *hi}, nIte(0, PExp{vsmul(-1, a->sv), *lo - a->c}, nAssign(w, x, *a), some()), some());
+  }
   if (!a) return nHavoc(w, x);
   if (!hi) return nAssign(w, x, *a);
   return nIte(0, PExp{a->sv, a->c - *hi}, nIte(0, pscale(-1, *a), nAssign(w, x, *a), nHavoc(w, x)), nHavoc(w, x));
@@ -491,13 +503,13 @@ NodeP lower(const MStmt* s, std::string& why) {
       Node n; n.kind = Node::Read; n.w = s->w; n.x = s->x; n.arr = s->arr; n.a = *a;
       return mk(n);
     }
-    case MStmt::AssignU: return storeU(s->w, s->x, s->hi, s->e.get());
+    case MStmt::AssignU: return storeU(s->w, s->x, s->hi, s->lo, s->e.get());
     case MStmt::Call: {
       Node c; c.kind = Node::Call; c.w = 0; c.f = s->f;
       for (const MArg& g : s->args) c.inst.push_back(unitE(g.x));
       NodeP acc = mk(c);
       for (std::size_t i = s->args.size(); i-- > 0;)
-        acc = nSeq(storeU(0, s->args[i].x, s->args[i].hi, s->args[i].e.get()), acc);
+        acc = nSeq(storeU(0, s->args[i].x, s->args[i].hi, s->args[i].lo, s->args[i].e.get()), acc);
       return acc;
     }
     case MStmt::DivStore: {

@@ -302,6 +302,14 @@ partial def parseMCond (j : Json) : Except String MCond := do
   | "other" => pure .other
   | o => throw s!"unknown test '{o}'"
 
+/-- The type of a stored value: `"hi"` alone, an unsigned type; `"lo"` and `"hi"`, a type of these limits;
+    none, a type that keeps the value. -/
+def parseStoreTy (j : Json) : Except String StoreTy := do
+  match j.getObjVal? "lo", j.getObjVal? "hi" with
+  | .ok _, _ => pure (.within (← getInt j "lo") (← getInt j "hi"))
+  | _, .ok _ => pure (.upTo (← getInt j "hi"))
+  | _, _ => pure .exact
+
 /-- Statements; `"seq"` takes a list `ss` (nested to the right). -/
 partial def parseMStmt (j : Json) : Except String MStmt := do
   match ← strField j "s" with
@@ -310,18 +318,14 @@ partial def parseMStmt (j : Json) : Except String MStmt := do
   | "cost" => pure (.cost (← getNat j "w"))
   | "call" =>
     let args ← parseArr j "args" (fun a => do
-      let hi ← match a.getObjVal? "hi" with
-        | .ok v => match v.getInt? with
-          | .ok n => pure (some n)
-          | .error e => throw e
-        | .error _ => pure none
-      pure ((← getNat a "x"), hi, (← parseMExp (← field a "e"))))
+      pure ((← getNat a "x"), (← parseStoreTy a), (← parseMExp (← field a "e"))))
     pure (.call (← getNat j "f") args)
   | "frame" => pure (.frame (← natList (← field j "xs") "xs") (← parseMStmt (← field j "body")))
   | "read" => pure (.read (← getNat j "w") (← getNat j "x") (← getNat j "a") (← parseMExp (← field j "e")))
   | "assume" => pure (.assume (← parseArr j "cs" parseMCond))
   | "assignU" =>
-    pure (.assignU (← getNat j "w") (← getNat j "x") (← getInt j "hi") (← parseMExp (← field j "e")))
+    let _ ← getInt j "hi"
+    pure (.assignU (← getNat j "w") (← getNat j "x") (← parseStoreTy j) (← parseMExp (← field j "e")))
   | "div" =>
     let op ← match ← strField j "op" with
       | "div" => pure DivOp.div

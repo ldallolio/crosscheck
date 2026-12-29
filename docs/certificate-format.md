@@ -136,7 +136,7 @@ gives the reason (the checker ignores it).
 ```
 stmt  ::= {"s":"skip"} | {"s":"assign","w":W,"x":X,"e":exp} | {"s":"cost","w":W}
         | {"s":"div","w":W,"x":X,"op":"div"|"rem"|"and","y":exp,"c":C[,"old":T]}
-        | {"s":"assignU","w":W,"x":X,"hi":H,"e":exp}
+        | {"s":"assignU","w":W,"x":X,"hi":H,"e":exp}  (optional "lo":L)
         | {"s":"call","f":F,"args":[{"x":X,"e":exp[,"hi":H]}...]}
         | {"s":"seq","ss":[stmt...]} | {"s":"if","w":W,"c":cond,"a":stmt,"b":stmt}
         | {"s":"while","w":W,"cs":[cond...],"body":stmt}
@@ -171,7 +171,10 @@ source.
 `assignU` is a store into an unsigned variable (`unsigned int` or wider) whose largest
 value is `hi`: `x` receives the value of `e`, computed over the integers, if it lies in
 `[0, hi]`, and an unknown value otherwise (where C wraps). `hi` is `2^width - 1`, and
-`2^62` for 64-bit variables.
+`2^62` for 64-bit variables. With a `lo` (Lean `StoreTy.within`), it is a store into a variable of a type
+narrower than `int` (`char`, `short` and their unsigned forms) of limits `lo` and `hi`: the value if it lies in
+`[lo, hi]`, and otherwise some value of `[lo, hi]` (C converts the value to the type). The arguments of a
+`call` have the same fields.
 
 `call` is a call of function number `F` of the same program: each listed argument is
 stored into the variable `X` of the callee's parameter (an unsigned store when `hi` is
@@ -194,7 +197,7 @@ compound `+=`/`-=` and `++`/`--` are exact only when converting the result back 
 variable's type preserves values. `return` ends the function: outside loops, the rest
 of the body moves into the branches of a conditional that contains one. Quotients,
 shifts, remainders and masks by a constant are `div` statements, stores into
-`unsigned int` or wider variables are `assignU`, calls of functions with an entry in the
+unsigned or narrow variables are `assignU`, calls of functions with an entry in the
 file are `call` (see the grammar above).
 
 **Jumps, `switch` and `do` loops (`"jsource"`).** Since 2026-11-16 the exporter writes
@@ -251,8 +254,8 @@ nothing about executions that break them. The condition must be a conjunction of
 Refused (no source, reason in `source_refused`): `CROSSCHECK_LOOP_BOUND`; other calls that a test may skip (behind
 `||`, `?:`, a second `&&`, or `&&` with an else branch), indirect calls, calls
 of functions without an entry; `goto` and the labels it names; `do` loops whose body
-has a `break` or `continue` of its own; other assignments inside expressions; tracked variables that are global, static, volatile, of a narrow unsigned
-type, or whose address is taken; divisions and shifts outside the modelled forms; reads
+has a `break` or `continue` of its own; other assignments inside expressions; tracked variables that are volatile
+or whose address is taken; divisions and shifts outside the modelled forms; reads
 of constant tables.
 
 ## Certificates with potentials (`"format": "crosscheck-potential-certificates"`)
