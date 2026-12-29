@@ -66,9 +66,9 @@ theorem potVal_update {B : Pot} {x : ℕ} (h : B.free x = true) (v : ℤ) (ρ s 
   refine List.map_congr_left (fun e he => ?_)
   rw [Lin.eval_update, h e he]; simp
 
-/-- The value of polynomial terms: `Σ q · Π max(0, e)`. -/
-def tsVal (ts : List (ℕ × List Lin)) (ρ s : Env) : ℕ :=
-  (ts.map (fun t => t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod)).sum
+/-- The value of polynomial terms: `Σ q · Π max(0, e₁, …, eₙ)`. -/
+def tsVal (ts : List (ℕ × List (List Lin))) (ρ s : Env) : ℕ :=
+  (ts.map (fun t => t.1 * (t.2.map (fun f => facVal f ρ s)).prod)).sum
 
 /-- The value of an exponential term: `b ^ max(0, e) · p`. -/
 def termVal (t : ExpTerm) (ρ s : Env) : ℕ := t.b ^ (t.e.eval ρ s).toNat * potVal t.p ρ s
@@ -134,7 +134,7 @@ theorem qVal_onlyIn {xs : List ℕ} {K : QPot} (h : K.onlyIn xs = true) {ρ s t 
     unfold tsVal; congr 1
     refine List.map_congr_left (fun p hp => ?_)
     congr 2
-    exact List.map_congr_left (fun e he => by rw [eval_onlyIn (hpo p hp e he) ht])
+    exact List.map_congr_left (fun f hf => facVal_congr (fun e he => eval_onlyIn (hpo p hp f hf e he) ht))
   simp only [qVal, potVal, exVal, hex, hb', hpo', hlg', List.map_nil]
 
 theorem potVal_smul (b : ℕ) (p : Pot) (ρ s : Env) : potVal (p.smul b) ρ s = b * potVal p ρ s := by
@@ -150,29 +150,29 @@ theorem potVal_smul (b : ℕ) (p : Pot) (ρ s : Env) : potVal (p.smul b) ρ s = 
   · rw [Int.toNat_of_nonpos h0, Nat.mul_zero]
     exact Int.toNat_of_nonpos (mul_nonpos_of_nonneg_of_nonpos (by positivity) h0)
 
-theorem tsVal_append (a b : List (ℕ × List Lin)) (ρ s : Env) : tsVal (a ++ b) ρ s = tsVal a ρ s + tsVal b ρ s := by
+theorem tsVal_append (a b : List (ℕ × List (List Lin))) (ρ s : Env) : tsVal (a ++ b) ρ s = tsVal a ρ s + tsVal b ρ s := by
   simp [tsVal]
 
-theorem tsVal_flatMap {α : Type} (l : List α) (f : α → List (ℕ × List Lin)) (ρ s : Env) :
+theorem tsVal_flatMap {α : Type} (l : List α) (f : α → List (ℕ × List (List Lin))) (ρ s : Env) :
     tsVal (l.flatMap f) ρ s = (l.map (fun a => tsVal (f a) ρ s)).sum := by
   induction l with
   | nil => simp [tsVal]
   | cons a l ih => rw [List.flatMap_cons, tsVal_append, ih]; simp
 
-theorem tsVal_cons (t : ℕ × List Lin) (ts : List (ℕ × List Lin)) (ρ s : Env) :
-    tsVal (t :: ts) ρ s = t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod + tsVal ts ρ s := by
+theorem tsVal_cons (t : ℕ × List (List Lin)) (ts : List (ℕ × List (List Lin))) (ρ s : Env) :
+    tsVal (t :: ts) ρ s = t.1 * (t.2.map (fun f => facVal f ρ s)).prod + tsVal ts ρ s := by
   simp [tsVal]
 
 /-- The linear part of a potential as polynomial terms. -/
-theorem tsVal_base (es : List Lin) (ρ s : Env) : tsVal (es.map (fun e => (1, [e]))) ρ s = posSum es ρ s := by
+theorem tsVal_base (es : List Lin) (ρ s : Env) : tsVal (es.map (fun e => (1, [[e]]))) ρ s = posSum es ρ s := by
   induction es with
   | nil => simp [tsVal, posSum]
   | cons e es ih =>
-    rw [List.map_cons, tsVal_cons, ih]; simp [posSum]
+    rw [List.map_cons, tsVal_cons, ih]; simp [posSum, facVal_one]
 
 theorem ppVal_eq (A : PPot) (ρ s : Env) : ppVal A ρ s = A.k + tsVal A.ts ρ s := rfl
 
-theorem tsVal_filter (ts : List (ℕ × List Lin)) (ρ s : Env) :
+theorem tsVal_filter (ts : List (ℕ × List (List Lin))) (ρ s : Env) :
     tsVal (ts.filter (fun t => t.1 != 0)) ρ s = tsVal ts ρ s := by
   induction ts with
   | nil => rfl
@@ -548,10 +548,15 @@ theorem exVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List ExpTerm) :
     exVal ρ s (ts.map (fun t => t.subst x a)) = exVal ρ (Function.update s x (a.eval s)) ts := by
   simp [exVal, termVal, ExpTerm.subst, potVal_subst, Lin.subst_eval, Function.comp_def]
 
-theorem tsVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List (ℕ × List Lin)) :
-    tsVal (ts.map (fun t => (t.1, t.2.map (fun e => e.subst x a)))) ρ s =
+theorem tsVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List (ℕ × List (List Lin))) :
+    tsVal (ts.map (fun t => (t.1, t.2.map (fun f => f.map (fun e => e.subst x a))))) ρ s =
       tsVal ts ρ (Function.update s x (a.eval s)) := by
-  simp [tsVal, Lin.subst_eval, Function.comp_def]
+  simp only [tsVal, List.map_map]
+  congr 1
+  refine List.map_congr_left (fun t _ => ?_)
+  simp only [Function.comp, List.map_map]
+  congr 2
+  exact List.map_congr_left (fun f _ => facVal_map (fun e _ => Lin.subst_eval e x a ρ s))
 
 theorem lgVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List LgTerm) :
     lgVal (ts.map (fun t => t.subst x a)) ρ s = lgVal ts ρ (Function.update s x (a.eval s)) := by
@@ -571,16 +576,16 @@ theorem exVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List ExpTerm)
   simp only [ExpTerm.free, Bool.and_eq_true, decide_eq_true_eq] at ht'
   simp only [termVal, potVal_update ht'.2, Lin.eval_update, ht'.1, zero_mul, add_zero]
 
-theorem tsVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List (ℕ × List Lin))
-    (h : ts.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0))) = true) :
+theorem tsVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List (ℕ × List (List Lin)))
+    (h : ts.all (fun t => t.2.all (fun f => f.all (fun e => decide (coeff e.sv x = 0)))) = true) :
     tsVal ts ρ (Function.update s x v) = tsVal ts ρ s := by
   simp only [List.all_eq_true, decide_eq_true_eq] at h
   simp only [tsVal]
   congr 1
   refine List.map_congr_left (fun t ht => ?_)
   congr 1
-  refine congrArg List.prod (List.map_congr_left (fun e he => ?_))
-  rw [Lin.eval_update, h t ht e he]; simp
+  refine congrArg List.prod (List.map_congr_left (fun f hf => facVal_congr (fun e he => ?_)))
+  rw [Lin.eval_update, h t ht f hf e he]; simp
 
 theorem lgVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List LgTerm)
     (h : ts.all (fun t => t.allL (fun e => decide (coeff e.sv x = 0))) = true) :
@@ -695,7 +700,7 @@ theorem coTerms_val : ∀ (co : List ℕ) (inst : List PExp) (j : ℕ) (ρ s : E
   | a :: co, inst, j, ρ, s => by
       rw [coTerms, tsVal_cons, coTerms_val co inst (j + 1) ρ s, dotN]
       simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, Nat.mul_one,
-        argLin_eval, Nat.zero_add]
+        facVal_one, argLin_eval, Nat.zero_add]
       congr 2
       funext i
       congr 1
@@ -710,7 +715,7 @@ theorem qTerms_val (q : List (ℕ × ℕ × ℕ)) (inst : List PExp) (ρ s : Env
     have := ih
     simp only [qTerms, List.map_cons] at this ⊢
     rw [tsVal_cons, this]
-    simp [dotQ, argLin_eval, Nat.mul_assoc]
+    simp [dotQ, facVal_one, argLin_eval, Nat.mul_assoc]
 
 /-- The value of `B` plus a callee's bound at the arguments. -/
 theorem qVal_addCall (B : QPot) (b : SB) (inst : List PExp) (ρ s : Env) :
@@ -1062,12 +1067,12 @@ theorem qVal_mapL {f : Lin → Lin} {p : Lin → Bool} {A : QPot} (hA : A.allL p
     obtain ⟨he, hpe⟩ := hx t ht
     simp only [Function.comp, termVal, potVal]
     rw [hf _ he, posSum_mapL (List.all_eq_true.mpr hpe) hf]
-  have h3 : tsVal (A.po.map (fun t => (t.1, t.2.map f))) ρ σ = tsVal A.po ρ τ := by
+  have h3 : tsVal (A.po.map (fun t => (t.1, t.2.map (fun g => g.map f)))) ρ σ = tsVal A.po ρ τ := by
     simp only [tsVal, List.map_map]
     congr 1
     refine List.map_congr_left (fun t ht => ?_)
-    have : ∀ e ∈ t.2, ((f e).eval ρ σ).toNat = (e.eval ρ τ).toNat :=
-      fun e he => by rw [hf e (hp t ht e he)]
+    have : ∀ g ∈ t.2, facVal (g.map f) ρ σ = facVal g ρ τ :=
+      fun g hg => facVal_map (fun e he => hf e (hp t ht g hg e he))
     simp only [Function.comp, List.map_map]
     congr 2
     exact List.map_congr_left this
@@ -1142,7 +1147,7 @@ theorem qVal_frameA {ac : ACtx} {xs : List ℕ} {B : QPot} {M : ℕ → ℤ → 
     simp only [QPot.allL, LgTerm.allL, Bool.and_eq_true, List.all_eq_true] at h' ⊢
     exact ⟨⟨⟨fun e he x hx => (h' x hx).1.1.1 e he,
       fun u hu => ⟨fun x hx => ((h' x hx).1.1.2 u hu).1, fun e he x hx => ((h' x hx).1.1.2 u hu).2 e he⟩⟩,
-      fun u hu e he x hx => (h' x hx).1.2 u hu e he⟩,
+      fun u hu g hg e he x hx => (h' x hx).1.2 u hu g hg e he⟩,
       fun u hu => ⟨fun x hx => ((h' x hx).2 u hu).1, fun x hx => ((h' x hx).2 u hu).2⟩⟩
   exact qVal_congrL hall (fun e he => eval_view_frame (by simpa [List.all_eq_true] using he) M ρ ht)
 
@@ -1989,17 +1994,17 @@ def argTree (k : Nat) : CaseTree := .split ⟨[1], [], 0⟩ (.leaf 1 0 [(k, [2])
 def callArg : PCmd := .call 0 0 [⟨[1], 0⟩] [] (qc (argTree 2))
 
 /-- The potential `1 + 2·max(0, x₀)`. -/
-def argPot : QPot := ⟨⟨1, []⟩, [], [(2, [⟨[1], [], 0⟩])], []⟩
+def argPot : QPot := ⟨⟨1, []⟩, [], [(2, [[⟨[1], [], 0⟩]])], []⟩
 
 theorem callArg_checks : checkPot [some lin2] [] argPot callArg [] (kq 0) = true := by decide
 
 /-- Refused: the argument's term paid once instead of twice, and a potential left that mentions
     `x₁`, which the callee may change. -/
 theorem callArg_rejected :
-    checkPot [some lin2] [] ⟨⟨1, []⟩, [], [(1, [⟨[1], [], 0⟩])], []⟩ callArg [] (kq 0) = false ∧
-    checkPot [some lin2] [] ⟨⟨1, []⟩, [], [(1, [⟨[1], [], 0⟩])], []⟩ (.call 0 0 [⟨[1], 0⟩] [] (qc (argTree 1)))
+    checkPot [some lin2] [] ⟨⟨1, []⟩, [], [(1, [[⟨[1], [], 0⟩]])], []⟩ callArg [] (kq 0) = false ∧
+    checkPot [some lin2] [] ⟨⟨1, []⟩, [], [(1, [[⟨[1], [], 0⟩]])], []⟩ (.call 0 0 [⟨[1], 0⟩] [] (qc (argTree 1)))
       [] (kq 0) = false ∧
-    checkPot [some lin2] [] ⟨⟨1, [⟨[0, 1], [], 0⟩]⟩, [], [(2, [⟨[1], [], 0⟩])], []⟩ callArg []
+    checkPot [some lin2] [] ⟨⟨1, [⟨[0, 1], [], 0⟩]⟩, [], [(2, [[⟨[1], [], 0⟩]])], []⟩ callArg []
       ⟨⟨0, [⟨[0, 1], [], 0⟩]⟩, [], [], []⟩ = false := by decide
 
 end ImperativeOptimization.Checker

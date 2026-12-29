@@ -1047,14 +1047,21 @@ def parsePot1 (j : Json) : Except String Pot := do
 def parseExpTerm (j : Json) : Except String ExpTerm := do
   pure ⟨← getNat j "b", ← parseLin (← field j "e"), ← parsePot1 (← field j "p")⟩
 
+/-- A factor: a form `f`, for `max(0, f)`, or an array of forms, for `max(0, f₁, …, fₙ)`. -/
+def parseFactor (j : Json) : Except String (List Lin) :=
+  match j.getArr? with
+  | .ok a => a.toList.mapM parseLin
+  | .error _ => do pure [← parseLin j]
+
 /-- A potential: `{"k", "es"}`, `"ex"` (optional): its exponential terms, and `"po"`
-    (optional): its polynomial terms `{"q", "fs"}`, `q · Π max(0, f)`. -/
+    (optional): its polynomial terms `{"q", "fs"}`, `q · Π max(0, f)`; a factor may be an array of forms,
+    `max(0, f₁, …, fₙ)`. -/
 def parsePot (j : Json) : Except String QPot := do
   let ex ← match j.getObjVal? "ex" with
     | .ok _ => parseArr j "ex" parseExpTerm
     | .error _ => pure []
   let po ← match j.getObjVal? "po" with
-    | .ok _ => parseArr j "po" fun t => do pure (← getNat t "q", ← parseArr t "fs" parseLin)
+    | .ok _ => parseArr j "po" fun t => do pure (← getNat t "q", ← parseArr t "fs" parseFactor)
     | .error _ => pure []
   -- logarithmic terms `{"q", "e"}` (optional `"d"`, default 1, and `"base"`, default 2):
   -- `q · ⌊log_base ⌊max(0, e) / max(1, d)⌋⌋`
@@ -1276,7 +1283,7 @@ def showQPot (vars : List String) (P : QPot) : String :=
     else some s!"{t.b}^max(0, {showAffine vars t.e.sv t.e.lv t.e.c}) * ({show1 t.p})"
   let pos := P.po.map fun t =>
     " * ".intercalate ((if t.1 = 1 then [] else [toString t.1]) ++
-      t.2.map fun e => s!"max(0, {showAffine vars e.sv e.lv e.c})")
+      t.2.map fun f => s!"max(0{String.join (f.map fun e => s!", {showAffine vars e.sv e.lv e.c}")})")
   let lgs := P.lg.map fun t =>
     (if t.q = 1 then "" else s!"{t.q} * ") ++
       (if t.d = Lin.const 1 then s!"log{t.base}(max(1, {showAffine vars t.e.sv t.e.lv t.e.c}))"

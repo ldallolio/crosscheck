@@ -183,9 +183,44 @@ theorem handelman_sound {facts : List Poly} {f : Poly} {n r : ℕ} {cs : List (�
 
 /-! ### Comparison of polynomial potentials -/
 
-/-- The value of a polynomial potential: `k + Σ q · Π max(0, e)`. -/
+/-- The value of a factor: `max(0, e₁, …, eₙ)`. -/
+def facVal (f : List Lin) (ρ s : Env) : ℕ := (f.map (fun e => (e.eval ρ s).toNat)).foldr max 0
+
+theorem facVal_one (e : Lin) (ρ s : Env) : facVal [e] ρ s = (e.eval ρ s).toNat := by simp [facVal]
+
+theorem le_facVal {f : List Lin} {e : Lin} (h : e ∈ f) (ρ s : Env) : (e.eval ρ s).toNat ≤ facVal f ρ s := by
+  induction f with
+  | nil => simp at h
+  | cons a f ih =>
+    simp only [facVal, List.map_cons, List.foldr_cons] at ih ⊢
+    rcases List.mem_cons.mp h with rfl | h
+    · exact le_max_left _ _
+    · exact (ih h).trans (le_max_right _ _)
+
+theorem facVal_le {f : List Lin} {ρ s : Env} {n : ℕ} (h : ∀ e ∈ f, (e.eval ρ s).toNat ≤ n) : facVal f ρ s ≤ n := by
+  induction f with
+  | nil => simp [facVal]
+  | cons a f ih =>
+    simp only [facVal, List.map_cons, List.foldr_cons] at ih ⊢
+    exact max_le (h a (by simp)) (ih (fun e he => h e (by simp [he])))
+
+/-- The forms of a factor replaced by forms of the same value. -/
+theorem facVal_map {f : List Lin} {g : Lin → Lin} {ρ s ρ' s' : Env}
+    (h : ∀ e ∈ f, (g e).eval ρ s = e.eval ρ' s') : facVal (f.map g) ρ s = facVal f ρ' s' := by
+  simp only [facVal, List.map_map]
+  congr 1
+  exact List.map_congr_left (fun e he => by simp [h e he])
+
+/-- The forms of a factor have the same value in two states. -/
+theorem facVal_congr {f : List Lin} {ρ s ρ' s' : Env}
+    (h : ∀ e ∈ f, e.eval ρ s = e.eval ρ' s') : facVal f ρ s = facVal f ρ' s' := by
+  simp only [facVal]
+  congr 1
+  exact List.map_congr_left (fun e he => by simp [h e he])
+
+/-- The value of a polynomial potential: `k + Σ q · Π max(0, e₁, …, eₙ)`. -/
 def ppVal (A : PPot) (ρ s : Env) : ℕ :=
-  A.k + (A.ts.map (fun t => t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod)).sum
+  A.k + (A.ts.map (fun t => t.1 * (t.2.map (fun f => facVal f ρ s)).prod)).sum
 
 /-- An assignment of the polynomials' variables: program and logical variables, atoms. -/
 def valOf (ρ s : Env) (atoms : ℕ → ℤ) (c : ℕ) : ℤ :=
@@ -231,25 +266,46 @@ theorem lookup_mem {dec : List (Lin × Bool)} {e : Lin} {b : Bool} (h : dec.look
       simp only [List.lookup, this] at h
       exact List.mem_cons_of_mem _ (ih h)
 
+theorem decGe_sound {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec ρ s) {e g : Lin}
+    (h0 : 0 ≤ e.eval ρ s) (h : decGe dec e g = true) : g.eval ρ s ≤ e.eval ρ s := by
+  simp only [decGe, Bool.or_eq_true, decide_eq_true_eq] at h
+  rcases h with ((rfl | h) | h) | h
+  · exact le_refl _
+  · have := (hc _ (lookup_mem h)).2 rfl
+    simp only at this; linarith
+  · have := (hc _ (lookup_mem h)).1 rfl
+    simp only [Lin.add_eval, Lin.smul_eval] at this; linarith
+  · have := (hc _ (lookup_mem h)).2 rfl
+    simp only [Lin.add_eval, Lin.smul_eval] at this; linarith
+
 theorem factorPoly_eval {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec ρ s) (atoms : ℕ → ℤ)
-    {e : Lin} {p : Poly} (h : factorPoly dec e = some p) :
-    p.eval (valOf ρ s atoms) = ((e.eval ρ s).toNat : ℤ) := by
+    {f : List Lin} {p : Poly} (h : factorPoly dec f = some p) :
+    p.eval (valOf ρ s atoms) = (facVal f ρ s : ℤ) := by
   unfold factorPoly at h
-  cases hl : dec.lookup e with
-  | none => simp [hl] at h
-  | some b =>
-    have hm := hc _ (lookup_mem hl)
-    cases b with
-    | true =>
-      simp only [hl, Option.some.injEq] at h; subst h
-      rw [Lin.eval_toPoly']; have := hm.1 rfl; simp at this; omega
-    | false =>
-      simp only [hl, Option.some.injEq] at h; subst h
-      rw [Poly.eval_const]; have := hm.2 rfl; simp at this; omega
+  split at h
+  · rename_i h0
+    simp only [Option.some.injEq] at h; subst h
+    simp only [List.all_eq_true, decide_eq_true_eq] at h0
+    have : facVal f ρ s ≤ 0 := facVal_le (fun e he => by
+      have := (hc _ (lookup_mem (h0 e he))).2 rfl
+      simp only at this; omega)
+    rw [Poly.eval_const]; omega
+  · cases hf : f.find? (fun e => decide (dec.lookup e = some true) && f.all (decGe dec e)) with
+    | none => simp [hf] at h
+    | some e =>
+      simp only [hf, Option.map_some, Option.some.injEq] at h; subst h
+      have hp := List.find?_some hf
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hp
+      have h0 := (hc _ (lookup_mem hp.1)).1 rfl
+      simp only at h0
+      have h1 := le_facVal (List.mem_of_find?_eq_some hf) ρ s
+      have h2 : facVal f ρ s ≤ (e.eval ρ s).toNat :=
+        facVal_le (fun g hg => by have := decGe_sound hc h0 (hp.2 g hg); omega)
+      rw [Lin.eval_toPoly']; omega
 
 theorem factorsPoly_eval {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec ρ s) (atoms : ℕ → ℤ) :
-    ∀ (l : List Lin) (fs : List Poly), factorsPoly dec l = some fs →
-      (prodPolys fs).eval (valOf ρ s atoms) = ((l.map (fun e => (e.eval ρ s).toNat)).prod : ℕ)
+    ∀ (l : List (List Lin)) (fs : List Poly), factorsPoly dec l = some fs →
+      (prodPolys fs).eval (valOf ρ s atoms) = ((l.map (fun f => facVal f ρ s)).prod : ℕ)
   | [], fs, h => by simp [factorsPoly] at h; subst h; simp [prodPolys, Poly.eval_const]
   | e :: l, fs, h => by
     simp only [factorsPoly] at h
@@ -266,8 +322,8 @@ theorem factorsPoly_eval {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consisten
         simp
 
 theorem bPolyTs_eval {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec ρ s) (atoms : ℕ → ℤ) :
-    ∀ (ts : List (ℕ × List Lin)) (bp : Poly), bPolyTs dec ts = some bp →
-      bp.eval (valOf ρ s atoms) = ((ts.map (fun t => t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod)).sum : ℕ)
+    ∀ (ts : List (ℕ × List (List Lin))) (bp : Poly), bPolyTs dec ts = some bp →
+      bp.eval (valOf ρ s atoms) = ((ts.map (fun t => t.1 * (t.2.map (fun f => facVal f ρ s)).prod)).sum : ℕ)
   | [], bp, h => by simp [bPolyTs] at h; subst h; simp [Poly.eval]
   | t :: ts, bp, h => by
     simp only [bPolyTs] at h
@@ -291,17 +347,17 @@ theorem bPoly_eval {dec : List (Lin × Bool)} {ρ s : Env} (hc : Consistent dec 
     rw [Poly.eval_add, Poly.eval_const, bPolyTs_eval hc atoms B.ts a h1]
     simp [ppVal]
 
-theorem getD_append_left' {l l' : List Lin} {i : ℕ} (h : i < l.length) (d : Lin) :
+theorem getD_append_left' {α : Type} {l l' : List α} {i : ℕ} (h : i < l.length) (d : α) :
     (l ++ l').getD i d = l.getD i d := by
   simp [List.getD_eq_getElem?_getD, List.getElem?_append_left h]
 
-theorem getD_append_right' (l l' : List Lin) (i : ℕ) (d : Lin) :
+theorem getD_append_right' {α : Type} (l l' : List α) (i : ℕ) (d : α) :
     (l ++ l').getD (l.length + i) d = l'.getD i d := by
   simp [List.getD_eq_getElem?_getD, List.getElem?_append_right]
 
 theorem atomsProd_eval (ρ s : Env) (atoms : ℕ → ℤ) :
-    ∀ (l : List Lin) (j : ℕ), (∀ i < l.length, atoms (j + i) = ((l.getD i ⟨[], [], 0⟩).eval ρ s).toNat) →
-      (atomsProd j l).eval (valOf ρ s atoms) = ((l.map (fun e => (e.eval ρ s).toNat)).prod : ℕ)
+    ∀ (l : List (List Lin)) (j : ℕ), (∀ i < l.length, atoms (j + i) = facVal (l.getD i []) ρ s) →
+      (atomsProd j l).eval (valOf ρ s atoms) = ((l.map (fun f => facVal f ρ s)).prod : ℕ)
   | [], _, _ => by simp [atomsProd, Poly.eval_const]
   | e :: l, j, h => by
     rw [atomsProd, Poly.eval_mul, atomsProd_eval ρ s atoms l (j + 1) (fun i hi => by
@@ -312,11 +368,11 @@ theorem atomsProd_eval (ρ s : Env) (atoms : ℕ → ℤ) :
     simp [Poly.eval_cons, Poly.eval_nil, monoEval, valOf_atom, h0]
 
 theorem aPolyFrom_eval (ρ s : Env) (atoms : ℕ → ℤ) :
-    ∀ (ts : List (ℕ × List Lin)) (j : ℕ),
-      (∀ i < (ts.flatMap (fun t : ℕ × List Lin => t.2)).length,
-        atoms (j + i) = (((ts.flatMap (fun t : ℕ × List Lin => t.2)).getD i ({ sv := [], lv := [], c := 0 } : Lin)).eval ρ s).toNat) →
+    ∀ (ts : List (ℕ × List (List Lin))) (j : ℕ),
+      (∀ i < (ts.flatMap (fun t : ℕ × List (List Lin) => t.2)).length,
+        atoms (j + i) = facVal ((ts.flatMap (fun t : ℕ × List (List Lin) => t.2)).getD i []) ρ s) →
       (aPolyFrom j ts).eval (valOf ρ s atoms) =
-        ((ts.map (fun t => t.1 * (t.2.map (fun e => (e.eval ρ s).toNat)).prod)).sum : ℕ)
+        ((ts.map (fun t => t.1 * (t.2.map (fun f => facVal f ρ s)).prod)).sum : ℕ)
   | [], _, _ => by simp [aPolyFrom, Poly.eval]
   | t :: ts, j, h => by
     rw [aPolyFrom, Poly.eval_add, Poly.eval_smul,
@@ -329,9 +385,9 @@ theorem aPolyFrom_eval (ρ s : Env) (atoms : ℕ → ℤ) :
           getD_append_right'])]
     simp only [List.map_cons, List.sum_cons]; push_cast; ring
 
-/-- The atoms' values: `max(0, aⱼ)`. -/
+/-- The atoms' values: those of the factors. -/
 def atomVals (A : PPot) (ρ s : Env) (j : ℕ) : ℤ :=
-  (((A.ts.flatMap (fun t : ℕ × List Lin => t.2)).getD j ({ sv := [], lv := [], c := 0 } : Lin)).eval ρ s).toNat
+  facVal ((A.ts.flatMap (fun t : ℕ × List (List Lin) => t.2)).getD j []) ρ s
 
 theorem aPoly_eval (A : PPot) (ρ s : Env) :
     (aPoly A).eval (valOf ρ s (atomVals A ρ s)) = (ppVal A ρ s : ℤ) := by
@@ -400,18 +456,20 @@ theorem caseFacts_nonneg {P : List Lin} {A : PPot} {dec : List (Lin × Bool)} {q
     | false =>
       simp only [Bool.false_eq_true, ite_false]; rw [Lin.eval_toPoly', Lin.smul_eval]
       have := this.2 hb; linarith
-  · have hget : (A.ts.flatMap (fun t : ℕ × List Lin => t.2)).getD j ({ sv := [], lv := [], c := 0 } : Lin) = a := by
+  · have hget : (A.ts.flatMap (fun t : ℕ × List (List Lin) => t.2)).getD j [] = a := by
       have := List.mem_zipIdx_iff_getElem?.mp hj
       simp only at this
       simp [List.getD_eq_getElem?_getD, this]
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at hg
-    rcases hg with rfl | rfl
+    simp only [List.mem_cons, List.mem_map] at hg
+    rcases hg with rfl | ⟨e, he, rfl⟩
     · simp only [Poly.eval_cons, Poly.eval_nil, monoEval, List.map_cons, List.map_nil, List.prod_cons,
         List.prod_nil, valOf_atom, atomVals]; simp
     · rw [Poly.eval_sub, Lin.eval_toPoly']
       simp only [Poly.eval_cons, Poly.eval_nil, monoEval, List.map_cons, List.map_nil, List.prod_cons,
         List.prod_nil, valOf_atom, atomVals, hget]
-      have := Int.self_le_toNat (a.eval ρ s); linarith
+      have h1 := Int.self_le_toNat (e.eval ρ s)
+      have h2 := le_facVal he ρ s
+      zify at h2; linarith
 
 /-- **Soundness of the comparison of polynomial potentials.** -/
 theorem polyCheck_sound {P : List Lin} {w : ℕ} {B A : PPot} {qs : List Quot} {ρ s : Env}
@@ -481,8 +539,8 @@ def exI : Lin := ⟨[1], [], 0⟩
 def exM : Lin := ⟨[0, 1], [], 0⟩
 def exI1 : Lin := ⟨[1], [], -1⟩
 
-def exPolyA : PPot := ⟨0, [(1, [exI, exM])]⟩
-def exPolyB (k : ℕ) : PPot := ⟨0, [(1, [exI1, exM]), (k, [exM])]⟩
+def exPolyA : PPot := ⟨0, [(1, [[exI], [exM]])]⟩
+def exPolyB (k : ℕ) : PPot := ⟨0, [(1, [[exI1], [exM]]), (k, [[exM]])]⟩
 
 def exTree : CaseTree :=
   .split exI1
@@ -494,6 +552,36 @@ theorem exPolyCmp_checks : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 1) exPolyA [
 /-- Refused: passing `2 max(0, m)` for an iteration that frees only `max(0, m)`. -/
 theorem exPolyCmp_rejected : polyCheck [⟨[-1], [], 1⟩] 0 (exPolyB 2) exPolyA [] [] exTree = false := by decide
 
+/-! Maxima of several forms. `while (x < n || y < m) { x++; y++; }` (weights 2, 2 and 4, say): the potential
+`8 max(0, n - x, m - y)` pays 8 at each iteration, here the one entered by `x < n`; no sum of terms
+`max(0, e)` equals it. The case tree decides which form of the smaller maximum is the larger one. -/
+
+def exMx1 : Lin := ⟨[-1, 0, 1], [], -1⟩
+def exMx2 : Lin := ⟨[0, -1, 0, 1], [], -1⟩
+
+def exMaxA : PPot := ⟨0, [(8, [[⟨[-1, 0, 1], [], 0⟩, ⟨[0, -1, 0, 1], [], 0⟩]])]⟩
+def exMaxB : PPot := ⟨0, [(8, [[exMx1, exMx2]])]⟩
+
+def exMaxTree : CaseTree :=
+  .split (exMx1.add (exMx2.smul (-1)))
+    (.fix exMx1 true 1 0 [(1, [0])] (.leaf 1 0 [(8, [4])]))
+    (.fix exMx2 true 1 0 [(1, [0]), (1, [1])] (.leaf 1 0 [(8, [5])]))
+
+theorem exMax_checks : polyCheck [⟨[1, 0, -1], [], 1⟩] 8 exMaxB exMaxA [] [] exMaxTree = true := by decide
+
+/-- Nine units per iteration are not paid. -/
+theorem exMax_9_rejected : polyCheck [⟨[1, 0, -1], [], 1⟩] 9 exMaxB exMaxA [] [] exMaxTree = false := by decide
+
+/-- `max(0, x + y) ≤ max(0, 2 x, 2 y)`: half of each form, no case for which of the two is larger. -/
+def exMean : CaseTree := .split ⟨[1, 1], [], 0⟩ (.leaf 2 0 [(1, [2]), (1, [3])]) (.leaf 1 0 [(1, [1])])
+
+theorem exMean_checks : polyCheck [] 0 ⟨0, [(1, [[⟨[1, 1], [], 0⟩]])]⟩
+    ⟨0, [(1, [[⟨[2], [], 0⟩, ⟨[0, 2], [], 0⟩]])]⟩ [] [] exMean = true := by decide
+
+/-- `max(0, x + y) ≤ max(0, x, y)` is false (`x = y = 1`). -/
+theorem exMean_rejected : polyCheck [] 0 ⟨0, [(1, [[⟨[1, 1], [], 0⟩]])]⟩
+    ⟨0, [(1, [[⟨[1], [], 0⟩, ⟨[0, 1], [], 0⟩]])]⟩ [] [] exMean = false := by decide
+
 /-- `q · d ≤ x` for `q = ⌊x / d⌋`, `x ≥ 0`, `d ≥ 1` (`x`, `d`, `q` the variables 0, 1, 2): the
     products of a quotient and its denominator (`quotFacts`). -/
 def exQuotTree : CaseTree :=
@@ -501,12 +589,12 @@ def exQuotTree : CaseTree :=
     (.fix ⟨[0, 1], [], 0⟩ true 1 0 [(1, [1]), (1, [])] (.leaf 1 0 [(1, [6]), (1, [8])])))
 
 theorem exQuot_checks : polyCheck [⟨[-1], [], 0⟩, ⟨[0, -1], [], 1⟩] 0
-    ⟨0, [(1, [⟨[0, 0, 1], [], 0⟩, ⟨[0, 1], [], 0⟩])]⟩ ⟨0, [(1, [⟨[1], [], 0⟩])]⟩
+    ⟨0, [(1, [[⟨[0, 0, 1], [], 0⟩], [⟨[0, 1], [], 0⟩]])]⟩ ⟨0, [(1, [[⟨[1], [], 0⟩]])]⟩
     [⟨2, ⟨[1], [], 0⟩, ⟨[0, 1], [], 0⟩⟩] [] exQuotTree = true := by decide
 
 /-- Not when `q` is any variable. -/
 theorem exQuot_rejected : polyCheck [⟨[-1], [], 0⟩, ⟨[0, -1], [], 1⟩] 0
-    ⟨0, [(1, [⟨[0, 0, 1], [], 0⟩, ⟨[0, 1], [], 0⟩])]⟩ ⟨0, [(1, [⟨[1], [], 0⟩])]⟩
+    ⟨0, [(1, [[⟨[0, 0, 1], [], 0⟩], [⟨[0, 1], [], 0⟩]])]⟩ ⟨0, [(1, [[⟨[1], [], 0⟩]])]⟩
     [] [] exQuotTree = false := by decide
 
 end ImperativeOptimization.Checker

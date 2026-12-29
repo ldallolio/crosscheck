@@ -267,7 +267,7 @@ theorem tsVal_coT (co : List ℕ) (j : ℕ) (ρ s : Env) :
   | nil => simp [coT, tsVal, dotN]
   | cons a co ih =>
     rw [coT, tsVal_cons, ih (j + 1)]
-    simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, mul_one, lvUnit_eval,
+    simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, mul_one, facVal_one, lvUnit_eval,
       dotN, Nat.zero_add]
     congr 2
     funext i
@@ -275,13 +275,13 @@ theorem tsVal_coT (co : List ℕ) (j : ℕ) (ρ s : Env) :
     omega
 
 theorem tsVal_q (q : List (ℕ × ℕ × ℕ)) (ρ s : Env) :
-    tsVal (q.map (fun t => (t.1, [⟨[], unit t.2.1, 0⟩, ⟨[], unit t.2.2, 0⟩]))) ρ s = dotQ q ρ := by
+    tsVal (q.map (fun t => (t.1, [[⟨[], unit t.2.1, 0⟩], [⟨[], unit t.2.2, 0⟩]]))) ρ s = dotQ q ρ := by
   induction q with
   | nil => simp [tsVal, dotQ]
   | cons t q ih =>
     obtain ⟨a, i, j⟩ := t
     rw [List.map_cons, tsVal_cons, ih]
-    simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, mul_one, lvUnit_eval,
+    simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, mul_one, facVal_one, lvUnit_eval,
       dotQ, Nat.mul_assoc]
 
 /-- The potential of a symbolic bound has the bound's value. -/

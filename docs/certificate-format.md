@@ -275,7 +275,8 @@ provides, where the product of the iteration counts is a looser bound.
 **Potentials.** A potential is `{"k": n, "es": [Lin, ...], "ex": [...], "po": [...]}` (`ex` and
 `po` optional), of value `k + sum of max(0, e)`, plus its exponential and polynomial terms:
 
-- `"po": [{"q": n, "fs": [Lin, ...]}, ...]`: terms `q * max(0, f1) * max(0, f2) * ...`
+- `"po": [{"q": n, "fs": [Factor, ...]}, ...]`: terms `q * max(0, f1) * max(0, f2) * ...`; a factor is a `Lin`, or an
+  array of them for the maximum `max(0, e1, ..., en)`; the terms are
   (Lean `QPot.po`). A bound that is a product of inputs uses them, for example
   `max(0, γ0) * max(0, i)` for an outer loop over `i` whose turns each pay `γ0`.
 - `"ex": [{"b": base, "e": Lin, "p": {"k", "es"}}, ...]`: terms `b^max(0, e) * p` (Lean

@@ -177,7 +177,8 @@ identity over facts that include the atoms' defining inequalities. The exponenti
 logarithmic rules become derived facts about atoms instead of rules of the checker.
 Exit: `qLe` has one path; its special cases are lemmas.
 
-Proposal of 2026-12-29 (not started; from the 36 bounds, 32 of them with input ranges, where an older certificate beats
+Proposal of 2026-12-29 (maxima: checker and Lean done 2026-12-29, all 2,336 stored certificate files with the same
+answers, next the generator; the rest not started; from the 36 bounds, 32 of them with input ranges, where an older certificate beats
 the graph certificate):
 - *Maxima as atoms.* `max(0, e_1, ..., e_k)` in place of `max(0, e)`. A sum of `max(0, e)` with coefficients >= 0 cannot
   equal `max(0, n, m)` (up to an affine term it is the support function of a zonotope; a triangle is none), the exact shape of

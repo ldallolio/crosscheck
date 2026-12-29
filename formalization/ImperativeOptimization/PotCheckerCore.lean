@@ -86,12 +86,13 @@ def Lin.same (a b : Lin) : Bool :=
 def LgTerm.allL (f : Lin → Bool) (t : LgTerm) : Bool := f t.e && f t.d
 
 /-- A potential with exponential and polynomial terms:
-    `base + Σ bⱼ ^ max(0, eⱼ) · pⱼ + Σ qₜ · Π max(0, f)`. -/
+    `base + Σ bⱼ ^ max(0, eⱼ) · pⱼ + Σ qₜ · Π max(0, f₁, …, fₙ)`. -/
 structure QPot where
   base : Pot
   ex : List ExpTerm
-  /-- Polynomial terms `q · Π max(0, e)` (compared only by `polyCheck`). -/
-  po : List (Nat × List Lin)
+  /-- Polynomial terms `q · Π max(0, e₁, …, eₙ)`, a factor the list of its forms (compared only by
+      `polyCheck`). -/
+  po : List (Nat × List (List Lin))
   /-- Logarithmic terms (`LgTerm`). -/
   lg : List LgTerm
   deriving DecidableEq, Repr
@@ -103,7 +104,7 @@ instance : Coe Lin QPot := ⟨fun e => ⟨⟨0, [e]⟩, [], [], []⟩⟩
 instance : Coe Pot QPot := ⟨fun p => ⟨p, [], [], []⟩⟩
 
 def QPot.subst (p : QPot) (x : Nat) (a : PExp) : QPot :=
-  ⟨p.base.subst x a, p.ex.map (fun t => t.subst x a), p.po.map (fun t => (t.1, t.2.map (fun e => e.subst x a))),
+  ⟨p.base.subst x a, p.ex.map (fun t => t.subst x a), p.po.map (fun t => (t.1, t.2.map (fun f => f.map (fun e => e.subst x a)))),
     p.lg.map (fun t => t.subst x a)⟩
 
 /-- `A + B`. -/
@@ -111,18 +112,18 @@ def QPot.add (A B : QPot) : QPot := ⟨A.base.add B.base, A.ex ++ B.ex, A.po ++ 
 
 /-- No exponential term, and every linear form mentions no program variable outside `xs`. -/
 def QPot.onlyIn (xs : List Nat) (K : QPot) : Bool :=
-  K.ex.isEmpty && K.base.es.all (Checker.onlyIn xs) && K.po.all (fun t => t.2.all (Checker.onlyIn xs)) &&
+  K.ex.isEmpty && K.base.es.all (Checker.onlyIn xs) && K.po.all (fun t => t.2.all (fun f => f.all (Checker.onlyIn xs))) &&
     K.lg.all (fun t => t.allL (Checker.onlyIn xs))
 
 def QPot.free (p : QPot) (x : Nat) : Bool :=
-  p.base.free x && p.ex.all (fun t => t.free x) && p.po.all (fun t => t.2.all (fun e => decide (coeff e.sv x = 0))) &&
+  p.base.free x && p.ex.all (fun t => t.free x) && p.po.all (fun t => t.2.all (fun f => f.all (fun e => decide (coeff e.sv x = 0)))) &&
     p.lg.all (fun t => t.allL (fun e => decide (coeff e.sv x = 0)))
 
 /-- A potential without exponential terms as a polynomial potential: its base and polynomial
     terms, each `max(0, ·)` a factor; the terms of coefficient `0` left out (their factors need
     no sign). -/
 def QPot.toPP (A : QPot) : PPot :=
-  ⟨A.base.k, (A.base.es.map (fun e => (1, [e])) ++ A.po).filter (fun t => t.1 != 0)⟩
+  ⟨A.base.k, (A.base.es.map (fun e => (1, [[e]])) ++ A.po).filter (fun t => t.1 != 0)⟩
 
 /-- A potential `k + Σ max(0, e)` as a polynomial potential. -/
 def Pot.toPP (A : Pot) : PPot := QPot.toPP ⟨A, [], [], []⟩
@@ -386,11 +387,11 @@ def frameOfA (ac : ACtx) (M : List Nat) (P : List Lin) : List Lin :=
 /-- A potential with `f` applied to each of its affine forms. -/
 def QPot.mapL (f : Lin → Lin) (p : QPot) : QPot :=
   ⟨⟨p.base.k, p.base.es.map f⟩, p.ex.map (fun t => ⟨t.b, f t.e, ⟨t.p.k, t.p.es.map f⟩⟩),
-    p.po.map (fun t => (t.1, t.2.map f)), p.lg.map (fun t => t.mapL f)⟩
+    p.po.map (fun t => (t.1, t.2.map (fun g => g.map f))), p.lg.map (fun t => t.mapL f)⟩
 
 /-- Every affine form of the potential passes `f`. -/
 def QPot.allL (f : Lin → Bool) (p : QPot) : Bool :=
-  p.base.es.all f && p.ex.all (fun t => f t.e && t.p.es.all f) && p.po.all (fun t => t.2.all f) &&
+  p.base.es.all f && p.ex.all (fun t => f t.e && t.p.es.all f) && p.po.all (fun t => t.2.all (fun g => g.all f)) &&
     p.lg.all (fun t => t.allL f)
 
 /-- The constraint `f` with the expressions `σ` for its program-variable slots. -/
@@ -573,13 +574,13 @@ def argLin : List PExp → Nat → Lin
   | _ :: ps, j + 1 => argLin ps j
 
 /-- The linear terms of a callee's bound at the arguments: `co[i] · max(0, argument i + j)`. -/
-def coTerms : List Nat → List PExp → Nat → List (Nat × List Lin)
+def coTerms : List Nat → List PExp → Nat → List (Nat × List (List Lin))
   | [], _, _ => []
-  | a :: co, inst, j => (a, [argLin inst j]) :: coTerms co inst (j + 1)
+  | a :: co, inst, j => (a, [[argLin inst j]]) :: coTerms co inst (j + 1)
 
 /-- The quadratic terms of a callee's bound at the arguments. -/
-def qTerms (q : List (Nat × Nat × Nat)) (inst : List PExp) : List (Nat × List Lin) :=
-  q.map (fun t => (t.1, [argLin inst t.2.1, argLin inst t.2.2]))
+def qTerms (q : List (Nat × Nat × Nat)) (inst : List PExp) : List (Nat × List (List Lin)) :=
+  q.map (fun t => (t.1, [[argLin inst t.2.1], [argLin inst t.2.2]]))
 
 /-- The callee's logical variables at a call: the arguments `inst`, then each logical variable
     the callee defines from the others (`FunCert.defs`), computed from the arguments. -/
@@ -731,13 +732,13 @@ def checkPotR (ac : ACtx) (self : Option RecCtx) (Γ : List (Option FunCert)) (P
         entailsAll Q' Q certsQ && qLe Q' 0 B B' certB ac.quots
 
 /-- The terms `a · max(0, γⱼ)` of a symbolic bound, from `γ_j0` on. -/
-def coT : List Nat → Nat → List (Nat × List Lin)
+def coT : List Nat → Nat → List (Nat × List (List Lin))
   | [], _ => []
-  | a :: co, j => (a, [⟨[], unit j, 0⟩]) :: coT co (j + 1)
+  | a :: co, j => (a, [[⟨[], unit j, 0⟩]]) :: coT co (j + 1)
 
 /-- A symbolic bound (over the logical variables) as a potential. -/
 def sbPot (b : SB) : QPot :=
-  ⟨⟨b.c, []⟩, [], coT b.co 0 ++ b.q.map (fun t => (t.1, [⟨[], unit t.2.1, 0⟩, ⟨[], unit t.2.2, 0⟩])), []⟩
+  ⟨⟨b.c, []⟩, [], coT b.co 0 ++ b.q.map (fun t => (t.1, [[⟨[], unit t.2.1, 0⟩], [⟨[], unit t.2.2, 0⟩]])), []⟩
 
 /-- A summary's bound as a potential: its symbolic bound and its logarithmic terms. -/
 def funPot (F : FunCert) : QPot :=
