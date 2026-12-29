@@ -286,10 +286,10 @@ if isinstance(b, dict):
 json.dump({**d, "certificates": [f]}, open(f"{out}/split_lower.json", "w"))
 PY
 if "$checker" "$out/split_lower.json" | grep -q '^ACCEPTED'; then echo "splitLoop mutation lower accepted"; exit 1; fi
-# bits: a call of itself on n / 2, bound 3 + 6 log2 max(1, 2 n) (Lean `FunCert.lgb`, `LgCert`).
+# bits: a call of itself on n / 2, bound 3 + 6 log2 max(1, 2 n) (Lean `FunCert.lgb`, `FnRule`).
 # Must be rejected: the logarithm's coefficient or the constant lowered, the logarithm removed,
-# the value 2 n defined as n (the last call, on 0, no longer frees a unit), a rule `down` (which
-# frees a unit) replaced by `up` with no shift.
+# the value 2 n defined as n (the last call, on 0, no longer frees a unit), a rule `lgDown` (which
+# frees a unit) replaced by `lgUp` with no shift.
 grep -qF 'ACCEPTED bits: potential 3 + 6 * log2(max(1, 2*bits::n))' "$out/rec.chk" &&
   grep -q '^VALIDATED bits' "$out/rec.chk" || { cat "$out/rec.chk"; echo "bits not certified with a logarithm"; exit 1; }
 python3 - "$out" <<'PY'
@@ -312,8 +312,8 @@ def def_n(c):
 def half_same(c):
     def walk(x):
         if isinstance(x, dict):
-            if "down" in x:
-                x["up"] = x.pop("down")[0]
+            if x.get("rule") == "lgDown":
+                x["rule"] = "lgUp"
                 x["k"] = 0
                 return True
             return any(walk(v) for v in x.values())
@@ -516,7 +516,7 @@ done
 for f in ticks heap band walk; do
   grep -q "^VALIDATED $f" "$out/brk.chk" || { cat "$out/brk.chk"; echo "$f not validated"; exit 1; }
 done
-# An exponential term (Lean `ExpTerm`, Paper I `prop:pot-exp`): a value doubled n times, then
+# An exponential term (Lean `Fac.pow`, Paper I `prop:pot-exp`): a value doubled n times, then
 # counted down, costs 2^n x; TPDB amir6 (a Fibonacci-like recurrence).
 cat > "$out/exp.cpp" <<'CPP'
 #include <crosscheck/attributes.hpp>
@@ -735,10 +735,10 @@ for m in low unsplit src drop fact source scale2 scale0 minlow; do
   if "$checker" "$out/gm_$m.json" | grep -q '^ACCEPTED'; then echo "graph mutation $m accepted"; exit 1; fi
 done
 
-# Logarithmic terms in graph certificates (Lean `LgCert`: `up`, `down`, `bound`): halvings, digits
+# Logarithmic terms in graph certificates (Lean `FnRule`: `lgUp`, `lgDown`, `lgUb`): halvings, digits
 # and stages of logarithmic.cpp accepted with a logarithm (stages: a number below 100), doubling with
-# the logarithm of a quotient. Must be rejected: a shift `down k` one larger (frees more than the
-# division gives), a `bound m` one smaller (the number below the logarithm's largest value), the
+# the logarithm of a quotient. Must be rejected: a shift `k` of `lgDown` one larger (frees more than the
+# division gives), the `k` of `lgUb` one smaller (the number below the logarithm's largest value), the
 # shift of a `down` over denominators one larger, the denominators removed.
 graph_done log
 "$checker" "$out/g_log.json" >"$out/g_log.chk" || { cat "$out/g_log.chk"; echo "a graph certificate of logarithmic.cpp rejected"; exit 1; }
@@ -749,7 +749,7 @@ for f in "digits 35" "tripling 47"; do
   grep -q "^ACCEPTED ${f% *}: graph certificate.*at most ${f#* }\$" "$out/g_log.chk" ||
     { cat "$out/g_log.chk"; echo "${f% *}: not at most ${f#* }"; exit 1; }
 done
-# doubling: `len <<= 1` up to n - 1, a logarithm of a quotient, log2((2n - 2) / len) (Lean `LgTerm.d`):
+# doubling: `len <<= 1` up to n - 1, a logarithm of a quotient, log2((2n - 2) / len) (Lean `Fac.lg`):
 # a number below 100 (a linear potential gives 11993)
 grep -Eq "^ACCEPTED doubling: graph certificate of [0-9]+ node copies, bound [0-9]{1,2}," "$out/g_log.chk" ||
   { cat "$out/g_log.chk"; echo "doubling: no logarithmic graph certificate"; exit 1; }
@@ -766,7 +766,7 @@ def bump(key, field, by):
         found = []
         def walk(x):
             if isinstance(x, dict):
-                if key in x and field in x and not found:
+                if x.get("rule") == key and not found:
                     x[field] += by
                     found.append(1)
                 for v in x.values(): walk(v)
@@ -779,7 +779,7 @@ def bumpQuot(c):  # the shift of a `down` rule over denominators, one larger
     found = []
     def walk(x):
         if isinstance(x, dict):
-            if "down" in x and "d" in x and not found:
+            if x.get("rule") == "lgDown" and "d" in x and not found:
                 x["k"] += 1
                 found.append(1)
             for v in x.values(): walk(v)
@@ -791,7 +791,7 @@ def dropDen(c):  # the logarithms of the numerators alone (`len` no longer divid
     found = []
     def walk(x):
         if isinstance(x, dict):
-            if "q" in x and "e" in x and "d" in x:
+            if "log" in x and "d" in x:
                 del x["d"]
                 found.append(1)
             for v in x.values(): walk(v)
@@ -804,8 +804,8 @@ def setBase(b):  # every logarithm in another base
         found = []
         def walk(x):
             if isinstance(x, dict):
-                if "q" in x and "e" in x and "base" in x:
-                    x["base"] = b
+                if x.get("log", 2) != 2:
+                    x["log"] = b
                     found.append(1)
                 for v in x.values(): walk(v)
             elif isinstance(x, list):
@@ -813,7 +813,7 @@ def setBase(b):  # every logarithm in another base
         walk(c)
         if not found: raise SystemExit("no logarithm of another base")
     return change
-for fn, name, change in (("tripling", "base4", setBase(4)), ("tripling", "base1", setBase(1)), ("halvings", "down", bump("down", "k", 1)), ("digits", "bound", bump("bound", "m", -1)),
+for fn, name, change in (("tripling", "base4", setBase(4)), ("tripling", "base1", setBase(1)), ("halvings", "down", bump("lgDown", "k", 1)), ("digits", "bound", bump("lgUb", "k", -1)),
                          ("doubling", "quot", bumpQuot), ("doubling", "noden", dropDen)):
     c = json.loads(json.dumps(cert[fn]))
     change(c)

@@ -272,63 +272,48 @@ provides, where the product of the iteration counts is a looser bound.
    "program": PNode}]}
 ```
 
-**Potentials.** A potential is `{"k": n, "es": [Lin, ...], "ex": [...], "po": [...]}` (`ex` and
-`po` optional), of value `k + sum of max(0, e)`, plus its exponential and polynomial terms:
+**Potentials.** A potential is `{"k": n, "es": [Lin, ...], "po": [...]}` (`po` optional), of value
+`k + sum of max(0, e)`, plus its terms `"po": [{"q": n, "fs": [Factor, ...]}, ...]` (Lean `QPot`), each
+`q` times the product of its factors (Lean `Fac`):
 
-- `"po": [{"q": n, "fs": [Factor, ...]}, ...]`: terms `q * max(0, f1) * max(0, f2) * ...`; a factor is a `Lin`, or an
-  array of them for the maximum `max(0, e1, ..., en)`; the terms are
-  (Lean `QPot.po`). A bound that is a product of inputs uses them, for example
-  `max(0, γ0) * max(0, i)` for an outer loop over `i` whose turns each pay `γ0`.
-- `"ex": [{"b": base, "e": Lin, "p": {"k", "es"}}, ...]`: terms `b^max(0, e) * p` (Lean
-  `ExpTerm`, Paper I `prop:pot-exp`).
-- `"lg": [{"q": n, "e": Lin, "d": Lin, "base": r}, ...]`: terms `q * floor(log_r floor(max(0, e) /
-  max(1, d)))` (Lean `LgTerm`, `QPot.lg`, Paper I `prop:pot-log` for base 2; `d` optional, `1` by default:
-  the logarithm of `e`; `base` optional, `2` by default, at least 2: 10 for `n = n / 10`). The plugin writes them for a function that calls itself on half of its argument (`bits`
-  in `clang-plugin/tests/certificates/recursion.cpp`: `3 + 6 log2(2 n)`), for loops that divide a
-  variable by a constant, and, with a denominator, for loops that multiply one up to a limit
-  (`doubling` in `clang-plugin/tests/certificates/logarithmic.cpp`: `log2((2n - 2) / len)`).
+- a `Lin` `f`: `max(0, f)`; a bound that is a product of inputs has such factors, for example
+  `max(0, γ0) * max(0, i)` for an outer loop over `i` whose turns each pay `γ0`;
+- an array of them: `max(0, f1, ..., fn)`;
+- `{"pow": b, "e": f}`: `b^max(0, f)` (Paper I `prop:pot-exp`);
+- `{"log": r, "e": f, "d": d}`: `floor(log_r floor(max(0, f) / max(1, d)))` (Paper I `prop:pot-log`; `d` optional,
+  `1` by default; `r` at least 2: 10 for `n = n / 10`). The plugin writes them for a function that calls
+  itself on half of its argument (`bits` in `clang-plugin/tests/certificates/recursion.cpp`:
+  `3 + 6 log2(2 n)`), for loops that divide a variable by a constant, and, with a denominator, for loops
+  that multiply one up to a limit (`doubling` in `logarithmic.cpp`: `log2((2n - 2) / len)`).
 
-**Comparisons.** Each node proves `w + B <= A` under the current assertion (Lean `qLe`) in one
-of two ways (since 2026-12-06; before, potentials without products had a third form, one
-Farkas certificate per sublist of the terms, Lean `potLe`):
+**Comparisons.** Each node proves `w + B <= A` under the current assertion by one rule (Lean `qLe`,
+`polyCheck`, Paper I `prop:pot-poly`): `{"poly": tree, "rules": [...]}` (`rules` optional). `tree` is one of
 
-1. `{"poly": tree}` (Lean `polyCheck`, Paper I `prop:pot-poly`), for potentials without `ex`:
-   the whole potentials as polynomials. `tree` is one of
-   - `{"split": {"e": Lin, "pos": tree, "neg": tree}}`: the cases `e >= 0` and `e <= 0`;
-   - `{"fix": {"e": Lin, "s": 1 or 0, "c": cert, "t": tree}}`: `cert` proves `e >= 0` (`s = 1`)
-     or `-e >= 0` (`s = 0`) from the facts of the case, which then continues as `t`;
-   - `{"leaf": cert}`: `cert` proves `A - w - B >= 0`;
-   - `{"dead": cert}`: `cert` proves `-1 >= 0`, so the case cannot happen.
+- `{"split": {"e": Lin, "pos": tree, "neg": tree}}`: the cases `e >= 0` and `e <= 0`;
+- `{"fix": {"e": Lin, "s": 1 or 0, "c": cert, "t": tree}}`: `cert` proves `e >= 0` (`s = 1`)
+  or `-e >= 0` (`s = 0`) from the facts of the case, which then continues as `t`;
+- `{"leaf": cert}`: `cert` proves `A - w - B >= 0`;
+- `{"dead": cert}`: `cert` proves `-1 >= 0`, so the case cannot happen.
 
-   A `cert` is `{"n": n, "r": r, "cs": [{"c": c, "f": [indices]}, ...]}` (`r` optional, `0`)
-   with `n >= 1` and `0 <= r < n`, and says `n * f + r = sum c * (product of the facts at the
-   indices)` as polynomials. The facts of a case are, in order: `-p` for each premise `p <= 0`,
-   the signs decided so far (most recent first; `e` or `-e`), then for each factor `a` of `A`, in
-   order, `t >= 0` and `t - a >= 0`, where `t` stands for `max(0, a)`. A factor of `B` must have
-   its sign decided (`split` or `fix`) where a leaf uses it.
-2. `{"base": tree, "ex": [...]}` (Paper I `prop:pot-exp`), for potentials with exponential
-   terms and no `po` in `B` (`po` terms of `A` are left out: they are at least `0`): one entry
-   per position of the exponential terms (a missing term is `0`), each either
-   `{"cmp": {"step": bool, "e": f, "one": f, "p": tree}}` (same base `b >= 1`;
-   `e_B <= e_A`, or with `step` `e_B <= e_A - 1` and `e_A >= 1`; `p_B <= p_A`, or
-   `p_B <= b p_A` after a step) or `{"split": {"a": bool, "b": null | {"E": n, "f": f}}}`
-   (`A`'s term counts as its `p` in `A`'s base if `a`; `B`'s term counts as `b^E p_B` in `B`'s
-   base when `e_B <= E`, or `p_B` must be `0`); `base` then compares the linear parts with
-   what the exponential terms give them. Both `p` and `base` are trees as in form 1, for
-   potentials `k + sum max(0, e)` (Lean `potLeT`).
+A `cert` is `{"n": n, "r": r, "cs": [{"c": c, "f": [indices]}, ...]}` (`r` optional, `0`)
+with `n >= 1` and `0 <= r < n`, and says `n * f + r = sum c * (product of the facts at the
+indices)` as polynomials. In it the *atoms* of the comparison stand for the factors of `A` in order (those of
+`es`, one each, then of `po`; a factor met again is its first atom), then for the powers and logarithms of
+`B`; a maximum of `B` is its largest form or `0`, by the signs decided of its forms and of their differences
+`e - g` (`split` or `fix`). The facts of a case are, in order: `-p` for each premise `p <= 0`; the signs
+decided so far (most recent first; `e` or `-e`); for each atom `t`: `t >= 0`, then `t - a >= 0` for each form `a` of a
+maximum, or `t - 1 >= 0` for a power; those of the quotients; those of the `rules`, facts about the powers and
+logarithms at the places `i`, `j` among the atoms, proved by Farkas certificates under the assertion (Lean
+`FnRule`; `k`, `b` at most 256, the same base `r` for both; the forms are `x`, `y`, the denominators `d`, `d'`):
 
-With logarithmic terms, either form has a field `"lg": [...]` (Lean `QCert.lg`, `lgLe`): one entry
-per logarithmic term `q' log2(x / d)` of `B` (written here for base 2; with
-another base `r`, the powers below are of `r`), compared with the term `q log2(y / d')` of `A`, of the same base, at the
-same position (a missing term is `0`), each inequality a Farkas certificate `f` under the
-assertion: `{"up": f, "k": k}` (`x <= 2^k y`, `q' <= q`, and `d' <= d` by an optional `"d": f`,
-without which `d` and `d'` must have the same value everywhere; costs `k q'`, added to `B`'s
-constant), `{"down": [f1, f2], "k": k}` (`2^(k-b) x <= y` and `2^k <= y`, `q' <= q`; optional
-`"b"` (default `0`, at most `k`) with `"d": [f3, f4]`, `2^b d' <= d` and `2^b <= d`, without which
-`b` must be `0` and `d`, `d'` have the same value; `"y": f5`, `2^k d' <= y`, needed unless `d'` is
-`1`; frees `k q'`, added to `A`'s constant) or `{"bound": f, "m": m}` (`x <= 2^(m+1) - 1`: the
-logarithm is at most `m`; costs `m q'`, added to `B`'s constant), with `k`, `m`, `b` at most 256. The rest of the potentials is then
-compared as above, without their logarithmic terms (Lean `qLe`, `qLe0`).
+- `{"rule": "powLe", "i", "j", "k", "c", "c2"}`: `t_j - r^k t_i >= 0`, by `x + k <= y` (`c`) and, unless `k = 0`,
+  `k <= y` (`c2`); `{"rule": "powUb", "i", "k", "c"}`: `r^k - t_i >= 0`, by `x <= k`;
+- `{"rule": "lgUp", "i", "j", "k", "c", "d"}`: `t_j + k - t_i >= 0`, by `x <= r^k y` (`c`) and `d' <= d` (`"d"`; without it, `d`
+  and `d'` have the same value everywhere);
+- `{"rule": "lgDown", "i", "j", "k", "c", "c2", "b", "d", "y"}`: `t_j - t_i - k >= 0`, by `r^(k-b) x <= y` (`c`), `r^k <= y`
+  (`c2`), `r^b d' <= d` and `r^b <= d` (`"d": [f, f]`; without it `b` is `0` and `d`, `d'` have the same value) and
+  `r^k d' <= y` (`"y"`, needed unless `d'` is `1`);
+- `{"rule": "lgUb", "i", "k", "c"}`: `k - t_i >= 0`, by `x <= r^(k+1) - 1`.
 
 | Node | Fields | Accepted when (`checkPot P A c Q B`) |
 |---|---|---|

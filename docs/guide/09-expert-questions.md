@@ -44,7 +44,7 @@ limitation, it says so.
 - **"Which ranking functions?"** Affine, rational, per loop, synthesised by LP; and
   logarithmic ones on a single variable, decreasing (`n >>= 1`, `n /= 10`) or growing to a
   limit (`len <<= 1`), in the plugin; in certificates, logarithmic terms of potentials, in the base of
-  the factor (`LgTerm`, `lgOne_sound`). A lexicographic pair with a bounded inner counter is one affine potential
+  the factor (`Fac.lg`, `FnRule.fact_sound`). A lexicographic pair with a bounded inner counter is one affine potential
   (`lex_potential`): the plugin finds it once the inner counter's bounds are invariants (a
   retry with more candidates), and certifies it with the ordinary `while` node. With a
   symbolic inner bound the cost is a product: not covered. Binary search (a difference of
@@ -122,7 +122,7 @@ limitation, it says so.
 - **"What exactly is machine-checked?"** Everything in Paper I's Table `tab:lean`: the
   equivalences, orders and envelopes, the cost logic (`soundness`), the checker
   (`check_sound`), validation against mini-C (`validated_sound`), response times under interrupts (`response_time_bound`), Graham's
-  fork-join bound (`greedy_bound`), logarithmic terms (`lgOne_sound`), the examples; and, for Paper III, the cycle certificates (`cycles_sound`), the machine-code graph (`binary_sound`) and the loop bounds on the code (`data_sound`). 561 theorems in all (451 for Paper I, 110 for Paper III), no `sorry`, three standard axioms.
+  fork-join bound (`greedy_bound`), powers and logarithms (`FnRule.fact_sound`), the examples; and, for Paper III, the cycle certificates (`cycles_sound`), the machine-code graph (`binary_sound`) and the loop bounds on the code (`data_sound`). 561 theorems in all (451 for Paper I, 110 for Paper III), no `sorry`, three standard axioms.
 - **"What is not?"** General arity for the tree order; termination for relations; the
   equation rules; Farkas completeness; the parallelism paragraph; lex/log as rules; the
   translation from C/C++ (to certificates, or to mini-C for validated ones); the plugin.

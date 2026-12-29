@@ -26,7 +26,7 @@ requirements:
       A comparison of potentials with logarithmic terms q * floor(log_r floor(max(0, e) / max(1, d))) accepted by the
       checker holds in every state of the assertion; terms of different bases, or of a base below 2, are refused.
     evidence:
-      - {kind: proof, file: formalization/ImperativeOptimization/PotChecker.lean, lean: [lgOne_sound, lgLe_sound, qLe_sound, ten_bases_rejected, ten_eleven_rejected, ten_base_one_rejected, dblLg_two_rejected]}
+      - {kind: proof, file: formalization/ImperativeOptimization/PotChecker.lean, lean: [lgUp_le, lgDown_le, lgUb_le, FnRule.fact_sound, qLe_sound, ten_bases_rejected, ten_eleven_rejected, ten_base_one_rejected, dblLg_two_rejected]}
   - id: TOR-4
     text: >
       When the tool prints "VALIDATED <f>", the certificate's program of f is the meaning
