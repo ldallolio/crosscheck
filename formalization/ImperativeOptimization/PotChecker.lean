@@ -66,27 +66,25 @@ theorem potVal_update {B : Pot} {x : ℕ} (h : B.free x = true) (v : ℤ) (ρ s 
   refine List.map_congr_left (fun e he => ?_)
   rw [Lin.eval_update, h e he]; simp
 
-/-- The value of polynomial terms: `Σ q · Π max(0, e₁, …, eₙ)`. -/
-def tsVal (ts : List (ℕ × List (List Lin))) (ρ s : Env) : ℕ :=
+/-- The value of terms: `Σ q · Π f`. -/
+def tsVal (ts : List (ℕ × List Fac)) (ρ s : Env) : ℕ :=
   (ts.map (fun t => t.1 * (t.2.map (fun f => facVal f ρ s)).prod)).sum
 
-/-- The value of an exponential term: `b ^ max(0, e) · p`. -/
-def termVal (t : ExpTerm) (ρ s : Env) : ℕ := t.b ^ (t.e.eval ρ s).toNat * potVal t.p ρ s
+/-- The value of a potential. -/
+def qVal (A : QPot) (ρ s : Env) : ℕ := potVal A.base ρ s + tsVal A.po ρ s
 
-/-- The value of a list of exponential terms. -/
-def exVal (ρ s : Env) (ts : List ExpTerm) : ℕ := (ts.map (fun t => termVal t ρ s)).sum
-
-/-- The logarithm of a term's quotient, rounded down (`0` at most `1`). -/
-abbrev lgOf (t : LgTerm) (ρ s : Env) : ℕ :=
-  Nat.log t.base ((t.e.eval ρ s).toNat / max 1 (t.d.eval ρ s).toNat)
-
-/-- The value of logarithmic terms: `Σ q · ⌊log_base ⌊max(0, e) / max(1, d)⌋⌋`. -/
-def lgVal (ts : List LgTerm) (ρ s : Env) : ℕ :=
-  (ts.map (fun t => t.q * lgOf t ρ s)).sum
-
-/-- The value of a potential with exponential, polynomial and logarithmic terms. -/
-def qVal (A : QPot) (ρ s : Env) : ℕ :=
-  potVal A.base ρ s + exVal ρ s A.ex + tsVal A.po ρ s + lgVal A.lg ρ s
+/-- Terms whose forms are each replaced by one of the same value. -/
+theorem tsVal_mapL {ts : List (ℕ × List Fac)} {g : Lin → Lin} {p : Lin → Bool}
+    (hp : ts.all (fun t => t.2.all (fun f => f.allL p)) = true) {ρ s ρ' s' : Env}
+    (h : ∀ e, p e = true → (g e).eval ρ s = e.eval ρ' s') :
+    tsVal (ts.map (fun t => (t.1, t.2.map (fun f => f.mapL g)))) ρ s = tsVal ts ρ' s' := by
+  simp only [List.all_eq_true] at hp
+  simp only [tsVal, List.map_map]
+  congr 1
+  refine List.map_congr_left (fun t ht => ?_)
+  simp only [Function.comp, List.map_map]
+  congr 2
+  exact List.map_congr_left (fun f hf => facVal_mapL (hp t ht f hf) h)
 
 theorem posSum_append (a b : List Lin) (ρ s : Env) :
     posSum (a ++ b) ρ s = posSum a ρ s + posSum b ρ s := by simp [posSum]
@@ -95,8 +93,7 @@ theorem potVal_add (p q : Pot) (ρ s : Env) : potVal (p.add q) ρ s = potVal p �
   simp only [potVal, Pot.add, posSum_append]; omega
 
 theorem qVal_add (A B : QPot) (ρ s : Env) : qVal (A.add B) ρ s = qVal A ρ s + qVal B ρ s := by
-  simp only [qVal, QPot.add, potVal_add, exVal, List.map_append, List.sum_append]
-  simp only [tsVal, lgVal, List.map_append, List.sum_append]
+  simp only [qVal, QPot.add, potVal_add, tsVal, List.map_append, List.sum_append]
   omega
 
 /-- A form over `xs` only has the same value in states that agree on `xs`. -/
@@ -116,27 +113,6 @@ theorem eval_onlyIn {xs : List ℕ} {e : Lin} (h : onlyIn xs e = true) {ρ s t :
         simp [coeff, List.getD_eq_getElem?_getD, List.getElem?_eq_none hle])
   simp only [Lin.eval, hd]
 
-/-- A potential over `xs` only has the same value in states that agree on `xs`. -/
-theorem qVal_onlyIn {xs : List ℕ} {K : QPot} (h : K.onlyIn xs = true) {ρ s t : Env}
-    (ht : ∀ x, x ∈ xs → t x = s x) : qVal K ρ t = qVal K ρ s := by
-  simp only [QPot.onlyIn, Bool.and_eq_true, List.isEmpty_iff, List.all_eq_true] at h
-  obtain ⟨⟨⟨hex, hb⟩, hpo⟩, hlg⟩ := h
-  have hlg' : lgVal K.lg ρ t = lgVal K.lg ρ s := by
-    unfold lgVal; congr 1
-    refine List.map_congr_left (fun p hp => ?_)
-    have h2 := hlg p hp
-    simp only [LgTerm.allL, Bool.and_eq_true] at h2
-    simp only [lgOf, eval_onlyIn h2.1 ht, eval_onlyIn h2.2 ht]
-  have hb' : posSum K.base.es ρ t = posSum K.base.es ρ s := by
-    unfold posSum; congr 1
-    exact List.map_congr_left (fun e he => by rw [eval_onlyIn (hb e he) ht])
-  have hpo' : tsVal K.po ρ t = tsVal K.po ρ s := by
-    unfold tsVal; congr 1
-    refine List.map_congr_left (fun p hp => ?_)
-    congr 2
-    exact List.map_congr_left (fun f hf => facVal_congr (fun e he => eval_onlyIn (hpo p hp f hf e he) ht))
-  simp only [qVal, potVal, exVal, hex, hb', hpo', hlg', List.map_nil]
-
 theorem potVal_smul (b : ℕ) (p : Pot) (ρ s : Env) : potVal (p.smul b) ρ s = b * potVal p ρ s := by
   simp only [potVal, Pot.smul, posSum, List.map_map, Nat.mul_add]
   congr 1
@@ -150,21 +126,21 @@ theorem potVal_smul (b : ℕ) (p : Pot) (ρ s : Env) : potVal (p.smul b) ρ s = 
   · rw [Int.toNat_of_nonpos h0, Nat.mul_zero]
     exact Int.toNat_of_nonpos (mul_nonpos_of_nonneg_of_nonpos (by positivity) h0)
 
-theorem tsVal_append (a b : List (ℕ × List (List Lin))) (ρ s : Env) : tsVal (a ++ b) ρ s = tsVal a ρ s + tsVal b ρ s := by
+theorem tsVal_append (a b : List (ℕ × List Fac)) (ρ s : Env) : tsVal (a ++ b) ρ s = tsVal a ρ s + tsVal b ρ s := by
   simp [tsVal]
 
-theorem tsVal_flatMap {α : Type} (l : List α) (f : α → List (ℕ × List (List Lin))) (ρ s : Env) :
+theorem tsVal_flatMap {α : Type} (l : List α) (f : α → List (ℕ × List Fac)) (ρ s : Env) :
     tsVal (l.flatMap f) ρ s = (l.map (fun a => tsVal (f a) ρ s)).sum := by
   induction l with
   | nil => simp [tsVal]
   | cons a l ih => rw [List.flatMap_cons, tsVal_append, ih]; simp
 
-theorem tsVal_cons (t : ℕ × List (List Lin)) (ts : List (ℕ × List (List Lin))) (ρ s : Env) :
+theorem tsVal_cons (t : ℕ × List Fac) (ts : List (ℕ × List Fac)) (ρ s : Env) :
     tsVal (t :: ts) ρ s = t.1 * (t.2.map (fun f => facVal f ρ s)).prod + tsVal ts ρ s := by
   simp [tsVal]
 
 /-- The linear part of a potential as polynomial terms. -/
-theorem tsVal_base (es : List Lin) (ρ s : Env) : tsVal (es.map (fun e => (1, [[e]]))) ρ s = posSum es ρ s := by
+theorem tsVal_base (es : List Lin) (ρ s : Env) : tsVal (es.map (fun e => (1, [Fac.max [e]]))) ρ s = posSum es ρ s := by
   induction es with
   | nil => simp [tsVal, posSum]
   | cons e es ih =>
@@ -172,7 +148,7 @@ theorem tsVal_base (es : List Lin) (ρ s : Env) : tsVal (es.map (fun e => (1, [[
 
 theorem ppVal_eq (A : PPot) (ρ s : Env) : ppVal A ρ s = A.k + tsVal A.ts ρ s := rfl
 
-theorem tsVal_filter (ts : List (ℕ × List (List Lin))) (ρ s : Env) :
+theorem tsVal_filter (ts : List (ℕ × List Fac)) (ρ s : Env) :
     tsVal (ts.filter (fun t => t.1 != 0)) ρ s = tsVal ts ρ s := by
   induction ts with
   | nil => rfl
@@ -184,134 +160,21 @@ theorem tsVal_filter (ts : List (ℕ × List (List Lin))) (ρ s : Env) :
       simp only [List.filter_cons, this, ite_true]
       rw [tsVal_cons, tsVal_cons, ih]
 
-/-- The value of a potential as a polynomial potential (`toPP`), without exponential terms. -/
-theorem ppVal_toPP (A : QPot) (hA : A.ex = []) (hL : A.lg = []) (ρ s : Env) :
-    ppVal A.toPP ρ s = qVal A ρ s := by
+/-- The value of a potential as a polynomial in its factors (`toPP`). -/
+theorem ppVal_toPP (A : QPot) (ρ s : Env) : ppVal A.toPP ρ s = qVal A ρ s := by
   rw [ppVal_eq]
   simp only [QPot.toPP]
   rw [tsVal_filter, tsVal_append, tsVal_base]
-  simp [qVal, hA, hL, exVal, potVal, lgVal]
-  ring
+  simp only [qVal, potVal]; omega
 
 /-- The tree check of potentials `k + Σ max(0, e)` (`potLeT`) proves `w + B ≤ A`. -/
 theorem potLeT_sound {P : List Lin} {w : ℕ} {B A : Pot} {t : CaseTree}
     (h : potLeT P w B A t = true) {ρ s : Env} (hP : holds P ρ s) :
     w + potVal B ρ s ≤ potVal A ρ s := by
-  have := polyCheck_sound hP (quotsOk_nil ρ s) t [] (fun d hd => by simp at hd) h
+  have := polyCheck_sound hP (quotsOk_nil ρ s) (fun g hg => by simp at hg) t [] (fun d hd => by simp at hd) h
   simp only [Pot.toPP] at this
-  rw [ppVal_toPP _ rfl rfl, ppVal_toPP _ rfl rfl] at this
-  simpa [qVal, exVal, tsVal, lgVal] using this
-
-theorem exVal_head (ρ s : Env) (ts : List ExpTerm) :
-    exVal ρ s ts = termVal (ts.headD .zero) ρ s + exVal ρ s ts.tail := by
-  cases ts with
-  | nil => simp [exVal, termVal, ExpTerm.zero, potVal, posSum]
-  | cons t ts => simp [exVal]
-
-/-- One comparison of exponential terms: the term of `B` and what `A`'s term gives to `A`'s base
-    are at most the term of `A` and what `B`'s term adds to `B`'s base. -/
-theorem exOne_sound {P : List Lin} {tB tA : ExpTerm} {c : ExCert} (h : exOne P tB tA c = true)
-    {ρ s : Env} (hP : holds P ρ s) :
-    termVal tB ρ s + potVal (c.relA tA) ρ s ≤ termVal tA ρ s + potVal (c.relB tB) ρ s := by
-  have hz : potVal ⟨0, []⟩ ρ s = 0 := by simp [potVal, posSum]
-  cases c with
-  | cmp step ce c1 cp =>
-    simp only [exOne, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true'] at h
-    obtain ⟨⟨⟨⟨hb, hb1⟩, he⟩, h1⟩, hp⟩ := h
-    have he' := entails1_sound he hP
-    have hpv := potLeT_sound hp hP
-    simp only [ExCert.relA, ExCert.relB, hz, Nat.add_zero, termVal]
-    rw [Lin.add_eval, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at he'
-    rw [hb]
-    cases step with
-    | false =>
-      simp only [Nat.zero_add] at hpv he'
-      exact Nat.mul_le_mul (Nat.pow_le_pow_right hb1 (by simp at he'; omega)) hpv
-    | true =>
-      simp only [ite_true] at hpv he'
-      rw [potVal_smul, Nat.zero_add] at hpv
-      have h1' := entails1_sound (h1.resolve_left (by simp)) hP
-      rw [Lin.add_eval, Lin.const_eval, Lin.smul_eval] at h1'
-      have hk : (tB.e.eval ρ s).toNat + 1 ≤ (tA.e.eval ρ s).toNat := by omega
-      calc tA.b ^ (tB.e.eval ρ s).toNat * potVal tB.p ρ s
-          ≤ tA.b ^ (tB.e.eval ρ s).toNat * (tA.b * potVal tA.p ρ s) := Nat.mul_le_mul_left _ hpv
-        _ = tA.b ^ ((tB.e.eval ρ s).toNat + 1) * potVal tA.p ρ s := by rw [Nat.pow_succ]; ring
-        _ ≤ tA.b ^ (tA.e.eval ρ s).toNat * potVal tA.p ρ s :=
-            Nat.mul_le_mul_right _ (Nat.pow_le_pow_right hb1 hk)
-  | split relA relB =>
-    simp only [exOne, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
-    obtain ⟨hA, hB⟩ := h
-    have hAle : potVal ((ExCert.split relA relB).relA tA) ρ s ≤ termVal tA ρ s := by
-      cases relA with
-      | false => simp [ExCert.relA, hz]
-      | true =>
-        simp only [ExCert.relA, termVal]
-        have hb1 : 1 ≤ tA.b := hA.resolve_left (by simp)
-        exact Nat.le_mul_of_pos_left _ (Nat.pow_pos hb1)
-    have hBle : termVal tB ρ s ≤ potVal ((ExCert.split relA relB).relB tB) ρ s := by
-      cases relB with
-      | none =>
-        simp only [decide_eq_true_eq] at hB
-        simp [ExCert.relB, termVal, hB, potVal, posSum]
-      | some Ec =>
-        obtain ⟨E, ce⟩ := Ec
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hB
-        obtain ⟨hb1, hce⟩ := hB
-        have he := entails1_sound hce hP
-        rw [Lin.add_eval, Lin.const_eval] at he
-        simp only [ExCert.relB, potVal_smul, termVal]
-        exact Nat.mul_le_mul_right _ (Nat.pow_le_pow_right hb1 (by omega))
-    omega
-
-/-- The comparison of all exponential terms (`exLe`). -/
-theorem exLe_sound {P : List Lin} {ρ s : Env} (hP : holds P ρ s) :
-    ∀ (Bs As : List ExpTerm) (cs : List ExCert), exLe P Bs As cs = true →
-      exVal ρ s Bs + potVal (exRelA As cs) ρ s ≤ exVal ρ s As + potVal (exRelB Bs cs) ρ s
-  | Bs, As, [], h => by
-    simp only [exLe, decide_eq_true_eq] at h
-    subst h
-    simp [exVal, exRelA, exRelB, potVal, posSum]
-  | Bs, As, c :: cs, h => by
-    simp only [exLe, Bool.and_eq_true] at h
-    have h1 := exOne_sound h.1 hP
-    have ih := exLe_sound hP Bs.tail As.tail cs h.2
-    rw [exVal_head ρ s Bs, exVal_head ρ s As]
-    simp only [exRelA, exRelB, potVal_add]
-    omega
-
-/-- The exponential terms and the linear parts (`qLeExp`). -/
-theorem qLeExp_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert}
-    (h : qLeExp P w B A c = true) {ρ s : Env} (hP : holds P ρ s) :
-    w + (qVal B ρ s - tsVal B.po ρ s - lgVal B.lg ρ s) ≤ qVal A ρ s - tsVal A.po ρ s - lgVal A.lg ρ s := by
-  simp only [qLeExp, Bool.and_eq_true] at h
-  obtain ⟨hx, hb⟩ := h
-  have h2 := potLeT_sound hb hP
-  have h3 := exLe_sound hP _ _ _ hx
-  simp only [potVal, posSum_append] at h2 h3
-  simp only [qVal, potVal]
-  omega
-
-theorem qLe0_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert} {qs : List Quot}
-    (h : qLe0 P w B A c qs = true) (hBl : B.lg = []) (hAl : A.lg = []) {ρ s : Env} (hP : holds P ρ s)
-    (hq : QuotsOk qs ρ s) : w + qVal B ρ s ≤ qVal A ρ s := by
-  unfold qLe0 at h
-  cases hc : c.poly with
-  | some tree =>
-    simp only [hc, Bool.and_eq_true, List.isEmpty_iff] at h
-    obtain ⟨⟨hB, hA⟩, ht⟩ := h
-    have := polyCheck_sound hP hq tree [] (fun d hd => by simp at hd) ht
-    rwa [ppVal_toPP B hB hBl, ppVal_toPP A hA hAl] at this
-  | none =>
-    simp only [hc, Bool.and_eq_true, List.isEmpty_iff] at h
-    obtain ⟨hB, hp⟩ := h
-    have := qLeExp_sound hp hP
-    have hB0 : tsVal B.po ρ s = 0 := by simp [hB, tsVal]
-    have hle : tsVal A.po ρ s ≤ qVal A ρ s := by simp only [qVal]; omega
-    have hle' : tsVal B.po ρ s ≤ qVal B ρ s := by simp only [qVal]; omega
-    have hlB : lgVal B.lg ρ s = 0 := by simp [hBl, lgVal]
-    have hlA : lgVal A.lg ρ s = 0 := by simp [hAl, lgVal]
-    simp only [qVal] at this hle hle' ⊢
-    omega
+  rw [ppVal_toPP, ppVal_toPP] at this
+  simpa [qVal, tsVal] using this
 
 /-- `⌊log_r (n · r^k)⌋ = ⌊log_r n⌋ + k` for `n ≠ 0`, `r ≥ 2`. -/
 theorem logb_mul_pow {r n : ℕ} (hr : 1 < r) (hn : n ≠ 0) (k : ℕ) : Nat.log r (n * r ^ k) = Nat.log r n + k := by
@@ -325,15 +188,6 @@ theorem logb_mul_pow {r n : ℕ} (hr : 1 < r) (hn : n ≠ 0) (k : ℕ) : Nat.log
 /-- `⌊log₂ (n · 2^k)⌋ = ⌊log₂ n⌋ + k` for `n ≠ 0`. -/
 theorem log2_mul_pow {n : ℕ} (hn : n ≠ 0) (k : ℕ) : Nat.log 2 (n * 2 ^ k) = Nat.log 2 n + k :=
   logb_mul_pow (by norm_num) hn k
-
-/-- Two forms of the same value (`Lin.same`). -/
-theorem Lin.same_eval {a b : Lin} (h : Lin.same a b = true) (ρ s : Env) : a.eval ρ s = b.eval ρ s := by
-  simp only [Lin.same, Bool.and_eq_true] at h
-  have h0 : holds ([] : List Lin) ρ s := fun e he => by simp at he
-  have h1 := entails1_sound h.1 h0
-  have h2 := entails1_sound h.2 h0
-  rw [Lin.add_eval, Lin.smul_eval] at h1 h2
-  linarith
 
 /-- `x < (y + 1) r^k` gives `⌊log_r x⌋ ≤ ⌊log_r y⌋ + k`, for `r ≥ 2`. -/
 theorem logb_le_of_lt_succ_mul {r x y : ℕ} (hr : 1 < r) (k : ℕ) (h : x < (y + 1) * r ^ k) :
@@ -361,246 +215,316 @@ theorem toNat_le_mul {b a : ℤ} {c : ℕ} (h : b ≤ c * a) : b.toNat ≤ c * a
   · have : ((c * a.toNat : ℕ) : ℤ) = c * a := by push_cast; rw [Int.toNat_of_nonneg ha.le]
     omega
 
-/-- One comparison of logarithmic terms (Paper I `prop:pot-log`, there for base 2). -/
-theorem lgOne_sound {P : List Lin} {tB tA : LgTerm} {c : LgCert}
-    (h : (lgOne P tB tA c).1 = true) {ρ s : Env} (hP : holds P ρ s) :
-    tB.q * lgOf tB ρ s + (lgOne P tB tA c).2.1 ≤ tA.q * lgOf tA ρ s + (lgOne P tB tA c).2.2 := by
-  cases c with
-  | up k c cd =>
-    simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
-    obtain ⟨⟨⟨⟨hr, hbase⟩, hq⟩, h₁⟩, hd⟩ := h
-    have hr0 : 0 < tB.base := by omega
-    have he := entails1_sound h₁ hP
-    rw [Lin.add_eval, Lin.smul_eval] at he
-    -- the denominators: the smaller's at least the larger's
-    have hD : max 1 (tA.d.eval ρ s).toNat ≤ max 1 (tB.d.eval ρ s).toNat := by
-      cases cd with
-      | none => rw [Lin.same_eval hd ρ s]
-      | some c' =>
-        have := entails1_sound hd hP
-        rw [Lin.add_eval, Lin.smul_eval] at this
-        omega
-    -- the logarithm of `x / d` is at most `k` above that of `y / d'`
-    have hmono : lgOf tB ρ s ≤ lgOf tA ρ s + k := by
-      simp only [lgOf, ← hbase]
-      set a := (tA.e.eval ρ s).toNat
-      set b := (tB.e.eval ρ s).toNat
-      set DA := max 1 (tA.d.eval ρ s).toNat
-      set DB := max 1 (tB.d.eval ρ s).toNat
-      have hDA : 0 < DA := by omega
-      have hb : b ≤ tB.base ^ k * a := by
-        have : tB.e.eval ρ s ≤ ((tB.base ^ k : ℕ) : ℤ) * tA.e.eval ρ s := by linarith
-        exact toNat_le_mul this
-      have hx : b / DB * DA ≤ b := le_trans (Nat.mul_le_mul_left _ hD) (Nat.div_mul_le_self b DB)
-      have hy : a < (a / DA + 1) * DA := by
-        have := Nat.lt_div_mul_add (a := a) hDA
-        rw [Nat.add_mul, Nat.one_mul]; exact this
-      have hlt : b / DB < (a / DA + 1) * tB.base ^ k := by
-        have : b / DB * DA < (a / DA + 1) * tB.base ^ k * DA := by
-          calc b / DB * DA ≤ tB.base ^ k * a := le_trans hx hb
-            _ < tB.base ^ k * ((a / DA + 1) * DA) := Nat.mul_lt_mul_of_pos_left hy (by positivity)
-            _ = (a / DA + 1) * tB.base ^ k * DA := by ring
-        exact Nat.lt_of_mul_lt_mul_right this
-      exact logb_le_of_lt_succ_mul hr k hlt
-    have := Nat.mul_le_mul hq hmono
-    nlinarith
-  | down k c₁ c₂ b cd cy =>
-    simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
-    obtain ⟨⟨⟨⟨⟨⟨⟨hr, hbase⟩, hq⟩, hbk⟩, h₁⟩, h₂⟩, hd⟩, hy⟩ := h
-    have hr0 : 0 < tB.base := by omega
-    have e₁ := entails1_sound h₁ hP
-    have e₂ := entails1_sound h₂ hP
-    rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at e₁
-    rw [Lin.add_eval, Lin.smul_eval, Lin.const_eval] at e₂
-    push_cast at e₁ e₂
-    have hpk : (0 : ℤ) < (tB.base : ℤ) ^ k := by positivity
-    have hpb : (1 : ℤ) ≤ (tB.base : ℤ) ^ b := one_le_pow₀ (by exact_mod_cast hr0)
-    -- the denominators: the smaller's at least `2^b` times the larger's
-    have hD : tB.base ^ b * max 1 (tA.d.eval ρ s).toNat ≤ max 1 (tB.d.eval ρ s).toNat := by
-      cases cd with
-      | none =>
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hd
-        rw [hd.1, Lin.same_eval hd.2 ρ s]; simp
-      | some dd =>
-        obtain ⟨d₁, d₂⟩ := dd
-        simp only [Bool.and_eq_true] at hd
-        have f₁ := entails1_sound hd.1 hP
-        have f₂ := entails1_sound hd.2 hP
-        rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at f₁
-        rw [Lin.add_eval, Lin.smul_eval, Lin.const_eval] at f₂
-        push_cast at f₁ f₂
-        have : (tB.base : ℤ) ^ b * max 1 (tA.d.eval ρ s) ≤ max 1 (tB.d.eval ρ s) := by
-          rcases le_total (tA.d.eval ρ s) 1 with h1 | h1
-          · rw [max_eq_left h1]; linarith [le_max_right 1 (tB.d.eval ρ s)]
-          · rw [max_eq_right h1]; linarith [le_max_right 1 (tB.d.eval ρ s)]
-        have hc : (((tB.base ^ b * max 1 (tA.d.eval ρ s).toNat : ℕ)) : ℤ) = (tB.base : ℤ) ^ b * max 1 (tA.d.eval ρ s) := by
-          push_cast; congr 1; omega
-        omega
-    -- the larger's numerator: at least `2^k` times its denominator
-    have hyk : tB.base ^ k * max 1 (tA.d.eval ρ s).toNat ≤ (tA.e.eval ρ s).toNat := by
-      have : (tB.base : ℤ) ^ k * max 1 (tA.d.eval ρ s) ≤ tA.e.eval ρ s := by
-        cases cy with
-        | none =>
-          rw [Lin.same_eval hy ρ s, Lin.const_eval]; simp; linarith
-        | some c' =>
-          have f := entails1_sound hy hP
-          rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at f
-          push_cast at f
-          rcases le_total (tA.d.eval ρ s) 1 with h1 | h1
-          · rw [max_eq_left h1]; linarith
-          · rw [max_eq_right h1]; linarith
-      have hc : (((tB.base ^ k * max 1 (tA.d.eval ρ s).toNat : ℕ)) : ℤ) = (tB.base : ℤ) ^ k * max 1 (tA.d.eval ρ s) := by
+/-- What `FnRule.lgUp` proves (Paper I `prop:pot-log`, there for base 2). -/
+theorem lgUp_le {P : List Lin} {r k : ℕ} {x d y d' : Lin} {c : ℕ × List ℕ} {cd : Option (ℕ × List ℕ)}
+    (hr : 2 ≤ r) (h₁ : entails1 P (x.add (y.smul (-((r ^ k : ℕ) : ℤ)))) c = true)
+    (hd : (match cd with
+           | none => Lin.same d d'
+           | some c' => entails1 P (d'.add (d.smul (-1))) c') = true) {ρ s : Env} (hP : holds P ρ s) :
+    facVal (.lg r x d) ρ s ≤ facVal (.lg r y d') ρ s + k := by
+  have hr0 : 0 < r := by omega
+  have he := entails1_sound h₁ hP
+  rw [Lin.add_eval, Lin.smul_eval] at he
+  -- the denominators: the smaller's at least the larger's
+  have hD : max 1 (d'.eval ρ s).toNat ≤ max 1 (d.eval ρ s).toNat := by
+    cases cd with
+    | none => rw [Lin.same_eval hd ρ s]
+    | some c' =>
+      have := entails1_sound hd hP
+      rw [Lin.add_eval, Lin.smul_eval] at this
+      omega
+  -- the logarithm of `x / d` is at most `k` above that of `y / d'`
+  have hmono : facVal (.lg r x d) ρ s ≤ facVal (.lg r y d') ρ s + k := by
+    simp only [facVal]
+    set a := (y.eval ρ s).toNat
+    set b := (x.eval ρ s).toNat
+    set DA := max 1 (d'.eval ρ s).toNat
+    set DB := max 1 (d.eval ρ s).toNat
+    have hDA : 0 < DA := by omega
+    have hb : b ≤ r ^ k * a := by
+      have : x.eval ρ s ≤ ((r ^ k : ℕ) : ℤ) * y.eval ρ s := by linarith
+      exact toNat_le_mul this
+    have hx : b / DB * DA ≤ b := le_trans (Nat.mul_le_mul_left _ hD) (Nat.div_mul_le_self b DB)
+    have hy : a < (a / DA + 1) * DA := by
+      have := Nat.lt_div_mul_add (a := a) hDA
+      rw [Nat.add_mul, Nat.one_mul]; exact this
+    have hlt : b / DB < (a / DA + 1) * r ^ k := by
+      have : b / DB * DA < (a / DA + 1) * r ^ k * DA := by
+        calc b / DB * DA ≤ r ^ k * a := le_trans hx hb
+          _ < r ^ k * ((a / DA + 1) * DA) := Nat.mul_lt_mul_of_pos_left hy (by positivity)
+          _ = (a / DA + 1) * r ^ k * DA := by ring
+      exact Nat.lt_of_mul_lt_mul_right this
+    exact logb_le_of_lt_succ_mul hr k hlt
+  exact hmono
+
+/-- What `FnRule.lgDown` proves. -/
+theorem lgDown_le {P : List Lin} {r k b : ℕ} {x d y d' : Lin} {c₁ c₂ : ℕ × List ℕ}
+    {cd : Option ((ℕ × List ℕ) × (ℕ × List ℕ))} {cy : Option (ℕ × List ℕ)}
+    (hr : 2 ≤ r) (hbk : b ≤ k) (h₁ : entails1 P ((x.smul ((r ^ (k - b) : ℕ) : ℤ)).add (y.smul (-1))) c₁ = true)
+    (h₂ : entails1 P ((Lin.const ((r ^ k : ℕ) : ℤ)).add (y.smul (-1))) c₂ = true)
+    (hd : (match cd with
+           | none => decide (b = 0) && Lin.same d d'
+           | some (d₁, d₂) =>
+               entails1 P ((d'.smul ((r ^ b : ℕ) : ℤ)).add (d.smul (-1))) d₁ &&
+                 entails1 P ((Lin.const ((r ^ b : ℕ) : ℤ)).add (d.smul (-1))) d₂) = true)
+    (hy : (match cy with
+           | none => Lin.same d' (Lin.const 1)
+           | some c' => entails1 P ((d'.smul ((r ^ k : ℕ) : ℤ)).add (y.smul (-1))) c') = true)
+    {ρ s : Env} (hP : holds P ρ s) : facVal (.lg r x d) ρ s + k ≤ facVal (.lg r y d') ρ s := by
+  have hr0 : 0 < r := by omega
+  have e₁ := entails1_sound h₁ hP
+  have e₂ := entails1_sound h₂ hP
+  rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at e₁
+  rw [Lin.add_eval, Lin.smul_eval, Lin.const_eval] at e₂
+  push_cast at e₁ e₂
+  have hpk : (0 : ℤ) < (r : ℤ) ^ k := by positivity
+  have hpb : (1 : ℤ) ≤ (r : ℤ) ^ b := one_le_pow₀ (by exact_mod_cast hr0)
+  -- the denominators: the smaller's at least `2^b` times the larger's
+  have hD : r ^ b * max 1 (d'.eval ρ s).toNat ≤ max 1 (d.eval ρ s).toNat := by
+    cases cd with
+    | none =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hd
+      rw [hd.1, Lin.same_eval hd.2 ρ s]; simp
+    | some dd =>
+      obtain ⟨d₁, d₂⟩ := dd
+      simp only [Bool.and_eq_true] at hd
+      have f₁ := entails1_sound hd.1 hP
+      have f₂ := entails1_sound hd.2 hP
+      rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at f₁
+      rw [Lin.add_eval, Lin.smul_eval, Lin.const_eval] at f₂
+      push_cast at f₁ f₂
+      have : (r : ℤ) ^ b * max 1 (d'.eval ρ s) ≤ max 1 (d.eval ρ s) := by
+        rcases le_total (d'.eval ρ s) 1 with h1 | h1
+        · rw [max_eq_left h1]; linarith [le_max_right 1 (d.eval ρ s)]
+        · rw [max_eq_right h1]; linarith [le_max_right 1 (d.eval ρ s)]
+      have hc : (((r ^ b * max 1 (d'.eval ρ s).toNat : ℕ)) : ℤ) = (r : ℤ) ^ b * max 1 (d'.eval ρ s) := by
         push_cast; congr 1; omega
       omega
-    -- the smaller's numerator times `2^(k-b)` at most the larger's
-    have hx : tB.base ^ (k - b) * (tB.e.eval ρ s).toNat ≤ (tA.e.eval ρ s).toNat := by
-      rcases le_or_gt (tB.e.eval ρ s) 0 with h0 | h0
-      · simp [Int.toNat_eq_zero.mpr h0]
-      · have hc : ((tB.base ^ (k - b) * (tB.e.eval ρ s).toNat : ℕ) : ℤ) = (tB.base : ℤ) ^ (k - b) * tB.e.eval ρ s := by
-          push_cast; rw [Int.toNat_of_nonneg h0.le]
-        have : (0 : ℤ) < (tB.base : ℤ) ^ (k - b) * tB.e.eval ρ s := by positivity
-        omega
-    set a := (tA.e.eval ρ s).toNat
-    set x := (tB.e.eval ρ s).toNat
-    set DA := max 1 (tA.d.eval ρ s).toNat
-    set DB := max 1 (tB.d.eval ρ s).toNat
-    have hDA : 0 < DA := by omega
-    have hsplit : tB.base ^ k = tB.base ^ b * tB.base ^ (k - b) := by rw [← pow_add]; congr 1; omega
-    -- the smaller's quotient times `2^k` is at most the larger's
-    have hq2 : x / DB * tB.base ^ k ≤ a / DA := by
-      rw [Nat.le_div_iff_mul_le hDA]
-      have h1 : x / DB * DB ≤ x := Nat.div_mul_le_self x DB
-      calc x / DB * tB.base ^ k * DA = x / DB * (tB.base ^ b * DA) * tB.base ^ (k - b) := by rw [hsplit]; ring
-        _ ≤ x / DB * DB * tB.base ^ (k - b) := Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hD)
-        _ ≤ x * tB.base ^ (k - b) := Nat.mul_le_mul_right _ h1
-        _ ≤ a := by rw [Nat.mul_comm]; exact hx
-    have hyk' : tB.base ^ k ≤ a / DA := (Nat.le_div_iff_mul_le hDA).mpr hyk
-    -- so its logarithm is at least `k` less
-    have hmono : lgOf tB ρ s + k ≤ lgOf tA ρ s := by
-      show Nat.log tB.base (x / DB) + k ≤ Nat.log tA.base (a / DA)
-      rw [← hbase]
-      by_cases hx0 : x / DB = 0
-      · rw [hx0, Nat.log_zero_right, Nat.zero_add]
-        exact Nat.le_log_of_pow_le hr hyk'
-      · have := Nat.log_mono_right (b := tB.base) hq2
-        rw [logb_mul_pow hr hx0] at this
-        exact this
-    have := Nat.mul_le_mul_left tB.q hmono
-    have := Nat.mul_le_mul_right (lgOf tA ρ s) hq
-    nlinarith
-  | bound m c =>
-    simp only [lgOne, Bool.and_eq_true, decide_eq_true_eq] at h ⊢
-    have hr0 : 0 < tB.base := by omega
-    have he := entails1_sound h.2 hP
-    rw [Lin.add_eval, Lin.const_eval] at he
-    -- the logarithm of `x / d` is at most `m`
-    have hm : lgOf tB ρ s ≤ m := by
-      have hlt : (tB.e.eval ρ s).toNat < tB.base ^ (m + 1) := by
-        rw [← Int.ofNat_lt]
-        rcases le_or_gt 0 (tB.e.eval ρ s) with h0 | h0
-        · rw [Int.toNat_of_nonneg h0]; linarith
-        · rw [Int.toNat_eq_zero.mpr h0.le]; exact_mod_cast Nat.pow_pos hr0
-      have hlt' := lt_of_le_of_lt (Nat.div_le_self _ (max 1 (tB.d.eval ρ s).toNat)) hlt
-      by_cases h0 : (tB.e.eval ρ s).toNat / max 1 (tB.d.eval ρ s).toNat = 0
-      · simp [lgOf, h0]
-      · have := Nat.log_lt_of_lt_pow h0 hlt'
-        simp only [lgOf]; omega
-    have := Nat.mul_le_mul_left tB.q hm
+  -- the larger's numerator: at least `2^k` times its denominator
+  have hyk : r ^ k * max 1 (d'.eval ρ s).toNat ≤ (y.eval ρ s).toNat := by
+    have : (r : ℤ) ^ k * max 1 (d'.eval ρ s) ≤ y.eval ρ s := by
+      cases cy with
+      | none =>
+        rw [Lin.same_eval hy ρ s, Lin.const_eval]; simp; linarith
+      | some c' =>
+        have f := entails1_sound hy hP
+        rw [Lin.add_eval, Lin.smul_eval, Lin.smul_eval] at f
+        push_cast at f
+        rcases le_total (d'.eval ρ s) 1 with h1 | h1
+        · rw [max_eq_left h1]; linarith
+        · rw [max_eq_right h1]; linarith
+    have hc : (((r ^ k * max 1 (d'.eval ρ s).toNat : ℕ)) : ℤ) = (r : ℤ) ^ k * max 1 (d'.eval ρ s) := by
+      push_cast; congr 1; omega
     omega
+  -- the smaller's numerator times `2^(k-b)` at most the larger's
+  have hx : r ^ (k - b) * (x.eval ρ s).toNat ≤ (y.eval ρ s).toNat := by
+    rcases le_or_gt (x.eval ρ s) 0 with h0 | h0
+    · simp [Int.toNat_eq_zero.mpr h0]
+    · have hc : ((r ^ (k - b) * (x.eval ρ s).toNat : ℕ) : ℤ) = (r : ℤ) ^ (k - b) * x.eval ρ s := by
+        push_cast; rw [Int.toNat_of_nonneg h0.le]
+      have : (0 : ℤ) < (r : ℤ) ^ (k - b) * x.eval ρ s := by positivity
+      omega
+  set a := (y.eval ρ s).toNat
+  set u := (x.eval ρ s).toNat
+  set DA := max 1 (d'.eval ρ s).toNat
+  set DB := max 1 (d.eval ρ s).toNat
+  have hDA : 0 < DA := by omega
+  have hsplit : r ^ k = r ^ b * r ^ (k - b) := by rw [← pow_add]; congr 1; omega
+  -- the smaller's quotient times `2^k` is at most the larger's
+  have hq2 : u / DB * r ^ k ≤ a / DA := by
+    rw [Nat.le_div_iff_mul_le hDA]
+    have h1 : u / DB * DB ≤ u := Nat.div_mul_le_self u DB
+    calc u / DB * r ^ k * DA = u / DB * (r ^ b * DA) * r ^ (k - b) := by rw [hsplit]; ring
+      _ ≤ u / DB * DB * r ^ (k - b) := Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hD)
+      _ ≤ u * r ^ (k - b) := Nat.mul_le_mul_right _ h1
+      _ ≤ a := by rw [Nat.mul_comm]; exact hx
+  have hyk' : r ^ k ≤ a / DA := (Nat.le_div_iff_mul_le hDA).mpr hyk
+  -- so its logarithm is at least `k` less
+  have hmono : facVal (.lg r x d) ρ s + k ≤ facVal (.lg r y d') ρ s := by
+    show Nat.log r (u / DB) + k ≤ Nat.log r (a / DA)
+    by_cases hx0 : u / DB = 0
+    · rw [hx0, Nat.log_zero_right, Nat.zero_add]
+      exact Nat.le_log_of_pow_le hr hyk'
+    · have := Nat.log_mono_right (b := r) hq2
+      rw [logb_mul_pow hr hx0] at this
+      exact this
+  exact hmono
 
-theorem lgVal_head (ρ s : Env) (ts : List LgTerm) :
-    lgVal ts ρ s = (ts.headD lgZero).q * lgOf (ts.headD lgZero) ρ s + lgVal ts.tail ρ s := by
-  cases ts with
-  | nil => simp [lgVal, lgZero]
-  | cons t ts => simp [lgVal, lgOf]
+/-- What `FnRule.lgUb` proves. -/
+theorem lgUb_le {P : List Lin} {r m : ℕ} {x d : Lin} {c : ℕ × List ℕ} (hr : 2 ≤ r)
+    (h : entails1 P (x.add (Lin.const (1 - ((r ^ (m + 1) : ℕ) : ℤ)))) c = true) {ρ s : Env} (hP : holds P ρ s) :
+    facVal (.lg r x d) ρ s ≤ m := by
+  have hr0 : 0 < r := by omega
+  have he := entails1_sound h hP
+  rw [Lin.add_eval, Lin.const_eval] at he
+  -- the logarithm of `x / d` is at most `m`
+  have hm : facVal (.lg r x d) ρ s ≤ m := by
+    have hlt : (x.eval ρ s).toNat < r ^ (m + 1) := by
+      rw [← Int.ofNat_lt]
+      rcases le_or_gt 0 (x.eval ρ s) with h0 | h0
+      · rw [Int.toNat_of_nonneg h0]; linarith
+      · rw [Int.toNat_eq_zero.mpr h0.le]; exact_mod_cast Nat.pow_pos hr0
+    have hlt' := lt_of_le_of_lt (Nat.div_le_self _ (max 1 (d.eval ρ s).toNat)) hlt
+    by_cases h0 : (x.eval ρ s).toNat / max 1 (d.eval ρ s).toNat = 0
+    · simp [facVal, h0]
+    · have := Nat.log_lt_of_lt_pow h0 hlt'
+      simp only [facVal]; omega
+  exact hm
 
-/-- The logarithmic terms of `B` and what they free are at most those of `A`. -/
-theorem lgLe_sound {P : List Lin} {ρ s : Env} (hP : holds P ρ s) :
-    ∀ (Bs As : List LgTerm) (cs : List LgCert), (lgLe P Bs As cs).1 = true →
-      lgVal Bs ρ s + (lgLe P Bs As cs).2.1 ≤ lgVal As ρ s + (lgLe P Bs As cs).2.2
-  | [], As, _, _ => by simp [lgLe, lgVal]
-  | _ :: _, _, [], h => by simp [lgLe] at h
-  | tB :: Bs, As, c :: cs, h => by
-    simp only [lgLe, Bool.and_eq_true] at h ⊢
-    have h1 := lgOne_sound h.1 hP
-    have h2 := lgLe_sound hP Bs As.tail cs h.2
-    have hA := lgVal_head ρ s As
-    have hB : lgVal (tB :: Bs) ρ s = tB.q * lgOf tB ρ s + lgVal Bs ρ s := by simp [lgVal]
-    rw [hB]
-    omega
+/-- The fact that an accepted rule gives holds of the atoms' values. -/
+theorem FnRule.fact_sound {P : List Lin} {At : List Fac} {r : FnRule} {f : Poly} (h : r.fact P At = some f)
+    {ρ s : Env} (hP : holds P ρ s) : 0 ≤ f.eval (valOf ρ s (atomVals At ρ s)) := by
+  cases r with
+  | powLe i j k c₁ c₂ =>
+    simp only [FnRule.fact] at h
+    split at h
+    · rename_i b x b' y hi hj
+      split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at hc
+        obtain ⟨⟨⟨rfl, hb⟩, h₁⟩, h₂⟩ := hc
+        simp only [Option.some.injEq] at h; subst h
+        have e₁ := entails1_sound h₁ hP
+        rw [Lin.add_eval, Lin.add_eval, Lin.smul_eval, Lin.const_eval] at e₁
+        have hk : (x.eval ρ s).toNat + k ≤ (y.eval ρ s).toNat := by
+          rcases h₂ with rfl | h₂
+          · simp at e₁; omega
+          · have e₂ := entails1_sound h₂ hP
+            rw [Lin.add_eval, Lin.smul_eval, Lin.const_eval] at e₂
+            omega
+        have hp : b ^ k * b ^ (x.eval ρ s).toNat ≤ b ^ (y.eval ρ s).toNat := by
+          rw [← pow_add]; exact Nat.pow_le_pow_right hb (by omega)
+        rw [Poly.eval_sub, Poly.eval_smul, atomVar_eval, atomVar_eval, atomVals_get hi, atomVals_get hj]
+        simp only [facVal]
+        have : ((b ^ k * b ^ (x.eval ρ s).toNat : ℕ) : ℤ) ≤ (b ^ (y.eval ρ s).toNat : ℕ) := by exact_mod_cast hp
+        push_cast at this ⊢; linarith
+      · simp at h
+    · simp at h
+  | powUb i E c =>
+    simp only [FnRule.fact] at h
+    split at h
+    · rename_i b x hi
+      split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+        simp only [Option.some.injEq] at h; subst h
+        have e₁ := entails1_sound hc.2 hP
+        rw [Lin.add_eval, Lin.const_eval] at e₁
+        have hp : b ^ (x.eval ρ s).toNat ≤ b ^ E := Nat.pow_le_pow_right hc.1 (by omega)
+        rw [Poly.eval_sub, Poly.eval_const, atomVar_eval, atomVals_get hi]
+        simp only [facVal]
+        have : ((b ^ (x.eval ρ s).toNat : ℕ) : ℤ) ≤ (b ^ E : ℕ) := by exact_mod_cast hp
+        linarith
+      · simp at h
+    · simp at h
+  | lgUp i j k c cd =>
+    simp only [FnRule.fact] at h
+    split at h
+    · rename_i r x d r' y d' hi hj
+      obtain ⟨hc, hf⟩ := Option.ite_none_right_eq_some.mp h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      obtain ⟨⟨⟨hr, rfl⟩, h₁⟩, hd⟩ := hc
+      simp only [Option.some.injEq] at hf; subst hf
+      have hm := lgUp_le hr h₁ hd hP
+      rw [Poly.eval_sub, Poly.eval_add, Poly.eval_const, atomVar_eval, atomVar_eval, atomVals_get hi, atomVals_get hj]
+      zify at hm; linarith
+    · simp at h
+  | lgDown i j k c₁ c₂ b cd cy =>
+    simp only [FnRule.fact] at h
+    split at h
+    · rename_i r x d r' y d' hi hj
+      obtain ⟨hc, hf⟩ := Option.ite_none_right_eq_some.mp h
+      rw [Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true, Bool.and_eq_true] at hc
+      obtain ⟨⟨⟨⟨⟨⟨hr, hrr⟩, hbk⟩, h₁⟩, h₂⟩, hd⟩, hy⟩ := hc
+      simp only [decide_eq_true_eq] at hr hrr hbk
+      subst hrr
+      simp only [Option.some.injEq] at hf; subst hf
+      have hm := lgDown_le hr hbk h₁ h₂ hd hy hP
+      rw [Poly.eval_sub, Poly.eval_sub, Poly.eval_const, atomVar_eval, atomVar_eval, atomVals_get hi, atomVals_get hj]
+      zify at hm; linarith
+    · simp at h
+  | lgUb i m c =>
+    simp only [FnRule.fact] at h
+    split at h
+    · rename_i r x d hi
+      split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+        simp only [Option.some.injEq] at h; subst h
+        have hm := lgUb_le (d := d) hc.1 hc.2 hP
+        rw [Poly.eval_sub, Poly.eval_const, atomVar_eval, atomVals_get hi]
+        zify at hm; linarith
+      · simp at h
+    · simp at h
 
-/-- **Comparison of potentials** (Paper I `prop:pot-poly`, `prop:pot-exp`, with logarithmic terms):
-    the logarithmic terms (`lgLe`), then the rest (`qLe0`). -/
+theorem fnFacts_nonneg {P : List Lin} {At : List Fac} {ρ s : Env} (hP : holds P ρ s) :
+    ∀ (rs : List FnRule) (F : List Poly), fnFacts P At rs = some F →
+      ∀ g ∈ F, 0 ≤ g.eval (valOf ρ s (atomVals At ρ s))
+  | [], F, h, g, hg => by simp [fnFacts] at h; subst h; simp at hg
+  | r :: rs, F, h, g, hg => by
+    simp only [fnFacts] at h
+    cases h1 : r.fact P At with
+    | none => simp [h1] at h
+    | some f =>
+      cases h2 : fnFacts P At rs with
+      | none => simp [h1, h2] at h
+      | some G =>
+        simp only [h1, h2, Option.some.injEq] at h; subst h
+        rcases List.mem_cons.mp hg with rfl | hg
+        · exact FnRule.fact_sound h1 hP
+        · exact fnFacts_nonneg hP rs G h2 g hg
+
+/-- **Comparison of potentials** (Paper I `prop:pot-poly`, `prop:pot-exp`, `prop:pot-log`): one rule for
+    maxima, powers and logarithms, and their products. -/
 theorem qLeQ_sound {P : List Lin} {w : ℕ} {B A : QPot} {c : QCert} {qs : List Quot}
     (h : qLe P w B A c qs = true) {ρ s : Env} (hP : holds P ρ s)
     (hq : QuotsOk qs ρ s) :
     w + qVal B ρ s ≤ qVal A ρ s := by
   unfold qLe at h
-  simp only [Bool.and_eq_true] at h
-  have hl := lgLe_sound hP B.lg A.lg c.lg h.1
-  have h0 := qLe0_sound h.2 rfl rfl hP hq
-  have hn : lgVal ([] : List LgTerm) ρ s = 0 := by simp [lgVal]
-  simp only [qVal, potVal, hn] at h0
-  simp only [qVal, potVal]
-  omega
+  cases hF : fnFacts P (atomsOf B.toPP A.toPP) c.rules with
+  | none => simp [hF] at h
+  | some F =>
+    simp only [hF] at h
+    have := polyCheck_sound hP hq (fnFacts_nonneg hP _ _ hF) c.tree [] (fun d hd => by simp at hd) h
+    rwa [ppVal_toPP, ppVal_toPP] at this
 
-theorem exVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List ExpTerm) :
-    exVal ρ s (ts.map (fun t => t.subst x a)) = exVal ρ (Function.update s x (a.eval s)) ts := by
-  simp [exVal, termVal, ExpTerm.subst, potVal_subst, Lin.subst_eval, Function.comp_def]
-
-theorem tsVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List (ℕ × List (List Lin))) :
-    tsVal (ts.map (fun t => (t.1, t.2.map (fun f => f.map (fun e => e.subst x a))))) ρ s =
-      tsVal ts ρ (Function.update s x (a.eval s)) := by
-  simp only [tsVal, List.map_map]
+theorem posSum_mapL {es : List Lin} {f : Lin → Lin} {p : Lin → Bool} (h : es.all p = true) {ρ σ τ : Env}
+    (hf : ∀ e, p e = true → (f e).eval ρ σ = e.eval ρ τ) : posSum (es.map f) ρ σ = posSum es ρ τ := by
+  simp only [List.all_eq_true] at h
+  simp only [posSum, List.map_map]
   congr 1
-  refine List.map_congr_left (fun t _ => ?_)
-  simp only [Function.comp, List.map_map]
-  congr 2
-  exact List.map_congr_left (fun f _ => facVal_map (fun e _ => Lin.subst_eval e x a ρ s))
+  exact List.map_congr_left (fun e he => by simp [hf e (h e he)])
 
-theorem lgVal_subst (x : ℕ) (a : PExp) (ρ s : Env) (ts : List LgTerm) :
-    lgVal (ts.map (fun t => t.subst x a)) ρ s = lgVal ts ρ (Function.update s x (a.eval s)) := by
-  simp [lgVal, lgOf, LgTerm.subst, Lin.subst_eval, Function.comp_def]
+/-- A potential whose forms are each replaced by one of the same value. -/
+theorem qVal_mapL {f : Lin → Lin} {p : Lin → Bool} {A : QPot} (hA : A.allL p = true)
+    {ρ σ τ : Env} (hf : ∀ e, p e = true → (f e).eval ρ σ = e.eval ρ τ) :
+    qVal (A.mapL f) ρ σ = qVal A ρ τ := by
+  simp only [QPot.allL, Bool.and_eq_true] at hA
+  simp only [qVal, QPot.mapL, potVal]
+  rw [posSum_mapL hA.1 hf, tsVal_mapL hA.2 hf]
+
+/-- A potential whose forms each have the same value in two valuations. -/
+theorem qVal_congrL {p : Lin → Bool} {A : QPot} (hA : A.allL p = true) {ρ σ τ : Env}
+    (hf : ∀ e, p e = true → e.eval ρ σ = e.eval ρ τ) : qVal A ρ σ = qVal A ρ τ := by
+  have := qVal_mapL (f := id) hA hf
+  rw [← this]
+  have h1 : ∀ l : List Fac, l.map (fun g => g.mapL id) = l := fun l => by
+    simp only [Fac.mapL_id, List.map_id']
+  simp [QPot.mapL, h1]
+
+/-- A potential over `xs` only has the same value in states that agree on `xs`. -/
+theorem qVal_onlyIn {xs : List ℕ} {K : QPot} (h : K.onlyIn xs = true) {ρ s t : Env}
+    (ht : ∀ x, x ∈ xs → t x = s x) : qVal K ρ t = qVal K ρ s :=
+  qVal_congrL h (fun _ he => eval_onlyIn he ht)
 
 theorem qVal_subst (B : QPot) (x : ℕ) (a : PExp) (ρ s : Env) :
-    qVal (B.subst x a) ρ s = qVal B ρ (Function.update s x (a.eval s)) := by
-  simp [qVal, QPot.subst, potVal_subst, exVal_subst, tsVal_subst, lgVal_subst]
-
-theorem exVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List ExpTerm)
-    (h : ts.all (fun t => t.free x) = true) : exVal ρ (Function.update s x v) ts = exVal ρ s ts := by
-  simp only [List.all_eq_true] at h
-  simp only [exVal]
-  congr 1
-  refine List.map_congr_left (fun t ht => ?_)
-  have ht' := h t ht
-  simp only [ExpTerm.free, Bool.and_eq_true, decide_eq_true_eq] at ht'
-  simp only [termVal, potVal_update ht'.2, Lin.eval_update, ht'.1, zero_mul, add_zero]
-
-theorem tsVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List (ℕ × List (List Lin)))
-    (h : ts.all (fun t => t.2.all (fun f => f.all (fun e => decide (coeff e.sv x = 0)))) = true) :
-    tsVal ts ρ (Function.update s x v) = tsVal ts ρ s := by
-  simp only [List.all_eq_true, decide_eq_true_eq] at h
-  simp only [tsVal]
-  congr 1
-  refine List.map_congr_left (fun t ht => ?_)
-  congr 1
-  refine congrArg List.prod (List.map_congr_left (fun f hf => facVal_congr (fun e he => ?_)))
-  rw [Lin.eval_update, h t ht f hf e he]; simp
-
-theorem lgVal_update {x : ℕ} (v : ℤ) (ρ s : Env) (ts : List LgTerm)
-    (h : ts.all (fun t => t.allL (fun e => decide (coeff e.sv x = 0))) = true) :
-    lgVal ts ρ (Function.update s x v) = lgVal ts ρ s := by
-  simp only [List.all_eq_true, LgTerm.allL, Bool.and_eq_true, decide_eq_true_eq] at h
-  simp only [lgVal]
-  congr 1
-  refine List.map_congr_left (fun t ht => ?_)
-  simp only [lgOf, Lin.eval_update, (h t ht).1, (h t ht).2]; simp
+    qVal (B.subst x a) ρ s = qVal B ρ (Function.update s x (a.eval s)) :=
+  qVal_mapL (p := fun _ => true) (by simp [QPot.allL, Fac.allL_true]) (fun e _ => Lin.subst_eval e x a ρ s)
 
 theorem qVal_update {B : QPot} {x : ℕ} (h : B.free x = true) (v : ℤ)
-    (ρ s : Env) : qVal B ρ (Function.update s x v) = qVal B ρ s := by
-  simp only [QPot.free, Bool.and_eq_true] at h
-  simp [qVal, potVal_update h.1.1.1, exVal_update v ρ s B.ex h.1.1.2, tsVal_update v ρ s B.po h.1.2,
-    lgVal_update v ρ s B.lg h.2]
+    (ρ s : Env) : qVal B ρ (Function.update s x v) = qVal B ρ s :=
+  qVal_congrL h (fun e he => by
+    rw [Lin.eval_update, of_decide_eq_true he]; simp)
 
 theorem holds_cons_iff (e : Lin) (A : List Lin) (ρ s : Env) :
     holds (e :: A) ρ s ↔ e.eval ρ s ≤ 0 ∧ holds A ρ s := by
@@ -730,10 +654,12 @@ theorem qVal_addCall (B : QPot) (b : SB) (inst : List PExp) (ρ s : Env) :
 theorem qVal_addLg (B : QPot) (lgb : List (ℕ × ℕ)) (inst : List PExp) (ρ s : Env) :
     qVal (B.addLg lgb inst) ρ s =
       qVal B ρ s + (lgb.map (fun t => t.1 * Nat.log 2 (instEnv inst s t.2).toNat)).sum := by
-  simp only [qVal, QPot.addLg, lgVal, List.map_append, List.sum_append, List.map_map]
-  have : (lgb.map ((fun t => t.q * lgOf t ρ s) ∘ fun t => (⟨t.1, argLin inst t.2, Lin.const 1, 2⟩ : LgTerm))) =
-      lgb.map (fun t => t.1 * Nat.log 2 (instEnv inst s t.2).toNat) :=
-    List.map_congr_left (fun t _ => by simp [lgOf, argLin_eval, Lin.const_eval])
+  simp only [qVal, QPot.addLg, tsVal_append]
+  have : tsVal (lgb.map (fun t => (t.1, [Fac.lg 2 (argLin inst t.2) (Lin.const 1)]))) ρ s =
+      (lgb.map (fun t => t.1 * Nat.log 2 (instEnv inst s t.2).toNat)).sum := by
+    simp only [tsVal, List.map_map]
+    congr 1
+    exact List.map_congr_left (fun t _ => by simp [facVal, argLin_eval, Lin.const_eval])
   rw [this]
   omega
 
@@ -1035,57 +961,6 @@ theorem eval_substA {ac : ACtx} (hwf : ac.wf = true) {x : ℕ} (hx : ac.isCell x
     simp only [Cell.val, hsub _ n1.1 _ n2.1 hpp.1.1.2, hsub _ n1.2 _ n2.2 hpp.2, hpp.1.2, hpp.1.1.1]
   rw [e1, e2, e3]
 
-theorem posSum_mapL {f : Lin → Lin} {p : Lin → Bool} {es : List Lin} (h : es.all p = true)
-    {ρ σ τ : Env} (hf : ∀ e, p e = true → (f e).eval ρ σ = e.eval ρ τ) :
-    posSum (es.map f) ρ σ = posSum es ρ τ := by
-  simp only [List.all_eq_true] at h
-  simp only [posSum, List.map_map]
-  congr 1
-  exact List.map_congr_left (fun e he => by simp [hf e (h e he)])
-
-/-- A potential whose forms are each replaced by one of the same value. -/
-theorem qVal_mapL {f : Lin → Lin} {p : Lin → Bool} {A : QPot} (hA : A.allL p = true)
-    {ρ σ τ : Env} (hf : ∀ e, p e = true → (f e).eval ρ σ = e.eval ρ τ) :
-    qVal (A.mapL f) ρ σ = qVal A ρ τ := by
-  simp only [QPot.allL, Bool.and_eq_true, List.all_eq_true] at hA
-  obtain ⟨⟨⟨hb, hx⟩, hp⟩, hl⟩ := hA
-  have h4 : lgVal (A.lg.map (fun t => t.mapL f)) ρ σ = lgVal A.lg ρ τ := by
-    simp only [lgVal, List.map_map]
-    congr 1
-    refine List.map_congr_left (fun t ht => ?_)
-    have h2 := hl t ht
-    simp only [LgTerm.allL, Bool.and_eq_true] at h2
-    simp [Function.comp, lgOf, LgTerm.mapL, hf _ h2.1, hf _ h2.2]
-  have h1 : potVal ⟨A.base.k, A.base.es.map f⟩ ρ σ = potVal A.base ρ τ := by
-    simp only [potVal]
-    rw [posSum_mapL (List.all_eq_true.mpr hb) hf]
-  have h2 : exVal ρ σ (A.ex.map (fun t => (⟨t.b, f t.e, ⟨t.p.k, t.p.es.map f⟩⟩ : ExpTerm))) =
-      exVal ρ τ A.ex := by
-    simp only [exVal, List.map_map]
-    congr 1
-    refine List.map_congr_left (fun t ht => ?_)
-    obtain ⟨he, hpe⟩ := hx t ht
-    simp only [Function.comp, termVal, potVal]
-    rw [hf _ he, posSum_mapL (List.all_eq_true.mpr hpe) hf]
-  have h3 : tsVal (A.po.map (fun t => (t.1, t.2.map (fun g => g.map f)))) ρ σ = tsVal A.po ρ τ := by
-    simp only [tsVal, List.map_map]
-    congr 1
-    refine List.map_congr_left (fun t ht => ?_)
-    have : ∀ g ∈ t.2, facVal (g.map f) ρ σ = facVal g ρ τ :=
-      fun g hg => facVal_map (fun e he => hf e (hp t ht g hg e he))
-    simp only [Function.comp, List.map_map]
-    congr 2
-    exact List.map_congr_left this
-  simp only [qVal, QPot.mapL, h1, h2, h3, h4]
-
-/-- A potential whose forms each have the same value in two valuations. -/
-theorem qVal_congrL {p : Lin → Bool} {A : QPot} (hA : A.allL p = true) {ρ σ τ : Env}
-    (hf : ∀ e, p e = true → e.eval ρ σ = e.eval ρ τ) : qVal A ρ σ = qVal A ρ τ := by
-  have := qVal_mapL (f := id) hA hf
-  rw [← this]
-  rcases A with ⟨⟨k, es⟩, ex, po, lg⟩
-  simp [QPot.mapL, LgTerm.mapL]
-
 /-- Forms free of every variable of `xs`, valuations that agree outside `xs`. -/
 theorem eval_view_frame {ac : ACtx} {xs : List ℕ} {e : Lin}
     (he : ∀ x ∈ xs, e.freeA ac x = true) (M : ℕ → ℤ → ℤ) (ρ : Env) {s t : Env}
@@ -1139,16 +1014,25 @@ theorem holds_frameOfA {ac : ACtx} {xs : List ℕ} {P : List Lin} {M : ℕ → �
   rw [eval_view_frame he.2 M ρ ht]
   exact hP e he.1
 
+theorem Fac.allL_all {f : Fac} {xs : List ℕ} {q : ℕ → Lin → Bool} (h : ∀ x ∈ xs, f.allL (q x) = true) :
+    f.allL (fun e => xs.all (fun x => q x e)) = true := by
+  cases f with
+  | max es =>
+    simp only [Fac.allL, List.all_eq_true] at h ⊢
+    exact fun e he x hx => h x hx e he
+  | pow b e => simp only [Fac.allL, List.all_eq_true] at h ⊢; exact h
+  | lg r e d =>
+    simp only [Fac.allL, Bool.and_eq_true, List.all_eq_true] at h ⊢
+    exact ⟨fun x hx => (h x hx).1, fun x hx => (h x hx).2⟩
+
 theorem qVal_frameA {ac : ACtx} {xs : List ℕ} {B : QPot} {M : ℕ → ℤ → ℤ} {ρ s t : Env}
     (hB : ∀ x ∈ xs, B.allL (Lin.freeA ac x) = true) (ht : ∀ x, x ∉ xs → t x = s x) :
     qVal B ρ (view M ac.cells t) = qVal B ρ (view M ac.cells s) := by
   have hall : B.allL (fun e => xs.all (fun x => e.freeA ac x)) = true := by
     have h' : ∀ x ∈ xs, _ := hB
-    simp only [QPot.allL, LgTerm.allL, Bool.and_eq_true, List.all_eq_true] at h' ⊢
-    exact ⟨⟨⟨fun e he x hx => (h' x hx).1.1.1 e he,
-      fun u hu => ⟨fun x hx => ((h' x hx).1.1.2 u hu).1, fun e he x hx => ((h' x hx).1.1.2 u hu).2 e he⟩⟩,
-      fun u hu g hg e he x hx => (h' x hx).1.2 u hu g hg e he⟩,
-      fun u hu => ⟨fun x hx => ((h' x hx).2 u hu).1, fun x hx => ((h' x hx).2 u hu).2⟩⟩
+    simp only [QPot.allL, Bool.and_eq_true, List.all_eq_true] at h' ⊢
+    exact ⟨fun e he x hx => (h' x hx).1 e he,
+      fun u hu g hg => Fac.allL_all (fun x hx => (h' x hx).2 u hu g hg)⟩
   exact qVal_congrL hall (fun e he => eval_view_frame (by simpa [List.all_eq_true] using he) M ρ ht)
 
 theorem instEnv_view {ac : ACtx} {inst : List PExp} (h : ∀ a ∈ inst, ac.noCell a.sv = true)
@@ -1746,7 +1630,7 @@ theorem checkPot_cost_le {Φ : ℕ → Cmd ℕ Env} {Γ : List (Option FunCert)}
   (checkPot_sound Φ hΓ c P A Q B h ρ s hP).1 n hn
 
 theorem qVal_kq (N : ℕ) (ρ s : Env) : qVal (kq N) ρ s = N := by
-  simp [qVal, kq, potVal, posSum, exVal, tsVal, lgVal]
+  simp [qVal, kq, potVal, posSum, tsVal]
 
 /-- A number from a certificate with potentials: when the precondition also shows that the
     potential at the entry is at most `N` (`qLe P 0 A (kq N)`, Farkas certificates, for
@@ -1818,7 +1702,7 @@ theorem nestCert_cost (Φ : ℕ → Cmd ℕ Env) {ρ s : Env} (ha : 0 ≤ s 0) (
     simp only [nestInv, List.mem_cons, List.mem_nil_iff, or_false] at he
     rcases he with rfl | rfl <;> simp [Lin.eval, dot] <;> omega
   have := checkPot_cost_le (contractsOk_nil Φ) nestCert_checks hP hn
-  simp [qVal, exVal, tsVal, lgVal, potVal, posSum, nestP, Lin.eval, dot] at this
+  simp [qVal, tsVal, potVal, posSum, nestP, Lin.eval, dot] at this
   omega
 
 /-- `0 ≤ a, b ≤ 10`. -/
@@ -1863,21 +1747,24 @@ theorem exitAll_rejected :
 `2 ^ max(0, i - 1) · max(0, 2x)`: a step (`i - 1 ≤ i - 1`, `i ≥ 1`) with `max(0, 2x) ≤ 2 · max(0, x)`. -/
 
 /-- `2 ^ max(0, i) · max(0, x)`. -/
-def dblA : QPot := ⟨⟨0, []⟩, [⟨2, ⟨[1, 0], [], 0⟩, ⟨0, [⟨[0, 1], [], 0⟩]⟩⟩], [], []⟩
+def dblA : QPot := ⟨⟨0, []⟩, [(1, [.pow 2 ⟨[1, 0], [], 0⟩, .max [⟨[0, 1], [], 0⟩]])]⟩
 
 /-- `2 ^ max(0, i - 1) · max(0, k · x)`. -/
-def dblB (k : Int) : QPot := ⟨⟨0, []⟩, [⟨2, ⟨[1, 0], [], -1⟩, ⟨0, [⟨[0, k], [], 0⟩]⟩⟩], [], []⟩
+def dblB (k : Int) : QPot := ⟨⟨0, []⟩, [(1, [.pow 2 ⟨[1, 0], [], -1⟩, .max [⟨[0, k], [], 0⟩]])]⟩
 
-def dblCert : QCert :=
-  ⟨(.leaf 1 0 []), [.cmp true (1, [0]) (1, [1]) (.split ⟨[0, 2], [], 0⟩ (.leaf 1 0 [(1, [3])]) (.leaf 1 0 [(1, [2])]))], none, []⟩
+/-- The atoms: `t₀ = 2 ^ max(0, i)`, `t₁ = max(0, x)`, `t₂ = 2 ^ max(0, i - 1)`; the rule gives
+    `t₀ - 2 t₂ ≥ 0`, and `t₀ t₁ - 2 t₂ x = (t₀ - 2 t₂) t₁ + 2 (t₂ - 1) (t₁ - x) + 2 (t₁ - x)`. -/
+def dblCert (k : Int) : QCert :=
+  ⟨[.powLe 2 0 1 (1, [0]) (1, [1])], .split ⟨[0, k], [], 0⟩ (.leaf 1 0 [(1, [6, 3]), (2, [5, 4]), (2, [4])])
+    (.leaf 1 0 [(1, [2, 3]), (1, [3])])⟩
 
-theorem dbl_checks : qLe [⟨[-1, 0], [], 1⟩] 0 (dblB 2) dblA dblCert = true := by decide
+theorem dbl_checks : qLe [⟨[-1, 0], [], 1⟩] 0 (dblB 2) dblA (dblCert 2) = true := by decide
 
 /-- Refused: tripling `x` while `i` decreases by one. -/
-theorem dbl_triple_rejected : qLe [⟨[-1, 0], [], 1⟩] 0 (dblB 3) dblA dblCert = false := by decide
+theorem dbl_triple_rejected : qLe [⟨[-1, 0], [], 1⟩] 0 (dblB 3) dblA (dblCert 3) = false := by decide
 
 /-- Refused: the same step without `i ≥ 1` (at `i ≤ 0` the term is `max(0, x)`, and `2x` exceeds it). -/
-theorem dbl_unguarded_rejected : qLe [] 0 (dblB 2) dblA dblCert = false := by decide
+theorem dbl_unguarded_rejected : qLe [] 0 (dblB 2) dblA (dblCert 2) = false := by decide
 
 /-- The value: the two potentials of `dbl_checks` at `i = 3`, `x = 5`. -/
 example : qVal dblA (fun _ => 0) (fun j => if j = 0 then 3 else 5) = 40 := by decide
@@ -1893,43 +1780,67 @@ it is `⌊log₂ ⌊(2n - 2) / (2 len)⌋⌋`: a `down` by `1` on the denominato
 def dblP : List Lin := [⟨[0, -1], [], 1⟩, ⟨[-1, 1], [], 1⟩]
 
 /-- `⌊log₂ ⌊(2n - 2) / (m · len)⌋⌋`. -/
-def dblT (m : Int) : LgTerm := ⟨1, ⟨[2, 0], [], -2⟩, ⟨[0, m], [], 0⟩, 2⟩
+def dblT (m : Int) : Fac := .lg 2 ⟨[2, 0], [], -2⟩ ⟨[0, m], [], 0⟩
 
-def dblLg (k : Nat) : LgCert := .down k (1, [0, 0]) (1, [2, 2]) 1 (some ((1, [0, 0]), (1, [2, 0]))) (some (1, [0, 2]))
+/-- The atom 1 at least `k` below the atom 0. -/
+def dblLg (k : Nat) : FnRule :=
+  .lgDown 1 0 k (1, [0, 0]) (1, [2, 2]) 1 (some ((1, [0, 0]), (1, [2, 0]))) (some (1, [0, 2]))
 
-theorem dblLg_checks : lgOne dblP (dblT 2) (dblT 1) (dblLg 1) = (true, 1, 0) := by decide
+theorem dblLg_checks : ((dblLg 1).fact dblP [dblT 1, dblT 2]).isSome = true := by decide
 
 /-- Refused: two less after one doubling. -/
-theorem dblLg_two_rejected : (lgOne dblP (dblT 2) (dblT 1) (dblLg 2)).1 = false := by decide
+theorem dblLg_two_rejected : ((dblLg 2).fact dblP [dblT 1, dblT 2]).isSome = false := by decide
 
 /-- Refused: the same rule when `len` is not doubled. -/
-theorem dblLg_same_rejected : (lgOne dblP (dblT 1) (dblT 1) (dblLg 1)).1 = false := by decide
+theorem dblLg_same_rejected : ((dblLg 1).fact dblP [dblT 1, dblT 1]).isSome = false := by decide
 
 /-- The value at `n = 1000`, `len = 1`: `⌊log₂ 1998⌋ = 10`, the number of doublings. -/
-example : lgOf (dblT 1) (fun _ => 0) (fun j => if j = 0 then 1000 else 1) = 10 := by decide
+example : facVal (dblT 1) (fun _ => 0) (fun j => if j = 0 then 1000 else 1) = 10 := by decide
 
 /-- `10 x ≤ y`, `y ≥ 10`: a division by ten. -/
 def tenP : List Lin := [⟨[10, -1], [], 0⟩, ⟨[0, -1], [], 10⟩]
 
 /-- `⌊log_r x⌋` (`y = false`) or `⌊log_r y⌋`. -/
-def tenT (r : Nat) (y : Bool) : LgTerm := ⟨1, ⟨if y then [0, 1] else [1, 0], [], 0⟩, Lin.const 1, r⟩
+def tenT (r : Nat) (y : Bool) : Fac := .lg r ⟨if y then [0, 1] else [1, 0], [], 0⟩ (Lin.const 1)
+
+def tenRule : FnRule := .lgDown 1 0 1 (1, [1, 0]) (1, [0, 1]) 0 none none
 
 /-- A division by ten takes one from the logarithm of base ten. -/
-theorem ten_checks :
-    lgOne tenP (tenT 10 false) (tenT 10 true) (.down 1 (1, [1, 0]) (1, [0, 1]) 0 none none) = (true, 1, 0) := by
-  decide
+theorem ten_checks : (tenRule.fact tenP [tenT 10 true, tenT 10 false]).isSome = true := by decide
 
 /-- Refused: logarithms of different bases. -/
-theorem ten_bases_rejected :
-    (lgOne tenP (tenT 10 false) (tenT 2 true) (.down 1 (1, [1, 0]) (1, [0, 1]) 0 none none)).1 = false := by decide
+theorem ten_bases_rejected : (tenRule.fact tenP [tenT 2 true, tenT 10 false]).isSome = false := by decide
 
 /-- Refused: one from the logarithm of base eleven, by the same certificate. -/
-theorem ten_eleven_rejected :
-    (lgOne tenP (tenT 11 false) (tenT 11 true) (.down 1 (1, [1, 0]) (1, [0, 1]) 0 none none)).1 = false := by decide
+theorem ten_eleven_rejected : (tenRule.fact tenP [tenT 11 true, tenT 11 false]).isSome = false := by decide
 
 /-- Refused: a base below 2. -/
-theorem ten_base_one_rejected :
-    (lgOne tenP (tenT 1 false) (tenT 1 true) (.down 1 (1, [1, 0]) (1, [0, 1]) 0 none none)).1 = false := by decide
+theorem ten_base_one_rejected : (tenRule.fact tenP [tenT 1 true, tenT 1 false]).isSome = false := by decide
+
+/-! ### A product with a logarithm
+
+A loop that divides `y` by 2 and costs `n` per iteration (variables `x = s 0`, the value of `y` after the
+step, `y = s 1`, `n = s 2`): `max(0, n) · ⌊log₂ y⌋` pays the iteration, a potential of the shape `n log n`. -/
+
+/-- `2 x ≤ y`, `y ≥ 2`. -/
+def nlogP : List Lin := [⟨[2, -1], [], 0⟩, ⟨[0, -1], [], 2⟩]
+
+/-- `max(0, n) · ⌊log₂ y⌋`. -/
+def nlogA : QPot := ⟨⟨0, []⟩, [(1, [.max [⟨[0, 0, 1], [], 0⟩], .lg 2 ⟨[0, 1], [], 0⟩ (Lin.const 1)])]⟩
+
+/-- `k · max(0, n) + max(0, n) · ⌊log₂ x⌋`. -/
+def nlogB (k : Nat) : QPot :=
+  ⟨⟨0, []⟩, [(k, [.max [⟨[0, 0, 1], [], 0⟩]]), (1, [.max [⟨[0, 0, 1], [], 0⟩], .lg 2 ⟨[1], [], 0⟩ (Lin.const 1)])]⟩
+
+/-- The atoms `t₀ = max(0, n)`, `t₁ = ⌊log₂ y⌋`, `t₂ = ⌊log₂ x⌋`, and `t₁ - t₂ - 1 ≥ 0`. -/
+def nlogCert : QCert :=
+  ⟨[.lgDown 2 1 1 (1, [1, 0]) (1, [0, 1]) 0 none none],
+    .split ⟨[0, 0, 1], [], 0⟩ (.leaf 1 0 [(1, [4, 5]), (1, [2, 7])]) (.leaf 1 0 [(1, [3, 5])])⟩
+
+theorem nlog_checks : qLe nlogP 0 (nlogB 1) nlogA nlogCert = true := by decide
+
+/-- Refused: an iteration of cost `2 n`. -/
+theorem nlog_twice_rejected : qLe nlogP 0 (nlogB 2) nlogA nlogCert = false := by decide
 
 /-! ### An equality test -/
 
@@ -1994,17 +1905,17 @@ def argTree (k : Nat) : CaseTree := .split ⟨[1], [], 0⟩ (.leaf 1 0 [(k, [2])
 def callArg : PCmd := .call 0 0 [⟨[1], 0⟩] [] (qc (argTree 2))
 
 /-- The potential `1 + 2·max(0, x₀)`. -/
-def argPot : QPot := ⟨⟨1, []⟩, [], [(2, [[⟨[1], [], 0⟩]])], []⟩
+def argPot : QPot := ⟨⟨1, []⟩, [(2, [.max [⟨[1], [], 0⟩]])]⟩
 
 theorem callArg_checks : checkPot [some lin2] [] argPot callArg [] (kq 0) = true := by decide
 
 /-- Refused: the argument's term paid once instead of twice, and a potential left that mentions
     `x₁`, which the callee may change. -/
 theorem callArg_rejected :
-    checkPot [some lin2] [] ⟨⟨1, []⟩, [], [(1, [[⟨[1], [], 0⟩]])], []⟩ callArg [] (kq 0) = false ∧
-    checkPot [some lin2] [] ⟨⟨1, []⟩, [], [(1, [[⟨[1], [], 0⟩]])], []⟩ (.call 0 0 [⟨[1], 0⟩] [] (qc (argTree 1)))
+    checkPot [some lin2] [] ⟨⟨1, []⟩, [(1, [.max [⟨[1], [], 0⟩]])]⟩ callArg [] (kq 0) = false ∧
+    checkPot [some lin2] [] ⟨⟨1, []⟩, [(1, [.max [⟨[1], [], 0⟩]])]⟩ (.call 0 0 [⟨[1], 0⟩] [] (qc (argTree 1)))
       [] (kq 0) = false ∧
-    checkPot [some lin2] [] ⟨⟨1, [⟨[0, 1], [], 0⟩]⟩, [], [(2, [[⟨[1], [], 0⟩]])], []⟩ callArg []
-      ⟨⟨0, [⟨[0, 1], [], 0⟩]⟩, [], [], []⟩ = false := by decide
+    checkPot [some lin2] [] ⟨⟨1, [⟨[0, 1], [], 0⟩]⟩, [(2, [.max [⟨[1], [], 0⟩]])]⟩ callArg []
+      ⟨⟨0, [⟨[0, 1], [], 0⟩]⟩, []⟩ = false := by decide
 
 end ImperativeOptimization.Checker

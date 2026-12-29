@@ -969,22 +969,6 @@ partial def parseCaseTree (j : Json) : Except String CaseTree := do
     | .ok l => let (n, r, cs) ← parseHandelman l; pure (.leaf n r cs)
     | .error _ => let (n, r, cs) ← parseHandelman (← field j "dead"); pure (.dead n r cs)
 
-/-- The comparison of one exponential term (`ExCert`):
-    `{"cmp": {"step": bool, "e": Farkas, "one": Farkas, "p": tree of cases}}` or
-    `{"split": {"a": bool, "b": null or {"E": n, "f": Farkas}}}`. -/
-def parseExCert (j : Json) : Except String ExCert := do
-  match j.getObjVal? "cmp" with
-  | .ok c =>
-      pure (.cmp (← (← field c "step").getBool?) (← parseFarkas (← field c "e"))
-        (← parseFarkas (← field c "one")) (← parseCaseTree (← field c "p")))
-  | .error _ => do
-      let sp ← field j "split"
-      let b ← field sp "b"
-      let relB ← match b with
-        | .null => pure none
-        | _ => pure (some (← getNat b "E", ← parseFarkas (← field b "f")))
-      pure (.split (← (← field sp "a").getBool?) relB)
-
 /-- The logarithmic terms of a summary's bound, `"lgb": [[a, j], ...]` (optional):
     `a · ⌊log₂ max(1, γⱼ)⌋` (Lean `FunCert.lgb`). -/
 def parseLgb (k : Json) : Except String (List (Nat × Nat)) := do
@@ -999,84 +983,75 @@ def parseLgb (k : Json) : Except String (List (Nat × Nat)) := do
       | [a, g] => pure (a, g)
       | _ => throw "a logarithmic term of a bound is [coefficient, variable]"
 
-/-- A comparison of logarithmic terms (Lean `LgCert`): `{"up": farkas, "k": k}` (optional `"d"`:
-    farkas, the denominators), `{"down": [farkas, farkas], "k": k}` (optional `"b"`: the
-    denominator's shift, `"d"`: [farkas, farkas], `"y"`: farkas) or `{"bound": farkas, "m": m}`,
-    with `k`, `m`, `b` at most `maxLgShift` (the checker computes the base to the power `k`). -/
+/-- The largest exponent in a rule about powers or logarithms (the checker computes the base to that
+    power). -/
 def maxLgShift : Nat := 256
 
-def parseLgCert (j : Json) : Except String LgCert := do
+/-- A fact about powers or logarithms (Lean `FnRule`; `i`, `j` atoms of the comparison): `{"rule": "powLe", "i",
+    "j", "k", "c", "c2"}`, `{"rule": "powUb", "i", "k", "c"}`, `{"rule": "lgUp", "i", "j", "k", "c"}` (optional
+    `"d"`: farkas, the denominators), `{"rule": "lgDown", "i", "j", "k", "c", "c2"}` (optional `"b"`: the
+    denominator's shift, `"d"`: [farkas, farkas], `"y"`: farkas), `{"rule": "lgUb", "i", "k", "c"}`. -/
+def parseFnRule (j : Json) : Except String FnRule := do
   let small (n : Nat) : Except String Nat :=
-    if n ≤ maxLgShift then pure n else throw s!"a logarithmic shift above {maxLgShift}"
-  match j.getObjVal? "up", j.getObjVal? "down", j.getObjVal? "bound" with
-  | .ok c, _, _ =>
+    if n ≤ maxLgShift then pure n else throw s!"an exponent above {maxLgShift}"
+  let i ← getNat j "i"
+  let k ← small (← getNat j "k")
+  let c ← parseFarkas (← field j "c")
+  match (← strField j "rule") with
+  | "powLe" => pure (.powLe i (← getNat j "j") k c (← parseFarkas (← field j "c2")))
+  | "powUb" => pure (.powUb i k c)
+  | "lgUp" =>
     let cd ← match j.getObjVal? "d" with
       | .ok d => pure (some (← parseFarkas d))
       | .error _ => pure none
-    pure (.up (← small (← getNat j "k")) (← parseFarkas c) cd)
-  | _, .ok (.arr #[c₁, c₂]), _ =>
+    pure (.lgUp i (← getNat j "j") k c cd)
+  | "lgDown" =>
     let b ← match j.getObjVal? "b" with
       | .ok _ => small (← getNat j "b")
       | .error _ => pure 0
     let cd ← match j.getObjVal? "d" with
       | .ok (.arr #[d₁, d₂]) => pure (some (← parseFarkas d₁, ← parseFarkas d₂))
-      | .ok _ => throw "the denominators of a comparison down are [farkas, farkas]"
+      | .ok _ => throw "the denominators of lgDown are [farkas, farkas]"
       | .error _ => pure none
     let cy ← match j.getObjVal? "y" with
       | .ok y => pure (some (← parseFarkas y))
       | .error _ => pure none
-    pure (.down (← small (← getNat j "k")) (← parseFarkas c₁) (← parseFarkas c₂) b cd cy)
-  | _, _, .ok c => pure (.bound (← small (← getNat j "m")) (← parseFarkas c))
-  | _, _, _ => throw "a comparison of logarithmic terms is up, down or bound"
+    pure (.lgDown i (← getNat j "j") k c (← parseFarkas (← field j "c2")) b cd cy)
+  | "lgUb" => pure (.lgUb i k c)
+  | r => throw s!"unknown rule '{r}'"
 
-/-- The certificate of a comparison: `{"poly": tree}` (the potentials compared as polynomials,
-    by a tree of cases) or `{"base": tree, "ex": [...]}` (with exponential terms: one comparison
-    per exponential term, and the linear parts by a tree of cases). -/
+/-- The certificate of a comparison (Lean `QCert`): `{"poly": tree}`, a tree of cases, and optionally
+    `"rules"`: the facts about powers and logarithms it uses. -/
 def parsePotCert (j : Json) : Except String QCert := do
-  let lg ← match j.getObjVal? "lg" with
-    | .ok _ => parseArr j "lg" parseLgCert
+  let rules ← match j.getObjVal? "rules" with
+    | .ok _ => parseArr j "rules" parseFnRule
     | .error _ => pure []
-  match j.getObjVal? "poly" with
-  | .ok t => pure { qc (← parseCaseTree t) with lg := lg }
-  | .error _ => pure ⟨← parseCaseTree (← field j "base"), ← parseArr j "ex" parseExCert, none, lg⟩
+  pure ⟨rules, ← parseCaseTree (← field j "poly")⟩
 
 def parsePot1 (j : Json) : Except String Pot := do
   pure ⟨← getNat j "k", ← parseArr j "es" parseLin⟩
 
-/-- An exponential term `{"b", "e", "p"}`: `b ^ max(0, e) · p`. -/
-def parseExpTerm (j : Json) : Except String ExpTerm := do
-  pure ⟨← getNat j "b", ← parseLin (← field j "e"), ← parsePot1 (← field j "p")⟩
+/-- A factor (Lean `Fac`): a form `f`, for `max(0, f)`, an array of forms, for `max(0, f₁, …, fₙ)`,
+    `{"pow": b, "e": f}`, for `b ^ max(0, f)`, or `{"log": r, "e": f}` (optional `"d"`, default 1), for
+    `⌊log_r ⌊max(0, f) / max(1, d)⌋⌋`. -/
+def parseFactor (j : Json) : Except String Fac := do
+  if let .ok a := j.getArr? then return .max (← a.toList.mapM parseLin)
+  if let .ok _ := j.getObjVal? "pow" then return .pow (← getNat j "pow") (← parseLin (← field j "e"))
+  if let .ok _ := j.getObjVal? "log" then
+    let r ← getNat j "log"
+    if r < 2 then throw "the base of a logarithmic term is at least 2"
+    let d ← match j.getObjVal? "d" with
+      | .ok d => parseLin d
+      | .error _ => pure (Lin.const 1)
+    return .lg r (← parseLin (← field j "e")) d
+  return .max [← parseLin j]
 
-/-- A factor: a form `f`, for `max(0, f)`, or an array of forms, for `max(0, f₁, …, fₙ)`. -/
-def parseFactor (j : Json) : Except String (List Lin) :=
-  match j.getArr? with
-  | .ok a => a.toList.mapM parseLin
-  | .error _ => do pure [← parseLin j]
-
-/-- A potential: `{"k", "es"}`, `"ex"` (optional): its exponential terms, and `"po"`
-    (optional): its polynomial terms `{"q", "fs"}`, `q · Π max(0, f)`; a factor may be an array of forms,
-    `max(0, f₁, …, fₙ)`. -/
+/-- A potential: `{"k", "es"}` and `"po"` (optional), its terms `{"q", "fs"}`, `q · Π f`. -/
 def parsePot (j : Json) : Except String QPot := do
-  let ex ← match j.getObjVal? "ex" with
-    | .ok _ => parseArr j "ex" parseExpTerm
-    | .error _ => pure []
   let po ← match j.getObjVal? "po" with
     | .ok _ => parseArr j "po" fun t => do pure (← getNat t "q", ← parseArr t "fs" parseFactor)
     | .error _ => pure []
-  -- logarithmic terms `{"q", "e"}` (optional `"d"`, default 1, and `"base"`, default 2):
-  -- `q · ⌊log_base ⌊max(0, e) / max(1, d)⌋⌋`
-  let lg ← match j.getObjVal? "lg" with
-    | .ok _ => parseArr j "lg" fun t => do
-        let d ← match t.getObjVal? "d" with
-          | .ok d => parseLin d
-          | .error _ => pure (Lin.const 1)
-        let base ← match t.getObjVal? "base" with
-          | .ok _ => getNat t "base"
-          | .error _ => pure 2
-        if base < 2 then throw "the base of a logarithmic term is at least 2"
-        pure (⟨← getNat t "q", ← parseLin (← field t "e"), d, base⟩ : LgTerm)
-    | .error _ => pure []
-  pure ⟨← parsePot1 j, ex, po, lg⟩
+  pure ⟨← parsePot1 j, po⟩
 
 /-- A fact about quotients: `{"rule": "nonneg" | "le" | "ub" | "mul", ...}`. -/
 def parseQuotRule (j : Json) : Except String QuotRule := do
@@ -1278,17 +1253,15 @@ def showQPot (vars : List String) (P : QPot) : String :=
   let show1 (p : Pot) : String :=
     let terms := p.es.map fun e => s!"max(0, {showAffine vars e.sv e.lv e.c})"
     " + ".intercalate (if p.k = 0 && !terms.isEmpty then terms else toString p.k :: terms)
-  let exs := P.ex.filterMap fun t =>
-    if t.p.k = 0 && t.p.es.isEmpty then none
-    else some s!"{t.b}^max(0, {showAffine vars t.e.sv t.e.lv t.e.c}) * ({show1 t.p})"
+  let showF : Fac → String
+    | .max es => s!"max(0{String.join (es.map fun e => s!", {showAffine vars e.sv e.lv e.c}")})"
+    | .pow b e => s!"{b}^max(0, {showAffine vars e.sv e.lv e.c})"
+    | .lg r e d =>
+        if d = Lin.const 1 then s!"log{r}(max(1, {showAffine vars e.sv e.lv e.c}))"
+        else s!"log{r}(max(1, {showAffine vars e.sv e.lv e.c}) / max(1, {showAffine vars d.sv d.lv d.c}))"
   let pos := P.po.map fun t =>
-    " * ".intercalate ((if t.1 = 1 then [] else [toString t.1]) ++
-      t.2.map fun f => s!"max(0{String.join (f.map fun e => s!", {showAffine vars e.sv e.lv e.c}")})")
-  let lgs := P.lg.map fun t =>
-    (if t.q = 1 then "" else s!"{t.q} * ") ++
-      (if t.d = Lin.const 1 then s!"log{t.base}(max(1, {showAffine vars t.e.sv t.e.lv t.e.c}))"
-       else s!"log{t.base}(max(1, {showAffine vars t.e.sv t.e.lv t.e.c}) / max(1, {showAffine vars t.d.sv t.d.lv t.d.c}))")
-  " + ".intercalate (show1 P.base :: exs ++ pos ++ lgs)
+    " * ".intercalate ((if t.1 = 1 then [] else [toString t.1]) ++ t.2.map showF)
+  " + ".intercalate (show1 P.base :: pos)
 
 /-- Each certificate is checked by the verified `checkPot` (theorem `checkPot_sound`): every
     execution from `pre` costs at most `max(0, potential)`. -/

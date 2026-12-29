@@ -89,35 +89,93 @@ def handelmanOk (facts : List Poly) (f : Poly) (n r : Nat) (cs : List (Nat × Li
 
 /-! ### Polynomial potentials and their comparison -/
 
-/-- A polynomial potential: `k + Σ q · Π max(0, e₁, …, eₙ)`, coefficients `q ≥ 0`: a factor is the
-    list of the affine forms of its maximum. -/
-structure PPot where
-  k : Nat
-  ts : List (Nat × List (List Lin))
+/-- A factor of a potential's terms: the maximum `max(0, e₁, …, eₙ)` of affine forms, a power
+    `b ^ max(0, e)`, or a logarithm `⌊log_r ⌊max(0, e) / max(1, d)⌋⌋` (`0` when the quotient is `0`). -/
+inductive Fac where
+  | max (es : List Lin)
+  | pow (b : Nat) (e : Lin)
+  | lg (r : Nat) (e d : Lin)
   deriving DecidableEq, Repr
 
-/-- `Poly.const 1 · Π p`. -/
-def prodPolys (ps : List Poly) : Poly := ps.foldr Poly.mul (Poly.const 1)
+/-- The factor with `f` applied to each of its forms. -/
+def Fac.mapL (f : Lin → Lin) : Fac → Fac
+  | .max es => .max (es.map f)
+  | .pow b e => .pow b (f e)
+  | .lg r e d => .lg r (f e) (f d)
 
-/-- The product of the atoms `j, j + 1, …`, one per factor. -/
-def atomsProd (j : Nat) : List (List Lin) → Poly
-  | [] => Poly.const 1
-  | _ :: l => Poly.mul [([atomCode j], 1)] (atomsProd (j + 1) l)
+/-- Every form of the factor passes `p`. -/
+def Fac.allL (p : Lin → Bool) : Fac → Bool
+  | .max es => es.all p
+  | .pow _ e => p e
+  | .lg _ e d => p e && p d
 
-/-- The polynomial of the larger potential `A`: `max(0, a₁, …)`, its `j`-th factor, is the atom `j`, numbered along
-    the factors of its terms. -/
-def aPolyFrom (j : Nat) : List (Nat × List (List Lin)) → Poly
-  | [] => []
-  | t :: ts => Poly.add (Poly.smul t.1 (atomsProd j t.2)) (aPolyFrom (j + t.2.length) ts)
+def Fac.isMax : Fac → Bool
+  | .max _ => true
+  | _ => false
 
-def aPoly (A : PPot) : Poly := Poly.add (Poly.const A.k) (aPolyFrom 0 A.ts)
+/-- A potential as a polynomial in its factors: `k + Σ q · Π f`, coefficients `q ≥ 0`. -/
+structure PPot where
+  k : Nat
+  ts : List (Nat × List Fac)
+  deriving DecidableEq, Repr
 
-/-- The facts of the atoms: `tⱼ ≥ 0` and `tⱼ - a ≥ 0` for each form `a` of the factor `j`. A maximum is
-    above every average of its forms, so a linear comparison with it is a sum of these facts, without
-    a case for which form is the largest. -/
-def atomFacts (A : PPot) : List Poly :=
-  (A.ts.flatMap (·.2)).zipIdx.flatMap fun (a, j) =>
-    [([atomCode j], 1)] :: a.map (fun e => Poly.sub [([atomCode j], 1)] e.toPoly)
+/-- The product of a term's factors, each read by `val` (none if one has no reading). -/
+def factorsPoly (val : Fac → Option Poly) : List Fac → Option Poly
+  | [] => some (Poly.const 1)
+  | f :: l =>
+      match val f, factorsPoly val l with
+      | some p, some q => some (Poly.mul p q)
+      | _, _ => none
+
+def termsPoly (val : Fac → Option Poly) : List (Nat × List Fac) → Option Poly
+  | [] => some []
+  | t :: ts =>
+      match factorsPoly val t.2, termsPoly val ts with
+      | some f, some a => some (Poly.add (Poly.smul t.1 f) a)
+      | _, _ => none
+
+/-- The polynomial of a potential, its factors read by `val`. -/
+def potPoly (val : Fac → Option Poly) (A : PPot) : Option Poly :=
+  (termsPoly val A.ts).map (fun a => Poly.add (Poly.const A.k) a)
+
+/-- The atoms of a comparison `B ≤ A`: the factors of `A`, then the powers and logarithms of `B`. -/
+def atomsOf (B A : PPot) : List Fac :=
+  A.ts.flatMap (·.2) ++ (B.ts.flatMap (·.2)).filter (fun f => !f.isMax)
+
+/-- Two forms with the same value everywhere: their difference is shown `≤ 0` both ways without
+    premises (its coefficients are `0`). -/
+def Lin.same (a b : Lin) : Bool :=
+  entails1 [] (a.add (b.smul (-1))) (1, []) && entails1 [] (b.add (a.smul (-1))) (1, [])
+
+/-- The same factor: the same maximum as written, or a power or a logarithm of the same base whose forms
+    have the same values (an assignment may leave zeros at the end of a form's coefficients). -/
+def Fac.same : Fac → Fac → Bool
+  | .max a, .max b => decide (a = b)
+  | .pow b e, .pow b' e' => decide (b = b') && Lin.same e e'
+  | .lg r e d, .lg r' e' d' => decide (r = r') && Lin.same e e' && Lin.same d d'
+  | _, _ => false
+
+/-- The place of a factor among the atoms (the first one). -/
+def atomIdx : List Fac → Fac → Option Nat
+  | [], _ => none
+  | g :: l, f => if g.same f then some 0 else (atomIdx l f).map (· + 1)
+
+/-- The variable of the atom `j`. -/
+def atomVar (j : Nat) : Poly := [([atomCode j], 1)]
+
+/-- A factor read as its atom. -/
+def atomPoly (At : List Fac) (f : Fac) : Option Poly := (atomIdx At f).map atomVar
+
+/-- What holds of every atom: `t ≥ 0` and `t - e ≥ 0` for each form `e` of a maximum (so a maximum is
+    above every average of its forms: a linear comparison with it needs no case for which form is the
+    largest); `t ≥ 1` for a power of a base `≥ 1`; `t ≥ 0` for a logarithm. -/
+def atomFact (j : Nat) : Fac → List Poly
+  | .max es => atomVar j :: es.map (fun e => Poly.sub (atomVar j) e.toPoly)
+  | .pow b _ => [Poly.sub (atomVar j) (Poly.const (if b = 0 then 0 else 1))]
+  | .lg _ _ _ => [atomVar j]
+
+/-- The facts of the atoms. -/
+def atomFacts (At : List Fac) : List Poly := At.zipIdx.flatMap (fun fj => atomFact fj.2 fj.1)
 
 /-- `e ≥ g` is decided in the case: the same form, `g ≤ 0` (for a form `e ≥ 0`), or the sign of
     their difference. -/
@@ -133,25 +191,12 @@ def factorPoly (dec : List (Lin × Bool)) (f : List Lin) : Option Poly :=
   if f.all (fun e => decide (dec.lookup e = some false)) then some (Poly.const 0)
   else (f.find? (fun e => decide (dec.lookup e = some true) && f.all (decGe dec e))).map Lin.toPoly
 
-/-- The factors of a term in a case (none if a sign is not decided). -/
-def factorsPoly (dec : List (Lin × Bool)) : List (List Lin) → Option (List Poly)
-  | [] => some []
-  | e :: l =>
-      match factorPoly dec e, factorsPoly dec l with
-      | some p, some ps => some (p :: ps)
-      | _, _ => none
-
-/-- The terms of the smaller potential in a case. -/
-def bPolyTs (dec : List (Lin × Bool)) : List (Nat × List (List Lin)) → Option Poly
-  | [] => some []
-  | t :: ts =>
-      match factorsPoly dec t.2, bPolyTs dec ts with
-      | some fs, some a => some (Poly.add (Poly.smul t.1 (prodPolys fs)) a)
-      | _, _ => none
-
-/-- The polynomial of the smaller potential `B` in a case: none if a factor's sign is not decided. -/
-def bPoly (dec : List (Lin × Bool)) (B : PPot) : Option Poly :=
-  (bPolyTs dec B.ts).map (fun a => Poly.add (Poly.const B.k) a)
+/-- A factor of the smaller potential in a case: the value of a maximum, or the atom of a power or
+    of a logarithm. -/
+def facPoly (dec : List (Lin × Bool)) (At : List Fac) (f : Fac) : Option Poly :=
+  match f with
+  | .max es => factorPoly dec es
+  | _ => atomPoly At f
 
 /-- The fact of a decided sign: `e ≥ 0` (`true`) or `-e ≥ 0` (`false`). -/
 def sgnPoly (d : Lin × Bool) : Poly := if d.2 then d.1.toPoly else (d.1.smul (-1)).toPoly
@@ -189,19 +234,24 @@ def quotFacts (dec : List (Lin × Bool)) (qs : List Quot) : List Poly :=
     if decPos dec z.e then [Poly.sub z.e.toPoly (Poly.mul [([progCode z.q], 1)] z.d.toPoly)] else []
 
 /-- The facts at a case: the premises (`e ≤ 0` as `-e ≥ 0`), the decided signs, the atoms', the
-    quotients'. -/
-def caseFacts (P : List Lin) (A : PPot) (dec : List (Lin × Bool)) (qs : List Quot) : List Poly :=
-  P.map (fun e => (e.smul (-1)).toPoly) ++ decFacts dec ++ atomFacts A ++ quotFacts dec qs
+    quotients', those of the rules (`F`). -/
+def caseFacts (P : List Lin) (At : List Fac) (dec : List (Lin × Bool)) (qs : List Quot) (F : List Poly) :
+    List Poly :=
+  P.map (fun e => (e.smul (-1)).toPoly) ++ decFacts dec ++ atomFacts At ++ quotFacts dec qs ++ F
 
-/-- Under `P`, `w + B ≤ A` for polynomial potentials, some variables being the quotients `qs`. -/
-def polyCheck (P : List Lin) (w : Nat) (B A : PPot) (qs : List Quot) : List (Lin × Bool) → CaseTree → Bool
+/-- Under `P` and the facts `F` about the atoms, `w + B ≤ A`, some variables being the quotients
+    `qs`: the larger potential a polynomial in the atoms, the smaller one with the values of its maxima. -/
+def polyCheck (P : List Lin) (w : Nat) (B A : PPot) (qs : List Quot) (F : List Poly) :
+    List (Lin × Bool) → CaseTree → Bool
   | dec, .leaf n r cs =>
-      match bPoly dec B with
-      | some bp => handelmanOk (caseFacts P A dec qs) (Poly.sub (Poly.sub (aPoly A) (Poly.const w)) bp) n r cs
-      | none => false
-  | dec, .dead n r cs => handelmanOk (caseFacts P A dec qs) (Poly.const (-1)) n r cs
-  | dec, .split e t f => polyCheck P w B A qs ((e, true) :: dec) t && polyCheck P w B A qs ((e, false) :: dec) f
+      match potPoly (atomPoly (atomsOf B A)) A, potPoly (facPoly dec (atomsOf B A)) B with
+      | some ap, some bp =>
+          handelmanOk (caseFacts P (atomsOf B A) dec qs F) (Poly.sub (Poly.sub ap (Poly.const w)) bp) n r cs
+      | _, _ => false
+  | dec, .dead n r cs => handelmanOk (caseFacts P (atomsOf B A) dec qs F) (Poly.const (-1)) n r cs
+  | dec, .split e t f =>
+      polyCheck P w B A qs F ((e, true) :: dec) t && polyCheck P w B A qs F ((e, false) :: dec) f
   | dec, .fix e s n r cs t =>
-      handelmanOk (caseFacts P A dec qs) (sgnPoly (e, s)) n r cs && polyCheck P w B A qs ((e, s) :: dec) t
+      handelmanOk (caseFacts P (atomsOf B A) dec qs F) (sgnPoly (e, s)) n r cs && polyCheck P w B A qs F ((e, s) :: dec) t
 
 end ImperativeOptimization.Checker
