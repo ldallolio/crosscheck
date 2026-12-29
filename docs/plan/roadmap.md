@@ -178,7 +178,8 @@ logarithmic rules become derived facts about atoms instead of rules of the check
 Exit: `qLe` has one path; its special cases are lemmas.
 
 Proposal of 2026-12-29 (maxima: checker and Lean done 2026-12-29, all 2,336 stored certificate files with the same
-answers, next the generator; the rest not started; from the 36 bounds, 32 of them with input ranges, where an older certificate beats
+answers, generator done the same day: ten
+TPDB bounds lower, two of them without input ranges, none higher, 5 to 9% more CPU; the rest not started; from the 36 bounds, 32 of them with input ranges, where an older certificate beats
 the graph certificate):
 - *Maxima as atoms.* `max(0, e_1, ..., e_k)` in place of `max(0, e)`. A sum of `max(0, e)` with coefficients >= 0 cannot
   equal `max(0, n, m)` (up to an affine term it is the support function of a zonotope; a triangle is none), the exact shape of
