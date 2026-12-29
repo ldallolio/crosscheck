@@ -33,6 +33,15 @@ struct GraphCertResult {
 /// `{"ret": r, "body": ...}` of the exporter), under `pre`; `hints`: candidate invariants (the
 /// loop invariants of its ordinary certificate, say); `contracts`: the summaries of the
 /// functions it may call. None, with the reason in `why`, if no certificate was found.
+/// While one lives, the measures of the function's loops that the analysis found (the potentials of its
+/// program certificate), candidate terms of a last search (`withMeasures`): they need not occur in a
+/// test (`2 x - y + 299`, which falls by 199 per round of `x = x - y; y = y - z; z = -z`).
+struct LoopMeasuresScope {
+  explicit LoopMeasuresScope(std::vector<Lin> measures);
+  ~LoopMeasuresScope();
+  LoopMeasuresScope(const LoopMeasuresScope&) = delete;
+  LoopMeasuresScope& operator=(const LoopMeasuresScope&) = delete;
+};
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays = nullptr,

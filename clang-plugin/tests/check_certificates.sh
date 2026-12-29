@@ -46,6 +46,7 @@ graph_run rng input_ranges "" "$@"
 graph_run str strides "" "$@"
 graph_run mx maxima "" "$@"
 graph_run nlg logproducts "" "$@"
+graph_run ms measures "" "$@"
 graph_run arr arrays "" "$@"
 graph_run rec recursion --opt=symbolic "$@"
 accepted=$(grep -c '^ACCEPTED' "$out/result.txt" || true)
@@ -904,6 +905,14 @@ assert n >= 3, n
 json.dump(d, open(sys.argv[2], "w"))
 PY
   if "$checker" "$out/g_nlg_$m.json" | grep -q '^ACCEPTED'; then echo "logproducts.cpp with another $m was accepted"; exit 1; fi
+done
+
+# The loops' measures as terms, and the number as the search's objective: measures.cpp.
+graph_done ms
+"$checker" "$out/g_ms.json" >"$out/g_ms.chk" || { cat "$out/g_ms.chk"; echo "a graph certificate of measures.cpp rejected"; exit 1; }
+for f in "speeds 100" "parts 420000"; do
+  n=$(sed -n "s/^ACCEPTED ${f% *}: graph certificate.*at most \\([0-9]*\\).*/\\1/p" "$out/g_ms.chk")
+  { [ -n "$n" ] && [ "$n" -le "${f#* }" ]; } || { cat "$out/g_ms.chk"; echo "${f% *}: not at most ${f#* }"; exit 1; }
 done
 
 # Quotients by a variable (Lean `Cell.den`, `QuotRule`, `quotFacts`): the functions of strides.cpp,

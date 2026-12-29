@@ -5484,14 +5484,16 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   if (gMaxShapes) {
     std::string mwhy = "not for arrays, frames or recursion";
     if (!gArrays && !rec && b.frames.empty() && !gFixedSlots)
-      for (const std::size_t more : {std::size_t{0}, gMaxModeTerms}) {
+      for (const std::size_t more : std::set<std::size_t>{0, 4, gMaxModeTerms}) {
+        if (more == 0 && gNestShapes->empty()) continue;
         std::vector<Lin> some(base.begin(), base.begin() + static_cast<std::ptrdiff_t>(std::min(more, base.size())));
         std::uint64_t sc = 1;
         std::optional<std::vector<Pot>> r = refit(b, A0, Bz, known, some, {}, 0, &mwhy, false, &P0, &sc);
-        if (r && provedOrRepaired(b, *r, sc)) {
-          val = std::move(*r), scale = sc;
-          break;
-        }
+        if (!r || !provedOrRepaired(b, *r, sc)) continue;
+        // the first answer, unless one with more terms has a lower number
+        const auto n0 = val.empty() ? std::nullopt : numericBound(P0, val[A0]), n1 = numericBound(P0, (*r)[A0]);
+        if (val.empty() || (n0 && n1 && (n1->first + sc - 1) / sc < (n0->first + scale - 1) / scale)) val = std::move(*r), scale = sc;
+        if (!n1) break;
       }
     if (val.empty()) {
       if (why) *why = "no potentials with these maxima: " + mwhy;

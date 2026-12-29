@@ -1,0 +1,24 @@
+// Potentials over the measures that the analysis finds for the loops, which need not occur in a test, and
+// with the number under the input ranges as the search's objective (`withMeasures`).
+#include <crosscheck/attributes.hpp>
+
+// `2 x - y + 299` falls by 199 per round (`2 y - z` stays 199): `x` over about 100, not over 1.
+int speeds(CROSSCHECK_RANGE(-1000, 1000) int x) {
+  int y = 100, z = 1;
+  while (x >= 0) {
+    x = x - y;
+    y = y - z;
+    z = -z;
+  }
+  return 0;
+}
+
+// Paid by `x` alone (at most 1000), not by `x - y` (at most 2000) and `x`.
+void parts(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {
+  if (y < 0) return;
+  while (x > y) {
+    x -= y + 1;
+    int z = 100 + 2 * y;
+    while (z > 0) z--;
+  }
+}

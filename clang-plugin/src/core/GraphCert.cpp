@@ -1196,6 +1196,12 @@ constexpr double kMoreNestWork = 4e10;
 constexpr std::uint64_t kPartUnits = 201600;  ///< the divisor of the parts in these retries
 }  // namespace
 
+namespace {
+thread_local std::vector<Lin> gMeasures;  ///< `LoopMeasuresScope`
+}
+LoopMeasuresScope::LoopMeasuresScope(std::vector<Lin> measures) { gMeasures = std::move(measures); }
+LoopMeasuresScope::~LoopMeasuresScope() { gMeasures.clear(); }
+
 std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                     const std::vector<std::optional<CallSummary>>& contracts,
                                                     std::string* why, const ArraysC* arrays, const RecCtxC* rec);
@@ -4215,6 +4221,23 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       }
     return r0;
   };
+  // Last, the loops' terms and the measures that the analysis found for the loops, with every coefficient
+  // chosen by one linear program whose objective is the number under the input ranges, when there is one
+  // (the usual linear search prefers small coefficients: `402 (x - y) + 8 x` to `410 x`); kept when lower
+  auto withMeasures = [&](std::optional<GraphCertResult> r0) -> std::optional<GraphCertResult> {
+    static const bool off = std::getenv("CROSSCHECK_NO_MEASURES") != nullptr;
+    if (off || N > kMaxNodes || rec || loopTerms.empty() || searchClockStops() != stops0) return r0;
+    if (gMeasures.empty() && !(r0 && r0->numeric)) return r0;
+    std::vector<std::vector<Lin>> shapes;
+    for (const Lin& t : gMeasures) shapes.push_back({t});
+    MaxTermsScope scope(shapes, kGapFactors);
+    std::string w;
+    std::optional<GraphCertResult> r = attempt(none, w, true);
+    const bool lower = r && (!r0 || betterThan(*r0, *r));
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "[graph] %zu measures of the loops: %s\n", shapes.size(), !r ? w.c_str() : lower ? "kept" : "not lower");
+    return lower ? std::move(r) : std::move(r0);
+  };
   // A bound with products where a loop divides or multiplies a value by a constant: again with a
   // logarithm times a loop term (`n log n`: each of the logarithmically many rounds costs `n`, or each of
   // `n` rounds a logarithm), kept when lower
@@ -4265,7 +4288,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)
-  if (auto r = attempt(none, w0, withPairs != 0)) return withLogProducts(withMaxima(withLargePairs(withLinear(withVariableFalls(refine(std::move(*r)))))));
+  if (auto r = attempt(none, w0, withPairs != 0)) return withMeasures(withLogProducts(withMaxima(withLargePairs(withLinear(withVariableFalls(refine(std::move(*r))))))));
   // the retry with size terms: the first attempt only (on functions that fail, the later ones cost)
   if (gSizeTerms) return fail(w0);
   if (pairsUseless) break;
@@ -4352,6 +4375,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   cands = cands0;
   retryPairs = false;
   if (auto r = withLargePairs(std::nullopt)) return r;
+  if (auto r = withMeasures(std::nullopt)) return r;
   return fail(w0);
 }
 

@@ -9825,6 +9825,28 @@ Report Analyzer::run() {
     if (f.body) walk(*f.body);
     return hints;
   };
+  // the measures of a function's loops, in every certificate it has
+  auto measuresOf = [&](const std::string& name) {
+    std::vector<cert::Lin> ms;
+    auto put = [&](const cert::PExp& p) {
+      cert::Lin t{p.sv, {}, p.c};
+      while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+      if (!t.sv.empty() && ms.size() < 6 && std::find(ms.begin(), ms.end(), t) == ms.end()) ms.push_back(t);
+    };
+    std::function<void(const cert::Node&)> walk = [&](const cert::Node& n) {
+      if (n.kind == cert::Node::While || n.kind == cert::Node::WhileAnd) put(n.pot);
+      if (n.c1) walk(*n.c1);
+      if (n.c2) walk(*n.c2);
+      for (const cert::CaseBody& cb : n.cases) {
+        put(cb.pot);
+        if (cb.body) walk(*cb.body);
+      }
+    };
+    for (const auto* l : {&certFuns_, &potFuns_})
+      for (const cert::FunJson& f : *l)
+        if (f.name == name && f.body) walk(*f.body);
+    return ms;
+  };
   auto usedOf = [&](const std::set<std::size_t>& calls,
                     const std::map<std::size_t, std::pair<std::string, cert::CallSummary>>& over) {
     std::vector<std::optional<std::pair<std::string, cert::CallSummary>>> used;
@@ -10054,6 +10076,7 @@ Report Analyzer::run() {
       // candidate invariants: the loop invariants of its certificate
       const cert::Assn hints = hintsOf(f);
       std::string why;
+      const cert::LoopMeasuresScope measures(measuresOf(f.name));
       std::optional<cert::GraphCertResult> g =
           rf ? cert::graphCertificate(*rf->source, rf->pre, hints, rContracts, &why, nullptr, &rf->ctx)
              : cert::graphCertificate(*f.source, f.pre, hints, gContracts, &why, f.arrays.get());
