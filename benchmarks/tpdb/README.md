@@ -212,7 +212,7 @@ a loop test 3, a call in a test 2, a `do` loop with a `break` of its own 1). Pro
 enters 1, an assignment in a test 1. The five more than on 2026-12-25 are logarithmic loops outside the retired
 node's conditions, now with a linear bound.
 
-In some format **289 of the 294 are certified**, and 330 of all 553 programs (graph certificates alone: 322).
+In some format **289 of the 294 are certified**, and 331 of all 553 programs (graph certificates alone: 323).
 The five others: `complex` (two versions), `nd_loop`, `CPU2006_Perl_scan_vstring`, `cBench_send_tree`.
 
 **Without ranges, 316 programs are certified for all inputs** in some format: 218 by program certificates, 302
