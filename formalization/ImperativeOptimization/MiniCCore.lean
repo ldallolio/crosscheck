@@ -227,18 +227,23 @@ def divOf (w x : Nat) (op : DivOp) (y : PExp) (c : Int) : ACmd :=
 /-- `lo ≤ x ≤ hi`. -/
 def rangeOf (x : Nat) (lo hi : Int) : List PExp := [⟨unit x, -hi⟩, ⟨vsmul (-1) (unit x), lo⟩]
 
+/-- `a` is a constant between `lo` and `hi`. -/
+def constIn (a : PExp) (lo hi : Int) : Bool := isZero a.sv && decide (lo ≤ a.c) && decide (a.c ≤ hi)
+
 /-- The store of a value (`none`: unknown) into the variable `x` of the type `ty`. The tests of its range,
-    of weight 0, are not code of the source. -/
+    of weight 0, are not code of the source; a constant of the type needs none. -/
 def storeTy (w x : Nat) (ty : StoreTy) (a : Option PExp) : ACmd :=
   match ty, a with
   | .exact, some a => .assign w x a
   | .exact, none => .havoc w x
   | .upTo hi, some a =>
+      if constIn a 0 hi then .assign w x a else
       .ite 0 ⟨a.sv, a.c - hi⟩ noSB noSB
         (.ite 0 (pscale (-1) a) noSB noSB (.assign w x a) (.havoc w x))
         (.havoc w x)
   | .upTo _, none => .havoc w x
   | .within lo hi, some a =>
+      if constIn a lo hi then .assign w x a else
       .ite 0 ⟨a.sv, a.c - hi⟩ noSB noSB
         (.ite 0 ⟨vsmul (-1) a.sv, lo - a.c⟩ noSB noSB (.assign w x a) (.havocC w x (rangeOf x lo hi)))
         (.havocC w x (rangeOf x lo hi))

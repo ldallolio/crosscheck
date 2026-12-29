@@ -5602,6 +5602,9 @@ std::optional<cert::PExp> Analyzer::certValueFor(CertCtx& cc, std::size_t x, con
 std::optional<Analyzer::CertPiece> Analyzer::certStore(CertCtx& cc, std::uint64_t w, std::size_t x,
                                                       const std::optional<cert::PExp>& a,
                                                       const cert::Assn& pre) {
+  auto constIn = [&](std::int64_t l, std::int64_t h) {  // a constant of the type (Lean `constIn`): no test
+    return std::all_of(a->sv.begin(), a->sv.end(), [](std::int64_t v) { return v == 0; }) && l <= a->c && a->c <= h;
+  };
   if (const auto nr = cc.narrow.find(x); nr != cc.narrow.end()) {
     const auto [lo, hi] = nr->second;
     auto some = [&, lo = lo, hi = hi](const Assn& p) -> std::optional<CertPiece> {  // some value of the type
@@ -5617,6 +5620,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certStore(CertCtx& cc, std::uint64_
       return CertPiece{weaken(frame, *pc, w, post, identityCerts(post), mk(n)), post, w};
     };
     if (!a) return some(pre);
+    if (constIn(lo, hi)) return certAssign(cc, w, x, a, pre);
     PExp up{a->sv, a->c - hi}, dn{cert::vsmul(-1, a->sv), lo - a->c};
     trimP(up), trimP(dn);
     auto storeF = [&](const Assn& p) { return certAssign(cc, w, x, a, p); };
@@ -5625,6 +5629,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certStore(CertCtx& cc, std::uint64_
   auto uw = cc.uwidth.find(x);
   if (uw == cc.uwidth.end() || !a) return certAssign(cc, w, x, a, pre);
   std::int64_t hi = uw->second >= 63 ? (std::int64_t(1) << 62) : ((std::int64_t(1) << uw->second) - 1);
+  if (constIn(0, hi)) return certAssign(cc, w, x, a, pre);
   PExp up = *a;
   up.c -= hi;                                // a - hi <= 0
   std::optional<PExp> lo = scaleP(*a, -1);   // -a <= 0

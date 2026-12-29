@@ -504,10 +504,14 @@ theorem quiet_storeTy {w x : ℕ} {ty : StoreTy} {a : Option PExp} (hxG : x ∉ 
   · exact quiet_assign hx (ha _ rfl)
   · exact quiet_havoc hx
   · have ip := ha _ rfl
+    split
+    · exact quiet_assign hx ip
     exact quiet_ite (ip.withConst _) (quiet_ite (ip.pscale _) (quiet_assign hx ip) (quiet_havoc hx))
       (quiet_havoc hx)
   · exact quiet_rangeOf hxG hx
   · have ip := ha _ rfl
+    split
+    · exact quiet_assign hx ip
     exact quiet_ite (ip.withConst _) (quiet_ite (ip.smulSv _ _) (quiet_assign hx ip) (quiet_rangeOf hxG hx))
       (quiet_rangeOf hxG hx)
 

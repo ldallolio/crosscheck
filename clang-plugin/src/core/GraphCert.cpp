@@ -477,13 +477,17 @@ NodeP divOf(std::uint64_t w, std::size_t x, int op, const PExp& y, std::int64_t 
 /// Lean `storeTy`.
 NodeP storeU(std::uint64_t w, std::size_t x, std::optional<std::int64_t> hi, std::optional<std::int64_t> lo, const MExp* e) {
   auto a = affine(e);
+  auto constIn = [&](std::int64_t l, std::int64_t h) {  // Lean `constIn`
+    return std::all_of(a->sv.begin(), a->sv.end(), [](std::int64_t v) { return v == 0; }) && l <= a->c && a->c <= h;
+  };
   if (lo) {  // a type of limits `lo`, `hi`: outside them, some value of the type
     auto some = [&] { return nHavocC(w, x, {PExp{unitVec(x), -*hi}, PExp{vsmul(-1, unitVec(x)), *lo}}); };
     if (!a) return some();
+    if (constIn(*lo, *hi)) return nAssign(w, x, *a);
     return nIte(0, PExp{a->sv, a->c - *hi}, nIte(0, PExp{vsmul(-1, a->sv), *lo - a->c}, nAssign(w, x, *a), some()), some());
   }
   if (!a) return nHavoc(w, x);
-  if (!hi) return nAssign(w, x, *a);
+  if (!hi || constIn(0, *hi)) return nAssign(w, x, *a);
   return nIte(0, PExp{a->sv, a->c - *hi}, nIte(0, pscale(-1, *a), nAssign(w, x, *a), nHavoc(w, x)), nHavoc(w, x));
 }
 
