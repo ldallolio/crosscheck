@@ -163,9 +163,10 @@ struct NestShapesScope {
   NestShapesScope& operator=(const NestShapesScope&) = delete;
 };
 /// Graph certificates: while one lives, the search looks only for potentials with these products (factors
-/// that are maxima of several loop terms, `Lin::alts`) and a few of the loops' terms besides.
+/// that are maxima of several loop terms, `Lin::alts`, or logarithms times loop terms) and up to `terms` of
+/// the loops' terms besides.
 struct MaxTermsScope {
-  explicit MaxTermsScope(const std::vector<std::vector<Lin>>& shapes);
+  explicit MaxTermsScope(const std::vector<std::vector<Lin>>& shapes, std::size_t terms = 4);
   ~MaxTermsScope();
   MaxTermsScope(const MaxTermsScope&) = delete;
   MaxTermsScope& operator=(const MaxTermsScope&) = delete;

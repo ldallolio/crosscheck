@@ -1742,9 +1742,11 @@ std::string potString(const Pot& p, const std::vector<std::string>& names,
   for (const auto& [q, fs] : p.po) {
     s += " + ";
     if (q != 1) s += std::to_string(q) + " * ";
-    for (std::size_t j = 0; j < fs.size(); ++j) s += (j ? " * " : "") + std::string("max(0, ") + linString(fs[j], names, ghosts) + [&] {
+    for (std::size_t j = 0; j < fs.size(); ++j) s += (j ? " * " : "") + (fs[j].fn == Lin::Log ? "log" + std::to_string(fs[j].base) + "(" : (fs[j].fn == Lin::Pow ? std::to_string(fs[j].base) + "^" : std::string()) + "max(0, ") +
+      linString(fs[j], names, ghosts) + [&] {
       std::string r;
-      for (const Lin& e : fs[j].alts) r += ", " + linString(e, names, ghosts);
+      for (const Lin& e : fs[j].alts)
+        if (fs[j].fn != Lin::Log || !isOne(e)) r += (fs[j].fn == Lin::Log ? " / " : ", ") + linString(e, names, ghosts);
       return r;
     }() + ")";
   }

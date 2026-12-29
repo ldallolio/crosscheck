@@ -45,6 +45,7 @@ graph_run log logarithmic "" "$@"
 graph_run rng input_ranges "" "$@"
 graph_run str strides "" "$@"
 graph_run mx maxima "" "$@"
+graph_run nlg logproducts "" "$@"
 graph_run arr arrays "" "$@"
 graph_run rec recursion --opt=symbolic "$@"
 accepted=$(grep -c '^ACCEPTED' "$out/result.txt" || true)
@@ -873,6 +874,36 @@ assert n == 2, n
 json.dump(d, open(sys.argv[2], "w"))
 PY
   if "$checker" "$out/g_mx_$m.json" | grep -q '^ACCEPTED'; then echo "maxima.cpp with another $m was accepted"; exit 1; fi
+done
+
+# A logarithm times a loop term (Lean `nlog_checks`): the three nests of logproducts.cpp in n log n. Refused:
+# the product's weight lowered, its logarithm in base 4, the logarithm's place taken by a constant.
+graph_done nlg
+"$checker" "$out/g_nlg.json" >"$out/g_nlg.chk" || { cat "$out/g_nlg.chk"; echo "a graph certificate of logproducts.cpp rejected"; exit 1; }
+for f in levels searches passes; do
+  grep -Eq "^ACCEPTED $f: graph certificate .* bound .* log2\\(max\\(1, [^)]*\\)\\) \\* max\\(0, " "$out/g_nlg.chk" &&
+    ! grep "^ACCEPTED $f:" "$out/g_nlg.chk" | grep -Eq "max\\(0, [^)]*\\) \\* max\\(0, " ||
+    { cat "$out/g_nlg.chk"; echo "$f: no bound in n log n"; exit 1; }
+done
+for m in weight base gone; do
+  python3 - "$out/g_nlg.json" "$out/g_nlg_$m.json" "$m" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+n = 0
+for c in d["certificates"]:
+    for t in c["bound"].get("po", []):
+        if len(t["fs"]) < 2 or not any(isinstance(f, dict) and "log" in f for f in t["fs"]): continue
+        n += 1
+        if sys.argv[3] == "weight": t["q"] -= 1
+        else:
+            for i, f in enumerate(t["fs"]):
+                if "log" in f:
+                    if sys.argv[3] == "base": f["log"] = 4
+                    else: t["fs"][i] = {"sv": [], "lv": [], "c": 1}
+assert n >= 3, n
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  if "$checker" "$out/g_nlg_$m.json" | grep -q '^ACCEPTED'; then echo "logproducts.cpp with another $m was accepted"; exit 1; fi
 done
 
 # Quotients by a variable (Lean `Cell.den`, `QuotRule`, `quotFacts`): the functions of strides.cpp,

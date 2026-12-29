@@ -40,7 +40,7 @@ namespace {
 const ArraysC* gArrays = nullptr;
 Lin substT(const Lin& e, std::size_t x, const PExp& a) {
   Lin r = gArrays ? substA(*gArrays, e, x, a) : subst(e, x, a);
-  r.alts.clear();
+  r.alts.clear(), r.fn = e.fn, r.base = e.base;
   for (const Lin& f : e.alts) r.alts.push_back(substT(f, x, a));  // (a maximum: every form)
   return r;
 }
@@ -818,7 +818,7 @@ thread_local bool gConstOver = false;             ///< graph, the last stage: th
 thread_local bool gLoopConsts = false;            ///< graph, the refinement for precision: loop terms kept by constant
 thread_local bool gDominance = false;             ///< graph, the second refinement: payment by larger terms (`DominanceScope`)
 thread_local bool gMaxShapes = false;  ///< graph: potentials with maxima of loop terms only (`MaxTermsScope`)
-constexpr std::size_t kMaxModeTerms = 4;  ///< the loops' terms that search has besides
+thread_local std::size_t gMaxModeTerms = 4;  ///< the loops' terms that search has besides
 thread_local const std::vector<std::vector<Lin>>* gNestShapes = nullptr;  ///< graph: products of summed loop counts (`NestShapesScope`)
 thread_local const std::vector<LogQuot>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
 thread_local double gMargin = 0;                  ///< `refitQ`: room for rounding in every comparison
@@ -1438,7 +1438,7 @@ constexpr std::size_t kInteriorVars = 300000;
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
 std::pair<std::int64_t, Lin> primitive(const Lin& e) {
-  if (!e.alts.empty()) return {1, e};
+  if (!e.alts.empty() || e.fn != Lin::Max) return {1, e};
   std::int64_t g = 0;
   for (std::int64_t v : e.sv) g = std::gcd(g, v < 0 ? -v : v);
   for (std::int64_t v : e.lv) g = std::gcd(g, v < 0 ? -v : v);
@@ -1616,6 +1616,12 @@ BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const
     double v = static_cast<double>(f.c);
     for (std::size_t i = 0; i < f.sv.size(); ++i) v += static_cast<double>(f.sv[i]) * (i < xs.size() ? xs[i] : 0.0);
     for (std::size_t j = 0; j < f.lv.size(); ++j) v += static_cast<double>(f.lv[j]) * (j < gs.size() ? gs[j] : 0.0);
+    if (f.fn != Lin::Max) {  // a power, a logarithm
+      if (f.fn == Lin::Pow) return std::pow(static_cast<double>(f.base), std::max(0.0, v));
+      double q = std::floor(std::max(0.0, v) / std::max(1.0, evalF(f.alts.at(0), xs, gs))), k = 0;
+      for (; q >= static_cast<double>(f.base); q = std::floor(q / static_cast<double>(f.base))) ++k;
+      return k;
+    }
     for (const Lin& g : f.alts) v = std::max(v, evalF(g, xs, gs));
     return std::max(0.0, v);
   };
@@ -5478,7 +5484,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
   if (gMaxShapes) {
     std::string mwhy = "not for arrays, frames or recursion";
     if (!gArrays && !rec && b.frames.empty() && !gFixedSlots)
-      for (const std::size_t more : {std::size_t{0}, kMaxModeTerms}) {
+      for (const std::size_t more : {std::size_t{0}, gMaxModeTerms}) {
         std::vector<Lin> some(base.begin(), base.begin() + static_cast<std::ptrdiff_t>(std::min(more, base.size())));
         std::uint64_t sc = 1;
         std::optional<std::vector<Pot>> r = refit(b, A0, Bz, known, some, {}, 0, &mwhy, false, &P0, &sc);
@@ -6422,7 +6428,9 @@ SignSplitScope::~SignSplitScope() { gSignSplit = SignSplit::Retry; }
 LoopConstsScope::~LoopConstsScope() { gLoopConsts = false; }
 NestShapesScope::NestShapesScope(const std::vector<std::vector<Lin>>& shapes) { gNestShapes = &shapes; }
 NestShapesScope::~NestShapesScope() { gNestShapes = nullptr; }
-MaxTermsScope::MaxTermsScope(const std::vector<std::vector<Lin>>& shapes) : old(gNestShapes) { gNestShapes = &shapes, gMaxShapes = true; }
+MaxTermsScope::MaxTermsScope(const std::vector<std::vector<Lin>>& shapes, std::size_t terms) : old(gNestShapes) {
+  gNestShapes = &shapes, gMaxShapes = true, gMaxModeTerms = terms;
+}
 MaxTermsScope::~MaxTermsScope() { gNestShapes = old, gMaxShapes = false; }
 LogTermsScope::LogTermsScope(const std::vector<LogQuot>& terms) { gLogTerms = &terms; }
 LogTermsScope::~LogTermsScope() { gLogTerms = nullptr; }
@@ -6629,7 +6637,12 @@ std::optional<long double> potAt(const Pot& p, long double v, const std::vector<
     long double t = static_cast<long double>(q);
     for (const Lin& e : ls) {
       long double v = std::max<long double>(0, lin(e));
-      for (const Lin& f : e.alts) v = std::max(v, lin(f));
+      if (e.fn == Lin::Pow) v = std::pow(static_cast<long double>(e.base), v);
+      else if (e.fn == Lin::Log) {
+        long double q = std::floor(v / std::max<long double>(1, lin(e.alts.at(0))));
+        for (v = 0; q >= static_cast<long double>(e.base); q = std::floor(q / static_cast<long double>(e.base))) ++v;
+      } else
+        for (const Lin& f : e.alts) v = std::max(v, lin(f));
       t *= v;
     }
     r += t;

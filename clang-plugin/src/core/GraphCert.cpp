@@ -1102,6 +1102,7 @@ std::string boundText(const Pot& p, std::uint64_t scale) {
   for (const auto& [q, ls] : p.po) {
     s += " + " + std::to_string(q);
     for (const Lin& e : ls) {
+      if (e.fn != Lin::Max) s += (e.fn == Lin::Log ? "log" : "pow") + std::to_string(e.base);
       s += lin(e);
       for (const Lin& f : e.alts) s += "|" + lin(f);
     }
@@ -1157,6 +1158,8 @@ std::optional<std::int64_t> supLin(const Assn& p, const Lin& e) {
 
 constexpr std::size_t kMaxNodes = 40;   ///< the largest graph searched for maxima of loop terms
 constexpr std::size_t kMaxForms = 4;    ///< the loop terms whose maxima, two by two, are tried
+constexpr std::size_t kLogFactors = 4;  ///< the logarithms, and the loop terms, whose products are tried
+constexpr std::size_t kGapFactors = 8;
 constexpr std::size_t kQuotNodes = 40;  ///< the largest graph given logarithms of quotients
 
 
@@ -4212,10 +4215,57 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       }
     return r0;
   };
+  // A bound with products where a loop divides or multiplies a value by a constant: again with a
+  // logarithm times a loop term (`n log n`: each of the logarithmically many rounds costs `n`, or each of
+  // `n` rounds a logarithm), kept when lower
+  auto withLogProducts = [&](std::optional<GraphCertResult> r0) -> std::optional<GraphCertResult> {
+    static const bool off = std::getenv("CROSSCHECK_NO_LOG_PRODUCTS") != nullptr;
+    if (off || !r0 || logTerms.empty() || N > kMaxNodes || rec || !hasProducts(*r0) || searchClockStops() != stops0) return r0;
+    auto trim = [](Lin t) {
+      while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+      return t;
+    };
+    auto put = [](std::vector<Lin>& v, Lin t, std::size_t most) {
+      if (!t.sv.empty() && v.size() < most && std::find(v.begin(), v.end(), t) == v.end()) v.push_back(std::move(t));
+    };
+    // the logarithms and the loop terms, also with the values the program assigns (at the entry of an inner
+    // loop: `log2 n` after `j = n`, `n` after `j = 0`)
+    std::vector<Lin> logs, gaps;
+    auto logOf = [&](const Lin& e, const Lin& d, std::int64_t base) {
+      Lin f = trim(e);
+      f.fn = Lin::Log, f.base = base, f.alts = {trim(d)};
+      return f;
+    };
+    for (const LogQuot& l : logTerms) put(logs, logOf(l.first, l.second, l.base), kLogFactors);
+    for (const Lin& t : loopTerms) put(gaps, trim(t), kGapFactors);
+    {
+      const std::vector<Lin> logs0 = logs, gaps0 = gaps;
+      for (const GEdgeC& e : gb.es) {
+        if (e.cmd->kind != Node::Assign || !reached[e.src] || coeff(e.cmd->a.sv, e.cmd->x) != 0) continue;
+        for (const Lin& l : logs0)
+          if (coeff(l.sv, e.cmd->x) != 0 || coeff(l.alts[0].sv, e.cmd->x) != 0)
+            put(logs, logOf(subst(Lin{l.sv, l.lv, l.c}, e.cmd->x, e.cmd->a), subst(l.alts[0], e.cmd->x, e.cmd->a), l.base), kLogFactors);
+        for (const Lin& t : gaps0)
+          if (coeff(t.sv, e.cmd->x) != 0) put(gaps, trim(subst(t, e.cmd->x, e.cmd->a)), kGapFactors);
+      }
+    }
+    std::vector<std::vector<Lin>> shapes;
+    for (const Lin& l : logs) {
+      shapes.push_back({l});
+      for (const Lin& t : gaps) shapes.push_back({l, t});
+    }
+    MaxTermsScope scope(shapes, kGapFactors);
+    std::string w;
+    std::optional<GraphCertResult> r = attempt(none, w, true);
+    const bool lower = r && betterThan(*r0, *r);
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "[graph] %zu logarithms times %zu loop terms: %s\n", logs.size(), gaps.size(), !r ? w.c_str() : lower ? "kept" : "not lower");
+    return lower ? std::move(r) : std::move(r0);
+  };
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)
-  if (auto r = attempt(none, w0, withPairs != 0)) return withMaxima(withLargePairs(withLinear(withVariableFalls(refine(std::move(*r))))));
+  if (auto r = attempt(none, w0, withPairs != 0)) return withLogProducts(withMaxima(withLargePairs(withLinear(withVariableFalls(refine(std::move(*r)))))));
   // the retry with size terms: the first attempt only (on functions that fail, the later ones cost)
   if (gSizeTerms) return fail(w0);
   if (pairsUseless) break;
