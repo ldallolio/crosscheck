@@ -20,7 +20,19 @@ struct PPotC {
   std::vector<std::pair<std::uint64_t, std::vector<Lin>>> ts;
 };
 
-/// A potential without exponential terms as a polynomial potential (Lean `QPot.toPP`), its
+constexpr std::uint64_t kLgShift = 30;   ///< the largest power tried in comparisons of logarithms
+constexpr std::int64_t kLgDenShift = 3;  ///< the same on their denominators
+/// `base^k`, none above `2^31`.
+std::optional<std::int64_t> powOf(std::int64_t base, std::int64_t k);
+/// `ka a + kc c + k`.
+Lin lgComb(const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k);
+/// The proofs of a rule about two logarithms (Lean `FnRule.lgDown`, `lgUp`), those of `x / dx` and `y / dy`.
+std::optional<FnRuleC> lgDown(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
+                              std::int64_t b, std::int64_t base);
+std::optional<FnRuleC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
+                            std::int64_t base);
+
+/// A potential as a polynomial in its factors (Lean `QPot.toPP`), its
 /// multipliers `mults`: the base, the multiplied parts, the products, the polynomial terms.
 PPotC toPP(const std::vector<Lin>& mults, const Pot& A);
 

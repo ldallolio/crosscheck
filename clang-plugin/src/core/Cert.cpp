@@ -1652,86 +1652,64 @@ std::string unusedTree() { return "{\"leaf\":{\"n\":1,\"cs\":[]}}"; }
 std::string treeOr(const std::shared_ptr<const CaseTreeC>& t) { return t ? caseTree(*t) : unusedTree(); }
 
 std::string pc(const QCert& c) {
-  // the comparisons of logarithmic terms, if any, then the rest
-  std::string lg;
-  if (!c.lg.empty()) {
-    lg = ",\"lg\":[";
-    for (std::size_t i = 0; i < c.lg.size(); ++i) {
-      const LgCertC& g = c.lg[i];
-      lg += i ? "," : "";
-      switch (g.kind) {
-        case LgCertC::Up:
-          lg += "{\"up\":" + fk(g.c1) + ",\"k\":" + std::to_string(g.k) + (g.d1 ? ",\"d\":" + fk(*g.d1) : "") + "}";
-          break;
-        case LgCertC::Down:
-          lg += "{\"down\":[" + fk(g.c1) + "," + fk(g.c2) + "],\"k\":" + std::to_string(g.k);
-          if (g.b) lg += ",\"b\":" + std::to_string(g.b);
-          if (g.d1 && g.d2) lg += ",\"d\":[" + fk(*g.d1) + "," + fk(*g.d2) + "]";
-          if (g.cy) lg += ",\"y\":" + fk(*g.cy);
-          lg += "}";
-          break;
-        case LgCertC::Bound: lg += "{\"bound\":" + fk(g.c1) + ",\"m\":" + std::to_string(g.k) + "}"; break;
-      }
-    }
-    lg += "]";
+  if (!c.poly) return "{\"poly\":" + unusedTree() + "}";
+  std::string r;
+  for (const FnRuleC& g : c.poly->rules) {
+    static const char* const names[] = {"powLe", "powUb", "lgUp", "lgDown", "lgUb"};
+    const bool two = g.kind == FnRuleC::PowLe || g.kind == FnRuleC::LgUp || g.kind == FnRuleC::LgDown;
+    r += (r.empty() ? "" : ",") + std::string("{\"rule\":\"") + names[g.kind] + "\",\"i\":" + std::to_string(g.i);
+    if (two) r += ",\"j\":" + std::to_string(g.j);
+    r += ",\"k\":" + std::to_string(g.k) + ",\"c\":" + fk(g.c1);
+    if (g.kind == FnRuleC::PowLe || g.kind == FnRuleC::LgDown) r += ",\"c2\":" + fk(g.c2);
+    if (g.b) r += ",\"b\":" + std::to_string(g.b);
+    if (g.kind == FnRuleC::LgUp && g.d1) r += ",\"d\":" + fk(*g.d1);
+    if (g.kind == FnRuleC::LgDown && g.d1 && g.d2) r += ",\"d\":[" + fk(*g.d1) + "," + fk(*g.d2) + "]";
+    if (g.cy) r += ",\"y\":" + fk(*g.cy);
+    r += "}";
   }
-  if (c.poly) return "{\"poly\":" + caseTree(*c.poly) + lg + "}";
-  if (c.ex.empty()) return "{\"poly\":" + treeOr(c.base) + lg + "}";
-  std::string x;
-  for (std::size_t i = 0; i < c.ex.size(); ++i) {
-    const ExCert& t = c.ex[i];
-    x += i ? "," : "";
-    if (t.cmp)
-      x += std::string("{\"cmp\":{\"step\":") + (t.step ? "true" : "false") + ",\"e\":" + fk(t.ce) +
-           ",\"one\":" + fk(t.one) + ",\"p\":" + treeOr(t.p) + "}}";
-    else
-      x += std::string("{\"split\":{\"a\":") + (t.relA ? "true" : "false") + ",\"b\":" +
-           (t.relB ? "{\"E\":" + std::to_string(t.relB->first) + ",\"f\":" + fk(t.relB->second) + "}" : "null") +
-           "}}";
-  }
-  return "{\"base\":" + treeOr(c.base) + ",\"ex\":[" + x + "]" + lg + "}";
+  return "{\"poly\":" + caseTree(*c.poly) + (r.empty() ? "" : ",\"rules\":[" + r + "]") + "}";
 }
 }  // namespace
+
+std::vector<std::pair<std::uint64_t, std::vector<Lin>>> termsOf(const Pot& p) {
+  auto r = p.po;
+  for (const ExpTerm& t : p.ex) {
+    Lin b{t.e.sv, t.e.lv, t.e.c};
+    b.fn = Lin::Pow, b.base = static_cast<std::int64_t>(t.b);
+    if (t.pk) r.push_back({t.pk, {b}});
+    for (const Lin& e : t.pes) r.push_back({1, {b, e}});
+  }
+  for (const LgTermC& t : p.lg) {
+    Lin f{t.e.sv, t.e.lv, t.e.c};
+    f.fn = Lin::Log, f.base = t.base, f.alts = {t.d};
+    r.push_back({t.q, {f}});
+  }
+  return r;
+}
 
 static std::string potj(const Pot& p) {
   std::string s = "{\"k\":" + std::to_string(p.k) + ",\"es\":[";
   for (std::size_t i = 0; i < p.es.size(); ++i) s += (i ? "," : "") + lin(p.es[i]);
   s += "]";
-  if (!p.ex.empty()) {
-    s += ",\"ex\":[";
-    for (std::size_t i = 0; i < p.ex.size(); ++i) {
-      const ExpTerm& t = p.ex[i];
-      s += std::string(i ? "," : "") + "{\"b\":" + std::to_string(t.b) + ",\"e\":" + lin(t.e) + ",\"p\":{\"k\":" +
-           std::to_string(t.pk) + ",\"es\":[";
-      for (std::size_t j = 0; j < t.pes.size(); ++j) s += (j ? "," : "") + lin(t.pes[j]);
-      s += "]}}";
-    }
-    s += "]";
+  // the terms, in the order of `toPP`: products, then the powers', then the logarithms
+  auto factor = [&](const Lin& f) {
+    const Lin e{f.sv, f.lv, f.c};
+    if (f.fn == Lin::Pow) return "{\"pow\":" + std::to_string(f.base) + ",\"e\":" + lin(e) + "}";
+    if (f.fn == Lin::Log)
+      return "{\"log\":" + std::to_string(f.base) + ",\"e\":" + lin(e) +
+             (isOne(f.alts.at(0)) ? std::string() : ",\"d\":" + lin(trimLin(f.alts[0]))) + "}";
+    if (f.alts.empty()) return lin(f);
+    std::string r = "[" + lin(e);
+    for (const Lin& g : f.alts) r += "," + lin(g);
+    return r + "]";
+  };
+  std::string po;
+  for (const auto& [q, fs] : termsOf(p)) {
+    po += (po.empty() ? "{\"q\":" : ",{\"q\":") + std::to_string(q) + ",\"fs\":[";
+    for (std::size_t j = 0; j < fs.size(); ++j) po += (j ? "," : "") + factor(fs[j]);
+    po += "]}";
   }
-  if (!p.po.empty()) {
-    // a factor: its form, or the array of the forms of a maximum
-    auto factor = [&](const Lin& f) {
-      if (f.alts.empty()) return lin(f);
-      std::string r = "[" + lin(Lin{f.sv, f.lv, f.c});
-      for (const Lin& e : f.alts) r += "," + lin(e);
-      return r + "]";
-    };
-    s += ",\"po\":[";
-    for (std::size_t i = 0; i < p.po.size(); ++i) {
-      s += std::string(i ? "," : "") + "{\"q\":" + std::to_string(p.po[i].first) + ",\"fs\":[";
-      for (std::size_t j = 0; j < p.po[i].second.size(); ++j) s += (j ? "," : "") + factor(p.po[i].second[j]);
-      s += "]}";
-    }
-    s += "]";
-  }
-  if (!p.lg.empty()) {
-    s += ",\"lg\":[";
-    for (std::size_t i = 0; i < p.lg.size(); ++i)
-      s += std::string(i ? "," : "") + "{\"q\":" + std::to_string(p.lg[i].q) + ",\"e\":" + lin(p.lg[i].e) +
-           (isOne(p.lg[i].d) ? std::string() : ",\"d\":" + lin(trimLin(p.lg[i].d))) +
-           (p.lg[i].base == 2 ? std::string() : ",\"base\":" + std::to_string(p.lg[i].base)) + "}";
-    s += "]";
-  }
+  if (!po.empty()) s += ",\"po\":[" + po + "]";
   return s + "}";
 }
 

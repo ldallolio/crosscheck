@@ -90,16 +90,7 @@ struct RecCtxC {
   std::vector<std::uint64_t> capLg;
 };
 
-/// The logarithmic terms of `B` against those of `A` at the same position, each by one of the
-/// checker's rules under `P` (Lean `lgLe`): the certificates, what they free on `A`'s side and what
-/// they cost on `B`'s; none if a term has no rule.
-struct LgCmp {
-  std::vector<LgCertC> certs;
-  std::uint64_t gain = 0, cost = 0;
-};
-std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<LgTermC>& B, const std::vector<LgTermC>& A);
-/// A certificate of `w + B <= A` for potentials without exponential terms (Lean `qLe`): the
-/// logarithmic terms by `lgCompare`, the rest as polynomials.
+/// A certificate of `w + B <= A` (Lean `qLe`), if one is found.
 std::optional<QCert> potLeCert(const Assn& P, std::uint64_t w, Pot B, Pot A);
 
 std::optional<PotResult> synthesizePotentials(const Node& body, const Assn& pre, const Assn& post,

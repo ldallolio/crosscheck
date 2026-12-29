@@ -74,9 +74,20 @@ Poly constant(__int128 c) {
 Poly var(std::size_t code) { return Poly{{{code}, 1}}; }
 
 /// Lean `Lin.toPoly`.
+/// While a comparison with powers or logarithms is proved, its atoms are also variables of the linear
+/// expressions: the atom `j` is the program variable `gFnVar0 + j` (never written: those of the
+/// certificate are the polynomials' atoms).
+constexpr std::size_t kNoFn = static_cast<std::size_t>(-1);
+thread_local std::size_t gFnVar0 = kNoFn;
+struct FnVarScope {
+  std::size_t old = gFnVar0;
+  explicit FnVarScope(std::size_t v) { gFnVar0 = v; }
+  ~FnVarScope() { gFnVar0 = old; }
+};
+
 Poly linPoly(const Lin& e) {
   Poly p;
-  for (std::size_t i = 0; i < e.sv.size(); ++i) addTo(p, {progCode(i)}, e.sv[i]);
+  for (std::size_t i = 0; i < e.sv.size(); ++i) addTo(p, {(i >= gFnVar0 ? atomCode(i - gFnVar0) : progCode(i))}, e.sv[i]);
   for (std::size_t i = 0; i < e.lv.size(); ++i) addTo(p, {logCode(i)}, e.lv[i]);
   addTo(p, {}, e.c);
   return p;
@@ -99,6 +110,7 @@ Lin diffOf(const Lin& e, const Lin& g) {
 /// What a comparison decides of a factor: the sign of each form, then which of two is larger.
 void addSigns(const Lin& f, const std::function<void(const Lin&)>& add) {
   const std::vector<Lin> fs = formsOf(f);
+  if (f.fn != Lin::Max) return;  // (a power or a logarithm is an atom)
   for (const Lin& e : fs) add(e);
   for (std::size_t i = 0; i < fs.size(); ++i)
     for (std::size_t j = i + 1; j < fs.size(); ++j) add(diffOf(fs[i], fs[j]));
@@ -135,28 +147,6 @@ std::vector<std::size_t> quotVars() {
 /// Large product programs (`gWide`, or quotients).
 bool wideProofs() { return gWide || !quotVars().empty(); }
 
-/// Lean `caseFacts`: the premises (`-p` for `p <= 0`), the signs, the atoms' facts.
-std::vector<Poly> caseFacts(const Assn& P, const Dec& dec, const std::vector<Lin>& aFactors) {
-  std::vector<Poly> fs;
-  for (const Lin& p : P) fs.push_back(linPoly(negLin(p)));
-  for (const auto& [e, b] : dec) fs.push_back(linPoly(b ? e : negLin(e)));
-  for (std::size_t j = 0; j < aFactors.size(); ++j) {
-    fs.push_back(var(atomCode(j)));
-    for (const Lin& e : formsOf(aFactors[j])) fs.push_back(add(var(atomCode(j)), linPoly(e), -1));
-  }
-  // Lean `quotFacts`: `q >= 0` for each quotient, then `e - q d >= 0` for those whose numerator is
-  // decided nonnegative
-  for (std::size_t q : quotVars()) fs.push_back(var(progCode(q)));
-  if (const ArraysC* ac = currentArrays())
-    for (const CellC& c : ac->cells) {
-      if (c.arr != kQuotArr) continue;
-      const Lin e{c.idx.sv, {}, c.idx.c};
-      if (std::any_of(dec.begin(), dec.end(), [&](const auto& d) { return d.second && d.first.sv == e.sv && d.first.lv.empty() && d.first.c == e.c; }))
-        fs.push_back(add(linPoly(e), mul(var(progCode(c.code)), linPoly(Lin{c.den.sv, {}, c.den.c})), -1));
-    }
-  return fs;
-}
-
 /// The numerators of the quotients that the factors `order` mention, to be decided too (`caseFacts`).
 void addNumerators(std::vector<Lin>& order) {
   const ArraysC* ac = currentArrays();
@@ -169,15 +159,6 @@ void addNumerators(std::vector<Lin>& order) {
     const Lin e{c.idx.sv, {}, c.idx.c};
     if (used && std::none_of(order.begin(), order.end(), [&](const Lin& o) { return sameLin(o, e); })) order.push_back(e);
   }
-}
-
-/// The premises of a case as `p <= 0` (for Farkas certificates): the premises, the signs, and the
-/// quotients' (`-q <= 0`).
-Assn casePremises(const Assn& P, const Dec& dec) {
-  Assn q = P;
-  for (const auto& [e, b] : dec) q.push_back(b ? negLin(e) : e);
-  for (std::size_t v : quotVars()) q.push_back(Lin{vsmul(-1, unitVec(v)), {}, 0});
-  return q;
 }
 
 /// Lean `lookup`: the first sign decided for `e`.
@@ -229,14 +210,6 @@ std::optional<std::pair<Lin, std::size_t>> positiveForm(const Dec& dec, const Li
     if (posFact(dec, fs[i])) return std::make_pair(fs[i], i);
   return std::nullopt;
 }
-/// Where the facts of the atom `j` start, after those of the atoms before it (`caseFacts`: `t >= 0`, then
-/// `t - e >= 0` for each form).
-std::size_t atomOffset(const std::vector<Lin>& aFactors, std::size_t j) {
-  std::size_t n = 0;
-  for (std::size_t i = 0; i < j; ++i) n += 2 + aFactors[i].alts.size();
-  return n;
-}
-
 /// `sum c * product of facts`, the products as lists of indices.
 Poly combination(const std::vector<Poly>& facts, const std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>>& cs) {
   Poly r;
@@ -253,21 +226,221 @@ struct Ctx {
   std::uint64_t w;
   const PPotC& B;
   const PPotC& A;
-  std::vector<Lin> aFactors;  // the factors of `A`, in order (atom `j` is `max(0, aFactors[j])`)
+  /// Lean `atomsOf`: the factors of `A` in order, then the powers and logarithms of `B`; `first`: the first
+  /// place of the same factor (Lean `atomIdx`), whose variable stands for it.
+  std::vector<Lin> atoms;
+  std::vector<std::size_t> first;
+  std::vector<FnRuleC> rules;  ///< facts about the powers and logarithms, and what they say (at least 0)
+  std::vector<Lin> ruleFacts;
   std::size_t leaves = 0;
   std::string why;
   std::optional<Lin> rest;  // the last leaf's rest, when linear
 };
 
-/// The index among the facts (`caseFacts`) of the premise `i` of a case (`casePremises`): the
-/// quotients' come after the atoms.
+/// Lean `Fac.same`.
+bool sameFac(const Lin& a, const Lin& b) {
+  if (a.fn != b.fn || a.fn == Lin::Max) return a == b;
+  return a.base == b.base && trimLin(Lin{a.sv, a.lv, a.c}) == trimLin(Lin{b.sv, b.lv, b.c}) &&
+         (a.fn == Lin::Pow || sameDen(a.alts.at(0), b.alts.at(0)));
+}
+/// The atom `j` as a linear expression, `a t_j + c`.
+Lin atomLin(std::size_t j, std::int64_t a = 1, std::int64_t c = 0) {
+  Lin e;
+  e.sv.assign(gFnVar0 + j + 1, 0);
+  e.sv.back() = a, e.c = c;
+  return e;
+}
+/// The number of facts of an atom (Lean `atomFact`): `t >= 0`; `t - e >= 0` for each form of a maximum;
+/// `t - 1 >= 0` for a power.
+std::size_t atomSize(const Lin& f) { return f.fn == Lin::Max ? 2 + f.alts.size() : f.fn == Lin::Pow ? 2 : 1; }
+/// Where the facts of the atom `j` start, after those of the atoms before it.
+std::size_t atomOffset(const Ctx& cx, std::size_t j) {
+  std::size_t n = 0;
+  for (std::size_t i = 0; i < j; ++i) n += atomSize(cx.atoms[i]);
+  return n;
+}
+std::size_t atomsEnd(const Ctx& cx) { return atomOffset(cx, cx.atoms.size()); }
+/// The atom of a power or logarithm of the comparison.
+std::size_t atomOf(const Ctx& cx, const Lin& f) {
+  for (std::size_t i = 0; i < cx.atoms.size(); ++i)
+    if (sameFac(cx.atoms[i], f)) return i;
+  return cx.atoms.size();
+}
+
+/// Lean `quotFacts`: `q >= 0` for each quotient, then `e - q d >= 0` for those whose numerator is decided
+/// nonnegative.
+std::vector<Poly> quotFacts(const Dec& dec) {
+  std::vector<Poly> fs;
+  for (std::size_t q : quotVars()) fs.push_back(var(progCode(q)));
+  if (const ArraysC* ac = currentArrays())
+    for (const CellC& c : ac->cells) {
+      if (c.arr != kQuotArr) continue;
+      const Lin e{c.idx.sv, {}, c.idx.c};
+      if (std::any_of(dec.begin(), dec.end(), [&](const auto& d) { return d.second && d.first.sv == e.sv && d.first.lv.empty() && d.first.c == e.c; }))
+        fs.push_back(add(linPoly(e), mul(var(progCode(c.code)), linPoly(Lin{c.den.sv, {}, c.den.c})), -1));
+    }
+  return fs;
+}
+
+/// Lean `caseFacts`: the premises (`-p` for `p <= 0`), the signs, the atoms' facts, the quotients', those
+/// of the rules.
+std::vector<Poly> caseFacts(const Ctx& cx, const Dec& dec) {
+  std::vector<Poly> fs;
+  for (const Lin& p : cx.P) fs.push_back(linPoly(negLin(p)));
+  for (const auto& [e, b] : dec) fs.push_back(linPoly(b ? e : negLin(e)));
+  for (std::size_t j = 0; j < cx.atoms.size(); ++j) {
+    fs.push_back(var(atomCode(j)));
+    if (cx.atoms[j].fn == Lin::Max)
+      for (const Lin& e : formsOf(cx.atoms[j])) fs.push_back(add(var(atomCode(j)), linPoly(e), -1));
+    else if (cx.atoms[j].fn == Lin::Pow)
+      fs.push_back(add(var(atomCode(j)), constant(1), -1));
+  }
+  for (Poly& p : quotFacts(dec)) fs.push_back(std::move(p));
+  for (const Lin& f : cx.ruleFacts) fs.push_back(linPoly(f));
+  return fs;
+}
+
+/// The premises of a case as `p <= 0` (for Farkas certificates): the premises, the signs, the quotients'
+/// (`-q <= 0`), then the powers' and logarithms' (`-t <= 0`, `1 - t <= 0` for a power) and the rules'.
+Assn casePremises(const Ctx& cx, const Dec& dec) {
+  Assn q = cx.P;
+  for (const auto& [e, b] : dec) q.push_back(b ? negLin(e) : e);
+  for (std::size_t v : quotVars()) q.push_back(Lin{vsmul(-1, unitVec(v)), {}, 0});
+  for (std::size_t j = 0; j < cx.atoms.size(); ++j)
+    if (cx.atoms[j].fn != Lin::Max && cx.first[j] == j) {
+      q.push_back(atomLin(j, -1));
+      if (cx.atoms[j].fn == Lin::Pow) q.push_back(atomLin(j, -1, 1));
+    }
+  for (const Lin& f : cx.ruleFacts) q.push_back(negLin(f));
+  return q;
+}
+/// The index among the facts (`caseFacts`) of the premise `i` of a case (`casePremises`).
 std::size_t factOf(const Ctx& cx, const Dec& dec, std::size_t i) {
-  return i < cx.P.size() + dec.size() ? i : i + atomOffset(cx.aFactors, cx.aFactors.size());
+  const std::size_t n = cx.P.size() + dec.size(), nq = quotVars().size();
+  if (i < n) return i;
+  i -= n;
+  if (i < nq) return n + atomsEnd(cx) + i;
+  i -= nq;
+  for (std::size_t j = 0; j < cx.atoms.size(); ++j)
+    if (cx.atoms[j].fn != Lin::Max && cx.first[j] == j) {
+      if (i < atomSize(cx.atoms[j])) return n + atomOffset(cx, j) + i;
+      i -= atomSize(cx.atoms[j]);
+    }
+  return n + atomsEnd(cx) + quotFacts(dec).size() + i;
+}
+
+/// `factorValue` for every factor: a power or a logarithm is its atom.
+FacVal valueOf(const Ctx& cx, const Dec& dec, const Lin& f) {
+  if (f.fn == Lin::Max) return factorValue(dec, f);
+  return {FacVal::Form, atomLin(atomOf(cx, f)), 0};
+}
+/// Of a factor: a value known to be at least 0, its place among the forms, and the index of that fact.
+struct PosVal {
+  Lin e;
+  std::size_t at = 0, fact = 0;
+};
+std::optional<PosVal> positiveOf(const Ctx& cx, const Dec& dec, const Lin& f) {
+  if (f.fn != Lin::Max) {
+    const std::size_t j = atomOf(cx, f);
+    return PosVal{atomLin(j), 0, cx.P.size() + dec.size() + atomOffset(cx, j)};
+  }
+  const auto v = positiveForm(dec, f);
+  if (!v) return std::nullopt;
+  const auto i = posFact(dec, v->first);
+  if (!i) return std::nullopt;
+  return PosVal{v->first, v->second, cx.P.size() + *i};
+}
+
+/// The atoms of a comparison, and what is known of its powers and logarithms: of each one of `B` that `A`
+/// has not, against each one of `A` of the same base, and its largest value under the premises.
+void setAtoms(Ctx& cx) {
+  for (const auto& t : cx.A.ts) cx.atoms.insert(cx.atoms.end(), t.second.begin(), t.second.end());
+  const std::size_t nA = cx.atoms.size();
+  for (const auto& t : cx.B.ts)
+    for (const Lin& f : t.second)
+      if (f.fn != Lin::Max) cx.atoms.push_back(f);
+  for (std::size_t j = 0; j < cx.atoms.size(); ++j) cx.first.push_back(atomOf(cx, cx.atoms[j]));
+  auto rule = [&](FnRuleC g, std::size_t i, std::size_t j, Lin fact) {
+    g.i = i, g.j = j;
+    cx.rules.push_back(std::move(g)), cx.ruleFacts.push_back(std::move(fact));
+  };
+  auto diff = [&](std::size_t j, std::size_t i, std::int64_t k, std::int64_t c) {  // t_j - k t_i + c
+    Lin a = atomLin(j), b = atomLin(i, -k, c);
+    return Lin{vadd(a.sv, b.sv), {}, c};
+  };
+  for (std::size_t i = nA; i < cx.atoms.size(); ++i) {
+    if (cx.first[i] != i) continue;
+    const Lin& x = cx.atoms[i];
+    const Lin xe{x.sv, x.lv, x.c};
+    for (std::size_t j = 0; j < nA; ++j) {
+      const Lin& y = cx.atoms[j];
+      if (y.fn != x.fn || y.base != x.base || cx.first[j] != j) continue;
+      const Lin ye{y.sv, y.lv, y.c};
+      if (x.fn == Lin::Log) {
+        std::optional<FnRuleC> g;
+        const std::int64_t bmax = sameDen(x.alts.at(0), y.alts.at(0)) ? 0 : kLgDenShift;
+        for (std::int64_t k = static_cast<std::int64_t>(kLgShift); k >= 1 && !g; --k)
+          for (std::int64_t b = 0; b <= std::min(k, bmax) && !g; ++b) g = lgDown(cx.P, xe, x.alts[0], ye, y.alts[0], k, b, x.base);
+        if (g) {
+          rule(*g, i, j, diff(j, i, 1, -static_cast<std::int64_t>(g->k)));
+          continue;
+        }
+        for (std::int64_t k = 0; k <= static_cast<std::int64_t>(kLgShift) && !g; ++k) g = lgUp(cx.P, xe, x.alts[0], ye, y.alts[0], k, x.base);
+        if (g) rule(*g, i, j, diff(j, i, 1, static_cast<std::int64_t>(g->k)));
+      } else {
+        for (std::int64_t k : {4, 3, 2, 1, 0}) {
+          const std::optional<std::int64_t> p = powOf(x.base, k);
+          if (!p) continue;
+          FnRuleC g;
+          g.kind = FnRuleC::PowLe, g.k = static_cast<std::uint64_t>(k);
+          const std::optional<Farkas> c1 = farkas(cx.P, lgComb(xe, 1, ye, -1, k));
+          const std::optional<Farkas> c2 = k ? farkas(cx.P, lgComb(ye, -1, Lin{}, 0, k)) : std::optional<Farkas>(Farkas{});
+          if (!c1 || !c2) continue;
+          g.c1 = *c1, g.c2 = *c2;
+          rule(g, i, j, diff(j, i, *p, 0));
+          break;
+        }
+      }
+    }
+    const std::optional<std::int64_t> u = supOf(cx.P, xe);
+    if (!u) continue;
+    FnRuleC g;
+    if (x.fn == Lin::Log) {
+      g.kind = FnRuleC::LgUb;
+      for (auto p = powOf(x.base, 1); p && *p <= *u; p = powOf(x.base, static_cast<std::int64_t>(g.k) + 1)) ++g.k;
+      const auto p = powOf(x.base, static_cast<std::int64_t>(g.k) + 1);
+      const auto c = p ? farkas(cx.P, lgComb(xe, 1, Lin{}, 0, 1 - *p)) : std::nullopt;
+      if (c) g.c1 = *c, rule(g, i, 0, atomLin(i, -1, static_cast<std::int64_t>(g.k)));
+    } else {
+      g.kind = FnRuleC::PowUb;
+      g.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *u));
+      const auto p = powOf(x.base, static_cast<std::int64_t>(g.k));
+      const auto c = p ? farkas(cx.P, lgComb(xe, 1, Lin{}, 0, -static_cast<std::int64_t>(g.k))) : std::nullopt;
+      if (c) g.c1 = *c, rule(g, i, 0, atomLin(i, -1, *p));
+    }
+  }
+}
+/// The first variable of the linear expressions that no comparison `w + B <= A` under `P` mentions, for its
+/// atoms; none without powers and logarithms.
+std::size_t fnVar0(const Assn& P, const PPotC& B, const PPotC& A) {
+  std::size_t n = 0;
+  bool any = false;
+  for (const Lin& p : P) n = std::max(n, p.sv.size());
+  for (const PPotC* q : {&B, &A})
+    for (const auto& t : q->ts)
+      for (const Lin& f : t.second) {
+        any = any || f.fn != Lin::Max, n = std::max(n, f.sv.size());
+        for (const Lin& e : f.alts) n = std::max(n, e.sv.size());
+      }
+  for (std::size_t v : quotVars()) n = std::max(n, v + 1);
+  if (const ArraysC* ac = any ? currentArrays() : nullptr)
+    for (const CellC& c : ac->cells) n = std::max({n, c.code + 1, c.idx.sv.size(), c.den.sv.size()});
+  return any ? n : kNoFn;
 }
 
 /// A dead case: a Farkas certificate of `1 <= 0` from the premises gives `n (-1) = sum lambda (-p)`.
 std::shared_ptr<const CaseTreeC> deadLeaf(const Ctx& cx, const Dec& dec) {
-  const Assn q = casePremises(cx.P, dec);
+  const Assn q = casePremises(cx, dec);
   std::optional<Farkas> f = farkas(q, Lin{{}, {}, 1});
   if (!f) return nullptr;
   auto t = std::make_shared<CaseTreeC>();
@@ -280,7 +453,7 @@ std::shared_ptr<const CaseTreeC> deadLeaf(const Ctx& cx, const Dec& dec) {
   }
   if (n < 1) return nullptr;
   t->n = static_cast<std::uint64_t>(n);
-  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  const std::vector<Poly> facts = caseFacts(cx, dec);
   if (combination(facts, t->cs) != constant(-n)) return nullptr;
   return t;
 }
@@ -293,14 +466,14 @@ struct LinCert {
   std::vector<std::pair<std::uint64_t, std::vector<std::size_t>>> cs;
 };
 std::optional<LinCert> linCert(const Ctx& cx, const Dec& dec, const Lin& f) {
-  const Assn q = casePremises(cx.P, dec);
+  const Assn q = casePremises(cx, dec);
   std::optional<Farkas> fk = farkas(q, negLin(f));
   if (!fk || fk->mu == 0) return std::nullopt;
   LinCert c;
   c.n = fk->mu;
   for (std::size_t i = 0; i < fk->lam.size() && i < q.size(); ++i)
     if (fk->lam[i] != 0) c.cs.push_back({fk->lam[i], {factOf(cx, dec, i)}});
-  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  const std::vector<Poly> facts = caseFacts(cx, dec);
   Poly d;  // n f - sum: a constant
   for (const auto& [m, v] : linPoly(f)) addTo(d, m, v * static_cast<__int128>(c.n));
   d = add(d, combination(facts, c.cs), -1);
@@ -330,7 +503,12 @@ std::optional<Lin> polyLin(const Poly& p) {
       continue;
     }
     const std::size_t code = m[0], i = code / 3;
-    if (code % 3 == 2) return std::nullopt;
+    if (code % 3 == 2) {
+      if (gFnVar0 == kNoFn) return std::nullopt;
+      if (e.sv.size() <= gFnVar0 + i) e.sv.resize(gFnVar0 + i + 1, 0);
+      e.sv[gFnVar0 + i] = c;
+      continue;
+    }
     Vec& vv = code % 3 == 0 ? e.sv : e.lv;
     if (vv.size() <= i) vv.resize(i + 1, 0);
     vv[i] = c;
@@ -378,14 +556,14 @@ constexpr std::size_t kGenAdded = 20;
 /// that is every term).
 std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) {
   cx.rest.reset();
-  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  const std::vector<Poly> facts = caseFacts(cx, dec);
   const std::size_t nP = cx.P.size(), nD = dec.size(), atom0 = nP + nD;
   // `B` in this case (Lean `bPoly`)
   Poly bp = constant(static_cast<__int128>(cx.B.k));
   for (const auto& [q, fs] : cx.B.ts) {
     Poly t = constant(static_cast<__int128>(q));
     for (const Lin& f : fs) {
-      const FacVal s = factorValue(dec, f);
+      const FacVal s = valueOf(cx, dec, f);
       if (s.kind == FacVal::Open) return cx.why = "a factor of the smaller potential without a sign", nullptr;
       t = mul(t, s.kind == FacVal::Form ? linPoly(s.e) : Poly{});
     }
@@ -400,8 +578,8 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     for (const auto& [q, fs] : cx.A.ts) {
       Poly p = constant(1);
       for (const Lin& f : fs) {
-        const auto v = positiveForm(dec, f);
-        p = mul(p, linPoly(v ? v->first : f));
+        const auto v = positiveOf(cx, dec, f);
+        p = mul(p, linPoly(v ? v->e : f));
       }
       ex.push_back(std::move(p));
     }
@@ -423,30 +601,29 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
   Poly rest = add(constant(static_cast<__int128>(cx.A.k) - static_cast<__int128>(cx.w)), bp, -1);
   std::size_t pos = 0, term = 0;
   for (const auto& [q, fs] : cx.A.ts) {
-    std::vector<std::optional<std::size_t>> pf;
-    std::vector<std::pair<Lin, std::size_t>> pv;  // the form that stands for each factor
+    std::vector<PosVal> pv;  // the value that stands for each factor
     bool all = use[term++] != 0;
     for (const Lin& f : fs) {
-      const auto v = positiveForm(dec, f);
-      pv.push_back(v ? *v : std::make_pair(f, std::size_t{0}));
-      pf.push_back(v ? posFact(dec, v->first) : std::nullopt);
-      all = all && pf.back();
+      const auto v = positiveOf(cx, dec, f);
+      pv.push_back(v ? *v : PosVal{f, 0, 0});
+      all = all && v;
     }
     if (all) {
       // prod t - prod a = sum_k (prod_{j<k} a_j) (t_k - a_k) (prod_{j>k} t_j)
       for (std::size_t k = 0; k < fs.size(); ++k) {
+        if (fs[k].fn != Lin::Max) continue;  // (its value is its atom)
         std::vector<std::size_t> idx;
-        for (std::size_t j = 0; j < k; ++j) idx.push_back(nP + *pf[j]);
-        idx.push_back(atom0 + atomOffset(cx.aFactors, pos + k) + 1 + pv[k].second);
-        for (std::size_t j = k + 1; j < fs.size(); ++j) idx.push_back(atom0 + atomOffset(cx.aFactors, pos + j));
+        for (std::size_t j = 0; j < k; ++j) idx.push_back(pv[j].fact);
+        idx.push_back(atom0 + atomOffset(cx, cx.first[pos + k]) + 1 + pv[k].at);
+        for (std::size_t j = k + 1; j < fs.size(); ++j) idx.push_back(atom0 + atomOffset(cx, cx.first[pos + j]));
         tele.push_back({q, idx});
       }
       Poly pa = constant(static_cast<__int128>(q));
-      for (const auto& v : pv) pa = mul(pa, linPoly(v.first));
+      for (const auto& v : pv) pa = mul(pa, linPoly(v.e));
       rest = add(rest, pa);
     } else {
       std::vector<std::size_t> idx;
-      for (std::size_t j = 0; j < fs.size(); ++j) idx.push_back(atom0 + atomOffset(cx.aFactors, pos + j));
+      for (std::size_t j = 0; j < fs.size(); ++j) idx.push_back(atom0 + atomOffset(cx, cx.first[pos + j]));
       tele.push_back({q, idx});
     }
     pos += fs.size();
@@ -457,7 +634,7 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     std::size_t at = 0;
     for (const auto& [q, fs] : cx.A.ts) {
       Poly p = constant(static_cast<__int128>(q));
-      for (std::size_t j = 0; j < fs.size(); ++j) p = mul(p, var(atomCode(at + j)));
+      for (std::size_t j = 0; j < fs.size(); ++j) p = mul(p, var(atomCode(cx.first[at + j])));
       ap = add(ap, p);
       at += fs.size();
     }
@@ -495,7 +672,10 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
   // (and the quotients' facts, after the atoms', used as the signs are)
   std::vector<std::size_t> F;
   for (std::size_t i = 0; i < nP + nD; ++i) F.push_back(i);
-  for (std::size_t i = atom0 + atomOffset(cx.aFactors, cx.aFactors.size()); i < facts.size(); ++i) F.push_back(i);
+  for (std::size_t j = 0; j < cx.atoms.size(); ++j)
+    if (cx.atoms[j].fn != Lin::Max && cx.first[j] == j)
+      for (std::size_t i = 0; i < atomSize(cx.atoms[j]); ++i) F.push_back(atom0 + atomOffset(cx, j) + i);
+  for (std::size_t i = atom0 + atomsEnd(cx); i < facts.size(); ++i) F.push_back(i);
   // with quotients, only the facts linked to what is left by a chain of shared variables (not the
   // facts among the logarithms, which cancelled out)
   if (wideProofs()) {
@@ -583,7 +763,7 @@ std::shared_ptr<const CaseTreeC> leafWith(Ctx& cx, const Dec& dec, bool needed) 
     std::vector<std::size_t> L;
     const std::vector<std::size_t> qv = quotVars();
     for (std::size_t k = 0; k < qv.size(); ++k)
-      if (vars.count(qv[k])) L.push_back(atom0 + atomOffset(cx.aFactors, cx.aFactors.size()) + k);
+      if (vars.count(qv[k])) L.push_back(atom0 + atomsEnd(cx) + k);
     auto add = [&](std::size_t f) {
       if (L.size() >= 11 || sizeOf(f) > 5000 || facts[f].size() < 2) return;
       for (std::size_t g : L)
@@ -952,7 +1132,7 @@ std::shared_ptr<CaseTreeC> fixSign(const Ctx& cx, const Dec& dec, const Lin& e, 
   t->n = lc->n;
   t->r = lc->r;
   t->cs = lc->cs;
-  const std::vector<Poly> facts = caseFacts(cx.P, dec, cx.aFactors);
+  const std::vector<Poly> facts = caseFacts(cx, dec);
   Poly lhs;
   for (const auto& [m, c] : linPoly(f)) addTo(lhs, m, c * static_cast<__int128>(t->n));
   addTo(lhs, {}, static_cast<__int128>(t->r));
@@ -969,7 +1149,7 @@ std::shared_ptr<const CaseTreeC> constantLeaf(const Ctx& cx, const Dec& dec) {
   if (!cx.A.ts.empty() ||
       std::none_of(cx.B.ts.begin(), cx.B.ts.end(), [](const auto& t) { return t.second.size() > 1; }) ||
       std::any_of(cx.B.ts.begin(), cx.B.ts.end(), [](const auto& t) {
-        return std::any_of(t.second.begin(), t.second.end(), [](const Lin& f) { return !f.alts.empty(); });
+        return std::any_of(t.second.begin(), t.second.end(), [](const Lin& f) { return !f.alts.empty() || f.fn != Lin::Max; });
       }))
     return nullptr;
   Dec d2 = dec;
@@ -1045,7 +1225,7 @@ std::shared_ptr<const CaseTreeC> constantLeaf(const Ctx& cx, const Dec& dec) {
       c *= p.top[i];
     }
   }
-  if (lhs != combination(caseFacts(cx.P, d2, cx.aFactors), t->cs)) return nullptr;
+  if (lhs != combination(caseFacts(cx, d2), t->cs)) return nullptr;
   std::shared_ptr<const CaseTreeC> r = t;
   for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
     (*it)->pos = r;
@@ -1082,7 +1262,8 @@ std::shared_ptr<const CaseTreeC> leaf(Ctx& cx, const Dec& dec) {
 /// coefficients, gives `p' + ceil(c / g) <= 0`, as facts `e >= 0` (those that differ).
 std::vector<Lin> rounded(const Ctx& cx, const Dec& dec) {
   std::vector<Lin> out;
-  const Assn q0 = casePremises(cx.P, dec);
+  Assn q0 = casePremises(cx, dec);
+  q0.resize(cx.P.size() + dec.size() + quotVars().size());  // (no atom: these become signs of the case)
   // variables of known value first (`x - c <= 0` and `c - x <= 0`), put into the other premises
   std::vector<std::pair<std::size_t, std::int64_t>> sv, lv;  // index, value
   auto single = [](const Lin& p, bool& prog, std::size_t& i, std::int64_t& a) {
@@ -1132,7 +1313,7 @@ std::shared_ptr<const CaseTreeC> leafRounded(Ctx& cx, const Dec& dec) {
   std::vector<Lin> cands = rounded(cx, dec);
   // a linear rest `g e + c` with g > 1: `e + floor(c / g) >= 0` proved first, by a rounding of its own
   // (`2 mid - 2 low >= 0` from `2 mid - low - up + 1 >= 0` and `up - low >= 0`: `mid - low >= 0`)
-  if (cx.rest) {
+  if (cx.rest && cx.rest->sv.size() <= gFnVar0) {
     std::int64_t g = 0;
     for (std::int64_t v : cx.rest->sv) g = std::gcd(g, v < 0 ? -v : v);
     for (std::int64_t v : cx.rest->lv) g = std::gcd(g, v < 0 ? -v : v);
@@ -1222,6 +1403,70 @@ bool leavesOf(Ctx& cx, const Dec& dec, const std::vector<Lin>& order, std::size_
 
 }  // namespace
 
+/// `base^k`, none above `2^31`, the largest that base 2 is tried with (`kLgShift`): the coefficients
+/// of the comparisons' forms, whose Farkas multipliers are computed in 64 bits (at `10^18` they
+/// overflowed in a dead branch, and the checker refused the certificate).
+std::optional<std::int64_t> powOf(std::int64_t base, std::int64_t k) {
+  std::int64_t p = 1;
+  for (; k > 0; --k) {
+    if (p > (std::int64_t(1) << 31) / base) return std::nullopt;
+    p *= base;
+  }
+  return p;
+}
+
+Lin lgComb(const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k) {
+  return Lin{vadd(vsmul(ka, a.sv), vsmul(kc, c.sv)), vadd(vsmul(ka, a.lv), vsmul(kc, c.lv)), ka * a.c + kc * c.c + k};
+}
+
+/// Lean `FnRule.lgDown`: `x / dx` has a logarithm at least `k` below that of `y / dy`,
+/// by `2^(k-b) x <= y`, `2^k <= y`, the denominators (`2^b dy <= dx`, `2^b <= dx`, unless `b = 0` and
+/// they are the same) and `2^k dy <= y` (unless `dy` is 1).
+std::optional<FnRuleC> lgDown(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
+                              std::int64_t b, std::int64_t base) {
+  if (b < 0 || b > k) return std::nullopt;
+  const std::optional<std::int64_t> top = powOf(base, k);
+  if (!top) return std::nullopt;
+  const std::int64_t pk = *top, pb = *powOf(base, b), pa = *powOf(base, k - b);
+  const bool same = sameDen(dx, dy);
+  if (b > 0 && same) return std::nullopt;
+  FnRuleC g;
+  g.kind = FnRuleC::LgDown, g.k = static_cast<std::uint64_t>(k), g.b = static_cast<std::uint64_t>(b);
+  std::optional<Farkas> f2 = farkas(P, lgComb(y, -1, Lin{}, 0, pk));
+  if (!f2) return std::nullopt;
+  std::optional<Farkas> f1 = farkas(P, lgComb(x, pa, y, -1, 0));
+  if (!f1) return std::nullopt;
+  g.c1 = *f1, g.c2 = *f2;
+  if (!(b == 0 && same)) {
+    g.d1 = farkas(P, lgComb(dy, pb, dx, -1, 0));
+    g.d2 = farkas(P, lgComb(dx, -1, Lin{}, 0, pb));
+    if (!g.d1 || !g.d2) return std::nullopt;
+  }
+  if (!isOne(dy)) {
+    g.cy = farkas(P, lgComb(dy, pk, y, -1, 0));
+    if (!g.cy) return std::nullopt;
+  }
+  return g;
+}
+
+/// Lean `FnRule.lgUp`: `x / dx` has a logarithm at most `k` above that of `y / dy`, by
+/// `x <= 2^k y` and `dy <= dx` (unless they are the same).
+std::optional<FnRuleC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
+                            std::int64_t base) {
+  const std::optional<std::int64_t> pk = powOf(base, k);
+  if (!pk) return std::nullopt;
+  FnRuleC g;
+  g.kind = FnRuleC::LgUp, g.k = static_cast<std::uint64_t>(k);
+  std::optional<Farkas> f1 = farkas(P, lgComb(x, 1, y, -*pk, 0));
+  if (!f1) return std::nullopt;
+  g.c1 = *f1;
+  if (!sameDen(dx, dy)) {
+    g.d1 = farkas(P, lgComb(dy, 1, dx, -1, 0));
+    if (!g.d1) return std::nullopt;
+  }
+  return g;
+}
+
 PPotC toPP(const std::vector<Lin>& mults, const Pot& A) {
   PPotC r;
   r.k = A.k;
@@ -1242,7 +1487,7 @@ PPotC toPP(const std::vector<Lin>& mults, const Pot& A) {
       r.ts.push_back({1, g});
     }
   }
-  for (const auto& t : A.po) r.ts.push_back(t);
+  for (const auto& t : termsOf(A)) r.ts.push_back(t);
   // the terms of coefficient 0 left out, as Lean's `toPP` does
   r.ts.erase(std::remove_if(r.ts.begin(), r.ts.end(), [](const auto& t) { return t.first == 0; }), r.ts.end());
   return r;
@@ -1250,11 +1495,11 @@ PPotC toPP(const std::vector<Lin>& mults, const Pot& A) {
 
 Pot flatten(const std::vector<Lin>& mults, const Pot& A) {
   Pot r(A.k, A.es);
-  r.ex = A.ex;
+  r.ex = A.ex, r.lg = A.lg;
   Pot h = A;
   h.k = 0;
   h.es.clear();
-  h.ex.clear();
+  h.ex.clear(), h.lg.clear();
   for (const auto& t : toPP(mults, h).ts) r.po.push_back(t);
   return r;
 }
@@ -1262,6 +1507,17 @@ Pot flatten(const std::vector<Lin>& mults, const Pot& A) {
 /// The least integer `k` with `p |- e <= k`, for `e` over program and logical variables
 /// (the logical variables numbered after the program variables); none if `e` has no largest value.
 std::optional<std::int64_t> supOf(const Assn& p, const Lin& e) {
+  if (e.fn != Lin::Max) {  // a power or a logarithm, at the largest value of its form
+    const std::optional<std::int64_t> u = supOf(p, Lin{e.sv, e.lv, e.c});
+    if (!u) return std::nullopt;
+    if (e.fn == Lin::Pow) {
+      const auto v = powOf(e.base, std::max<std::int64_t>(0, *u));
+      return v && *v <= 1000000 ? v : std::nullopt;
+    }
+    std::int64_t k = 0;
+    for (auto v = powOf(e.base, 1); v && *v <= *u; v = powOf(e.base, k + 1)) ++k;
+    return powOf(e.base, k + 1) ? std::optional<std::int64_t>(k) : std::nullopt;
+  }
   if (!e.alts.empty()) {  // a maximum: the largest of its forms' largest values
     std::optional<std::int64_t> top;
     for (const Lin& f : formsOf(e)) {
@@ -1296,6 +1552,17 @@ std::shared_ptr<const CaseTreeC> withPremises(const std::shared_ptr<const CaseTr
   std::function<std::shared_ptr<const CaseTreeC>(const CaseTreeC&)> again =
       [&](const CaseTreeC& o) -> std::shared_ptr<const CaseTreeC> {
     auto r = std::make_shared<CaseTreeC>(o);
+    // (the rules' proofs: a weight per premise)
+    auto moved = [&](Farkas& f) {
+      std::vector<std::uint64_t> lam(to.size(), 0);
+      for (std::size_t i = 0; i < f.lam.size() && i < at.size(); ++i) lam[at[i]] += f.lam[i];
+      f.lam = std::move(lam);
+    };
+    for (FnRuleC& g : r->rules) {
+      moved(g.c1), moved(g.c2);
+      for (auto* f : {&g.d1, &g.d2, &g.cy})
+        if (*f) moved(**f);
+    }
     // (the signs, the atoms' facts and the quotients' come after the premises)
     for (auto& [c, idx] : r->cs)
       for (std::size_t& i : idx) i = i < at.size() ? at[i] : i + (to.size() - from.size());
@@ -1313,8 +1580,9 @@ std::shared_ptr<const CaseTreeC> withPremises(const std::shared_ptr<const CaseTr
 
 std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
                                                  std::string* why) {
-  Ctx cx{prem, w, B, A, {}, 0, {}};
-  for (const auto& t : A.ts) cx.aFactors.insert(cx.aFactors.end(), t.second.begin(), t.second.end());
+  const FnVarScope fnVars(fnVar0(prem, B, A));
+  Ctx cx{prem, w, B, A, {}, {}, {}, {}, 0, {}, {}};
+  setAtoms(cx);
   // the factors to decide: those of `B` (for its value), then those of `A` (for the telescoping)
   std::vector<Lin> order;
   auto addOrder = [&](const Lin& e) {
@@ -1328,6 +1596,11 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
     for (const Lin& f : t.second) addSigns(f, addOrder);
   addNumerators(order);
   std::shared_ptr<const CaseTreeC> t = build(cx, {}, order, 0);
+  if (t && !cx.rules.empty()) {
+    auto root = std::make_shared<CaseTreeC>(*t);
+    root->rules = cx.rules;
+    t = root;
+  }
   if (!t && why) *why = cx.why;
   // `CROSSCHECK_POLY_DEBUG=1`: what a failed comparison was made of
   if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); !t && d && *d == '1') {
@@ -1366,8 +1639,9 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
   PPotC pb, pa;
   for (const SymTerm& t : B.ts) pb.ts.push_back({1, t.fs});
   for (const SymTerm& t : A.ts) pa.ts.push_back({1, t.fs});
-  Ctx cx{prem, w, pb, pa, {}, 0, {}};
-  for (const auto& t : pa.ts) cx.aFactors.insert(cx.aFactors.end(), t.second.begin(), t.second.end());
+  const FnVarScope fnVars(fnVar0(prem, pb, pa));
+  Ctx cx{prem, w, pb, pa, {}, {}, {}, {}, 0, {}, {}};
+  setAtoms(cx);
   std::vector<Lin> order;
   auto addOrder = [&](const Lin& e) {
     for (const Lin& o : order)
@@ -1405,7 +1679,7 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
       Poly p = constant(1);
       bool zeroTerm = false;
       for (const Lin& f : t.fs) {
-        const FacVal sg = factorValue(dec, f);
+        const FacVal sg = valueOf(cx, dec, f);
         if (sg.kind == FacVal::Open) {
           if (why) *why = "a factor of the smaller potential without a sign";
           return false;
@@ -1420,15 +1694,21 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
       Poly p = constant(1);
       bool all = true;
       for (const Lin& f : t.fs) {
-        const auto v = positiveForm(dec, f);
+        const auto v = positiveOf(cx, dec, f);
         all = all && v;
-        p = mul(p, linPoly(v ? v->first : f));
+        p = mul(p, linPoly(v ? v->e : f));
       }
       if (!all) continue;
       for (const auto& [m, c] : p) rest[m].add(t.q, static_cast<double>(c));
     }
     // `rest = sum c * product of facts`, `c >= 0`, over the premises and the signs
-    const std::vector<Poly> facts = caseFacts(prem, dec, {});
+    const std::vector<Poly> facts = caseFacts(cx, dec);
+    std::vector<std::size_t> usable;  // (all but the facts of the maxima's atoms, telescoped away)
+    for (std::size_t i = 0; i < prem.size() + dec.size(); ++i) usable.push_back(i);
+    for (std::size_t j = 0; j < cx.atoms.size(); ++j)
+      if (cx.atoms[j].fn != Lin::Max && cx.first[j] == j)
+        for (std::size_t i = 0; i < atomSize(cx.atoms[j]); ++i) usable.push_back(prem.size() + dec.size() + atomOffset(cx, j) + i);
+    for (std::size_t i = prem.size() + dec.size() + atomsEnd(cx); i < facts.size(); ++i) usable.push_back(i);
     // The products: one fact times a piece of a term (a product of some of its factors known
     // nonnegative here), as the rewrite functions of Carbonneaux et al. (CAV 2017).
     std::vector<std::vector<std::size_t>> prods;
@@ -1438,8 +1718,7 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
         for (const SymTerm& t : *side) {
           std::vector<std::size_t> L;  // the term's factors known nonnegative, as fact indices
           for (const Lin& f : t.fs)
-            if (const auto v = positiveForm(dec, f))
-              if (const auto i = posFact(dec, v->first)) L.push_back(prem.size() + *i);
+            if (const auto v = positiveOf(cx, dec, f)) L.push_back(v->fact);
           std::sort(L.begin(), L.end());
           // every sub-multiset of L of size at most deg - 1 (and L itself, without a fact)
           const std::size_t n = L.size();
@@ -1454,7 +1733,7 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
       for (const auto& piece : pieces) {
         out.insert(piece);
         if (piece.size() + 1 > deg + 1) continue;
-        for (std::size_t f = 0; f < facts.size(); ++f) {
+        for (const std::size_t f : usable) {
           std::vector<std::size_t> pr = piece;
           pr.push_back(f);
           std::sort(pr.begin(), pr.end());

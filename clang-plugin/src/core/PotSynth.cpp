@@ -47,22 +47,6 @@ Lin substT(const Lin& e, std::size_t x, const PExp& a) {
 /// Logarithms `log2 max(1, e)` are cells of a pretend array: a variable that follows `e` through
 /// assignments as an array element follows its index (`substT`).
 constexpr std::size_t kLogArr = static_cast<std::size_t>(-2);
-constexpr std::int64_t kLgDenShift = 3;  ///< the largest power of two tried on denominators
-std::optional<LgCertC> lgDown(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
-                              std::int64_t b, std::int64_t base);
-std::optional<LgCertC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
-                            std::int64_t base);
-/// `base^k`, none above `2^31`, the largest that base 2 is tried with (`kLgShift`): the coefficients
-/// of the comparisons' forms, whose Farkas multipliers are computed in 64 bits (at `10^18` they
-/// overflowed in a dead branch, and the checker refused the certificate).
-std::optional<std::int64_t> powOf(std::int64_t base, std::int64_t k) {
-  std::int64_t p = 1;
-  for (; k > 0; --k) {
-    if (p > (std::int64_t(1) << 31) / base) return std::nullopt;
-    p *= base;
-  }
-  return p;
-}
 /// Whether the search has cells of arrays other than logarithms.
 bool realArrays() {
   if (gArrays)
@@ -104,7 +88,7 @@ std::optional<std::size_t> logCellFor(const PExp& e, const PExp& d = PExp{{}, 1}
   }
   return std::nullopt;
 }
-/// `p` with its terms `k max(0, log cell)` written as logarithmic terms (Lean `QPot.lg`); false if a
+/// `p` with its terms `k max(0, log cell)` written as logarithmic terms (Lean `Fac.lg`); false if a
 /// term mixes a logarithm with anything else.
 bool splitLg(Pot& p) {
   bool ok = true;
@@ -653,7 +637,7 @@ Pot applyTerm(const std::vector<Pot>& val, const Term& t) {
   return b;
 }
 
-/// How an exponential term of `B` is compared with that of `A` (Lean `ExCert`), from the
+/// How an exponential term of `B` is compared with that of `A` , from the
 /// exponents alone, so that the search and the certificate make the same choice: both at most
 /// `0` (`Flat`: both count as their `p` in the bases, `split true (some (0, _))`); one step down
 /// from at least `1` (`Step`); not larger (`Same`); otherwise `A`'s counts as its `p` and `B`'s must
@@ -6137,7 +6121,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       }
     return K;
   };
-  // a potential as written: its logarithm cells as logarithmic terms (Lean `QPot.lg`)
+  // a potential as written: its logarithm cells as logarithmic terms (Lean `Fac.lg`)
   auto flatL = [&](const auto& v) {
     Pot q = flatten(mults, v);
     if (!logs.empty() && !splitLg(q) && err.empty()) err = "a logarithm mixed with other terms";
@@ -6172,106 +6156,15 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
       Bv.po.insert(Bv.po.end(), K.po.begin(), K.po.end());
     }
     Pot Av = flatten(mults, applyTerm(val, o.A));
-    // The logarithms: cells written as logarithmic terms, B's against A's at the same position by
-    // one of the checker's rules (Lean `lgOne`), under the assertion alone (not the facts of the
-    // logarithms added for the search); what they free or cost goes to the constants (Lean `qLe`).
-    QCert lgc;
-    if (!logs.empty()) {
-      if (!splitLg(Bv) || !splitLg(Av)) {
-        if (err.empty()) err = "a logarithm mixed with other terms";
-        return {};
-      }
-      const std::optional<LgCmp> m = lgCompare(prem, Bv.lg, Av.lg);
-      if (!m) {
-        if (err.empty()) err = "a comparison of logarithms without a certificate";
-        return {};
-      }
-      lgc.lg = m->certs;
-      const std::uint64_t gain = m->gain, cost = m->cost;
-      Bv.lg.clear();
-      Av.lg.clear();
-      Bv.k += cost;
-      Av.k += gain;
-    }
-    auto withLg = [&](QCert q) {
-      q.lg = lgc.lg;
-      return q;
-    };
-    const char* pe = std::getenv("CROSSCHECK_POLY_CERTS");
-    const bool test = pe && *pe == '1';
-    // every comparison without exponential terms as polynomials (a tree of cases); the old
-    // form (`potLe`) only if no tree is found
-    if (Av.ex.empty() && Bv.ex.empty()) {
-      std::string pwhy;
-      if (std::shared_ptr<const CaseTreeC> t = polyCertificate(prem, o.w * scale, toPP({}, Bv), toPP({}, Av), &pwhy)) {
-        if (test) std::fprintf(stderr, "POLYSTAT ok\n");
-        QCert qc;
-        qc.poly = t;
-        return withLg(qc);
-      }
-      if (test) std::fprintf(stderr, "POLYSTAT miss %s\n", pwhy.c_str());
-      if (err.empty()) err = "a comparison of potentials without a certificate (" + pwhy + ")";
+    // the logarithms' cells written as logarithms (under the assertion alone, not the facts of the
+    // logarithms added for the search), then one comparison (Lean `qLe`)
+    if (!logs.empty() && (!splitLg(Bv) || !splitLg(Av))) {
+      if (err.empty()) err = "a logarithm mixed with other terms";
       return {};
     }
-    if (!Bv.po.empty()) {
-      if (err.empty()) err = "exponential and polynomial terms in one comparison";
-      return {};
-    }
-    if (!Av.ex.empty() || !Bv.ex.empty()) {
-      // one exponential term per potential (`solveE`), compared as `xmode` decides
-      const ExpTerm z{1, Lin{}, 0, {}};
-      const ExpTerm& tA = Av.ex.empty() ? z : Av.ex[0];
-      const ExpTerm& tB = Bv.ex.empty() ? z : Bv.ex[0];
-      Pot Bb = Bv, Ab = Av;
-      Bb.ex.clear();
-      Ab.ex.clear();
-      QCert qc;
-      ExCert xc;
-      const XMode md = xmode(prem, tA.e, tB.e);
-      if (tB.pk == 0 && tB.pes.empty() && md != XMode::Flat && md != XMode::Drop) {
-        // `B`'s term is 0 (for example the potential after the function, which has none): it is
-        // not compared (Lean `split _ none`); `A`'s stays out of the base, as in the search.
-        xc.cmp = false;
-        xc.relA = false;
-      } else if (md == XMode::Flat || md == XMode::Drop) {
-        xc.cmp = false;
-        xc.relA = true;
-        Ab.k += tA.pk;
-        Ab.es.insert(Ab.es.end(), tA.pes.begin(), tA.pes.end());
-        if (md == XMode::Flat) {
-          std::optional<Farkas> f = farkas(prem, tB.e);
-          if (!f && err.empty()) err = "an exponent without a Farkas certificate";
-          xc.relB = std::make_pair(std::uint64_t{0}, f.value_or(Farkas{}));
-          Bb.k += tB.pk;
-          Bb.es.insert(Bb.es.end(), tB.pes.begin(), tB.pes.end());
-        } else if ((tB.pk != 0 || !tB.pes.empty()) && err.empty()) {
-          err = "an exponential term that cannot be compared";
-        }
-      } else {
-        xc.step = md == XMode::Step;
-        const std::int64_t s1 = xc.step ? 1 : 0;
-        std::optional<Farkas> ce =
-            farkas(prem, Lin{vadd(tB.e.sv, vsmul(-1, tA.e.sv)), vadd(tB.e.lv, vsmul(-1, tA.e.lv)), tB.e.c - tA.e.c + s1});
-        if (!ce && err.empty()) err = "an exponent without a Farkas certificate";
-        xc.ce = ce.value_or(Farkas{});
-        if (xc.step) {
-          std::optional<Farkas> one = farkas(prem, Lin{vsmul(-1, tA.e.sv), vsmul(-1, tA.e.lv), 1 - tA.e.c});
-          if (!one && err.empty()) err = "an exponent without a Farkas certificate";
-          xc.one = one.value_or(Farkas{});
-        }
-        Pot pB(tB.pk, tB.pes), pA(tA.pk, tA.pes);
-        if (xc.step) {
-          const std::int64_t m = static_cast<std::int64_t>(tA.b);
-          pA.k *= tA.b;
-          for (Lin& e : pA.es) e = Lin{vsmul(m, e.sv), vsmul(m, e.lv), m * e.c};
-        }
-        xc.p = compare(prem, 0, pB, pA);
-      }
-      qc.ex.push_back(std::move(xc));
-      qc.base = compare(prem, o.w * scale, Bb, Ab);
-      return withLg(qc);
-    }
-    return {};
+    QCert qc;
+    qc.poly = compare(prem, o.w * scale, Bv, Av);
+    return qc;
   };
   std::function<std::shared_ptr<const PNode>(const Skel&)> inst = [&](const Skel& s) -> std::shared_ptr<const PNode> {
     PNode p;
@@ -6621,7 +6514,6 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
 
 namespace {
 
-Lin lgComb(const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k);  // `ka a + kc c + k`, below
 
 constexpr std::size_t kNumericTerms = 12;            ///< terms of one potential (a limit on the cases of its tree)
 constexpr std::int64_t kNumericMax = std::int64_t(1) << 60;
@@ -6709,105 +6601,9 @@ bool potReadable(const Node& n) {
   }
 }
 
-constexpr std::uint64_t kLgShift = 30;  ///< the largest power of two tried in comparisons of logarithms
-
-namespace {
-Lin lgComb(const Lin& a, std::int64_t ka, const Lin& c, std::int64_t kc, std::int64_t k) {
-  return Lin{vadd(vsmul(ka, a.sv), vsmul(kc, c.sv)), vadd(vsmul(ka, a.lv), vsmul(kc, c.lv)), ka * a.c + kc * c.c + k};
-}
-
-/// Lean `lgOne`'s `down k _ _ b`: `x / dx` has a logarithm at least `k` below that of `y / dy`,
-/// by `2^(k-b) x <= y`, `2^k <= y`, the denominators (`2^b dy <= dx`, `2^b <= dx`, unless `b = 0` and
-/// they are the same) and `2^k dy <= y` (unless `dy` is 1).
-std::optional<LgCertC> lgDown(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
-                              std::int64_t b, std::int64_t base) {
-  if (b < 0 || b > k) return std::nullopt;
-  const std::optional<std::int64_t> top = powOf(base, k);
-  if (!top) return std::nullopt;
-  const std::int64_t pk = *top, pb = *powOf(base, b), pa = *powOf(base, k - b);
-  const bool same = sameDen(dx, dy);
-  if (b > 0 && same) return std::nullopt;
-  LgCertC g;
-  g.kind = LgCertC::Down, g.k = static_cast<std::uint64_t>(k), g.b = static_cast<std::uint64_t>(b);
-  std::optional<Farkas> f2 = farkas(P, lgComb(y, -1, Lin{}, 0, pk));
-  if (!f2) return std::nullopt;
-  std::optional<Farkas> f1 = farkas(P, lgComb(x, pa, y, -1, 0));
-  if (!f1) return std::nullopt;
-  g.c1 = *f1, g.c2 = *f2;
-  if (!(b == 0 && same)) {
-    g.d1 = farkas(P, lgComb(dy, pb, dx, -1, 0));
-    g.d2 = farkas(P, lgComb(dx, -1, Lin{}, 0, pb));
-    if (!g.d1 || !g.d2) return std::nullopt;
-  }
-  if (!isOne(dy)) {
-    g.cy = farkas(P, lgComb(dy, pk, y, -1, 0));
-    if (!g.cy) return std::nullopt;
-  }
-  return g;
-}
-
-/// Lean `lgOne`'s `up k`: `x / dx` has a logarithm at most `k` above that of `y / dy`, by
-/// `x <= 2^k y` and `dy <= dx` (unless they are the same).
-std::optional<LgCertC> lgUp(const Assn& P, const Lin& x, const Lin& dx, const Lin& y, const Lin& dy, std::int64_t k,
-                            std::int64_t base) {
-  const std::optional<std::int64_t> pk = powOf(base, k);
-  if (!pk) return std::nullopt;
-  LgCertC g;
-  g.kind = LgCertC::Up, g.k = static_cast<std::uint64_t>(k);
-  std::optional<Farkas> f1 = farkas(P, lgComb(x, 1, y, -*pk, 0));
-  if (!f1) return std::nullopt;
-  g.c1 = *f1;
-  if (!sameDen(dx, dy)) {
-    g.d1 = farkas(P, lgComb(dy, 1, dx, -1, 0));
-    if (!g.d1) return std::nullopt;
-  }
-  return g;
-}
-}  // namespace
-
-std::optional<LgCmp> lgCompare(const Assn& P, const std::vector<LgTermC>& B, const std::vector<LgTermC>& A) {
-  LgCmp m;
-  for (std::size_t i = 0; i < B.size(); ++i) {
-    const LgTermC& tB = B[i];
-    const LgTermC tA = i < A.size() ? A[i] : LgTermC{0, Lin{}, Lin{{}, {}, 1}};
-    // preferred: `down` with the largest shift (frees the most), then what costs least of `up`
-    // (`x <= 2^k y`) and `bound` (`x < 2^(k+1)`), `k` the smallest
-    std::optional<LgCertC> g;
-    const bool with = tB.q <= tA.q && tB.base == tA.base;
-    if (with) {
-      const std::int64_t bmax = sameDen(tB.d, tA.d) ? 0 : kLgDenShift;
-      for (std::int64_t k = static_cast<std::int64_t>(kLgShift); k >= 1 && !g; --k)
-        for (std::int64_t b = 0; b <= std::min(k, bmax) && !g; ++b) g = lgDown(P, tB.e, tB.d, tA.e, tA.d, k, b, tB.base);
-      if (g) m.gain += tB.q * g->k;
-    }
-    for (std::uint64_t k = 0; k <= kLgShift && !g; ++k) {
-      const std::optional<std::int64_t> p = powOf(tB.base, static_cast<std::int64_t>(k) + 1);
-      if (!p) break;
-      if (std::optional<Farkas> f1 = farkas(P, lgComb(tB.e, 1, Lin{}, 0, 1 - *p))) {
-        g = LgCertC{};
-        g->kind = LgCertC::Bound, g->k = k, g->c1 = *f1;
-      } else if (with)
-        g = lgUp(P, tB.e, tB.d, tA.e, tA.d, static_cast<std::int64_t>(k), tB.base);
-      if (g) m.cost += tB.q * k;
-    }
-    if (!g) return std::nullopt;
-    m.certs.push_back(*g);
-  }
-  return m;
-}
-
+/// A certificate of `w + B <= A` (Lean `qLe`), if one is found.
 std::optional<QCert> potLeCert(const Assn& P, std::uint64_t w, Pot B, Pot A) {
-  if (!B.ex.empty() || !A.ex.empty()) return std::nullopt;
   QCert qc;
-  if (!B.lg.empty() || !A.lg.empty()) {
-    const std::optional<LgCmp> m = lgCompare(P, B.lg, A.lg);
-    if (!m) return std::nullopt;
-    qc.lg = m->certs;
-    B.lg.clear();
-    A.lg.clear();
-    B.k += m->cost;
-    A.k += m->gain;
-  }
   qc.poly = polyCertificate(P, w, toPP({}, B), toPP({}, A));
   if (!qc.poly) return std::nullopt;
   return qc;
@@ -6924,53 +6720,42 @@ bool lowerAtPoints(const Pot& p0, std::uint64_t d0, const Pot& p, std::uint64_t 
 
 
 std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, const Pot& A) {
-  if (!A.lg.empty()) {
-    // each logarithm at most `k` where its argument is below `2^(k+1)` (Lean `LgCert.bound`)
-    const std::optional<LgCmp> m = lgCompare(pre, A.lg, {});
-    if (!m) return std::nullopt;
-    Pot R = A;
-    R.lg.clear();
-    R.k += m->cost;
-    std::optional<std::pair<std::uint64_t, QCert>> r = numericBound(pre, R);
-    if (!r) return std::nullopt;
-    r->second.lg = m->certs;
-    return r;
-  }
   if (!feasible(pre)) return std::nullopt;  // nothing runs: no number worth reporting
   QCert qc;
-  if (!A.po.empty()) {
-    // polynomial terms: each factor at most its largest value, the comparison as polynomials
-    if (!A.ex.empty()) return std::nullopt;
+  if (const auto terms = termsOf(A); !terms.empty()) {
+    // each factor at most its largest value, the comparison as polynomials
     unsigned __int128 N = A.k;
     auto top = [&](const Lin& e) -> std::optional<std::uint64_t> {
       const std::optional<std::int64_t> u = supOf(pre, e);
       if (!u) return std::nullopt;
       return static_cast<std::uint64_t>(std::max<std::int64_t>(0, *u));
     };
+    // first the terms with one form (and powers, logarithms at their largest value) at the largest value
+    // of their sum
+    std::vector<std::pair<std::uint64_t, Lin>> linear;
+    std::uint64_t each = 0;
     for (const Lin& e : A.es) {
       const auto t = top(e);
       if (!t) return std::nullopt;
-      N += *t;
+      N += *t, each += *t, linear.push_back({1, e});
     }
-    for (const auto& [q, fs] : A.po) {
-      unsigned __int128 v = q;
+    for (const auto& [q, fs] : terms) {
+      unsigned __int128 v = q, other = q;
+      const Lin* form = nullptr;
+      std::size_t forms = 0;
       for (const Lin& f : fs) {
         const auto t = top(f);
         if (!t) return std::nullopt;
         v *= *t;
-        if (v > (static_cast<unsigned __int128>(1) << 62)) return std::nullopt;
+        if (f.fn == Lin::Max) form = &f, ++forms;
+        else other *= *t;
+        if (v > (static_cast<unsigned __int128>(1) << 62) || other > (static_cast<unsigned __int128>(1) << 62)) return std::nullopt;
       }
       N += v;
+      if (forms == 1 && form->alts.empty()) linear.push_back({static_cast<std::uint64_t>(other), *form}), each += static_cast<std::uint64_t>(v);
     }
     if (N > (static_cast<unsigned __int128>(1) << 62)) return std::nullopt;
     const std::uint64_t n = static_cast<std::uint64_t>(N);
-    // first the terms of one factor at the largest value of their sum
-    std::vector<std::pair<std::uint64_t, Lin>> linear;
-    std::uint64_t each = 0;
-    for (const Lin& e : A.es) linear.push_back({1, e});
-    for (const auto& [q, fs] : A.po)
-      if (fs.size() == 1 && fs[0].alts.empty()) linear.push_back({q, fs[0]});
-    for (const auto& [q, e] : linear) each += q * *top(e);
     for (const std::uint64_t m : {n - each + supSum(pre, linear, each), n}) {
       PPotC K;
       K.k = m;
@@ -6982,32 +6767,7 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
     }
     return std::nullopt;
   }
-  // An exponential term `b^max(0, e) p`: at most `b^E p` where the precondition gives `e <= E`
-  // (Lean `split _ (some (E, _))`), `b^E` at most a million; a term with `p = 0` is `0`.
-  Pot released(0, {});
-  for (const ExpTerm& t : A.ex) {
-    ExCert x;
-    x.cmp = false;
-    if (t.pk != 0 || !t.pes.empty()) {
-      const std::optional<std::int64_t> u = supOf(pre, t.e);
-      if (!u) return std::nullopt;
-      const std::uint64_t E = static_cast<std::uint64_t>(std::max<std::int64_t>(0, *u));
-      std::uint64_t f = 1;
-      for (std::uint64_t i = 0; i < E; ++i) {
-        f *= std::max<std::uint64_t>(t.b, 1);
-        if (f > 1000000) return std::nullopt;
-      }
-      std::optional<Farkas> fe = farkas(pre, Lin{t.e.sv, t.e.lv, t.e.c - static_cast<std::int64_t>(E)});
-      if (!fe) return std::nullopt;
-      x.relB = std::make_pair(E, *fe);
-      const std::int64_t fi = static_cast<std::int64_t>(f);
-      released.k += t.pk * f;
-      for (const Lin& e : t.pes) released.es.push_back(Lin{vsmul(fi, e.sv), vsmul(fi, e.lv), fi * e.c});
-    }
-    qc.ex.push_back(x);
-  }
-  Pot base(A.k + released.k, A.es);
-  base.es.insert(base.es.end(), released.es.begin(), released.es.end());  // Lean `exRelB`
+  const Pot base(A.k, A.es);
   const std::optional<std::uint64_t> N = supPot(pre, base);
   if (!N) return std::nullopt;
   std::uint64_t n = *N;
@@ -7017,8 +6777,7 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
   std::shared_ptr<const CaseTreeC> c = belowConstant(pre, base, n);
   if (!c && n != *N) n = *N, c = belowConstant(pre, base, n);
   if (!c) return std::nullopt;
-  if (qc.ex.empty()) qc.poly = c;  // no exponential term: the comparison as polynomials
-  else qc.base = c;
+  qc.poly = c;
   return std::make_pair(n, std::move(qc));
 }
 

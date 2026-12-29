@@ -1753,10 +1753,10 @@ def dblA : QPot := ⟨⟨0, []⟩, [(1, [.pow 2 ⟨[1, 0], [], 0⟩, .max [⟨[0
 def dblB (k : Int) : QPot := ⟨⟨0, []⟩, [(1, [.pow 2 ⟨[1, 0], [], -1⟩, .max [⟨[0, k], [], 0⟩]])]⟩
 
 /-- The atoms: `t₀ = 2 ^ max(0, i)`, `t₁ = max(0, x)`, `t₂ = 2 ^ max(0, i - 1)`; the rule gives
-    `t₀ - 2 t₂ ≥ 0`, and `t₀ t₁ - 2 t₂ x = (t₀ - 2 t₂) t₁ + 2 (t₂ - 1) (t₁ - x) + 2 (t₁ - x)`. -/
+    `t₀ - 2 t₂ ≥ 0`, and `t₀ t₁ - 2 t₂ x = (t₀ - 2 t₂) t₁ + 2 t₂ (t₁ - x)`. -/
 def dblCert (k : Int) : QCert :=
-  ⟨[.powLe 2 0 1 (1, [0]) (1, [1])], .split ⟨[0, k], [], 0⟩ (.leaf 1 0 [(1, [6, 3]), (2, [5, 4]), (2, [4])])
-    (.leaf 1 0 [(1, [2, 3]), (1, [3])])⟩
+  ⟨[.powLe 2 0 1 (1, [0]) (1, [1])], .split ⟨[0, k], [], 0⟩ (.leaf 1 0 [(1, [8, 4]), (2, [6, 5])])
+    (.leaf 1 0 [(1, [2, 4])])⟩
 
 theorem dbl_checks : qLe [⟨[-1, 0], [], 1⟩] 0 (dblB 2) dblA (dblCert 2) = true := by decide
 

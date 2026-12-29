@@ -41,7 +41,13 @@ struct Lin {
   /// Only of a factor of a potential's product: the other forms of its maximum, `max(0, e, alts...)`
   /// (Lean: a factor is the list of its forms); empty everywhere else.
   std::vector<Lin> alts{};
-  bool operator==(const Lin& o) const { return sv == o.sv && lv == o.lv && c == o.c && alts == o.alts; }
+  /// Only of a factor (Lean `Fac`): a power `base^max(0, e)` or a logarithm `floor(log_base floor(max(0, e) /
+  /// max(1, alts[0])))` instead of a maximum.
+  enum Fn : std::uint8_t { Max, Pow, Log } fn = Max;
+  std::int64_t base = 0;
+  bool operator==(const Lin& o) const {
+    return sv == o.sv && lv == o.lv && c == o.c && fn == o.fn && base == o.base && alts == o.alts;
+  }
 };
 
 using Assn = std::vector<Lin>;
@@ -384,18 +390,20 @@ std::string fileJson(const std::vector<std::string>& programs);
 
 struct CaseTreeC;
 
-/// Lean `ExCert`: how one exponential term of the smaller potential is compared with the one of
-/// the same rank of the larger. `cmp`: the same base, the same exponent or one step down
-/// (`step`: `e_B <= e_A - 1`, certificate `ce`; `e_A >= 1`, certificate `one`), `p_B <= p_A` or
-/// `p_B <= b p_A` (`p`, a tree of cases). Otherwise `split`: `A`'s term counts as its `p` in `A`'s base if `relA`;
-/// `B`'s term counts as `b^E p_B` in `B`'s base when `e_B <= E` (`relB`), or is `0`.
-struct ExCert {
-  bool cmp = true;
-  bool step = false;
-  Farkas ce, one;
-  std::shared_ptr<const CaseTreeC> p;
-  bool relA = false;
-  std::optional<std::pair<std::uint64_t, Farkas>> relB;
+/// Lean `FnRule`: a fact about the powers or logarithms at the places `i`, `j` of a comparison's atoms
+/// (`atomsOf`), with its proofs. `PowLe`: `base^k` times the power `i` is at most the power `j`
+/// (`x + k <= y` by `c1`; `k <= y` by `c2` unless `k = 0`); `PowUb`: the power `i` is at most `base^k`; `LgUp`: the
+/// logarithm `i` (of `x / d`) is at most `k` above `j` (of `y / d'`): `x <= base^k y`, and `d' <= d` by `d1` unless
+/// the same form; `LgDown`: it is at least `k` below: `base^(k-b) x <= y` and `base^k <= y`; unless `b = 0` and the
+/// same form, `base^b d' <= d` and `base^b <= d` by `d1`, `d2`; unless `d' = 1`, `base^k d' <= y` by `cy`;
+/// `LgUb`: it is at most `k`.
+struct FnRuleC {
+  enum Kind { PowLe, PowUb, LgUp, LgDown, LgUb } kind = LgUp;
+  std::size_t i = 0, j = 0;
+  std::uint64_t k = 0;
+  Farkas c1, c2;
+  std::uint64_t b = 0;
+  std::optional<Farkas> d1, d2, cy;
 };
 
 /// Lean `CaseTree`: a comparison of polynomial potentials, by cases on the signs of affine
@@ -411,25 +419,11 @@ struct CaseTreeC {
   /// Leaf, when they do not all fit in 64 bits: `n`, `r` and the weights of `cs` in decimal.
   std::vector<std::string> big;
   std::shared_ptr<const CaseTreeC> pos, neg;               ///< Split; Fix: `pos`, the rest
+  /// At the root: the facts about powers and logarithms the proof uses (Lean `QCert.rules`).
+  std::vector<FnRuleC> rules;
 };
 
-/// Lean `QCert`: a comparison of potentials, as polynomials (`poly`), or, with exponential terms,
-/// one comparison per exponential term (`ex`) and the linear parts (`base`, a tree of cases).
-/// Lean `LgCert`: how one logarithmic term of the smaller potential compares with the one of the
-/// larger at the same position (`x / d` the smaller's quotient, `y / d'` the other's; written for base
-/// 2, else with the powers of the terms' common base): `Up`
-/// (`x <= 2^k y`, and `d' <= d` by `d1` unless the same form: costs `k` times its coefficient),
-/// `Down` (`2^(k-b) x <= y` and `2^k <= y`; unless `b = 0` and the same form, `2^b d' <= d` and
-/// `2^b <= d` by `d1`, `d2`; unless `d' = 1`, `2^k d' <= y` by `cy`: frees `k` times its
-/// coefficient), `Bound` (`x <= 2^(k+1) - 1`: costs `k` times its coefficient).
-struct LgCertC {
-  enum Kind { Up, Down, Bound } kind = Up;
-  std::uint64_t k = 0;
-  Farkas c1, c2;
-  std::uint64_t b = 0;
-  std::optional<Farkas> d1, d2, cy;
-};
-/// Lean `LgTerm`: `q * floor(log_base floor(max(0, e) / max(1, d)))`.
+/// A term (Lean `Fac.lg`): `q * floor(log_base floor(max(0, e) / max(1, d)))`.
 struct LgTermC {
   std::uint64_t q = 0;
   Lin e;
@@ -449,13 +443,10 @@ inline bool isOne(const Lin& d) { const Lin t = trimLin(d); return t.sv.empty() 
 /// Whether two denominators are the same form for the checker.
 inline bool sameDen(const Lin& a, const Lin& b) { return isOne(a) ? isOne(b) : trimLin(a) == trimLin(b); }
 
+/// Lean `QCert`: a comparison of potentials, polynomials in their factors: a tree of cases, with the facts
+/// about powers and logarithms at its root.
 struct QCert {
-  std::shared_ptr<const CaseTreeC> base;
-  std::vector<ExCert> ex;  ///< one per exponential term (Lean `QCert.ex`)
-  /// The whole potentials compared as polynomials (Lean `QCert.poly`); the other fields then unused.
   std::shared_ptr<const CaseTreeC> poly;
-  std::vector<LgCertC> lg;  ///< one per logarithmic term of the smaller potential (Lean `QCert.lg`)
-  QCert() = default;
 };
 
 struct PNode;
@@ -463,7 +454,7 @@ using PNodeP = std::shared_ptr<const PNode>;
 
 struct Pot;
 
-/// An exponential term `b^max(0, e) * p` (Lean `ExpTerm`); `p` has no multiplier nor exponential
+/// An exponential term `b^max(0, e) * p` (Lean `Fac.pow`); `p` has no multiplier nor exponential
 /// term of its own.
 struct ExpTerm {
   std::uint64_t b = 1;
@@ -546,6 +537,10 @@ struct PNode {
   std::vector<std::size_t> cells;
   std::vector<QuotRuleC> rules;  ///< QuotFact (Lean `quotFact`)
 };
+
+/// The terms of a potential but its base, as Lean's `QPot.po` has them: the products, then those of the
+/// powers and of the logarithms, their factors marked (`Lin::fn`).
+std::vector<std::pair<std::uint64_t, std::vector<Lin>>> termsOf(const Pot& p);
 
 std::string potNodeJson(const PNode& n);
 /// `e` as text (`5*a + 2*b + 1`), program variables named by `names`, logical ones `g<i>`.

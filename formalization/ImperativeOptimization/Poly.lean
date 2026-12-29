@@ -444,7 +444,9 @@ theorem atomFacts_nonneg (At : List Fac) (ρ s : Env) :
       simp only [facVal]
       zify at h2; linarith
   | pow b e =>
-    simp only [atomFact, List.mem_cons, List.not_mem_nil, or_false] at hg; subst hg
+    simp only [atomFact, List.mem_cons, List.not_mem_nil, or_false] at hg
+    rcases hg with rfl | rfl
+    · rw [atomVar_eval, hv]; positivity
     rw [Poly.eval_sub, atomVar_eval, Poly.eval_const, hv]
     by_cases hb : b = 0
     · simp only [hb, ite_true]; simp

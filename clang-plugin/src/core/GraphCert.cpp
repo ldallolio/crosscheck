@@ -1244,7 +1244,7 @@ std::optional<GraphCertResult> underPrecondition(GraphCertResult q, const Assn& 
     // the comparison's proof as it is, when it is one of polynomials (a search among the products of
     // the ranges too may take hours: TPDB `jama_ex6`), else a new one
     std::optional<QCert> c;
-    if (n.cert.poly && n.cert.ex.empty() && n.cert.lg.empty())
+    if (n.cert.poly)
       if (auto t2 = withPremises(n.cert.poly, q.cert.pre, pre, more)) c = n.cert, c->poly = t2;
     if (!c) c = potLeCert(pre, 0, n.pot, q.cert.bound);
     if (!c) return nullptr;

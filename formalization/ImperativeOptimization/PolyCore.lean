@@ -168,10 +168,10 @@ def atomPoly (At : List Fac) (f : Fac) : Option Poly := (atomIdx At f).map atomV
 
 /-- What holds of every atom: `t ≥ 0` and `t - e ≥ 0` for each form `e` of a maximum (so a maximum is
     above every average of its forms: a linear comparison with it needs no case for which form is the
-    largest); `t ≥ 1` for a power of a base `≥ 1`; `t ≥ 0` for a logarithm. -/
+    largest); `t ≥ 0`, and `t ≥ 1` for a base `≥ 1`, of a power; `t ≥ 0` of a logarithm. -/
 def atomFact (j : Nat) : Fac → List Poly
   | .max es => atomVar j :: es.map (fun e => Poly.sub (atomVar j) e.toPoly)
-  | .pow b _ => [Poly.sub (atomVar j) (Poly.const (if b = 0 then 0 else 1))]
+  | .pow b _ => [atomVar j, Poly.sub (atomVar j) (Poly.const (if b = 0 then 0 else 1))]
   | .lg _ _ _ => [atomVar j]
 
 /-- The facts of the atoms. -/
