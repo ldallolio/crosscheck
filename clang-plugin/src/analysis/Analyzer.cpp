@@ -10203,7 +10203,7 @@ std::optional<cert::SB> sbAbove(const cert::Pot& A, const std::vector<std::size_
   cert::SB b(A.k);
   b.co.assign(vars.size(), 0);
   auto term = [&](std::uint64_t q, const Lin& e) {
-    if (std::any_of(e.lv.begin(), e.lv.end(), [](std::int64_t v) { return v != 0; })) return false;
+    if (!e.alts.empty() || std::any_of(e.lv.begin(), e.lv.end(), [](std::int64_t v) { return v != 0; })) return false;
     std::optional<std::size_t> j;
     for (std::size_t x = 0; x < e.sv.size(); ++x)
       if (e.sv[x] != 0) {

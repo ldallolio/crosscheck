@@ -39,7 +39,10 @@ namespace {
 /// assignment moves the cells whose index it changes to their partners (Lean `Lin.substA`).
 const ArraysC* gArrays = nullptr;
 Lin substT(const Lin& e, std::size_t x, const PExp& a) {
-  return gArrays ? substA(*gArrays, e, x, a) : subst(e, x, a);
+  Lin r = gArrays ? substA(*gArrays, e, x, a) : subst(e, x, a);
+  r.alts.clear();
+  for (const Lin& f : e.alts) r.alts.push_back(substT(f, x, a));  // (a maximum: every form)
+  return r;
 }
 /// Logarithms `log2 max(1, e)` are cells of a pretend array: a variable that follows `e` through
 /// assignments as an array element follows its index (`substT`).
@@ -181,13 +184,13 @@ struct Ob {
 bool touches(const Lin& e, const std::vector<std::size_t>& xs) {
   for (std::size_t x : xs)
     if (x < e.sv.size() && e.sv[x] != 0) return true;
-  return false;
+  return std::any_of(e.alts.begin(), e.alts.end(), [&](const Lin& f) { return touches(f, xs); });
 }
 /// `e` mentions program variables of `xs` only (Lean `onlyIn`).
 bool onlyInXs(const Lin& e, const std::vector<std::size_t>& xs) {
   for (std::size_t x = 0; x < e.sv.size(); ++x)
     if (e.sv[x] != 0 && std::find(xs.begin(), xs.end(), x) == xs.end()) return false;
-  return true;
+  return std::all_of(e.alts.begin(), e.alts.end(), [&](const Lin& f) { return onlyInXs(f, xs); });
 }
 
 /// The `j`-th argument of a call as a constraint expression (Lean `argLin`).
@@ -830,6 +833,8 @@ thread_local bool gNoMatch = false;               ///< graph, the last stage: ma
 thread_local bool gConstOver = false;             ///< graph, the last stage: the extra terms beyond the cap
 thread_local bool gLoopConsts = false;            ///< graph, the refinement for precision: loop terms kept by constant
 thread_local bool gDominance = false;             ///< graph, the second refinement: payment by larger terms (`DominanceScope`)
+thread_local bool gMaxShapes = false;  ///< graph: potentials with maxima of loop terms only (`MaxTermsScope`)
+constexpr std::size_t kMaxModeTerms = 4;  ///< the loops' terms that search has besides
 thread_local const std::vector<std::vector<Lin>>* gNestShapes = nullptr;  ///< graph: products of summed loop counts (`NestShapesScope`)
 thread_local const std::vector<LogQuot>* gLogTerms = nullptr;  ///< graph: logarithms of what loops divide or multiply (`LogTermsScope`)
 thread_local double gMargin = 0;                  ///< `refitQ`: room for rounding in every comparison
@@ -1449,6 +1454,7 @@ constexpr std::size_t kInteriorVars = 300000;
 /// `max(0, e)` with `e` divided by the gcd of its coefficients and constant: the factor of a term,
 /// its content going to the term's coefficient.
 std::pair<std::int64_t, Lin> primitive(const Lin& e) {
+  if (!e.alts.empty()) return {1, e};
   std::int64_t g = 0;
   for (std::int64_t v : e.sv) g = std::gcd(g, v < 0 ? -v : v);
   for (std::int64_t v : e.lv) g = std::gcd(g, v < 0 ? -v : v);
@@ -1621,10 +1627,12 @@ BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const
     }
     out.k += m * e.k;
   };
-  auto evalF = [](const Lin& f, const std::vector<double>& xs, const std::vector<double>& gs) {
+  std::function<double(const Lin&, const std::vector<double>&, const std::vector<double>&)> evalF =
+      [&](const Lin& f, const std::vector<double>& xs, const std::vector<double>& gs) {
     double v = static_cast<double>(f.c);
     for (std::size_t i = 0; i < f.sv.size(); ++i) v += static_cast<double>(f.sv[i]) * (i < xs.size() ? xs[i] : 0.0);
     for (std::size_t j = 0; j < f.lv.size(); ++j) v += static_cast<double>(f.lv[j]) * (j < gs.size() ? gs[j] : 0.0);
+    for (const Lin& g : f.alts) v = std::max(v, evalF(g, xs, gs));
     return std::max(0.0, v);
   };
   auto potAt = [&](const SymPot& p, double m, const std::vector<double>& xs, const std::vector<double>& gs, LinX& out) {
@@ -1869,7 +1877,10 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     num(static_cast<std::int64_t>(v.size()));
     for (std::int64_t x : v) num(x);
   };
-  auto lin = [&](const Lin& e) { vec(e.sv); vec(e.lv); num(e.c); };
+  std::function<void(const Lin&)> lin = [&](const Lin& e) {
+    vec(e.sv), vec(e.lv), num(e.c), num(static_cast<std::int64_t>(e.alts.size()));
+    for (const Lin& f : e.alts) lin(f);
+  };
   auto lins = [&](const std::vector<Lin>& es) {
     num(static_cast<std::int64_t>(es.size()));
     for (const Lin& e : es) lin(e);
@@ -2029,7 +2040,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   };
   auto sameFs = [](const std::vector<Lin>& x, const std::vector<Lin>& y) {
     return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](const Lin& a, const Lin& c) {
-             return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
+             return a == c;
            });
   };
   // the smaller potential of comparison `k`, with what its step adds
@@ -2656,7 +2667,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     for (Lin& f : fs) f = primitive(f).second;
     for (const auto& q : shapes)
       if (q.size() == fs.size() && std::equal(q.begin(), q.end(), fs.begin(), [](const Lin& a, const Lin& c) {
-            return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
+            return a == c;
           }))
         return;
     shapes.push_back(std::move(fs));
@@ -2695,9 +2706,13 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         if (all) ds.insert(c.code);
       }
   auto meaningful = [&](int s, const std::vector<Lin>& fs) {
-    for (const Lin& f : fs)
+    for (const Lin& f : fs) {
       for (std::size_t x = 0; x < f.sv.size(); ++x)
         if (f.sv[x] != 0 && !defined[s].count(x)) return false;
+      for (const Lin& g : f.alts)
+        for (std::size_t x = 0; x < g.sv.size(); ++x)
+          if (g.sv[x] != 0 && !defined[s].count(x)) return false;
+    }
     return true;
   };
   // the shapes of each free slot (indices into `shapes`)
@@ -2727,7 +2742,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       for (const Lin& f : fs) pf.push_back(primitive(f).second);
       for (std::size_t j = 0; j < shapes.size(); ++j)
         if (shapes[j].size() == pf.size() && std::equal(pf.begin(), pf.end(), shapes[j].begin(), [](const Lin& a, const Lin& c) {
-              return a.sv == c.sv && a.lv == c.lv && a.c == c.c;
+              return a == c;
             })) {
           if (std::find(slotShapes[s].begin(), slotShapes[s].end(), j) == slotShapes[s].end()) slotShapes[s].push_back(j);
           break;
@@ -2773,7 +2788,9 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     sl[s].k = LinX::var(lp.var());
     for (std::size_t j : slotShapes[s]) {
       bool free = true;
-      for (const Lin& f : shapes[j]) {
+      std::vector<Lin> forms;  // (of each factor, `Lin::alts`)
+      for (const Lin& f : shapes[j]) forms.push_back(f), forms.insert(forms.end(), f.alts.begin(), f.alts.end());
+      for (const Lin& f : forms) {
         for (const auto& [z, x] : b.zeroSv) free = free && (z != s || at(f.sv, x) == 0);
         if (s == A0)
           for (std::size_t x = 0; x < f.sv.size(); ++x) free = free && (f.sv[x] == 0 || known.count(x));
@@ -2978,7 +2995,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   lp.setCost(sl[A0].k.c.begin()->first, 1);
   for (std::size_t i = 0; i < sl[A0].ts.size(); ++i) {
     const SymTerm& t = sl[A0].ts[i];
-    if (!pairs) {  // without products of two terms: products 100 times dearer than terms
+    if (!pairs && !(gMaxShapes && numeric)) {  // without products of two terms: products 100 times dearer than terms
       double c = t.fs.size() <= 1 ? 10 : 1000;
       // graph certificates: each further factor that is not a constant 100 times dearer again (else
       // `n m` and `gamma_n gamma_m n` cost the same, and the solver may take the cubic one)
@@ -3278,7 +3295,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         if (valueOf(t.q) > 1e9) return std::nullopt;
         const std::int64_t q = near(t.q);
         if (q <= 0) continue;
-        if (t.fs.size() == 1) pt.es.push_back(linOf(vsmul(q, t.fs[0].sv), vsmul(q, t.fs[0].lv), q * t.fs[0].c));
+        if (t.fs.size() == 1 && t.fs[0].alts.empty()) pt.es.push_back(linOf(vsmul(q, t.fs[0].sv), vsmul(q, t.fs[0].lv), q * t.fs[0].c));
         else pt.po.push_back({static_cast<std::uint64_t>(q), t.fs});
       }
       out.push_back(std::move(pt));
@@ -3314,7 +3331,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       for (const SymTerm& t : sl[s].ts) {
         const std::int64_t q = coef(t.q);
         if (q <= 0) continue;
-        if (t.fs.size() == 1) pt.es.push_back(linOf(vsmul(q, t.fs[0].sv), vsmul(q, t.fs[0].lv), q * t.fs[0].c));
+        if (t.fs.size() == 1 && t.fs[0].alts.empty()) pt.es.push_back(linOf(vsmul(q, t.fs[0].sv), vsmul(q, t.fs[0].lv), q * t.fs[0].c));
         else pt.po.push_back({static_cast<std::uint64_t>(q), t.fs});
       }
       out.push_back(std::move(pt));
@@ -5472,6 +5489,25 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
     params.push_back(e);
     m = std::max(m, g + 1);
   }
+  // maxima of loop terms (`MaxTermsScope`): the search with products alone, first with them only, then
+  // with a few of the loops' terms besides (each open sign doubles the cases)
+  if (gMaxShapes) {
+    std::string mwhy = "not for arrays, frames or recursion";
+    if (!gArrays && !rec && b.frames.empty() && !gFixedSlots)
+      for (const std::size_t more : {std::size_t{0}, kMaxModeTerms}) {
+        std::vector<Lin> some(base.begin(), base.begin() + static_cast<std::ptrdiff_t>(std::min(more, base.size())));
+        std::uint64_t sc = 1;
+        std::optional<std::vector<Pot>> r = refit(b, A0, Bz, known, some, {}, 0, &mwhy, false, &P0, &sc);
+        if (r && provedOrRepaired(b, *r, sc)) {
+          val = std::move(*r), scale = sc;
+          break;
+        }
+      }
+    if (val.empty()) {
+      if (why) *why = "no potentials with these maxima: " + mwhy;
+      return std::nullopt;
+    }
+  }
   for (std::size_t i = 0; i < m && params.size() < 3 && !b.ghosts.count(i); ++i) {
     Lin e;
     e.lv.assign(i + 1, 0);
@@ -6493,6 +6529,8 @@ SignSplitScope::~SignSplitScope() { gSignSplit = SignSplit::Retry; }
 LoopConstsScope::~LoopConstsScope() { gLoopConsts = false; }
 NestShapesScope::NestShapesScope(const std::vector<std::vector<Lin>>& shapes) { gNestShapes = &shapes; }
 NestShapesScope::~NestShapesScope() { gNestShapes = nullptr; }
+MaxTermsScope::MaxTermsScope(const std::vector<std::vector<Lin>>& shapes) : old(gNestShapes) { gNestShapes = &shapes, gMaxShapes = true; }
+MaxTermsScope::~MaxTermsScope() { gNestShapes = old, gMaxShapes = false; }
 LogTermsScope::LogTermsScope(const std::vector<LogQuot>& terms) { gLogTerms = &terms; }
 LogTermsScope::~LogTermsScope() { gLogTerms = nullptr; }
 
@@ -6793,7 +6831,11 @@ std::optional<long double> potAt(const Pot& p, long double v, const std::vector<
   for (const Lin& e : p.es) r += std::max<long double>(0, lin(e));
   for (const auto& [q, ls] : p.po) {
     long double t = static_cast<long double>(q);
-    for (const Lin& e : ls) t *= std::max<long double>(0, lin(e));
+    for (const Lin& e : ls) {
+      long double v = std::max<long double>(0, lin(e));
+      for (const Lin& f : e.alts) v = std::max(v, lin(f));
+      t *= v;
+    }
     r += t;
   }
   for (const LgTermC& t : p.lg) {
@@ -6927,7 +6969,7 @@ std::optional<std::pair<std::uint64_t, QCert>> numericBound(const Assn& pre, con
     std::uint64_t each = 0;
     for (const Lin& e : A.es) linear.push_back({1, e});
     for (const auto& [q, fs] : A.po)
-      if (fs.size() == 1) linear.push_back({q, fs[0]});
+      if (fs.size() == 1 && fs[0].alts.empty()) linear.push_back({q, fs[0]});
     for (const auto& [q, e] : linear) each += q * *top(e);
     for (const std::uint64_t m : {n - each + supSum(pre, linear, each), n}) {
       PPotC K;

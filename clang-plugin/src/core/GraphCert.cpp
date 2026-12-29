@@ -1101,7 +1101,10 @@ std::string boundText(const Pot& p, std::uint64_t scale) {
   for (const Lin& e : p.es) s += " + " + lin(e);
   for (const auto& [q, ls] : p.po) {
     s += " + " + std::to_string(q);
-    for (const Lin& e : ls) s += lin(e);
+    for (const Lin& e : ls) {
+      s += lin(e);
+      for (const Lin& f : e.alts) s += "|" + lin(f);
+    }
   }
   for (const LgTermC& t : p.lg) s += " + " + std::to_string(t.q) + " log" + std::to_string(t.base) + "(" + lin(t.e) + "/" + lin(t.d) + ")";
   return scale == 1 ? s : "[" + s + "] / " + std::to_string(scale);
@@ -1152,6 +1155,8 @@ std::optional<std::int64_t> supLin(const Assn& p, const Lin& e) {
 
 }  // namespace
 
+constexpr std::size_t kMaxNodes = 40;   ///< the largest graph searched for maxima of loop terms
+constexpr std::size_t kMaxForms = 4;    ///< the loop terms whose maxima, two by two, are tried
 constexpr std::size_t kQuotNodes = 40;  ///< the largest graph given logarithms of quotients
 
 
@@ -4168,10 +4173,49 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     fallTerms = usual, fallDepths = usualDepths;
     return r0;
   };
+  // A bound that adds up two loop terms or more: again with the maximum of two of them, `max(0, n - x, m - y)`
+  // for a loop that goes on while `x < n` or `y < m`, which no sum of terms equals; kept when lower
+  auto withMaxima = [&](std::optional<GraphCertResult> r0) -> std::optional<GraphCertResult> {
+    static const bool off = std::getenv("CROSSCHECK_NO_MAXIMA") != nullptr;
+    if (off || !r0 || N > kMaxNodes || rec || searchClockStops() != stops0) return r0;
+    if (!r0->cert.bound.ex.empty() || !r0->cert.bound.lg.empty()) return r0;
+    auto open = [](const Lin& f) {
+      return std::any_of(f.sv.begin(), f.sv.end(), [](std::int64_t v) { return v != 0; }) ||
+             std::any_of(f.lv.begin(), f.lv.end(), [](std::int64_t v) { return v != 0; });
+    };
+    std::size_t sum = 0;
+    for (const Lin& e : r0->cert.bound.es) sum += open(e);
+    for (const auto& t : r0->cert.bound.po) sum += std::any_of(t.second.begin(), t.second.end(), open);
+    if (sum < 2) return r0;
+    std::vector<Lin> forms;
+    for (const Lin& t0 : loopTerms) {
+      Lin t = t0;
+      while (!t.sv.empty() && t.sv.back() == 0) t.sv.pop_back();
+      if (open(t) && forms.size() < kMaxForms &&
+          std::none_of(forms.begin(), forms.end(), [&](const Lin& q) { return q.sv == t.sv && q.lv == t.lv; }))
+        forms.push_back(t);
+    }
+    for (std::size_t i = 0; i < forms.size(); ++i)
+      for (std::size_t j = i + 1; j < forms.size(); ++j) {
+        if (searchClockStops() != stops0) return r0;
+        Lin f = forms[i];
+        f.alts = {forms[j]};
+        const std::vector<std::vector<Lin>> shapes{{f}};
+        MaxTermsScope scope(shapes);
+        std::string w;
+        std::optional<GraphCertResult> r = attempt(none, w, true);
+        const bool lower = r && betterThan(*r0, *r);
+        if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+          std::fprintf(stderr, "[graph] the maximum of %s and %s: %s\n", linString(forms[i], {}).c_str(), linString(forms[j], {}).c_str(),
+                       !r ? w.c_str() : lower ? "kept" : "not lower");
+        if (lower) r0 = std::move(r);
+      }
+    return r0;
+  };
   for (int withPairs = 0; withPairs < (candsPairs.empty() ? 1 : 2); ++withPairs) {
   if (withPairs) cands = candsPairs, retryPairs = true;
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)
-  if (auto r = attempt(none, w0, withPairs != 0)) return withLargePairs(withLinear(withVariableFalls(refine(std::move(*r)))));
+  if (auto r = attempt(none, w0, withPairs != 0)) return withMaxima(withLargePairs(withLinear(withVariableFalls(refine(std::move(*r))))));
   // the retry with size terms: the first attempt only (on functions that fail, the later ones cost)
   if (gSizeTerms) return fail(w0);
   if (pairsUseless) break;

@@ -1709,10 +1709,17 @@ static std::string potj(const Pot& p) {
     s += "]";
   }
   if (!p.po.empty()) {
+    // a factor: its form, or the array of the forms of a maximum
+    auto factor = [&](const Lin& f) {
+      if (f.alts.empty()) return lin(f);
+      std::string r = "[" + lin(Lin{f.sv, f.lv, f.c});
+      for (const Lin& e : f.alts) r += "," + lin(e);
+      return r + "]";
+    };
     s += ",\"po\":[";
     for (std::size_t i = 0; i < p.po.size(); ++i) {
       s += std::string(i ? "," : "") + "{\"q\":" + std::to_string(p.po[i].first) + ",\"fs\":[";
-      for (std::size_t j = 0; j < p.po[i].second.size(); ++j) s += (j ? "," : "") + lin(p.po[i].second[j]);
+      for (std::size_t j = 0; j < p.po[i].second.size(); ++j) s += (j ? "," : "") + factor(p.po[i].second[j]);
       s += "]}";
     }
     s += "]";
@@ -1757,7 +1764,11 @@ std::string potString(const Pot& p, const std::vector<std::string>& names,
   for (const auto& [q, fs] : p.po) {
     s += " + ";
     if (q != 1) s += std::to_string(q) + " * ";
-    for (std::size_t j = 0; j < fs.size(); ++j) s += (j ? " * " : "") + std::string("max(0, ") + linString(fs[j], names, ghosts) + ")";
+    for (std::size_t j = 0; j < fs.size(); ++j) s += (j ? " * " : "") + std::string("max(0, ") + linString(fs[j], names, ghosts) + [&] {
+      std::string r;
+      for (const Lin& e : fs[j].alts) r += ", " + linString(e, names, ghosts);
+      return r;
+    }() + ")";
   }
   for (const LgTermC& t : p.lg)
     s += " + " + (t.q != 1 ? std::to_string(t.q) + " * " : std::string()) + "log" + std::to_string(t.base) + "(" + linString(t.e, names, ghosts) +

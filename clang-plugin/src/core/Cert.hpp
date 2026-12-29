@@ -38,7 +38,10 @@ struct PExp {
 struct Lin {
   Vec sv, lv;
   std::int64_t c = 0;
-  bool operator==(const Lin& o) const { return sv == o.sv && lv == o.lv && c == o.c; }
+  /// Only of a factor of a potential's product: the other forms of its maximum, `max(0, e, alts...)`
+  /// (Lean: a factor is the list of its forms); empty everywhere else.
+  std::vector<Lin> alts{};
+  bool operator==(const Lin& o) const { return sv == o.sv && lv == o.lv && c == o.c && alts == o.alts; }
 };
 
 using Assn = std::vector<Lin>;

@@ -44,6 +44,7 @@ for f in graph jumps loop_tests triangular; do graph_run "$f" "$f" --opt=symboli
 graph_run log logarithmic "" "$@"
 graph_run rng input_ranges "" "$@"
 graph_run str strides "" "$@"
+graph_run mx maxima "" "$@"
 graph_run arr arrays "" "$@"
 graph_run rec recursion --opt=symbolic "$@"
 accepted=$(grep -c '^ACCEPTED' "$out/result.txt" || true)
@@ -846,6 +847,32 @@ for name, c in (("low", low), ("free", free)):
 PY
 for m in low free; do
   if "$checker" "$out/g_rng_$m.json" | grep -q '^ACCEPTED'; then echo "input range mutation $m accepted"; exit 1; fi
+done
+
+# Maxima of two loop terms (Lean `facVal`, `Poly.exMax_checks`): one factor with two forms, no sum of the
+# two inputs. Refused: a lower weight, a form left out, a form lowered by one.
+graph_done mx
+"$checker" "$out/g_mx.json" >"$out/g_mx.chk" || { cat "$out/g_mx.chk"; echo "a graph certificate of maxima.cpp rejected"; exit 1; }
+grep -qF 'ACCEPTED either: graph certificate of' "$out/g_mx.chk" && grep -qF 'bound 7 + 8 * max(0, either::n, either::m)' "$out/g_mx.chk" &&
+  grep -qF 'bound 4 + 4 * max(0, -goesOn::x + goesOn::n, -goesOn::x + goesOn::m)' "$out/g_mx.chk" ||
+  { cat "$out/g_mx.chk"; echo "a maximum of loop terms is missing"; exit 1; }
+for m in weight form lower; do
+  python3 - "$out/g_mx.json" "$out/g_mx_$m.json" "$m" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+n = 0
+for c in d["certificates"]:
+    for t in c["bound"].get("po", []):
+        for i, f in enumerate(t["fs"]):
+            if not isinstance(f, list): continue
+            n += 1
+            if sys.argv[3] == "weight": t["q"] -= 1
+            elif sys.argv[3] == "form": t["fs"][i] = f[0]
+            else: f[1]["c"] -= 1
+assert n == 2, n
+json.dump(d, open(sys.argv[2], "w"))
+PY
+  if "$checker" "$out/g_mx_$m.json" | grep -q '^ACCEPTED'; then echo "maxima.cpp with another $m was accepted"; exit 1; fi
 done
 
 # Quotients by a variable (Lean `Cell.den`, `QuotRule`, `quotFacts`): the functions of strides.cpp,
