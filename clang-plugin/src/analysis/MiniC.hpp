@@ -75,6 +75,10 @@ struct CalleeInfo {
 /// used: the exporter reads the C syntax only.
 struct Inputs {
   const std::map<const clang::VarDecl*, std::size_t>* vars = nullptr;
+  /// Integer fields `p->f` read through a pointer parameter, numbered like the variables: used by the exporter
+  /// for a field that the function does not write, through a pointer that it does not change (which it checks).
+  /// Assumed, as the report says: nothing else writes the field while the function runs.
+  const std::map<std::pair<const clang::ParmVarDecl*, const clang::FieldDecl*>, std::size_t>* fields = nullptr;
   std::function<std::uint64_t(const clang::Expr*)> costOf;  ///< the cost model
   std::uint64_t assign = 1, branch = 1, ret = 1;            ///< weights of the cost model
   /// Scratch variables of the certificate for this function: for a statement of the form

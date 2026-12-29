@@ -173,6 +173,7 @@ class Exporter {
     vis.def = def;
     vis.TraverseStmt(def->getBody());
     if (!vis.bad.empty()) throw Refused{vis.bad};
+    findFixedFields(def);
   }
 
   /// A pointer to an object of known size, followed as its address: an integer that never
@@ -306,6 +307,61 @@ class Exporter {
   static std::string other() { return "{\"e\":\"other\"}"; }
 
   /// The value of `e` as an integer of ℤ, exactly, or `other`.
+  /// The variable of a field `p->f` (`Inputs::fields`).
+  std::optional<std::size_t> fieldVar(const Expr* e) const {
+    const auto k = fieldKey(e);
+    if (!k || !in_.fields || fixed_.count(*k) == 0) return std::nullopt;
+    auto it = in_.fields->find(*k);
+    return it == in_.fields->end() ? std::nullopt : std::optional<std::size_t>(it->second);
+  }
+  using FieldKey = std::pair<const ParmVarDecl*, const FieldDecl*>;
+  static std::optional<FieldKey> fieldKey(const Expr* e) {
+    const auto* me = dyn_cast<MemberExpr>(e->IgnoreParenImpCasts());
+    if (!me) return std::nullopt;
+    const auto* f = dyn_cast<FieldDecl>(me->getMemberDecl());
+    const Expr* base = me->getBase()->IgnoreParenImpCasts();
+    if (!me->isArrow()) {  // `(*p).f`
+      const auto* u = dyn_cast<UnaryOperator>(base);
+      if (!u || u->getOpcode() != UO_Deref) return std::nullopt;
+      base = u->getSubExpr()->IgnoreParenImpCasts();
+    }
+    const auto* d = dyn_cast<DeclRefExpr>(base);
+    const auto* p = d ? dyn_cast<ParmVarDecl>(d->getDecl()) : nullptr;
+    if (!f || !p || f->isBitField() || !f->getType()->isIntegerType() || f->getType()->isBooleanType() ||
+        f->getType()->isEnumeralType() || f->getType().isVolatileQualified())
+      return std::nullopt;
+    return FieldKey{p, f};
+  }
+  /// The fields that `def` reads, but neither writes nor takes the address of, through parameters that it does
+  /// not change.
+  std::set<FieldKey> fixed_;
+  void findFixedFields(const FunctionDecl* def) {
+    struct V : RecursiveASTVisitor<V> {
+      std::set<FieldKey> read, written;
+      std::set<const ParmVarDecl*> moved;
+      void lhs(const Expr* e) {
+        if (auto k = fieldKey(e)) written.insert(*k);
+        if (const auto* d = dyn_cast<DeclRefExpr>(e->IgnoreParenImpCasts()))
+          if (const auto* p = dyn_cast<ParmVarDecl>(d->getDecl())) moved.insert(p);
+      }
+      bool VisitBinaryOperator(BinaryOperator* b) {
+        if (b->isAssignmentOp()) lhs(b->getLHS());
+        return true;
+      }
+      bool VisitUnaryOperator(UnaryOperator* u) {
+        if (u->isIncrementDecrementOp() || u->getOpcode() == UO_AddrOf) lhs(u->getSubExpr());
+        return true;
+      }
+      bool VisitMemberExpr(MemberExpr* m) {
+        if (auto k = fieldKey(m)) read.insert(*k);
+        return true;
+      }
+    } v;
+    v.TraverseStmt(def->getBody());
+    for (const FieldKey& k : v.read)
+      if (!v.written.count(k) && !v.moved.count(k.first)) fixed_.insert(k);
+  }
+
   std::string exp(const Expr* e) const {
     if (std::optional<std::int64_t> k = constant(e)) return "{\"e\":\"lit\",\"k\":" + num(*k) + "}";
     e = e->IgnoreParens();
@@ -321,6 +377,7 @@ class Exporter {
         if (std::optional<std::size_t> x = tracked(v)) return "{\"e\":\"var\",\"x\":" + unum(*x) + "}";
       return other();
     }
+    if (std::optional<std::size_t> x = fieldVar(e)) return "{\"e\":\"var\",\"x\":" + unum(*x) + "}";
     // Pointers, as addresses: `p + k`, `k + p`, `p - k` move by k elements; `p - q` counts the
     // elements between, a difference of addresses only for elements of one byte.
     if (const auto* b = dyn_cast<BinaryOperator>(e); b && (b->getOpcode() == BO_Add || b->getOpcode() == BO_Sub)) {
@@ -393,6 +450,7 @@ class Exporter {
         if (std::optional<std::size_t> x = tracked(v)) return "{\"e\":\"var\",\"x\":" + unum(*x) + "}";
       return other();
     }
+    if (std::optional<std::size_t> x = fieldVar(e)) return "{\"e\":\"var\",\"x\":" + unum(*x) + "}";
     QualType t = e->getType();
     if (!t->isIntegerType() || t->isBooleanType() || t->isEnumeralType()) return other();
     if (t->isUnsignedIntegerType() && ctx_.getIntWidth(t) < width) return other();
@@ -637,6 +695,11 @@ class Exporter {
     const auto r = narrowRange(xt, ctx_);
     return "{\"s\":\"assignU\",\"w\":" + unum(w) + ",\"x\":" + unum(x) + ",\"lo\":" + num(r->first) + ",\"hi\":" +
            num(r->second) + ",\"e\":" + e + "}";
+  }
+  /// `x = ?`: a value that the fragment does not describe (a shift by a variable, a division whose result is
+  /// converted), any value of the variable's type.
+  std::string unknown(std::uint64_t w, std::size_t x, QualType xt) const {
+    return narrowRange(xt, ctx_) ? assignN(w, x, xt, other()) : assign(w, x, other());
   }
   static std::string seq(const std::vector<std::string>& ss) {
     std::string s = "{\"s\":\"seq\",\"ss\":[";
@@ -1178,14 +1241,14 @@ class Exporter {
       if (b->getOpcode() == BO_Assign) {
         if (const BinaryOperator* d = divisionLike(b->getRHS())) {
           if (auto s = divStore(w, *t, xt, d->getLHS(), d->getOpcode(), d->getRHS(), d->getType())) return *s;
-          throw Refused{"a division, shift, remainder or mask outside the forms of the fragment"};
+          return unknown(w, *t, xt);
         }
         if (std::optional<DivPlus> dp = divisionPlus(b->getRHS(), ctx_);
             dp && signedNonBool(xt) && xt.getCanonicalType() == b->getRHS()->getType().getCanonicalType()) {
           // x = d + k: x = d, then x = x + k (no signed overflow)
           const BinaryOperator* d = dp->div;
           auto s = divStore(w, *t, xt, d->getLHS(), d->getOpcode(), d->getRHS(), d->getType());
-          if (!s) throw Refused{"a division, shift, remainder or mask outside the forms of the fragment"};
+          if (!s) return unknown(w, *t, xt);
           if (s->find("\"other\"") != std::string::npos) return assign(w, *t, other());
           return seq({*s, assign(0, *t, "{\"e\":\"add\",\"a\":{\"e\":\"var\",\"x\":" + unum(*t) +
                                              "},\"b\":{\"e\":\"lit\",\"k\":" + num(dp->k) + "}}")});
@@ -1209,7 +1272,7 @@ class Exporter {
                                                                    : BO_And;
           if (auto s = divStore(w, *t, xt, b->getLHS(), op, b->getRHS(), cao->getComputationResultType()))
             return *s;
-          throw Refused{"a division, shift, remainder or mask outside the forms of the fragment"};
+          return unknown(w, *t, xt);
         }
         default: break;
       }
@@ -1315,8 +1378,7 @@ class Exporter {
       if (std::optional<std::size_t> x = tracked(vd)) {
         if (const BinaryOperator* d = init ? divisionLike(init) : nullptr) {
           auto s = divStore(w, *x, vd->getType(), d->getLHS(), d->getOpcode(), d->getRHS(), d->getType());
-          if (!s) throw Refused{"a division, shift, remainder or mask outside the forms of the fragment"};
-          ss.push_back(*s);
+          ss.push_back(s ? *s : unknown(w, *x, vd->getType()));
           continue;
         }
         if (init && describedByFacts(init)) throw Refused{"a table read (not in the fragment yet)"};

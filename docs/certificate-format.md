@@ -197,7 +197,9 @@ compound `+=`/`-=` and `++`/`--` are exact only when converting the result back 
 variable's type preserves values. `return` ends the function: outside loops, the rest
 of the body moves into the branches of a conditional that contains one. Quotients,
 shifts, remainders and masks by a constant are `div` statements, stores into
-unsigned or narrow variables are `assignU`, calls of functions with an entry in the
+unsigned or narrow variables are `assignU` (a quotient, a shift or another value outside the fragment is
+`other`, any value), an integer field `p->f` read through a pointer parameter that the function neither writes nor
+moves is a variable, calls of functions with an entry in the
 file are `call` (see the grammar above).
 
 **Jumps, `switch` and `do` loops (`"jsource"`).** Since 2026-11-16 the exporter writes

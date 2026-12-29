@@ -317,7 +317,51 @@ int ok_remainder_mask(int n) {
   return s;
 }
 
-/* the result of n % 8u is unsigned: storing it into an int is a conversion, refused */
+/* fields read through a pointer parameter that the function neither writes nor moves */
+struct state { short level; int count; };
+int ok_fields(const struct state *p) {
+  CROSSCHECK_REQUIRE(p->count >= 0 && p->count <= 40);
+  int d = p->level >> 2, k = 0;
+  if (d > 0) k = 1;
+  for (int i = 0; i < p->count; i++) k++;
+  return k;
+}
+
+/* fields of an enumeration type are any value, on both sides */
+enum mode { OFF, ON, TEST };
+struct unit { unsigned char number; enum mode now, next; };
+int ok_enum_fields(const struct unit *p) {
+  int k = 0;
+  if (p->now == ON && p->number != 0) k = 1;
+  else if (p->now == p->next) k = 2;
+  while (k > 0) k--;
+  return k;
+}
+
+/* a callee defined after its caller */
+static int later(int n);
+int ok_call_later(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 50);
+  return later(n) + 1;
+}
+static int later(int n) {
+  CROSSCHECK_REQUIRE(n >= 0 && n <= 50);
+  int k = 0;
+  while (n > 0) { n--; k++; }
+  return k;
+}
+
+/* a shift by a variable: any value */
+int ok_shift_unknown(int n, int m) {
+  CROSSCHECK_REQUIRE(m >= 0 && m <= 8);
+  int r = n >> m, s = 0;
+  n >>= m;
+  while (r > 0 && s < 10) { r--; s++; }
+  return s;
+}
+
+/* the result of n % 8u is unsigned: storing it into an int is a conversion, any value, and the loop has
+   no bound in the certificate */
 int no_unsigned_remainder(int n) {
   CROSSCHECK_REQUIRE(n >= 0 && n <= 1000);
   int r = n % 8u, s = 0;

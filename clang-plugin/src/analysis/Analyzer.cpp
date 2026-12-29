@@ -5478,7 +5478,7 @@ std::optional<cert::PExp> Analyzer::certAffine(CertCtx& cc, const Expr* e) {
     if (it == cc.var.end()) return std::nullopt;
     return PExp{cert::unitVec(it->second), 0};
   }
-  if (auto key = fieldOf(e))
+  if (auto key = fieldOf(e); key && certInt(key->second->getType()))  // (not of an enumeration: as the exporter)
     if (auto it = cc.fieldVar.find(*key); it != cc.fieldVar.end())
       return PExp{cert::unitVec(it->second), 0};
   // pointers, as addresses: `p + k`, `k + p`, `p - k` move by k elements; `p - q` counts the
@@ -6610,16 +6610,21 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
 // (`MiniC.cpp`, `ifCond`): `a && b` tests `a`, then `b` if `a` holds; `a || b` tests `a`, then
 // `b` if `a` fails; `a == b` is `a <= b && a >= b`, one node `iteEq`; `!e` is one test if it has a guard, else `e`
 // with the branches exchanged; a comparison of affine values is one test; any other test
-// (and a part with a field, a dereference, an array element or a call, which the exporter
+// (and a part with a field that is not followed, a dereference, an array element or a call, which the exporter
 // writes as unknown values) is a choice of `cc.choice`, made where it is tested. The first
 // test has weight `w`, the others weight 0.
 std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e, std::uint64_t w,
                                                      const BranchF& thenF, const BranchF& elseF,
                                                      const cert::Assn& pre) {
-  auto plain = [](const Expr* x) {
+  auto plain = [&cc](const Expr* x) {
     struct V : RecursiveASTVisitor<V> {
+      const CertCtx* cc = nullptr;
       bool ok = true;
-      bool VisitMemberExpr(MemberExpr*) { ok = false; return false; }
+      bool TraverseMemberExpr(MemberExpr* m) {  // (but a field that is a variable, `minic::Inputs::fields`)
+        auto k = fieldOf(m);
+        if (!k || !cc->fieldVar.count(*k) || !certInt(k->second->getType())) ok = false;
+        return ok;
+      }
       bool VisitArraySubscriptExpr(ArraySubscriptExpr*) { ok = false; return false; }
       bool VisitCallExpr(CallExpr*) { ok = false; return false; }
       bool VisitUnaryOperator(UnaryOperator* u) {
@@ -6627,6 +6632,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e
         return ok;
       }
     } v;
+    v.cc = &cc;
     v.TraverseStmt(const_cast<Expr*>(x));
     return v.ok;
   };
@@ -9294,6 +9300,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     // The C function as mini-C, from its syntax alone (not from the certificate).
     minic::Inputs in;
     in.vars = &cc.var;
+    in.fields = &cc.fieldVar;
     in.costOf = [this](const Expr* e) { return costOf(e); };
     in.splitTests = cc.potMode;
     in.assign = w_.assign;
@@ -9560,6 +9567,35 @@ cert::NodeP renumberCalls(const cert::NodeP& n, const std::map<std::size_t, std:
                           std::map<const cert::Node*, cert::NodeP>& done);
 }  // namespace
 
+namespace {
+/// The functions, each after those of them that it calls (in the order of the source otherwise): a caller's
+/// certificate then calls the certificate of a callee defined after it, instead of a copy of its body that
+/// the export of the source cannot name.
+std::vector<const FunctionDecl*> calleesFirst(const std::vector<const FunctionDecl*>& roots) {
+  std::map<const FunctionDecl*, const FunctionDecl*> of;
+  for (const FunctionDecl* fd : roots) of.emplace(fd->getCanonicalDecl(), fd);
+  std::vector<const FunctionDecl*> out;
+  std::set<const FunctionDecl*> seen;
+  std::function<void(const FunctionDecl*)> visit = [&](const FunctionDecl* fd) {
+    if (!seen.insert(fd->getCanonicalDecl()).second) return;
+    struct Calls : RecursiveASTVisitor<Calls> {
+      std::vector<const FunctionDecl*> out;
+      bool VisitCallExpr(CallExpr* c) {
+        if (const FunctionDecl* g = c->getDirectCallee()) out.push_back(g->getCanonicalDecl());
+        return true;
+      }
+    } calls;
+    const FunctionDecl* def = nullptr;
+    if (fd->hasBody(def) && def) calls.TraverseStmt(def->getBody());
+    for (const FunctionDecl* g : calls.out)
+      if (auto it = of.find(g); it != of.end()) visit(it->second);
+    out.push_back(fd);
+  };
+  for (const FunctionDecl* fd : roots) visit(fd);
+  return out;
+}
+}  // namespace
+
 Report Analyzer::run() {
   Collector collector(ctx_, opts_.analyzeAll);
   collector.TraverseDecl(ctx_.getTranslationUnitDecl());
@@ -9567,7 +9603,7 @@ Report Analyzer::run() {
   Report report;
   std::set<const FunctionDecl*> seen;
   std::vector<const FunctionDecl*> order, defs;
-  for (const FunctionDecl* fd : collector.roots) {
+  for (const FunctionDecl* fd : calleesFirst(collector.roots)) {
     if (!seen.insert(fd->getCanonicalDecl()).second) continue;
     order.push_back(fd->getCanonicalDecl());
     defs.push_back(fd);
@@ -9625,6 +9661,18 @@ Report Analyzer::run() {
       diags.Report(fd->getLocation(), remarkId_) << msg;
     }
     report.functions.push_back(std::move(rep));
+  }
+  // the report in the order of the source
+  {
+    std::map<const FunctionDecl*, std::size_t> at;
+    for (const FunctionDecl* fd : collector.roots) at.emplace(fd->getCanonicalDecl(), at.size());
+    std::vector<std::size_t> ix(order.size());
+    for (std::size_t i = 0; i < ix.size(); ++i) ix[i] = i;
+    std::stable_sort(ix.begin(), ix.end(), [&](std::size_t a, std::size_t b) { return at[order[a]] < at[order[b]]; });
+    std::vector<FunctionReport> fs;
+    std::vector<const FunctionDecl*> o2, d2;
+    for (std::size_t i : ix) fs.push_back(std::move(report.functions[i])), o2.push_back(order[i]), d2.push_back(defs[i]);
+    report.functions = std::move(fs), order = std::move(o2), defs = std::move(d2);
   }
   // recursive groups, now that all their functions are analysed
   for (const std::vector<const FunctionDecl*>& g : pendingGroups_) certifyGroup(g);
