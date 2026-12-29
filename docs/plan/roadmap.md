@@ -179,7 +179,9 @@ Exit: `qLe` has one path; its special cases are lemmas.
 
 Proposal of 2026-12-29 (maxima: checker and Lean done 2026-12-29, all 2,336 stored certificate files with the same
 answers, generator done the same day: ten
-TPDB bounds lower, two of them without input ranges, none higher, 5 to 9% more CPU; the rest not started; from the 36 bounds, 32 of them with input ranges, where an older certificate beats
+TPDB bounds lower, two of them without input ranges, none higher, 5 to 9% more CPU; *other functions as atoms*: done
+the same day for powers and logarithms, `Fac`, `FnRule`, with products of logarithms and loop terms in the search,
+`withLogProducts`; the minimum of certificates not started; from the 36 bounds, 32 of them with input ranges, where an older certificate beats
 the graph certificate):
 - *Maxima as atoms.* `max(0, e_1, ..., e_k)` in place of `max(0, e)`. A sum of `max(0, e)` with coefficients >= 0 cannot
   equal `max(0, n, m)` (up to an affine term it is the support function of a zonotope; a triangle is none), the exact shape of
@@ -191,6 +193,9 @@ the graph certificate):
   a fixed list of proved facts. One rule remains: a polynomial inequality from the facts.
 - *Minimum of certificates.* If `A` and `B` are potentials for the same refinement and invariants, so is `min(A, B)`; in
   general the least of several accepted bounds holds. "Kept when lower" then keeps both when neither is lower everywhere.
+- The searches (2026-12-29, `withMeasures` in `GraphCert.cpp`): a last linear program over the loops' terms and the measures
+  of the older certificates (`LoopMeasuresScope`), its objective the number under the ranges: MenloPark 8,013 to 94, `t16`
+  812,004 to 410,004, `aaron3` certified; left: `local_alloc`, `Ex3.09`, `SAS2010-rsd`, `Ex3.05` without a certificate.
 - What this does not solve: the searches. For `t16`, `AG313`, `rsd`, `local_alloc`, `aaron3`, `Ex3.05` the older
   certificate with potentials already uses terms the graph checker has. The translated older certificates serve as the
   test set: the new search must reach each of them.
