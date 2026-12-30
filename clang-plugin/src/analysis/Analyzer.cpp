@@ -3046,7 +3046,16 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     for (const Candidate& c : candidates) probe.facts.push_back(c.inv);
     CondResult r = evalCond(cond, probe);
     --fc.speculative;
+    // Only over values that are the same at every evaluation of the guard: a symbol created
+    // while evaluating it (a read of memory, of a variable that is not followed, a call) stands
+    // for this evaluation alone, and the next one may read another value, so that the guard
+    // `a != b` says nothing of the invariant's `b`.
+    auto fixed = [&](const LinExpr& x) {
+      return !x.poisoned() && std::all_of(x.terms().begin(), x.terms().end(),
+                                          [&](const auto& t) { return t.first < headMark; });
+    };
     for (const auto& [a, b] : r.neqTrue) {
+      if (!fixed(a) || !fixed(b)) continue;
       Constraint up{le(a, b).e.substitute(toEntry)}, down{ge(a, b).e.substitute(toEntry)};
       if (entails(syms_, entry.facts, up))
         candidates.push_back({le(a, b), lt(a, b)});
@@ -6100,6 +6109,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certUpdates(CertCtx& cc, const Expr
   auto us = minic::movableUpdates(e, value, [&](const VarDecl* v) { return cc.var.count(v) > 0; }, movedNow);
   if (!us) return acc;  // refused by the caller, which still sees the write
   std::set<std::size_t> lost;
+  std::size_t stmts = 0;
   for (const minic::Update& u : *us) {
     std::optional<CertPiece> p;
     if (u.known) {
@@ -6113,7 +6123,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certUpdates(CertCtx& cc, const Expr
       p = certStore(cc, 0, x, std::nullopt, acc.post);
     }
     if (!p) return std::nullopt;
-    acc = seqPiece(acc, *p);
+    acc = stmts++ ? seqPiece(acc, *p) : *p;  // (no empty statement before the first)
     any = true;
     m.add(u);
   }
@@ -6274,6 +6284,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, con
 
 std::optional<Analyzer::CertPiece> Analyzer::certList(CertCtx& cc, const std::vector<const Stmt*>& list,
                                                      std::size_t from, const cert::Assn& pre) {
+  minic::UnmovedScope unmoved(movedNow);
   if (from >= list.size()) return CertPiece{mk(Node{}), pre, 0};
   const Stmt* st = list[from];
   if (cc.prefix.empty()) cc.line = lineOf(st->getBeginLoc());

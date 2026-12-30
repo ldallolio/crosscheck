@@ -803,6 +803,7 @@ class Exporter {
   }
 
   std::string jlist(const Stmt* s) {
+    UnmovedScope unmoved(moved_);
     std::vector<std::string> js;
     for (const Stmt* c : flatten(s)) js.push_back(jstmt(c));
     return jseq(js);

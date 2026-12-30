@@ -2855,6 +2855,56 @@ TEST(PiecewisePotential, DisjunctionLargerSide) {
 }
 
 // Must not be bounded: `y` grows, so `y >= 0` holds forever once it does.
+// `p != b` where `b` may differ at every test (memory, a register, a call, a variable whose address
+// is taken or that a conditional names as an object): `p <= b` at one test says nothing of the next.
+// `p` may step over `b` and wrap around: no bound (found by fuzz_bounds.py, 2026-12-30).
+TEST(Unsound, DisequalityWithAValueReadAgain) {
+  Report r = check(R"(
+    typedef unsigned char uc;
+    uc get();
+    extern volatile uc reg;
+    CROSSCHECK_REALTIME int chosen(CROSSCHECK_RANGE(0, 3) uc p) {
+      uc l = p;
+      for (p = 0; p != l; p += 1) l -= 1;
+      return l > 1 ? l : l;
+    }
+    CROSSCHECK_REALTIME int memory(uc *q) {
+      int a = 0;
+      for (uc p = 0; p != *q; p += 1) { a++; *q -= 1; }
+      return a;
+    }
+    CROSSCHECK_REALTIME int buffer(const uc *q) {
+      uc p = 0;
+      int i = 0;
+      while (p != q[i]) { p += 1; i++; }
+      return i;
+    }
+    CROSSCHECK_REALTIME int device() {
+      int a = 0;
+      for (uc p = 0; p != reg; p += 1) a++;
+      return a;
+    }
+    CROSSCHECK_REALTIME int called() {
+      int a = 0;
+      for (unsigned short p = 0; p != get(); p += 1) a++;
+      return a;
+    }
+    CROSSCHECK_REALTIME int escaped() {
+      uc l = 3;
+      uc *q = &l;
+      int a = 0;
+      for (uc p = 0; p != l; p += 1) { a++; *q -= 1; }
+      return a;
+    }
+    CROSSCHECK_REALTIME int fixed(CROSSCHECK_RANGE(0, 100) uc n) {
+      int a = 0;
+      for (uc p = 0; p != n; p += 1) a++;
+      return a;
+    })");
+  for (const char* f : {"chosen", "memory", "buffer", "device", "called", "escaped"})
+    EXPECT_FALSE(fn(r, f).bounded) << f;
+  EXPECT_TRUE(fn(r, "fixed").bounded);
+}
 TEST(Unsound, DisjunctionOneSideGrows) {
   Report r = check(R"(
     CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {

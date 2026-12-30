@@ -206,6 +206,18 @@ struct MovedScope {
   MovedScope& operator=(const MovedScope&) = delete;
 };
 
+/// No mark while a list of statements is lowered: the branch of an `if` may hold what follows it,
+/// so the same expression again (the next iteration of a loop whose first one is lowered apart),
+/// where its updates have not run.
+struct UnmovedScope {
+  Updates& set;
+  Updates saved;
+  explicit UnmovedScope(Updates& s) : set(s) { saved.swap(set); }
+  ~UnmovedScope() { saved.swap(set); }
+  UnmovedScope(const UnmovedScope&) = delete;
+  UnmovedScope& operator=(const UnmovedScope&) = delete;
+};
+
 /// The two parts of a loop test; `nested` empty: nothing to split.
 struct SplitTest {
   std::vector<const clang::Expr*> top, nested;
