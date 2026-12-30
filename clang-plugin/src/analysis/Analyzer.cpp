@@ -1482,8 +1482,14 @@ class Analyzer {
   std::optional<CertPiece> certStmt(CertCtx& cc, const Stmt* s, const cert::Assn& pre);
   std::optional<CertPiece> certList(CertCtx& cc, const std::vector<const Stmt*>& list,
                                     std::size_t from, const cert::Assn& pre);
-  std::optional<CertPiece> certExpr(CertCtx& cc, const Expr* e, const cert::Assn& pre);
-  std::optional<CertPiece> certExprAfterCalls(CertCtx& cc, const Expr* e, const cert::Assn& pre);
+  /// `w`: the weight, `costOf(e)` if absent (0 for an update that its expression pays).
+  std::optional<CertPiece> certExpr(CertCtx& cc, const Expr* e, const cert::Assn& pre,
+                                    std::optional<std::uint64_t> w = std::nullopt);
+  /// The updates inside `e` that run before it (`minic::movableUpdates`), lowered as statements of
+  /// weight 0 and marked as moved in `m`; `any`: whether there are some.
+  std::optional<CertPiece> certUpdates(CertCtx& cc, const Expr* e, bool value, minic::MovedScope& m, bool& any,
+                                       const cert::Assn& pre);
+  std::optional<CertPiece> certExprAfterCalls(CertCtx& cc, const Expr* e, const cert::Assn& pre, std::optional<std::uint64_t> w = std::nullopt);
   std::optional<CertPiece> certIf(CertCtx& cc, const IfStmt* is, const std::vector<const Stmt*>& thenList,
                                   const std::vector<const Stmt*>& elseList, const cert::Assn& pre);
   std::optional<CertPiece> certCall(CertCtx& cc, const CallExpr* call, const cert::Assn& pre);
@@ -5276,6 +5282,10 @@ bool certInt(QualType t) {
 /// A variable of a certificate: an integer, or a pointer followed as its address (`isPtrType`).
 bool certNum(QualType t) { return certInt(t) || isPtrType(t); }
 
+/// Updates lowered before the expression being lowered (`minic::movableUpdates`): no longer writes
+/// of it. One set per thread; `minic::MovedScope` adds and removes them.
+thread_local minic::Updates movedNow;
+
 struct Scan : RecursiveASTVisitor<Scan> {
   const std::map<const VarDecl*, std::size_t>* vars = nullptr;
   bool writes = false, calls = false, jumps = false, markers = false;
@@ -5290,8 +5300,14 @@ struct Scan : RecursiveASTVisitor<Scan> {
     return true;
   }
   bool VisitUnaryOperator(UnaryOperator* e) {
-    if (e->isIncrementDecrementOp() && target(e->getSubExpr())) writes = true;
+    if (e->isIncrementDecrementOp() && !movedNow.count(e) && target(e->getSubExpr())) writes = true;
     return true;
+  }
+  bool TraverseBinaryOperator(BinaryOperator* b) {  // (a moved assignment has run, with its calls)
+    return movedNow.count(b) ? true : RecursiveASTVisitor::TraverseBinaryOperator(b);
+  }
+  bool TraverseCompoundAssignOperator(CompoundAssignOperator* b) {
+    return movedNow.count(b) ? true : RecursiveASTVisitor::TraverseCompoundAssignOperator(b);
   }
   bool VisitCallExpr(CallExpr*) { calls = true; return true; }
   bool VisitCXXConstructExpr(CXXConstructExpr* e) {
@@ -5314,6 +5330,15 @@ Scan scanOf(const Stmt* s, const std::map<const VarDecl*, std::size_t>& vars) {
   sc.vars = &vars;
   if (s) sc.TraverseStmt(const_cast<Stmt*>(s));
   return sc;
+}
+
+/// The tracked variable that `v++`/`v--` updates, if any.
+std::optional<std::size_t> incVar(const UnaryOperator* u, const std::map<const VarDecl*, std::size_t>& vars) {
+  const auto* dr = u ? dyn_cast<DeclRefExpr>(u->getSubExpr()->IgnoreParenImpCasts()) : nullptr;
+  const auto* v = dr ? dyn_cast<VarDecl>(dr->getDecl()) : nullptr;
+  auto it = v ? vars.find(v) : vars.end();
+  if (it == vars.end()) return std::nullopt;
+  return it->second;
 }
 
 std::vector<const Stmt*> flatten(const Stmt* s) {
@@ -5464,6 +5489,18 @@ std::optional<cert::PExp> Analyzer::certAffine(CertCtx& cc, const Expr* e) {
   if (std::optional<std::int64_t> v = constantValue(e)) return PExp{{}, *v};
   e = e->IgnoreParens();
   if (cc.incAsVar && e == cc.incAsVar) return certAffine(cc, cc.incAsVar->getSubExpr());
+  if (movedNow.count(e) && (isa<DeclRefExpr>(e) || movedNow.count(minic::updateTarget(e)->IgnoreParenImpCasts())))
+    return std::nullopt;  // a variable whose update could not be moved: any value
+  if (isa<BinaryOperator>(e) && movedNow.count(e)) return certAffine(cc, minic::updateTarget(e));  // `v = a`: `v`
+  if (const auto* uo = dyn_cast<UnaryOperator>(e); uo && movedNow.count(uo)) {
+    // a moved update: `++v` is `v`; `v++` is `v - 1` where the step cannot wrap (as the exporter)
+    std::optional<PExp> v = certAffine(cc, uo->getSubExpr());
+    if (!v || uo->isPrefix()) return v;
+    const QualType t = uo->getSubExpr()->getType();
+    if (!isPtrType(t) && !(signedInt(t) && ctx_.getIntWidth(t) >= ctx_.getIntWidth(ctx_.IntTy))) return std::nullopt;
+    v->c -= (uo->isIncrementOp() ? 1 : -1) * certStep(uo->getSubExpr());
+    return v;
+  }
   if (const auto* ce = dyn_cast<ImplicitCastExpr>(e)) {
     CastKind k = ce->getCastKind();
     if (k == CK_LValueToRValue || k == CK_NoOp ||
@@ -6055,25 +6092,63 @@ std::optional<Analyzer::CertPiece> Analyzer::certAssign(CertCtx& cc, std::uint64
   return CertPiece{weaken(pPrime, *pc, w, q, identityCerts(q), mk(n)), q, w};
 }
 
+std::optional<Analyzer::CertPiece> Analyzer::certUpdates(CertCtx& cc, const Expr* e, bool value,
+                                                        minic::MovedScope& m, bool& any, const cert::Assn& pre) {
+  CertPiece acc{mk(Node{}), pre, 0};
+  any = false;
+  if (!e || !scanOf(e, cc.var).writes) return acc;
+  auto us = minic::movableUpdates(e, value, [&](const VarDecl* v) { return cc.var.count(v) > 0; }, movedNow);
+  if (!us) return acc;  // refused by the caller, which still sees the write
+  std::set<std::size_t> lost;
+  for (const minic::Update& u : *us) {
+    std::optional<CertPiece> p;
+    if (u.known) {
+      p = certExpr(cc, u.e, acc.post, 0);
+    } else {
+      const auto* d = cast<DeclRefExpr>(minic::updateTarget(u.e)->IgnoreParenImpCasts());
+      const std::size_t x = cc.var.at(cast<VarDecl>(d->getDecl()));
+      m.add(u);
+      any = true;
+      if (!lost.insert(x).second) continue;
+      p = certStore(cc, 0, x, std::nullopt, acc.post);
+    }
+    if (!p) return std::nullopt;
+    acc = seqPiece(acc, *p);
+    any = true;
+    m.add(u);
+  }
+  return acc;
+}
+
 std::optional<Analyzer::CertPiece> Analyzer::certExpr(CertCtx& cc, const Expr* e,
-                                                     const cert::Assn& pre) {
+                                                     const cert::Assn& pre, std::optional<std::uint64_t> weight) {
+  minic::MovedScope moved(movedNow);
+  bool any = false;
+  std::optional<CertPiece> u = certUpdates(cc, e, false, moved, any, pre);
+  if (!u) return std::nullopt;
+  if (any) {
+    std::optional<CertPiece> rest = certExpr(cc, e, u->post, weight);
+    if (!rest) return std::nullopt;
+    return seqPiece(*u, *rest);
+  }
   Scan sc = scanOf(e, cc.var);
   if (sc.calls) {
     // Inline the calls, then lower the expression with their results unknown.
     std::optional<CertPiece> c = certCallsIn(cc, e, pre);
     if (!c) return std::nullopt;
-    std::optional<CertPiece> rest = certExprAfterCalls(cc, e, c->post);
+    std::optional<CertPiece> rest = certExprAfterCalls(cc, e, c->post, weight);
     if (!rest) return std::nullopt;
     return seqPiece(*c, *rest);
   }
-  return certExprAfterCalls(cc, e, pre);
+  return certExprAfterCalls(cc, e, pre, weight);
 }
 
 std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, const Expr* e,
-                                                               const cert::Assn& pre) {
+                                                               const cert::Assn& pre,
+                                                               std::optional<std::uint64_t> weight) {
   Scan sc = scanOf(e, cc.var);
   const Expr* x = e->IgnoreParenImpCasts();
-  std::uint64_t w = costOf(e);
+  const std::uint64_t w = weight ? *weight : costOf(e);
   if (!sc.writes) {
     // Cost only: an unknown value for a variable that no assertion mentions.
     Node n;
@@ -6088,7 +6163,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certExprAfterCalls(CertCtx& cc, con
         if (auto it = cc.var.find(v); it != cc.var.end()) return it->second;
     return std::nullopt;
   };
-  if (const Expr* inner = minic::chainedStore(dyn_cast<BinaryOperator>(x))) {
+  if (const Expr* inner = minic::chainedStore(dyn_cast<BinaryOperator>(x)); inner && !movedNow.count(inner)) {
     // `a = b = e`: the inner store (its own weight), then `a = b` with the rest, as the exporter
     // writes it.
     std::optional<std::size_t> t = targetOf(cast<BinaryOperator>(x)->getLHS());
@@ -6554,27 +6629,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certIf(CertCtx& cc, const IfStmt* i
   if (is->getInit() || is->getConditionVariable() || is->isConsteval() || is->isConstexpr())
     return cc.failed("if with an initialiser, a condition variable or constexpr"), std::nullopt;
   Scan sc = scanOf(is->getCond(), cc.var);
-  if (sc.writes && !sc.calls) {
+  if (sc.writes) {
     // `if (v++ > e) a else b`: `v = v + 1; if (v - 1 > e) a else b`, as the exporter writes it.
-    std::optional<minic::IncTest> t = minic::incTest(is->getCond(), ctx_);
-    auto it = t ? cc.var.find(t->v) : cc.var.end();
-    std::optional<PExp> oth = it != cc.var.end() ? certAffine(cc, t->other) : std::nullopt;
-    if (!oth) return cc.failed("test with an assignment"), std::nullopt;
-    const PExp v{cert::unitVec(it->second), 0};
-    std::optional<CertPiece> u = certAssign(cc, 0, it->second, PExp{v.sv, t->d}, pre);
+    minic::MovedScope moved(movedNow);
+    bool any = false;
+    std::optional<CertPiece> u = certUpdates(cc, is->getCond(), true, moved, any, pre);
     if (!u) return std::nullopt;
-    const PExp val{v.sv, t->prefix ? 0 : -t->d};
-    const PExp &l = t->left ? val : *oth, &r = t->left ? *oth : val;
-    const bool lt = t->op == BO_LT || t->op == BO_LE, strict = t->op == BO_LT || t->op == BO_GT;
-    std::optional<PExp> g = lt ? addP(l, r, -1) : addP(r, l, -1);
-    if (!g) return cc.failed("test with an assignment"), std::nullopt;
-    if (strict) g->c += 1;
-    trimP(*g);
-    auto thenI = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
-    auto elseI = [&](const Assn& p) { return certList(cc, elseList, 0, p); };
-    std::optional<CertPiece> i = certIfThen(cc, *g, costOf(is->getCond()) + w_.branch, thenI, elseI, u->post);
-    if (!i) return std::nullopt;
-    return seqPiece(*u, *i);
+    if (any) {
+      std::optional<CertPiece> i = certIf(cc, is, thenList, elseList, u->post);
+      if (!i) return std::nullopt;
+      return seqPiece(*u, *i);
+    }
   }
   if (sc.writes) return cc.failed("test with an assignment"), std::nullopt;
   auto thenG = [&](const Assn& p) { return certList(cc, thenList, 0, p); };
@@ -6624,6 +6689,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certCond(CertCtx& cc, const Expr* e
         auto k = fieldOf(m);
         if (!k || !cc->fieldVar.count(*k) || !certInt(k->second->getType())) ok = false;
         return ok;
+      }
+      bool TraverseBinaryOperator(BinaryOperator* b) {  // (a moved assignment is its variable)
+        return movedNow.count(b) ? true : RecursiveASTVisitor::TraverseBinaryOperator(b);
+      }
+      bool TraverseCompoundAssignOperator(CompoundAssignOperator* b) {
+        return movedNow.count(b) ? true : RecursiveASTVisitor::TraverseCompoundAssignOperator(b);
       }
       bool VisitArraySubscriptExpr(ArraySubscriptExpr*) { ok = false; return false; }
       bool VisitCallExpr(CallExpr*) { ok = false; return false; }
@@ -6697,15 +6768,6 @@ std::optional<Analyzer::CertPiece> Analyzer::certLeaf(CertCtx& cc, const std::op
 namespace {
 /// The `v++`, `v--`, `++v` or `--v` (v tracked) on one side of a loop test that is one
 /// comparison with no write, call or mention of `v` on its other side; else null.
-/// The tracked variable that `v++`/`v--` updates, if any.
-std::optional<std::size_t> incVar(const UnaryOperator* u, const std::map<const VarDecl*, std::size_t>& vars) {
-  const auto* dr = u ? dyn_cast<DeclRefExpr>(u->getSubExpr()->IgnoreParenImpCasts()) : nullptr;
-  const auto* v = dr ? dyn_cast<VarDecl>(dr->getDecl()) : nullptr;
-  auto it = v ? vars.find(v) : vars.end();
-  if (it == vars.end()) return std::nullopt;
-  return it->second;
-}
-
 const UnaryOperator* testIncOf(const Expr* cond, const std::map<const VarDecl*, std::size_t>& vars) {
   const auto* bo = cond ? dyn_cast<BinaryOperator>(cond->IgnoreParenImpCasts()) : nullptr;
   if (!bo || !bo->isComparisonOp()) return nullptr;
@@ -7129,35 +7191,21 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
       for (std::size_t k = sp.nested.size(); k-- > 0;) {
         const Expr* e = sp.nested[k];
         f = [&cc, this, e, f, out](const Assn& q) -> std::optional<CertPiece> {
-          if (scanOf(e, cc.var).writes) {
-            // `v-- > e`: the update, then the comparison of the old or new value.
-            std::optional<minic::IncTest> t = minic::incTest(e, ctx_);
-            auto it = t ? cc.var.find(t->v) : cc.var.end();
-            std::optional<PExp> oth = it != cc.var.end() ? certAffine(cc, t->other) : std::nullopt;
-            if (!oth) return cc.failed("loop test with an assignment"), std::nullopt;
-            const PExp v{cert::unitVec(it->second), 0};
-            std::optional<CertPiece> u = certAssign(cc, 0, it->second, PExp{v.sv, t->d}, q);
-            if (!u) return std::nullopt;
-            const PExp val{v.sv, t->prefix ? 0 : -t->d};
-            const PExp &l = t->left ? val : *oth, &r = t->left ? *oth : val;
-            const bool lt = t->op == BO_LT || t->op == BO_LE, strict = t->op == BO_LT || t->op == BO_GT;
-            std::optional<PExp> g = lt ? addP(l, r, -1) : addP(r, l, -1);
-            if (!g) return cc.failed("loop test with an assignment"), std::nullopt;
-            if (strict) g->c += 1;
-            trimP(*g);
-            std::optional<CertPiece> i = certIfThen(cc, *g, 0, f, out, u->post);
-            if (!i) return std::nullopt;
-            return seqPiece(*u, *i);
-          }
-          CertPiece pre{mk(Node{}), q, 0};
+          // `v-- > e`: the update, then the comparison of the old value.
+          minic::MovedScope moved(movedNow);
+          bool any = false;
+          std::optional<CertPiece> u = certUpdates(cc, e, true, moved, any, q);
+          if (!u) return std::nullopt;
+          if (scanOf(e, cc.var).writes) return cc.failed("loop test with an assignment"), std::nullopt;
+          CertPiece pre = *u;
           const bool calls = scanOf(e, cc.var).calls;
           if (calls) {
-            std::optional<CertPiece> c = certCallsIn(cc, e, q);
+            std::optional<CertPiece> c = certCallsIn(cc, e, u->post);
             if (!c) return std::nullopt;
-            pre = *c;
+            pre = any ? seqPiece(*u, *c) : *c;
           }
           std::optional<CertPiece> r = certCond(cc, e, 0, f, out, pre.post);
-          if (!r || !calls) return r;
+          if (!r || (!calls && !any)) return r;
           return seqPiece(pre, *r);
         };
       }
@@ -7451,13 +7499,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
   // (`v - e - f <= 0` with the break flag `f`), if the entry gives them.
   for (const Expr* te : sp.nested) {
     std::optional<minic::IncTest> t = minic::incTest(te, ctx_);
+    if (const auto* u = dyn_cast<UnaryOperator>(te->IgnoreParenImpCasts()); !t && u && incVar(u, cc.var))  // `v--`
+      t = minic::IncTest{cast<VarDecl>(cast<DeclRefExpr>(u->getSubExpr()->IgnoreParenImpCasts())->getDecl()),
+                         u->isIncrementOp() ? 1 : -1, u->isPrefix(), true, BO_NE, nullptr};
     auto it = t ? cc.var.find(t->v) : cc.var.end();
-    std::optional<PExp> oth = it != cc.var.end() ? certAffine(cc, t->other) : std::nullopt;
+    std::optional<PExp> oth = it == cc.var.end() ? std::nullopt : t->other ? certAffine(cc, t->other) : std::optional<PExp>(PExp{});
     std::optional<PExp> g = oth ? addP(PExp{cert::unitVec(it->second), 0}, *oth, -1) : std::nullopt;
     if (!g) continue;
     // the difference that the updates push towards the exit (`v` up: v - e; down: e - v)
     Lin e{cert::vsmul(t->d, g->sv), {}, t->d * g->c};
-    for (std::int64_t c : {0, 1}) {
+    for (std::int64_t c : {-1, 0, 1}) {  // (-1: `--v`)
+      if (c < 0 && t->other) continue;
       Lin l = e;
       l.c -= c;
       if (cert::farkas(entry, l)) cands.push_back(l);
@@ -8226,6 +8278,12 @@ std::optional<Analyzer::CertPiece> Analyzer::certLoopCore(CertCtx& cc, const Stm
 namespace {
 /// The calls of an expression that are not inside another call's arguments.
 struct OuterCalls : RecursiveASTVisitor<OuterCalls> {
+  bool TraverseBinaryOperator(BinaryOperator* b) {  // (the calls of a moved assignment have run)
+    return movedNow.count(b) ? true : RecursiveASTVisitor::TraverseBinaryOperator(b);
+  }
+  bool TraverseCompoundAssignOperator(CompoundAssignOperator* b) {
+    return movedNow.count(b) ? true : RecursiveASTVisitor::TraverseCompoundAssignOperator(b);
+  }
   std::vector<const CallExpr*> calls;
   bool TraverseCallExpr(CallExpr* c) { calls.push_back(c); return true; }
   bool TraverseCXXMemberCallExpr(CXXMemberCallExpr* c) { calls.push_back(c); return true; }
@@ -8719,6 +8777,14 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
       if (!vd) continue;
       if (vd->isStaticLocal()) continue;  // initialised once, before the first call
       const Expr* init = vd->getInit();
+      minic::MovedScope moved(movedNow);
+      bool any = false;
+      std::optional<CertPiece> u = certUpdates(cc, init, true, moved, any, acc.post);
+      if (!u) return std::nullopt;
+      if (any) {
+        acc = firstDone ? seqPiece(acc, *u) : *u;
+        firstDone = true;
+      }
       Scan sc = scanOf(init, cc.var);
       if (sc.writes) return cc.failed("assignment inside an expression"), std::nullopt;
       std::optional<CertPiece> p;
@@ -8875,6 +8941,15 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
   }
   if (const auto* rs = dyn_cast<ReturnStmt>(st)) {
     const Expr* v = rs->getRetValue();
+    minic::MovedScope moved(movedNow);
+    bool any = false;
+    std::optional<CertPiece> u = certUpdates(cc, v, true, moved, any, pre);
+    if (!u) return std::nullopt;
+    if (any) {
+      std::optional<CertPiece> r = certStmt(cc, st, u->post);
+      if (!r) return std::nullopt;
+      return seqPiece(*u, *r);
+    }
     Scan sc = scanOf(v, cc.var);
     if (sc.writes) return cc.failed("assignment inside an expression"), std::nullopt;
     Node n;

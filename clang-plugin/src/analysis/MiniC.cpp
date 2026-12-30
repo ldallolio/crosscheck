@@ -251,8 +251,15 @@ class Exporter {
         return true;
       }
       bool VisitUnaryOperator(UnaryOperator* u) {
-        if (u->isIncrementDecrementOp()) target(u->getSubExpr());
+        if (u->isIncrementDecrementOp() && !ex->moved_.count(u)) target(u->getSubExpr());
         return true;
+      }
+      // (a moved assignment has run, with its calls: only its variable is read)
+      bool TraverseBinaryOperator(BinaryOperator* b) {
+        return ex->moved_.count(b) ? true : RecursiveASTVisitor::TraverseBinaryOperator(b);
+      }
+      bool TraverseCompoundAssignOperator(CompoundAssignOperator* b) {
+        return ex->moved_.count(b) ? true : RecursiveASTVisitor::TraverseCompoundAssignOperator(b);
       }
     } vis;
     vis.ex = this;
@@ -263,9 +270,41 @@ class Exporter {
   /// True while the calls of the expression being exported have been written as `call`
   /// statements before it: the expression's own value is then unknown where it uses them.
   mutable bool callsDone_ = false;
-  void pure(const Expr* e, const char* what) const {
+  /// Updates written as statements before the expression being exported (`movableUpdates`).
+  Updates moved_;
+  /// The value of a moved update (any value if it is not `known`): `v` for `++v` and assignments; for `v++`, `v - 1` where the step cannot wrap
+  /// around (`int` and wider signed types, pointers), else unknown.
+  std::optional<std::string> movedValue(const Expr* e) const {
+    if (!moved_.count(e)) return std::nullopt;
+    if (isa<DeclRefExpr>(e) || moved_.count(updateTarget(e)->IgnoreParenImpCasts())) return other();  // not moved
+    const std::string var = "{\"e\":\"var\",\"x\":" + unum(*targetOf(updateTarget(e))) + "}";
+    const auto* u = dyn_cast<UnaryOperator>(e);
+    if (!u) return var;  // `v = a`, `v += a`
+    if (u->isPrefix()) return var;
+    const QualType xt = u->getSubExpr()->getType();
+    if (!ptrObj(xt) && !(signedNonBool(xt) && ctx_.getIntWidth(xt) >= ctx_.getIntWidth(ctx_.IntTy))) return other();
+    return std::string("{\"e\":\"") + (u->isIncrementOp() ? "sub" : "add") + "\",\"a\":" + var +
+           ",\"b\":{\"e\":\"lit\",\"k\":" + num(ptrObj(xt) ? esize(xt) : 1) + "}}";
+  }
+  /// Writes to `out` the updates that run before `e` (`movableUpdates`), marked as moved in `m`;
+  /// whether there are any. None if `e` has a write that cannot be moved: it is refused later.
+  bool moveUpdates(const Expr* e, bool value, MovedScope& m, std::vector<std::string>& out) {
+    if (!e || !effects(e).writes) return false;
+    auto us = movableUpdates(e, value, [&](const VarDecl* v) { return tracked(v).has_value(); }, moved_);
+    if (!us) return false;
+    std::set<std::size_t> lost;
+    for (const Update& u : *us) {
+      const Expr* t = updateTarget(u.e);
+      if (u.known) out.push_back(effect(u.e, 0));
+      else if (std::size_t x = *targetOf(t->IgnoreParenImpCasts()); lost.insert(x).second)
+        out.push_back(unknown(0, x, t->getType()));
+      m.add(u);
+    }
+    return !us->empty();
+  }
+  void pure(const Expr* e, const char* what, bool callsOk = false) const {
     Effects f = effects(e);
-    if (f.calls && !(callsDone_ && !f.opaque)) throw Refused{std::string("a call in ") + what};
+    if (f.calls && !(callsOk && !f.opaque) && !(callsDone_ && !f.opaque)) throw Refused{std::string("a call in ") + what};
     if (f.writes) throw Refused{std::string("an assignment in ") + what};
   }
 
@@ -372,6 +411,7 @@ class Exporter {
         return exp(ce->getSubExpr());
       return other();
     }
+    if (std::optional<std::string> m = movedValue(e)) return *m;
     if (const auto* d = dyn_cast<DeclRefExpr>(e)) {
       if (const auto* v = dyn_cast<VarDecl>(d->getDecl()))
         if (std::optional<std::size_t> x = tracked(v)) return "{\"e\":\"var\",\"x\":" + unum(*x) + "}";
@@ -445,6 +485,7 @@ class Exporter {
         return expMod(ce->getSubExpr(), width);
       return other();
     }
+    if (std::optional<std::string> m = movedValue(e)) return *m;
     if (const auto* d = dyn_cast<DeclRefExpr>(e)) {
       if (const auto* v = dyn_cast<VarDecl>(d->getDecl()))
         if (std::optional<std::size_t> x = tracked(v)) return "{\"e\":\"var\",\"x\":" + unum(*x) + "}";
@@ -621,9 +662,9 @@ class Exporter {
     Effects f = effects(co);
     if (f.calls || f.writes || f.opaque) return std::nullopt;
     std::string c = cond(co->getCond());
-    if (c == "{\"c\":\"other\"}") return std::nullopt;
-    return "{\"s\":\"if\",\"w\":0,\"c\":" + c + ",\"a\":" + assign(w, x, exp(co->getTrueExpr())) +
-           ",\"b\":" + assign(w, x, exp(co->getFalseExpr())) + "}";
+    const std::string a = exp(co->getTrueExpr()), b = exp(co->getFalseExpr());
+    if (c.find("\"other\"") != std::string::npos || !affine(a) || !affine(b)) return std::nullopt;  // any value
+    return "{\"s\":\"if\",\"w\":0,\"c\":" + c + ",\"a\":" + assign(w, x, a) + ",\"b\":" + assign(w, x, b) + "}";
   }
 
   /// `x = y OP c` for OP in `/`, `>>`, `%`, `&` and a constant `c` (Lean `divStore`): a
@@ -707,10 +748,16 @@ class Exporter {
     return s + "]}";
   }
 
-  std::string ret(const ReturnStmt* rs) const {
+  std::string ret(const ReturnStmt* rs) {
     const Expr* v = rs->getRetValue();
     std::string c = cost((v ? in_.costOf(v) : 0) + in_.ret);
     if (!v) return c;
+    std::vector<std::string> ups;
+    MovedScope moved(moved_);
+    if (moveUpdates(v, true, moved, ups)) {
+      ups.push_back(ret(rs));
+      return seq(ups);
+    }
     Effects f = effects(v);
     if (f.calls && !f.opaque && !f.writes) {  // the calls first, then the return
       std::vector<std::string> ss;
@@ -883,31 +930,14 @@ class Exporter {
     return jseq({jbasic(stmt(init)), l});
   }
 
-  /// A comparison with `v++`, `v--`, `++v` or `--v` on one side (`incTest`): the update (an
-  /// assignment of weight 0) and the comparison of the value that C compares, the old one
-  /// (`v - 1` after `v++`) or the new one; nothing if `e` is not of that form.
-  std::optional<std::pair<std::string, std::string>> incCond(const Expr* e, const char* what) {
-    std::optional<IncTest> t = incTest(e, ctx_);
-    std::optional<std::size_t> x = t ? tracked(t->v) : std::nullopt;
-    if (!x || !affine(exp(t->other))) throw Refused{std::string("an assignment in ") + what};
-    const std::string var = "{\"e\":\"var\",\"x\":" + unum(*x) + "}", one = "{\"e\":\"lit\",\"k\":1}";
-    auto shifted = [&](bool plus) {
-      return std::string("{\"e\":\"") + (plus ? "add" : "sub") + "\",\"a\":" + var + ",\"b\":" + one + "}";
-    };
-    const std::string val = t->prefix ? var : shifted(t->d < 0), oth = exp(t->other);
-    const char* op = t->op == BO_LT ? "<" : t->op == BO_LE ? "<=" : t->op == BO_GT ? ">" : ">=";
-    return std::make_pair(jbasic("{\"s\":\"assign\",\"w\":0,\"x\":" + unum(*x) + ",\"e\":" + shifted(t->d > 0) + "}"),
-                          std::string("{\"c\":\"cmp\",\"op\":\"") + op + "\",\"a\":" + (t->left ? val : oth) +
-                              ",\"b\":" + (t->left ? oth : val) + "}");
-  }
-
   /// `calls of e; if (e) a else break`, of weight 0.
   std::string nestedTest(const Expr* e, const std::string& a) {
     std::vector<std::string> js;
-    if (effects(e).writes) {
-      auto [upd, c] = *incCond(e, "a loop test");
-      return jseq({upd, "{\"j\":\"if\",\"w\":0,\"c\":" + c + ",\"a\":" + a + ",\"b\":{\"j\":\"break\",\"w\":0}}"});
-    }
+    std::vector<std::string> ups;
+    MovedScope moved(moved_);
+    moveUpdates(e, true, moved, ups);
+    for (const std::string& u : ups) js.push_back(jbasic(u));
+    pure(e, "a loop test", true);
     if (effects(e).calls) {
       if (!alwaysRun(e)) throw Refused{"a call in a loop test that C may skip"};
       std::vector<std::string> ss;
@@ -965,13 +995,16 @@ class Exporter {
     if (isa<ContinueStmt>(st)) return "{\"j\":\"continue\",\"w\":" + unum(in_.branch) + "}";
     if (const auto* rs = dyn_cast<ReturnStmt>(st)) return "{\"j\":\"return\",\"s\":" + ret(rs) + "}";
     if (const auto* is = dyn_cast<IfStmt>(st);
-        is && !callsDone_ && !is->getInit() && !is->getConditionVariable() && !is->isConsteval() &&
-        !is->isConstexpr() && effects(is->getCond()).writes && !effects(is->getCond()).calls) {
-      // `if (v++ > e) a else b`: `v = v + 1; if (v - 1 > e) a else b` (Lean `MStmt` has no
-      // update in a test; the comparison reads the value that C compares).
-      auto [upd, c] = *incCond(is->getCond(), "a test");
-      return jseq({upd, "{\"j\":\"if\",\"w\":" + unum(in_.costOf(is->getCond()) + in_.branch) + ",\"c\":" + c +
-                            ",\"a\":" + jlist(is->getThen()) + ",\"b\":" + jlist(is->getElse()) + "}"});
+        is && !is->getInit() && !is->getConditionVariable() && !is->isConsteval() && !is->isConstexpr()) {
+      // `if (v++ > e) a else b`: `v = v + 1; if (v - 1 > e) a else b` (`movableUpdates`)
+      std::vector<std::string> ups;
+      MovedScope moved(moved_);
+      if (moveUpdates(is->getCond(), true, moved, ups)) {
+        std::vector<std::string> js;
+        for (const std::string& u : ups) js.push_back(jbasic(u));
+        js.push_back(jstmt(st));
+        return jseq(js);
+      }
     }
     if (const auto* is = dyn_cast<IfStmt>(st); is && !callsDone_ && guardedCalls(is)) {
       // `if (a && b) s`, the calls of `b` run only when `a` holds: `if (a) { calls of b;
@@ -1118,13 +1151,21 @@ class Exporter {
   /// exactly (`exp`, or `expMod` for an unsigned parameter) or as unknown values.
   void callStmts(const Expr* e, std::vector<std::string>& out) const {
     struct OC : RecursiveASTVisitor<OC> {
+      const Updates* moved = nullptr;
       std::vector<const CallExpr*> calls;
+      bool TraverseBinaryOperator(BinaryOperator* b) {
+        return moved->count(b) ? true : RecursiveASTVisitor::TraverseBinaryOperator(b);
+      }
+      bool TraverseCompoundAssignOperator(CompoundAssignOperator* b) {
+        return moved->count(b) ? true : RecursiveASTVisitor::TraverseCompoundAssignOperator(b);
+      }
       bool TraverseCallExpr(CallExpr* c) { calls.push_back(c); return true; }
       bool TraverseCXXMemberCallExpr(CXXMemberCallExpr* c) { calls.push_back(c); return true; }
       bool TraverseCXXOperatorCallExpr(CXXOperatorCallExpr* c) { calls.push_back(c); return true; }
       bool TraverseUnaryExprOrTypeTraitExpr(UnaryExprOrTypeTraitExpr*) { return true; }
       bool TraverseLambdaExpr(LambdaExpr*) { return true; }
     } oc;
+    oc.moved = &moved_;
     oc.TraverseStmt(const_cast<Expr*>(e));
     for (const CallExpr* c : oc.calls) {
       const FunctionDecl* fd = c->getDirectCallee();
@@ -1169,9 +1210,12 @@ class Exporter {
             if (i == t) throw Refused{"internal: a scratch variable that is a variable of the source"};
           if (t < 2) throw Refused{"internal: a scratch variable that is reserved"};
           std::optional<std::string> ds = divStore(0, t, pt, d->getLHS(), d->getOpcode(), d->getRHS(), d->getType());
-          if (!ds) throw Refused{"a division, shift, remainder or mask outside the forms of the fragment"};
-          before.push_back(*ds);
-          s += ",\"e\":{\"e\":\"var\",\"x\":" + unum(t) + "}}";
+          if (ds && ds->find("\"other\"") == std::string::npos) {
+            before.push_back(*ds);
+            s += ",\"e\":{\"e\":\"var\",\"x\":" + unum(t) + "}}";
+          } else {
+            s += ",\"e\":" + other() + "}";  // not described: any value, passed as it is
+          }
         } else if (signedNonBool(pt) && preserves(a->getType(), pt))
           s += ",\"e\":" + exp(a) + "}";
         else if (ptrObj(pt))  // a pointer passes its address (`exp` keeps only casts that keep it)
@@ -1202,6 +1246,12 @@ class Exporter {
     if (const auto* co = dyn_cast<BinaryOperator>(x); co && co->getOpcode() == BO_Comma)
       return seq({effect(co->getLHS(), in_.costOf(co->getLHS())),
                   effect(co->getRHS(), in_.costOf(co->getRHS()))});
+    std::vector<std::string> ups;
+    MovedScope moved(moved_);
+    if (moveUpdates(e, false, moved, ups)) {
+      ups.push_back(effect(e, w));
+      return seq(ups);
+    }
     Effects f = effects(e);
     if (f.opaque) throw Refused{"a call"};
     if (f.calls) {
@@ -1224,7 +1274,7 @@ class Exporter {
 
   std::string effectOf(const Expr* /*e*/, const Expr* x, const Effects& f, std::uint64_t w) {
     if (!f.writes) return cost(w);  // stores to memory or untracked variables only
-    if (const Expr* inner = chainedStore(dyn_cast<BinaryOperator>(x))) {
+    if (const Expr* inner = chainedStore(dyn_cast<BinaryOperator>(x)); inner && !moved_.count(inner)) {
       // `a = b = e`: the inner store, then `a = b` (same type: no conversion).
       const auto* bo = cast<BinaryOperator>(x);
       std::optional<std::size_t> t = targetOf(bo->getLHS());
@@ -1363,6 +1413,8 @@ class Exporter {
         continue;
       }
       const Expr* init = vd->getInit();
+      MovedScope moved(moved_);
+      moveUpdates(init, true, moved, ss);
       bool withCalls = false;
       if (init) {
         Effects f = effects(init);
@@ -1480,6 +1532,114 @@ Result exportFunction(const FunctionDecl* def, ASTContext& ctx, const Inputs& in
     r.reason = e.why;
   }
   return r;
+}
+
+const clang::Expr* updateTarget(const clang::Expr* u) {
+  using namespace clang;
+  if (const auto* o = dyn_cast_or_null<UnaryOperator>(u)) return o->isIncrementDecrementOp() ? o->getSubExpr() : nullptr;
+  if (const auto* b = dyn_cast_or_null<BinaryOperator>(u)) return b->isAssignmentOp() ? b->getLHS() : nullptr;
+  return nullptr;
+}
+
+std::optional<std::vector<Update>> movableUpdates(const clang::Expr* e, bool value,
+                                                  const std::function<bool(const clang::VarDecl*)>& tracked,
+                                                  const Updates& done) {
+  using namespace clang;
+  struct Found { const Expr* e; const VarDecl* v; bool always, calls, global; };
+  using Range = std::pair<std::size_t, std::size_t>;  // updates found in [first, second)
+  struct Mention { const VarDecl* v; const Expr* read; std::vector<Range> after; std::vector<const Expr*> inside; };
+  std::vector<Found> found;
+  std::vector<Mention> mentions;
+  std::vector<Update> result;
+  if (!e) return result;
+  const Expr* root = e->IgnoreParenImpCasts();
+  if (!value)
+    if (const auto* b = dyn_cast<BinaryOperator>(root);
+        b && (b->getOpcode() == BO_Comma || (chainedStore(b) && !done.count(chainedStore(b)))))
+      return result;
+  auto varOf = [&](const Expr* x) -> const VarDecl* {
+    const auto* d = x ? dyn_cast<DeclRefExpr>(x->IgnoreParenImpCasts()) : nullptr;
+    const auto* v = d ? dyn_cast<VarDecl>(d->getDecl()) : nullptr;
+    return v && tracked(v) ? v : nullptr;
+  };
+  bool ok = true;
+  std::size_t calls = 0;
+  bool global = false;                // a global was read since it was last set to false
+  std::vector<Range> after;           // the updates that C runs before the part being read
+  std::vector<const Expr*> inside;    // the updates whose right-hand side is being read
+  std::function<void(const Stmt*, bool)> go = [&](const Stmt* s, bool always) {
+    if (!s || isa<UnaryExprOrTypeTraitExpr>(s)) return;  // (not evaluated)
+    if (isa<StmtExpr>(s) || isa<LambdaExpr>(s) || isa<GCCAsmStmt>(s)) { ok = false; return; }
+    if (const auto* x = dyn_cast<Expr>(s); x && done.count(x)) {  // already run: only its variable is read
+      if (const VarDecl* v = varOf(updateTarget(x))) mentions.push_back({v, nullptr, after, inside});
+      return;
+    }
+    if (isa<CallExpr>(s) || isa<CXXConstructExpr>(s)) ++calls;
+    if (const auto* d = dyn_cast<DeclRefExpr>(s)) {
+      if (const auto* v = dyn_cast<VarDecl>(d->getDecl())) {
+        mentions.push_back({v, d, after, inside});
+        global = global || v->hasGlobalStorage();
+      }
+      return;
+    }
+    if (const auto* x = dyn_cast<Expr>(s))
+      if (const VarDecl* v = varOf(updateTarget(x)); v && (value || x != root)) {
+        const std::size_t c0 = calls;
+        const bool g0 = global;
+        global = false;
+        inside.push_back(x);
+        if (const auto* b = dyn_cast<BinaryOperator>(x)) go(b->getRHS(), always);
+        inside.pop_back();
+        mentions.push_back({v, nullptr, after, inside});  // the write itself, a mention for the other updates
+        mentions.back().inside.push_back(x);
+        found.push_back({x, v, always, calls != c0, global});
+        global = global || g0 || v->hasGlobalStorage();
+        return;
+      }
+    const Expr* first = nullptr;
+    std::vector<const Expr*> later;
+    if (const auto* b = dyn_cast<BinaryOperator>(s); b && b->isLogicalOp()) {
+      first = b->getLHS();
+      later = {b->getRHS()};
+    } else if (const auto* c = dyn_cast<ConditionalOperator>(s)) {
+      first = c->getCond();
+      later = {c->getTrueExpr(), c->getFalseExpr()};
+    }
+    if (first) {
+      const std::size_t n = found.size();
+      go(first, always);
+      after.push_back({n, found.size()});
+      for (const Expr* x : later) go(x, false);
+      after.pop_back();
+      return;
+    }
+    const bool inner = always && !isa<AbstractConditionalOperator>(s);
+    for (const Stmt* c : s->children()) go(c, inner);
+  };
+  go(e, true);
+  std::set<const VarDecl*> lost;  // variables with an update that is not moved
+  for (std::size_t i = 0; i < found.size(); ++i) {
+    const Found& u = found[i];
+    bool known = u.always && !(calls > 0 && !u.calls && u.global);
+    for (const Mention& m : mentions) {
+      if (m.v != u.v || std::find(m.inside.begin(), m.inside.end(), u.e) != m.inside.end()) continue;
+      if (std::none_of(m.after.begin(), m.after.end(), [&](const Range& r) { return r.first <= i && i < r.second; }))
+        known = false;
+    }
+    if (calls > 0 && u.v->hasGlobalStorage()) ok = false;
+    if (u.calls && calls != 1) ok = false;
+    if (!known) lost.insert(u.v);
+  }
+  for (const Found& u : found) {
+    if (lost.count(u.v) && u.calls) ok = false;
+    Update r{u.e, !lost.count(u.v), {}};
+    if (!r.known)
+      for (const Mention& m : mentions)
+        if (m.v == u.v && m.read) r.reads.push_back(m.read);
+    result.push_back(std::move(r));
+  }
+  if (!ok) return std::nullopt;
+  return result;
 }
 
 std::optional<IncTest> incTest(const clang::Expr* e, const clang::ASTContext& ctx) {

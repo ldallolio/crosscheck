@@ -199,7 +199,10 @@ of the body moves into the branches of a conditional that contains one. Quotient
 shifts, remainders and masks by a constant are `div` statements, stores into
 unsigned or narrow variables are `assignU` (a quotient, a shift or another value outside the fragment is
 `other`, any value), an integer field `p->f` read through a pointer parameter that the function neither writes nor
-moves is a variable, calls of functions with an entry in the
+moves is a variable, an update of a tracked variable inside an expression (`x = *p++`, `(t = a + b) > m ? m : t`) is a
+statement of weight 0 before it when it always runs and every other read of the variable follows it in C's order,
+else the variable has any value from there on (`movableUpdates` in `MiniC.hpp`: the same function serves the
+certificate generator, so the checker's comparison does not test it), calls of functions with an entry in the
 file are `call` (see the grammar above).
 
 **Jumps, `switch` and `do` loops (`"jsource"`).** Since 2026-11-16 the exporter writes

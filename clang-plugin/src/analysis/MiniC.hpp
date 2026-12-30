@@ -11,6 +11,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -110,8 +111,8 @@ struct Inputs {
   /// whole test, and its body becomes, for each conjunct of `nested` in order, its calls and
   /// `if (conjunct) ... else break` (weight 0), the body innermost. The same executions: the
   /// conjuncts of `top` have no side effect and none of them moves before a call that C runs
-  /// first. A conjunct `v-- > e`, `--v > e` (any comparison, `++` too) is written as the update
-  /// of `v` (weight 0: the test's weight has it) and the comparison of its old or new value.
+  /// first. A conjunct with an update (`v--`, `--v > e`, `*p++ != 0`) is written as the update
+  /// (weight 0: the test's weight has it) and the test of its old or new value (`movableUpdates`).
   /// For certificates with potentials, whose generator builds that program.
   bool splitTests = false;
 };
@@ -156,6 +157,54 @@ struct DivPlus {
   std::int64_t k = 0;                          ///< the constant added (negative for `- k`)
 };
 std::optional<DivPlus> divisionPlus(const clang::Expr* e, const clang::ASTContext& ctx);
+
+/// The updates of tracked variables inside `e` (`v++`, `--v`, `v = a`, `v += a`) that can run
+/// before it, in this order, as statements of their own: `x = *p++` is `p = p + 1; x = <the value
+/// read>`, `(t = a + b) > m ? m : t` is `t = a + b`, then `t > m ? m : t`. The conditions, for each:
+///  - it is evaluated whenever `e` is: not in the right operand of `&&`, `||` nor in a branch of `?:`;
+///  - every other mention of `v` in `e` is in the update's own right-hand side (read before it, as in
+///    C), or in a right operand or branch whose left operand or condition has the update (C runs it
+///    after the update). Any other mention would see the move (or is undefined behaviour in C);
+///  - with a call elsewhere in `e` (C fixes no order between the two): `v` is local and the
+///    right-hand side has no call and reads no global. No tracked local has its address taken.
+/// The value of `v++` is then `v - 1`, that of the others `v`. An update that fails a condition
+/// (`known` false: `p && (t = 1)`) is not moved: `v` gets any value of its type before `e`, and every
+/// read of `v` in `e` (`reads`), like the update's own value, is any value. So is what follows `e`.
+/// `value`: `e` is used as a value (a test, an initialiser), so it may itself be the update; else `e`
+/// is a statement, and an update, a chained store or a comma at its top is lowered by the caller.
+/// Empty: nothing to do. Nothing (nullopt): refused (a call inside an update that is not moved, or
+/// a call next to an update of a global). `done`: updates and reads already treated. The exporter
+/// and the certificate generator both use this function, so the checker's comparison does not test
+/// it: it is part of the trusted translation (tests: `tests/c/minic.c`, `fuzz_bounds.py --updates`).
+using Updates = std::set<const clang::Expr*>;
+struct Update {
+  const clang::Expr* e = nullptr;
+  bool known = false;
+  std::vector<const clang::Expr*> reads;
+};
+std::optional<std::vector<Update>> movableUpdates(const clang::Expr* e, bool value,
+                                                  const std::function<bool(const clang::VarDecl*)>& tracked,
+                                                  const Updates& done);
+/// The left-hand side of an assignment, the operand of `++`/`--`; null for any other expression.
+const clang::Expr* updateTarget(const clang::Expr* u);
+/// Marks updates as moved while an expression is lowered.
+struct MovedScope {
+  Updates& set;
+  std::vector<const clang::Expr*> added;
+  explicit MovedScope(Updates& s, const std::vector<const clang::Expr*>& us = {}) : set(s) {
+    for (const auto* u : us) add(u);
+  }
+  void add(const clang::Expr* u) {
+    if (set.insert(u).second) added.push_back(u);
+  }
+  void add(const Update& u) {
+    add(u.e);
+    for (const auto* x : u.reads) add(x);
+  }
+  ~MovedScope() { for (const auto* u : added) set.erase(u); }
+  MovedScope(const MovedScope&) = delete;
+  MovedScope& operator=(const MovedScope&) = delete;
+};
 
 /// The two parts of a loop test; `nested` empty: nothing to split.
 struct SplitTest {

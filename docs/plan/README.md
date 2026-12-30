@@ -521,10 +521,10 @@ certify the network with exact numbers, not its floating-point computation; this
 
 ## Other directions, by expected effect on the comparisons
 
-- **`*p++` inside an expression** (found 2026-12-28): since pointers to objects are tracked as addresses (2026-12-10),
-  such an update is an assignment to a tracked variable, which the program certificates refuse; eight functions of
-  TACLeBench's sequential programs lost their certificate (`adpcm_enc` 2, `g723_enc` 5, `mpeg2` 1). Either lower the
-  update before or after the statement, as for `a = ++b`, or leave out a pointer that no test or potential reads.
+- **Updates inside expressions** (`*p++`, nested assignments, loop tests): done 2026-12-30 (`minic::movableUpdates`).
+  TACLeBench's sequential category: 195 of 210 functions certified in the ordinary format (171 before); 9 of the
+  15 left have a loop test with an update, which only certificates with potentials and on graphs split. Open: a call
+  inside an update that may not run (refused); `do` loops whose test has an update.
 
 - **Across calls** (Infer bounds 25 more TACLeBench functions): summaries in the parameters.
 - **Machine code**: 278 of 403 kernel loops certified (Clang, both assumptions); the others are

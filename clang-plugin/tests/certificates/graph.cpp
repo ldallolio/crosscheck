@@ -309,3 +309,19 @@ void twoCounts() {
   while (i < 100) i = i + 1;
   while (j < 21) j = j + 3;
 }
+
+// Loop tests with an update, run before the test of its old or new value (`movableUpdates`).
+void whileDec(CROSSCHECK_RANGE(0, 40) int n) {
+  while (n--) {
+  }
+}
+int preDec() {
+  int s = 0;
+  for (int k = 16; --k; ++s) {
+    if (s == 3) continue;
+  }
+  return s;
+}
+void copyDown(const short *p, short *q, CROSSCHECK_RANGE(1, 160) int k) {
+  while (k--) *q++ = *p++;
+}

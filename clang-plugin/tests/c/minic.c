@@ -327,6 +327,71 @@ int ok_fields(const struct state *p) {
   return k;
 }
 
+/* updates inside expressions, run before them (movableUpdates) */
+int ok_star_inc(const int *p, int *q) {
+  int s = 0;
+  for (int i = 0; i < 10; i++) { *q++ = *p++; s = *p++; }
+  return *p++;
+}
+int ok_if_star(const unsigned char *t, int v) {
+  int i;
+  for (i = 0; i < 15; i++)
+    if (v < *t++) break;
+  return i;
+}
+int ok_index_inc(const int *a) {
+  int k = 0, x = a[k++], y = k++;
+  while (y < 9) { y++; x = a[k++]; }
+  return x;
+}
+int ok_narrow_dec(void) {
+  short k = 9;
+  int s = 0;
+  while (s < 5 && k > 0) { s = s + 1; k--; if (k-- == 2) s = 5; }
+  return s;
+}
+/* a nested assignment read by the branches, which run after it (the saturated sum of GSM) */
+int ok_saturate(const short *p) {
+  int t, s = 0;
+  for (int i = 0; i < 8; i++) s = (t = s + *p++) > 32767 ? 32767 : t < -32768 ? -32768 : t;
+  return s;
+}
+static int next(int c) {
+  CROSSCHECK_REQUIRE(c >= 0 && c <= 9);
+  return c + 1;
+}
+int ok_assign_call(void) {
+  int c, k = 0;
+  if ((c = next(3)) != 0 && c < 5) k = 1;
+  while (k > 0) k--;
+  return k;
+}
+/* not moved, any value: the update may not run, or its variable is read elsewhere */
+int ok_inc_behind_and(const int *p, int n) {
+  int k = 0;
+  for (int i = 0; i < 9; i++) if (n > 0 && p[k++] > 0) n = 0;
+  return k;
+}
+int ok_assign_in_branch(int n) {
+  int t = 0, s = 0;
+  for (int i = 0; i < 9; i++) s = n > i ? (t = i) : t;
+  return s + t;
+}
+int ok_inc_read_twice(const int *p) {
+  int k = 0;
+  for (int i = 0; i < 9; i++) if (k > 5 || k++ > 2) k = 0;
+  return k;
+}
+
+/* a call inside an assignment that may not run: refused */
+int no_call_in_branch(int n) {
+  int t = 0, s = 0, k = 0;
+  for (int i = 0; i < 9; i++) s = n > i ? (t = next(1)) : 0;
+  if (t > 5) k = 3;
+  while (k > 0) k--;
+  return s + k;
+}
+
 /* fields of an enumeration type are any value, on both sides */
 enum mode { OFF, ON, TEST };
 struct unit { unsigned char number; enum mode now, next; };
@@ -574,9 +639,8 @@ int ok_cond_narrow(int x, long long big) {
 }
 
 /* an arm of the conditional that the fragment does not model (an explicit conversion of
-   an unsigned value, which may wrap): exported as an unknown value in that arm only, while
-   the generator makes the whole store unknown; not validated */
-int no_cond_unsigned_arm(int x, unsigned u) {
+   an unsigned value, which may wrap): the whole store is an unknown value, on both sides */
+int ok_cond_unsigned_arm(int x, unsigned u) {
   CROSSCHECK_REQUIRE(x >= 0 && x <= 100);
   CROSSCHECK_REQUIRE(u <= 10u);
   int k = (x < 8) ? (int)(u - 1u) : 5;
@@ -840,8 +904,8 @@ int ok_chained(int n) {
   return s;
 }
 
-/* a chain between variables of different types (a conversion): refused */
-int no_chained_types(int n) {
+/* a chain between variables of different types: the inner store first, then its value */
+int ok_chained_types(int n) {
   CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
   long a;
   int b, s = 0;
@@ -862,8 +926,8 @@ int ok_if_increment(int n) {
   return s;
 }
 
-/* the variable also on the other side of the comparison: refused */
-int no_if_increment_both_sides(int n) {
+/* the variable also on the other side of the comparison: any value from there on */
+int ok_if_increment_both_sides(int n) {
   CROSSCHECK_REQUIRE(n >= 0 && n <= 100);
   int j = 0, s = 0;
   for (int i = 0; i < n; i++)

@@ -37,6 +37,7 @@ import argparse
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -53,12 +54,17 @@ static long cnt[64], mx[64], steps;
 static long ccfail[64][2], ccrun[64][2];
 static long long ccprev[64];
 #include CHECKS
-#define BODY(k) if (++cnt[k] > mx[k]) mx[k] = cnt[k]; if (cnt[k] > CAP || ++steps > 200000) std::longjmp(env, 1); CCHK_##k
+#define BODY(k) if (++cnt[k] > mx[k]) mx[k] = cnt[k]; if (cnt[k] > CAP || ++steps > 200000) std::longjmp(env, 1); CINV_##k CVAR_##k
+// a loop whose test has an update: its invariants hold before the test, not at the start of the body
+#define HEAD(k) ({ CINV_##k 1; }) &&
+#define BODYU(k) if (++cnt[k] > mx[k]) mx[k] = cnt[k]; if (cnt[k] > CAP || ++steps > 200000) std::longjmp(env, 1);
 #define CHK(v) if ((v) > 2147483647LL || (v) < -2147483648LL) std::longjmp(env, 2);
 typedef long long I;
 #else
 #define ENTER(k)
 #define BODY(k)
+#define HEAD(k)
+#define BODYU(k)
 #define CHK(v)
 typedef int I;
 #endif
@@ -67,8 +73,9 @@ typedef unsigned U;
 
 
 class Gen:
-    def __init__(self, rng, narrow=False):
+    def __init__(self, rng, narrow=False, updates=False):
         self.rng = rng
+        self.updates = updates
         self.narrow = narrow
         self.lines = []
         self.loops = []  # (function, loop id within the function, line)
@@ -122,8 +129,51 @@ class Gen:
     def operand(self):
         return self.rng.choice(self.vars) if self.rng.random() < 0.6 else str(self.const())
 
+    def inside(self, not_in=()):
+        """An update used as a value, of a variable outside `not_in` (no other unsequenced use of
+        it: the C must be defined), and that variable; None if there is none."""
+        r = self.rng
+        vs = [v for v in self.vars if v not in not_in]
+        if not vs:
+            return None
+        v = r.choice(vs)
+        k = r.random()
+        if k < 0.6:
+            return r.choice([f"{v}++", f"{v}--", f"++{v}", f"--{v}"]), v
+        ws = [w for w in self.vars if w not in not_in and w != v]
+        e = f"{r.choice(ws)} {r.choice(['+', '-'])} {r.choice([1, 2])}" if ws else str(self.const())
+        return (f"({v} = {e})" if k < 0.85 else f"({v} {r.choice(['+=', '-='])} {r.choice([1, 2])})"), v
+
+    def update_inside(self):
+        """A statement with updates inside its expression (--updates): moved before it, or behind a
+        condition (`minic::movableUpdates`)."""
+        r = self.rng
+        v = r.choice(self.vars)
+        i = self.inside((v,))
+        if not i:
+            return None
+        e, w = i
+        chk = f" CHK({v}) CHK({w})" if self.signed else ""
+        k = r.random()
+        if k < 0.3:
+            return f"{v} = {e} {r.choice(['+', '-'])} {r.choice([0, 1, 2])};{chk}"
+        if k < 0.5:    # read again by the branches, after the update
+            return f"{v} = {e} {r.choice(['<', '>', '<=', '>='])} {self.const()} ? {w} : {r.choice([w, str(self.const())])};{chk}"
+        if k < 0.7:    # may not run
+            return f"{v} = {v} {r.choice(['<', '>'])} {self.const()} ? {e} : {r.choice([w, str(self.const())])};{chk}"
+        if k < 0.85:
+            return f"if ({v} {r.choice(['<', '>'])} {self.const()} {r.choice(['&&', '||'])} {e} > {self.const()}) {{ {self.update()} }} else {{ {self.update()} }}{chk}"
+        return f"if ({e} {r.choice(['<', '>', '<=', '>='])} {r.choice([v, str(self.const())])} {r.choice(['', '&& ' + w + ' > 0 '])}) {{ {self.update()} }}{chk}"
+
     def cond(self):
         r = self.rng
+        if self.updates and r.random() < 0.3 and (i := self.inside()):
+            e, w = i
+            o = r.choice([x for x in self.vars if x != w and not e.startswith("(")] + [str(self.const())])
+            c = r.choice([f"{e} {r.choice(['<', '<=', '>', '>='])} {o}"] * 3 + [e])
+            if r.random() < 0.2:
+                c = f"{r.choice(self.vars)} {r.choice(['<', '>'])} {self.const()} {r.choice(['&&', '&&', '||'])} {c}"
+            return c
         ops = ['<', '<=', '>', '>=', '<', '>'] + ([] if self.plain else ['!='])
         c = f"{r.choice(self.vars)} {r.choice(ops)} {self.operand()}"
         if r.random() < 0.2:
@@ -132,6 +182,8 @@ class Gen:
 
     def update(self, v=None):
         r = self.rng
+        if self.updates and v is None and r.random() < 0.4 and (u := self.update_inside()):
+            return u
         v = v or r.choice(self.vars)
         k = r.random()
         chk = f" CHK({v})" if self.signed else ""
@@ -197,7 +249,10 @@ class Gen:
         else:               # arbitrary
             head = f"while ({self.cond()})"
             tail = self.update()
-        line = self.emit(f"{ind}ENTER({self.fid_base() + k}) {head} {{ BODY({self.fid_base() + k})")
+        g, body = self.fid_base() + k, "BODY"
+        if head.startswith("while") and re.search(r"\+\+|--|[^<>=!]=[^=]", head):
+            head, body = f"while (HEAD({g}) ({head[len('while ('):-1]}))", "BODYU"
+        line = self.emit(f"{ind}ENTER({g}) {head} {{ {body}({g})")
         self.loops.append((self.name, k, line))
         self.body(depth, ind + "  ", v)
         if tail:
@@ -490,6 +545,7 @@ def main():
     ap.add_argument("--files", type=int, default=5)
     ap.add_argument("--functions", type=int, default=8)
     ap.add_argument("--cxx", default="g++")
+    ap.add_argument("--updates", action="store_true", help="updates inside expressions (`v = w++`, `while (v--)`)")
     ap.add_argument("--narrow", action="store_true", help="functions over types narrower than int")
     ap.add_argument("--keep", help="directory for the generated files (default: temporary)")
     a = ap.parse_args(argv)
@@ -501,7 +557,7 @@ def main():
                  invariants=0, variants=0, annotation_failures=0)
     failures = []
     for n in range(a.files):
-        g = Gen(random.Random(a.seed * 100003 + n), a.narrow)
+        g = Gen(random.Random(a.seed * 100003 + n), a.narrow, a.updates)
         for i in range(a.functions):
             g.function(i)
         src = os.path.join(tmp, f"fuzz_{a.seed}_{n}.cpp")
@@ -537,24 +593,24 @@ def main():
         wide = lambda e: re.sub(r"\b[A-Za-z_]\w*\b", lambda m: f"((long long)({m.group(0)}))", e)
         gid = {}
         fbase = {name: 8 * i for i, (name, _, _, _) in enumerate(g.funcs)}
-        defs = {k: "" for k in range(64)}
+        defs = {k: ("", "") for k in range(64)}
         for name, k, line in g.loops:
             gid[(name, k)] = fbase[name] + k
             invs, var = annot.get((name, line), ([], ""))
-            body = ""
+            head = body = ""
             if invs:
                 stats["invariants"] += len(invs)
-                body += f"if (!({' && '.join('(' + wide(i) + ')' for i in invs)})) ccrun[{fbase[name] + k}][0]++; "
+                head = f"if (!({' && '.join('(' + wide(i) + ')' for i in invs)})) ccrun[{fbase[name] + k}][0]++; "
             if var:
                 stats["variants"] += 1
                 g_ = fbase[name] + k
                 body += (f"{{ long long v_ = {wide(var)}; if (v_ < 0 || (cnt[{g_}] > 1 && v_ >= ccprev[{g_}])) "
                          f"ccrun[{g_}][1]++; ccprev[{g_}] = v_; }}")
-            defs[fbase[name] + k] = body
+            defs[fbase[name] + k] = (head, body)
         checks = src[:-4] + ".checks.h"
         with open(checks, "w") as f:
             for k in range(64):
-                f.write(f"#define CCHK_{k} {defs[k]}\n")
+                f.write(f"#define CINV_{k} {defs[k][0]}\n#define CVAR_{k} {defs[k][1]}\n")
         exe = src[:-4] + ".run"
         c = run([a.cxx, "-O1", "-w", "-DRUN", f'-DCHECKS="{checks}"', f"-I{a.include}", "-std=c++20", "-o", exe, src])
         if c.returncode != 0:
