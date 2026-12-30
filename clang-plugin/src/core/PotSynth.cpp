@@ -4206,6 +4206,33 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     work -= std::min(work, std::max<std::uint64_t>(used, 1));
     if (res != z3::sat) return linDebug(res == z3::unsat ? "no solution (z3)" : "no answer (z3)"), std::nullopt;
     md = opt.get_model();
+    // Coefficients such as 1/2^32 (a term `x` of a 32-bit value is then worth less than 1) give
+    // denominators that no certificate can hold: the same program with these terms at 0, a few times.
+    for (int round = 0; b.cutGuards && C == 1 && round < 3 && !std::getenv("CROSSCHECK_NO_Z3_FRACTIONS"); ++round) {
+      std::vector<z3::expr> vanishing;
+      for (int s = 0; s < b.slots; ++s)
+        for (const Coef& q : sl[s][0].cs) {
+          const z3::expr v = md->eval(q.q, true);
+          if (v.is_numeral() && v.as_double() > 0 && v.as_double() < 1e-3) vanishing.push_back(q.q);
+        }
+      if (vanishing.empty() || work < 2) break;
+      opt.push();
+      for (const z3::expr& e : vanishing) opt.add(e == 0);
+      z3::params pv(ctx);
+      pv.set("rlimit", static_cast<unsigned>(work));
+      pv.set("timeout", kClockMs);
+      opt.set(pv);
+      const std::uint64_t beforeV = z3limits::used(opt);
+      const z3::check_result rv = stageCheck("z3 minimize without vanishing terms", opt);
+      const std::uint64_t usedV = z3limits::used(opt) - beforeV;
+      if (rv == z3::unknown && usedV < work) noteClockStop(__LINE__);
+      work -= std::min(work - 1, std::max<std::uint64_t>(usedV, 1));
+      if (rv != z3::sat) {
+        opt.pop();
+        break;
+      }
+      md = opt.get_model();
+    }
     rat = [&](const z3::expr& e) -> std::pair<std::int64_t, std::int64_t> {
       z3::expr v = md->eval(e, true);
       std::int64_t n = 0, d = 1;
@@ -4242,7 +4269,10 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       }
       return r;
     }
-    if (bigD && !xs.empty() && !b.rec && b.frames.empty() && !realArrays()) {
+    // (Z3's answer is exact already: its fractions, else rounded, before the search for whole
+    // coefficients below, which does not look at its work limit: 60 s on `crc_table`)
+    const bool z3Answer = xs.empty() && md && !std::getenv("CROSSCHECK_NO_Z3_FRACTIONS");
+    if (bigD && (!xs.empty() || z3Answer) && !b.rec && b.frames.empty() && !realArrays()) {
       // large denominators (the floating point answer of HiGHS): the answer rounded up onto a grid
       // of small denominators, kept if every comparison is proved again with that divisor (Lean
       // `GraphCert.scale`)
@@ -4304,6 +4334,19 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         }
         return std::nullopt;
       };
+      if (z3Answer) {
+        auto value = [&](const z3::expr& e, bool& fine) -> Frac {
+          std::int64_t n = 0, d = 1;
+          if (!rationalValue(md->eval(e, true), n, d)) fine = false;
+          return {n, d};
+        };
+        if (std::optional<LSolution> r = withFractions(value, "z3 minimize")) return r;
+      }
+      auto approx = [&](const z3::expr& e) -> double {
+        if (!z3Answer) return tl.value(e, xs);
+        const z3::expr v = md->eval(e, true);
+        return v.is_numeral() ? v.as_double() : 1e18;  // (1e18: refused below)
+      };
       if (!basis.col.empty() && !std::getenv("CROSSCHECK_NO_EXACT_BASIS")) {
         stage("exact basis");
         double steps = 0;
@@ -4338,11 +4381,11 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         bool fine = true;
         for (int s = 0; s < b.slots && fine; ++s) {
           Pot out;
-          const double k = std::ceil(tl.value(sl[s][0].k, xs) * static_cast<double>(d) - 1e-6);
+          const double k = std::ceil(approx(sl[s][0].k) * static_cast<double>(d) - 1e-6);
           fine = k >= 0 && k < 9e15;
           out.k = static_cast<std::uint64_t>(std::max(0.0, k));
           for (const Coef& q : sl[s][0].cs) {
-            const double v = std::ceil(tl.value(q.q, xs) * static_cast<double>(d) - 1e-6);
+            const double v = std::ceil(approx(q.q) * static_cast<double>(d) - 1e-6);
             if (v > 9e15) fine = false;
             if (v >= 1) {
               const std::int64_t w = static_cast<std::int64_t>(v);
@@ -4364,7 +4407,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       }
       // kept by the parent process if the clock stops the next step
       if (rounded && gInterim && !std::getenv("CROSSCHECK_NO_CLOCK_FALLBACK")) gInterim(*rounded);
-      {
+      if (!z3Answer) {
         z3::optimize ex(ctx);
         for (const z3::expr& e : opt.assertions()) ex.add(e);
         ex.minimize(goal);
