@@ -526,8 +526,9 @@ certify the network with exact numbers, not its floating-point computation; this
   since more functions are searched.
 - **The older format**: on TACLeBench's sequential programs graph certificates cover 252 functions, the older format
   195; only the older one: `g723_enc_g723_24_encoder`, `gsm_enc_Weighting_filter`, and DEBIE's `InitData_RAM`.
-- **Random tests with memory**: `fuzz_bounds.py` has no arrays, globals or calls; the error of 2026-12-30 (a value read
-  again in a `!=` test) was found by a conditional expression, by luck. Add reads of memory that change.
+- **Random tests with memory**: done 2026-12-30 (`fuzz_bounds.py --memory`, ctest `random_loops_changing_memory`:
+  loop tests that read an array, a volatile variable or a call; on 2,304 functions 38 wrong bounds with version 1.0,
+  none with the fix).
 
 - **Updates inside expressions** (`*p++`, nested assignments, loop tests): done 2026-12-30 (`minic::movableUpdates`).
   TACLeBench's sequential category: 195 of 210 functions certified in the ordinary format (171 before); 9 of the

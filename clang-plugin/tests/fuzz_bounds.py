@@ -23,6 +23,8 @@ in which a value leaves the range of `int` is discarded: the analysis assumes th
 overflow does not happen. In the `unsigned` functions the run uses 32-bit unsigned
 variables, whose wrap-around the analysis must account for. With --narrow, every function is over one of
 `signed char`, `unsigned char`, `short`, `unsigned short` instead, run with that type (its conversions wrap).
+With --updates, expressions contain updates (`v = w++`, `while (v--)`). With --memory, tests read values that change
+while the loop runs (an array, a volatile variable, a call): the error of version 1.0 found on 2026-12-30.
 
 With --checker, the certificates of the file are also emitted and checked: a rejected
 certificate is reported (a generator defect, not an unsound bound) and fails the test.
@@ -69,12 +71,24 @@ typedef long long I;
 typedef int I;
 #endif
 typedef unsigned U;
+// memory that changes while a loop runs (--memory)
+#define MEMORY(T, N) extern T mem_##N[4]; extern volatile T reg_##N; T get_##N();
+MEMORY(I, I) MEMORY(U, U) MEMORY(signed char, signed_char) MEMORY(unsigned char, unsigned_char)
+MEMORY(short, short) MEMORY(unsigned short, unsigned_short)
+#ifdef RUN
+static unsigned ticks_;
+#define MEMDEF(T, N) T mem_##N[4] = {3, 7, 0, 12}; volatile T reg_##N = 5; \
+  T get_##N() { ticks_ = ticks_ * 1103515245u + 12345u; reg_##N = (T)((ticks_ >> 20) & 63); return (T)((ticks_ >> 16) & 63); }
+MEMDEF(I, I) MEMDEF(U, U) MEMDEF(signed char, signed_char) MEMDEF(unsigned char, unsigned_char)
+MEMDEF(short, short) MEMDEF(unsigned short, unsigned_short)
+#endif
 """
 
 
 class Gen:
-    def __init__(self, rng, narrow=False, updates=False):
+    def __init__(self, rng, narrow=False, updates=False, memory=False):
         self.rng = rng
+        self.memory = memory
         self.updates = updates
         self.narrow = narrow
         self.lines = []
@@ -126,7 +140,18 @@ class Gen:
     def const(self):
         return self.rng.choice([0, 1, 1, 2, 3, 5, 10, 16, 50])
 
+    def cell(self):
+        """A value read again at every evaluation (--memory): an element of a global array that the
+        loops write, a volatile variable, or the result of a call; each may change between two
+        tests of a loop."""
+        r = self.rng
+        i = r.choice([str(r.randint(0, 3)), f"({r.choice(self.vars)} & 3)"])
+        t = self.T.replace(" ", "_")
+        return r.choice([f"mem_{t}[{i}]", f"mem_{t}[{i}]", f"reg_{t}", f"get_{t}()"])
+
     def operand(self):
+        if self.memory and self.rng.random() < 0.35:
+            return self.cell()
         return self.rng.choice(self.vars) if self.rng.random() < 0.6 else str(self.const())
 
     def inside(self, not_in=()):
@@ -182,6 +207,11 @@ class Gen:
 
     def update(self, v=None):
         r = self.rng
+        if self.memory and v is None and r.random() < 0.3:
+            t = self.T.replace(" ", "_")
+            c = r.choice([f"mem_{t}[{r.randint(0, 3)}]", f"mem_{t}[({r.choice(self.vars)} & 3)]"])
+            # (within the type: the run computes signed values in a wider one)
+            return f"{c} = ({c} {r.choice(['+', '-'])} {r.choice([1, 1, 2])}) & 63;" if r.random() < 0.7 else f"{c} = {r.choice(self.vars)} & 63;"
         if self.updates and v is None and r.random() < 0.4 and (u := self.update_inside()):
             return u
         v = v or r.choice(self.vars)
@@ -229,7 +259,16 @@ class Gen:
         w = r.choice([x for x in self.vars if x != v] or [v])
         chk = f" CHK({v})" if self.signed else ""
         shape = r.random()
-        if shape < 0.18:    # counter up to a limit
+        moved = None
+        if self.memory and r.random() < 0.3:
+            # a counter compared with a value that moves while the loop runs, and may step past it
+            c = self.cell().replace(v, "3")
+            if c.startswith("mem_"):
+                moved = f"{c} = ({c} {r.choice(['-', '-', '+'])} {r.choice([1, 1, 2, 3])}) & 63;"
+            up = r.random() < 0.7
+            head = f"for ({v} = {r.choice(['0', '0', '1']) if up else r.choice(['60', '100'])}; {v} {r.choice(['!=', '!=', '<' if up else '>'])} {c}; {v} {'+=' if up else '-='} 1)"
+            tail = None
+        elif shape < 0.18:    # counter up to a limit
             head = f"for ({v} = {r.choice(['0', '1', w])}; {v} {r.choice(['<', '<='] if self.plain else ['<', '<=', '!='])} {self.operand()}; {v} += {r.choice([1, 1, 2, 3])})"
             tail = None
         elif shape < 0.32:  # counter down
@@ -254,6 +293,8 @@ class Gen:
             head, body = f"while (HEAD({g}) ({head[len('while ('):-1]}))", "BODYU"
         line = self.emit(f"{ind}ENTER({g}) {head} {{ {body}({g})")
         self.loops.append((self.name, k, line))
+        if moved:
+            self.emit(f"{ind}  {moved}")
         self.body(depth, ind + "  ", v)
         if tail:
             self.emit(f"{ind}  {tail}")
@@ -546,6 +587,7 @@ def main():
     ap.add_argument("--functions", type=int, default=8)
     ap.add_argument("--cxx", default="g++")
     ap.add_argument("--updates", action="store_true", help="updates inside expressions (`v = w++`, `while (v--)`)")
+    ap.add_argument("--memory", action="store_true", help="loop tests that read memory, a volatile variable or a call")
     ap.add_argument("--narrow", action="store_true", help="functions over types narrower than int")
     ap.add_argument("--keep", help="directory for the generated files (default: temporary)")
     a = ap.parse_args(argv)
@@ -557,7 +599,7 @@ def main():
                  invariants=0, variants=0, annotation_failures=0)
     failures = []
     for n in range(a.files):
-        g = Gen(random.Random(a.seed * 100003 + n), a.narrow, a.updates)
+        g = Gen(random.Random(a.seed * 100003 + n), a.narrow, a.updates, a.memory)
         for i in range(a.functions):
             g.function(i)
         src = os.path.join(tmp, f"fuzz_{a.seed}_{n}.cpp")
@@ -597,6 +639,9 @@ def main():
         for name, k, line in g.loops:
             gid[(name, k)] = fbase[name] + k
             invs, var = annot.get((name, line), ([], ""))
+            # a value read during the test has no name in the source: not checked
+            known = lambda e: all(re.fullmatch(r"p\d|l\d|acc", x) for x in re.findall(r"[A-Za-z_]\w*", e))
+            invs, var = [i for i in invs if known(i)], var if known(var) else ""
             head = body = ""
             if invs:
                 stats["invariants"] += len(invs)
