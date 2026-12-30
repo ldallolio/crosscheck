@@ -521,6 +521,14 @@ certify the network with exact numbers, not its floating-point computation; this
 
 ## Other directions, by expected effect on the comparisons
 
+- **Speed of graph certificates on large programs** (2026-12-30): with every format, `cjpeg_transupp` 66 minutes,
+  `mpeg2` 58, `h264_dec` 34, `susan` 28 (20 programs at once); `pm` 6 s to 383 s and `crc_table` 128 s to 232 s of CPU
+  since more functions are searched.
+- **The older format**: on TACLeBench's sequential programs graph certificates cover 252 functions, the older format
+  195; only the older one: `g723_enc_g723_24_encoder`, `gsm_enc_Weighting_filter`, and DEBIE's `InitData_RAM`.
+- **Random tests with memory**: `fuzz_bounds.py` has no arrays, globals or calls; the error of 2026-12-30 (a value read
+  again in a `!=` test) was found by a conditional expression, by luck. Add reads of memory that change.
+
 - **Updates inside expressions** (`*p++`, nested assignments, loop tests): done 2026-12-30 (`minic::movableUpdates`).
   TACLeBench's sequential category: 195 of 210 functions certified in the ordinary format (171 before); 9 of the
   15 left have a loop test with an update, which only certificates with potentials and on graphs split. Open: a call
