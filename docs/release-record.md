@@ -11,6 +11,13 @@ Release `v1.0` of the repository (tag on `c518c1a`, 2026-11-21): Zenodo
 Heritage `swh:1:rel:70c77563037e6db2a55b48b3ad4963c86a67773f`; cited in the three papers,
 `CITATION.cff` and `README.md`.
 
+Release `v1.0.1` (tag on `53e0865`, 2026-12-30): Zenodo `doi:10.5281/zenodo.25810572`. It is `v1.0` with one correction of the
+analyser (`docs/notices/2026-12-30-disequality.md`) and its test; the Lean files are those of `v1.0`. GitHub's runners
+did not start that day, so the steps of `plugin_build.yml` were run on an Ubuntu 24.04 virtual machine from a clean copy
+of the commit: 179 tests, TACLeBench against observed loop counts, 193 certificates and 383 cycle certificates accepted by
+the checker of `v1.0`, the Cortex-M0 and Rust tests. The TACLeBench tables and the CMSIS-DSP figures of `v1.0` and
+`v1.0.1` are identical.
+
 ## Checks made by the AI (2026-11-21 and 22)
 
 | Check | Result |

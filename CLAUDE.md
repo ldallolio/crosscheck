@@ -324,7 +324,7 @@ How each item is met is in `AI_USAGE.md` §3; the repository keeps no list of op
 
 ## Current focus
 1. **Release** (Papers I and II on arXiv): code public, tag `v1.0`, archived (Zenodo
-   `doi:10.5281/zenodo.24425070`, concept `doi:10.5281/zenodo.24425069`; Software Heritage);
+   `doi:10.5281/zenodo.24425070`, concept `doi:10.5281/zenodo.24425069`; Software Heritage); `v1.0.1` (2026-12-30, `v1.0` with the correction of `docs/notices/2026-12-30-disequality.md`, `doi:10.5281/zenodo.25810572`);
    `docs/release-record.md`. `main` is the released branch.
 2. Paper III: its evaluation follows `benchmarks/cycles/README.md`.
 3. **Plans and perspectives: `docs/plan/README.md`** (re-introduced 2026-11-28 at the author's

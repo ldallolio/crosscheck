@@ -526,6 +526,8 @@ certify the network with exact numbers, not its floating-point computation; this
   Done: no search when a loop may repeat for ever (`pm` 230 s to 22 s of CPU), no open-ended search of whole numbers
   with 32-bit constants (`crc_table` 225 s to 48 s). To measure again on the four programs; still slow: `sha`, a value
   without a limit (`count /= sizeof(long)` of an `int`) that a loop then counts up to.
+- **Clock stop of the linear search** (60 s of CPU, `kLinearSeconds`): TPDB `counterex1a` with ranges needs 55 s of HiGHS
+  on an idle machine and loses its certificate on a busy one; with 240 s it is found. A limit in work instead.
 - **The older format**: on TACLeBench's sequential programs graph certificates cover 252 functions, the older format
   195; only the older one: `g723_enc_g723_24_encoder`, `gsm_enc_Weighting_filter`, and DEBIE's `InitData_RAM`.
 - **Random tests with memory**: done 2026-12-30 (`fuzz_bounds.py --memory`, ctest `random_loops_changing_memory`:

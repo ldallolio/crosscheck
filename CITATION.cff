@@ -16,6 +16,9 @@ identifiers:
     value: "10.5281/zenodo.24425069"
     description: "All versions (concept DOI)"
   - type: doi
+    value: "10.5281/zenodo.25810572"
+    description: "Release v1.0.1 (v1.0 with a correction of the analyser)"
+  - type: doi
     value: "10.5281/zenodo.24425070"
     description: "Release v1.0"
   - type: swh

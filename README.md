@@ -25,6 +25,9 @@ What is and is not proved, and what is trusted, is stated in each paper and in
 `formalization/formalization.yaml`. The analyser itself is unverified. The cost bounds of
 Papers I and II are in abstract units; Paper III turns loop bounds into processor cycles.
 
+> **If you use version 1.0:** its analyser could report a bound for a loop that may never end. Version 1.0.1 and `main`
+> have the correction: see [the notice](docs/notices/2026-12-30-disequality.md).
+
 ## Papers
 
 | | Source | Content | Preprint |
@@ -158,6 +161,7 @@ stepper ramp, recursive divide-and-conquer) are in [`benchmarks/`](benchmarks/RE
 
 Research work. The Lean formalization is machine-checked; the Clang plugin, the
 certificate generators and the binary analyses are research prototypes. Released under the
-MIT license (`LICENSE`). Release v1.0 is archived at Zenodo
+MIT license (`LICENSE`). Release v1.0.1 (v1.0 with a correction of the analyser) is archived at Zenodo
+([doi:10.5281/zenodo.25810572](https://doi.org/10.5281/zenodo.25810572)), release v1.0 at Zenodo
 ([doi:10.5281/zenodo.24425070](https://doi.org/10.5281/zenodo.24425070); all versions: [doi:10.5281/zenodo.24425069](https://doi.org/10.5281/zenodo.24425069)) and at
 Software Heritage (`swh:1:rel:70c77563037e6db2a55b48b3ad4963c86a67773f`). To cite, see [`CITATION.cff`](CITATION.cff).
