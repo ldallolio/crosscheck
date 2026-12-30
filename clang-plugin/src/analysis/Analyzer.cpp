@@ -2195,7 +2195,16 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
     for (const Candidate& c : candidates) probe.facts.push_back(c.inv);
     CondResult r = evalCond(cond, probe);
     --fc.speculative;
+    // Only over values that are the same at every evaluation of the guard: a symbol created
+    // while evaluating it (a read of memory, of a variable that is not followed, a call) stands
+    // for this evaluation alone, and the next one may read another value, so that the guard
+    // `a != b` says nothing of the invariant's `b`.
+    auto fixed = [&](const LinExpr& x) {
+      return !x.poisoned() && std::all_of(x.terms().begin(), x.terms().end(),
+                                          [&](const auto& t) { return t.first < headMark; });
+    };
     for (const auto& [a, b] : r.neqTrue) {
+      if (!fixed(a) || !fixed(b)) continue;
       Constraint up{le(a, b).e.substitute(toEntry)}, down{ge(a, b).e.substitute(toEntry)};
       if (entails(syms_, entry.facts, up))
         candidates.push_back({le(a, b), lt(a, b)});

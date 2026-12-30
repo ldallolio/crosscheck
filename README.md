@@ -22,6 +22,9 @@ What is and is not proved, and what is trusted, is stated in each paper and in
 `formalization/formalization.yaml`. The analyser itself is unverified; the cost bounds of
 Papers I and II are in abstract units, not time.
 
+> **Version 1.0.1** corrects an error of the analyser of version 1.0, which could report a bound for a loop that may
+> never end: see [the notice](docs/notices/2026-12-30-disequality.md).
+
 ## Papers
 
 | | Source | Content |
