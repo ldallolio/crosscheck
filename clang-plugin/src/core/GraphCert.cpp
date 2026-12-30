@@ -1204,6 +1204,9 @@ thread_local bool gHasLoop = false;
 /// Of all the linear programs of such a retry: iterations times nonzeros (`WideScope`; TPDB
 /// nested_loop needs 1.36e11, the others at most 2.9e10).
 constexpr double kWideWork = 1.5e11;
+/// Of the function being certified: whether a cycle that may repeat for ever was found (`mayRepeatForever`)
+/// at its first attempt: 0 not looked for yet, 1 yes, 2 none.
+thread_local int gForever = 0;
 /// of the retry of deep nests without the inputs' ranges: `textbook_ex3` needs 3.1e9; at `kWideWork` others
 /// ran for minutes for little (`nested_loop` 360 s for 3%, `nestedLoop` 529 s for nothing)
 constexpr double kFreeDeepWork = 1e10;
@@ -1289,6 +1292,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
+  gForever = 0;
   gHasStride = gConstStride = gHasDeep = gFourDeep = gHasLoop = false;
   const std::clock_t start = std::clock();
   // (debugging: only the retries below)
@@ -3112,6 +3116,21 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       return synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, lts, testTerms, light, constTerms, elimTerms, lds, relaxed, rec);
     };
     std::optional<SegResult> r;
+    // No search where a cycle can repeat for ever: no potential of any shape exists. Tried on the
+    // first attempt of a function; when it finds one, the other attempts look for theirs (their
+    // copies have other invariants).
+    if (gForever != 2 && !own && !arrays && !rec && !std::getenv("CROSSCHECK_NO_CYCLE_TEST")) {
+      const auto tc = std::chrono::steady_clock::now();
+      const bool forever = mayRepeatForever(segs, static_cast<int>(L + 2));
+      if (gForever == 0) gForever = forever ? 1 : 2;
+      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[graph] cycle that may repeat for ever: %s (%.2f s)\n", forever ? "yes" : "none found",
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - tc).count());
+      if (forever) {
+        awhy = "a loop may repeat for ever: no potential exists (its end depends on values that are not followed)";
+        return std::nullopt;
+      }
+    }
     if (!gDeep) r = whole();  // (a deep nest: part by part first)
     // The search by parts, when that fails: a copy that every run passes and after which no run
     // comes back before it (between two loops one after the other, or the head of a loop that the

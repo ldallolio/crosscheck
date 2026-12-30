@@ -6480,6 +6480,155 @@ MaxTermsScope::~MaxTermsScope() { gNestShapes = old, gMaxShapes = false; }
 LogTermsScope::LogTermsScope(const std::vector<LogQuot>& terms) { gLogTerms = &terms; }
 LogTermsScope::~LogTermsScope() { gLogTerms = nullptr; }
 
+namespace {
+constexpr int kCycleChecks = 400, kCycleChecksPerHead = 32;  ///< `mayRepeatForever`: queries in all, per loop head
+constexpr unsigned kCycleWork = 200000;                       ///< and the work of one
+
+/// A loop-free command run on symbolic values: `st` the variables, `cs` what must hold, `w` the cost;
+/// false if it has a construct that is not followed.
+struct PathRun {
+  z3::context& ctx;
+  std::map<std::size_t, z3::expr> st;
+  std::vector<z3::expr> cs;
+  std::uint64_t w = 0;
+  int* fresh;
+  z3::expr start(std::size_t x) { return ctx.int_const(("s" + std::to_string(x)).c_str()); }
+  z3::expr at(std::size_t x) {
+    auto it = st.find(x);
+    return it == st.end() ? start(x) : it->second;
+  }
+  z3::expr num(std::int64_t v) { return ctx.int_val(v); }
+  z3::expr value(const PExp& a) {
+    z3::expr e = num(a.c);
+    for (std::size_t x = 0; x < a.sv.size(); ++x)
+      if (a.sv[x] != 0) e = e + num(a.sv[x]) * at(x);
+    return e;
+  }
+  z3::expr value(const Lin& a) {
+    z3::expr e = value(PExp{a.sv, a.c});
+    for (std::size_t j = 0; j < a.lv.size(); ++j)
+      if (a.lv[j] != 0) e = e + num(a.lv[j]) * ctx.int_const(("g" + std::to_string(j)).c_str());
+    return e;
+  }
+  void forget(std::size_t x) { st.insert_or_assign(x, ctx.int_const(("h" + std::to_string((*fresh)++)).c_str())); }
+  bool run(const Node& n) {
+    switch (n.kind) {
+      case Node::Skip: return true;
+      case Node::Assign: {
+        const z3::expr v = value(n.a);
+        st.insert_or_assign(n.x, v);
+        break;
+      }
+      case Node::Havoc: forget(n.x); break;
+      case Node::HavocC:
+        forget(n.x);
+        for (const PExp& g : n.gs) cs.push_back(value(g) <= 0);
+        break;
+      case Node::Assume:
+        for (const PExp& g : n.gs) cs.push_back(value(g) <= 0);
+        break;
+      case Node::Seq: return run(*n.c1) && run(*n.c2);
+      case Node::Weaken: return run(*n.c1);
+      default: return false;
+    }
+    w += n.w;
+    return true;
+  }
+};
+}  // namespace
+
+bool mayRepeatForever(const std::vector<SegC>& segs, int nslots) {
+  const std::size_t S = static_cast<std::size_t>(nslots);
+  std::vector<std::vector<std::size_t>> out(S), in(S);
+  for (std::size_t i = 0; i < segs.size(); ++i)
+    if (segs[i].A >= 2 && segs[i].B >= 2) {
+      out[static_cast<std::size_t>(segs[i].A)].push_back(i);
+      in[static_cast<std::size_t>(segs[i].B)].push_back(i);
+    }
+  // the loop heads: where a depth-first walk comes back to a slot of its path
+  std::vector<std::size_t> heads;
+  {
+    std::vector<int> mark(S, 0);
+    for (std::size_t r = 2; r < S; ++r) {
+      if (mark[r] != 0) continue;
+      std::vector<std::pair<std::size_t, std::size_t>> stack{{r, 0}};
+      mark[r] = 1;
+      while (!stack.empty()) {
+        auto& [x, k] = stack.back();
+        if (k == out[x].size()) {
+          mark[x] = 2;
+          stack.pop_back();
+          continue;
+        }
+        const std::size_t y = static_cast<std::size_t>(segs[out[x][k++]].B);
+        if (mark[y] == 1 && std::find(heads.begin(), heads.end(), y) == heads.end()) heads.push_back(y);
+        if (mark[y] == 0) mark[y] = 1, stack.push_back({y, 0});
+      }
+    }
+  }
+  z3::context ctx;
+  int checks = 0, fresh = 0;
+  for (const std::size_t h : heads) {
+    // distances to the head, to try the shortest ways back first
+    std::vector<int> dist(S, -1);
+    std::vector<std::size_t> queue{h};
+    dist[h] = 0;
+    for (std::size_t q = 0; q < queue.size(); ++q)
+      for (std::size_t i : in[queue[q]])
+        if (const std::size_t a = static_cast<std::size_t>(segs[i].A); dist[a] < 0) dist[a] = dist[queue[q]] + 1, queue.push_back(a);
+    z3::solver sv(ctx);
+    z3::params p(ctx);
+    p.set("rlimit", kCycleWork);
+    sv.set(p);
+    int here = 0;
+    std::vector<bool> onPath(S, false);
+    std::function<bool(std::size_t, const PathRun&)> go = [&](std::size_t x, const PathRun& at) -> bool {
+      std::vector<std::size_t> next;
+      for (std::size_t i : out[x]) {
+        const std::size_t y = static_cast<std::size_t>(segs[i].B);
+        if (dist[y] >= 0 && (y == h || !onPath[y])) next.push_back(i);
+      }
+      std::stable_sort(next.begin(), next.end(), [&](std::size_t a, std::size_t c) {
+        return dist[static_cast<std::size_t>(segs[a].B)] < dist[static_cast<std::size_t>(segs[c].B)];
+      });
+      for (std::size_t i : next) {
+        if (checks >= kCycleChecks || here >= kCycleChecksPerHead) return false;
+        const std::size_t y = static_cast<std::size_t>(segs[i].B);
+        PathRun r = at;
+        const std::size_t known = r.cs.size();
+        if (!r.run(*segs[i].body)) continue;
+        if (y == h && r.w == 0) continue;
+        sv.push();
+        for (std::size_t c = known; c < r.cs.size(); ++c) sv.add(r.cs[c]);
+        if (y == h)
+          for (const auto& [v, e] : r.st) sv.add(e == r.start(v));
+        ++checks, ++here;
+        const z3::check_result ans = sv.check();
+        bool found = false;
+        if (ans == z3::sat) {
+          if (y == h) found = true;
+          else {
+            onPath[y] = true;
+            found = go(y, r);
+            onPath[y] = false;
+          }
+        }
+        sv.pop();
+        if (found) return true;
+      }
+      return false;
+    };
+    PathRun r0{ctx, {}, {}, 0, &fresh};
+    for (const std::size_t i : out[h]) {  // the assertion of the head (the same in every segment from it)
+      for (const Lin& e : segs[i].P) sv.add(r0.value(e) <= 0);
+      break;
+    }
+    if (go(h, r0)) return true;
+  }
+  return false;
+}
+
+
 std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int nslots, const Assn& pre,
                                             std::string* why,
                                             const std::vector<std::optional<CallSummary>>& contracts,

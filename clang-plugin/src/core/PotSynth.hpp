@@ -133,6 +133,15 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<int>& loopDepths = {}, bool relaxed = false,
                                             const RecCtxC* rec = nullptr);
 
+/// Whether some cycle of segments of positive cost can bring a state back to itself: a state `s` that
+/// satisfies the assertion where the cycle starts, and values for what the cycle reads as unknown,
+/// after which every variable has its value again. Then a potential `P` would need `P(s) >= w + P(s)`
+/// with `w > 0`: no certificate with these assertions exists, whatever the shape of its potentials
+/// (a loop on floating-point values, or that waits for memory to change). The answer yes is exact (a
+/// model of Z3 over the integers); no means only that none was found within the limits (`kCycleChecks`
+/// queries, limited in work). Segments with calls, arrays or frames are not followed.
+bool mayRepeatForever(const std::vector<SegC>& segs, int nslots);
+
 /// Graph certificates, the refinement for precision: while one lives, the terms of loop tests with
 /// the same linear part and different constants are kept apart (`20 - f` and `8 - f` of two loops
 /// over `f`), where the first searches keep one of them; each loop term less one is a term too, and
