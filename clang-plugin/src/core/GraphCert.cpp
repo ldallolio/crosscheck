@@ -3138,7 +3138,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - tc).count());
       if (gProbe) return std::nullopt;
       if (forever) {
-        awhy = "a loop may repeat for ever: no potential exists (its end depends on values that are not followed)";
+        awhy = "a loop may run for ever for all that the invariants found say (its end depends on values that are not followed)";
         return std::nullopt;
       }
     }

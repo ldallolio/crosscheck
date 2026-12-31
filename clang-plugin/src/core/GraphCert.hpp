@@ -43,8 +43,9 @@ struct LoopMeasuresScope {
   LoopMeasuresScope& operator=(const LoopMeasuresScope&) = delete;
 };
 /// Whether a loop of the function may run for ever for all that its source and the invariants found
-/// say (`mayRepeatForever` on the graph of the first attempt): then it has no certificate of any
-/// kind, and no search is worth making. Costs the invariants of one attempt.
+/// say (`mayRepeatForever` on the graph of the first attempt). Then no certificate with these
+/// invariants exists; a search with others may still find one (TPDB `MenloPark`), so this alone does
+/// not say that a search is hopeless. Costs the invariants of one attempt.
 bool mayRunForever(const std::string& jsource, const Assn& pre, const Assn& hints,
                    const std::vector<std::optional<CallSummary>>& contracts);
 

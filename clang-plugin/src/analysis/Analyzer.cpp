@@ -9903,9 +9903,16 @@ Report Analyzer::run() {
               "which calls the callee)";
       else if (f.source) {
         cert::ArraysScope arraysScope(f.arrays.get());
-        // no search where a loop may run for ever: no potential exists (the graph's cheap answer)
-        if (!opts_.graphCertificatesPath.empty() && !f.arrays && cert::mayRunForever(*f.source, f.pre, hintsOf(f), potContracts))
-          why = "a loop may run for ever: no potential exists (its end depends on values that are not followed)";
+        // No search where a loop may run for ever for all that the graph's invariants say (the graph's
+        // cheap answer), and the analysis, whose invariants are others, found no potential for some
+        // loop either (it did for TPDB `MenloPark` and `Bangalore_v4`).
+        bool openLoop = false;
+        for (const FunctionReport& rep : report.functions)
+          if (rep.name == f.name)
+            for (const LoopReport& l : rep.loops) openLoop = openLoop || l.potential.empty();
+        if (openLoop && !opts_.graphCertificatesPath.empty() && !f.arrays &&
+            cert::mayRunForever(*f.source, f.pre, hintsOf(f), potContracts))
+          why = "a loop may run for ever for all that the invariants found say (its end depends on values that are not followed)";
         else
           r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why, potContracts, nullptr, f.arrays.get());
       }

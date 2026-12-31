@@ -22,3 +22,11 @@ void parts(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) in
     while (z > 0) z--;
   }
 }
+
+// The end depends on a relation that only the analysis has (`y > x`, so `y >= 1` in the loop): the test for
+// loops that may run for ever must not keep the certificate with potentials from being searched.
+void falls(int x, int y) {
+  if (y > x) {
+    while (x >= 0) x = x - y;
+  }
+}
