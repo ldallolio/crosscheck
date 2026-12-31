@@ -548,7 +548,9 @@ certify the network with exact numbers, not its floating-point computation; this
   that the refinements' path does not change (21 formulas lower on the tests and TPDB, `textbook_ex4` 4,007,003 to
   `3 + 7 n + 4 n m`). Measured with the rule on numbers alone: 2,900 s to 911 s of CPU on the 140 programs with ranges
   where it stops a search, 9,954 s to 9,239 s on 87 without; about 7% of all: most time goes where no such run is found.
-  (3) One program that grows by the terms and cases that its dual solution asks for, instead of many searches (column
+  The rule as merged also compares inside the ranges: 375 certificates reached instead of 415, 60 files with more
+  attempts (at most 510 s of 38,700 s more); on the full regressions no certificate lost, no number changed, 23 formulas changed.
+  (3) Next (author's decision, 2026-12-31): one program that grows by the terms and cases that its dual solution asks for, instead of many searches (column
   generation; counterexamples as in Gonnord, Monniaux and Radanne, PLDI 2015). (4) Large functions loop by loop.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
   limited by work (`kHighsWork`, iterations times rows) and its time is not counted (`WorkLimited`): TPDB
