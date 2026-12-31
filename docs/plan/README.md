@@ -528,8 +528,11 @@ certify the network with exact numbers, not its floating-point computation; this
   (1) the analysis of deep nests (`h264_dec`, `cjpeg_transupp`: loops nested six or seven deep, each inner loop analysed again
   in every round of each loop around it, minutes before any certificate): keep an inner loop's result for the same
   entry facts; (2) functions with a potential for every loop and no certificate (`mpeg2_dpframe_estimate`, 56 attempts).
-- **Clock stop of the linear search** (60 s of CPU, `kLinearSeconds`): TPDB `counterex1a` with ranges needs 55 s of HiGHS
-  on an idle machine and loses its certificate on a busy one; with 240 s it is found. A limit in work instead.
+- **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
+  limited by work (`kHighsWork`, iterations times nonzeros) and its time is not counted (`WorkLimited`): TPDB
+  `counterex1a` with ranges no longer depends on the load. Left to the clock: steps of Z3 that do not look at their work
+  limit (`z3 first`, `exact fractions`, `exp z3 first`: 9 of them on `cBench_set_color_ht`, without an answer) and
+  whole coefficients by branch and bound.
 - **The older format**: on TACLeBench's sequential programs graph certificates cover 252 functions, the older format
   195; only the older one: `g723_enc_g723_24_encoder`, `gsm_enc_Weighting_filter`, and DEBIE's `InitData_RAM`.
 - **Random tests with memory**: done 2026-12-30 (`fuzz_bounds.py --memory`, ctest `random_loops_changing_memory`:

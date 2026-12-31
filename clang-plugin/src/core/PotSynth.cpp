@@ -786,6 +786,10 @@ rlim_t linearSeconds() {
   }();
   return s;
 }
+constexpr double kHighsWork = 1.5e9;              ///< of one solve by HiGHS in that search: iterations times nonzeros (TPDB counterex1a: 0.9e9)
+constexpr rlim_t kHighsSeconds = 300;             ///< of processor time for that solve, not counted in `linearSeconds`: only a stop where the work limit does not come
+/// Processor time of solves limited by their own work, given to this search process on top of its seconds.
+double gFreeSeconds = 0;
 constexpr rlim_t kAfterWhole = 30;                ///< more, once whole coefficients are searched: for the fractions if that search is stopped
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::size_t kPlainCasesLight = 900;  ///< with signs split before matching (`gOpenBeforeMatch`)
@@ -3553,6 +3557,23 @@ std::optional<std::pair<std::int64_t, std::int64_t>> fractionOf(double v, std::i
 /// Set in the search process (`runBounded`): an answer the parent keeps if the clock stops the process.
 std::function<void(const LSolution&)> gInterim;
 void moreCpu(rlim_t seconds);
+/// While it lives, the search process has `kHighsSeconds` more; after it, what was used is added to its
+/// seconds, so that the other steps have as many as without it.
+struct WorkLimited {
+  double from = now();
+  WorkLimited() { moreCpu(kHighsSeconds); }
+  ~WorkLimited() {
+    gFreeSeconds += now() - from;
+    moreCpu(1);
+  }
+  static double now() {
+    rusage u{};
+    getrusage(RUSAGE_SELF, &u);
+    return static_cast<double>(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + static_cast<double>(u.ru_utime.tv_usec + u.ru_stime.tv_usec) * 1e-6;
+  }
+  WorkLimited(const WorkLimited&) = delete;
+  WorkLimited& operator=(const WorkLimited&) = delete;
+};
 
 /// `none`: set when the linear program is shown to have no solution.
 std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
@@ -4066,7 +4087,12 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     bool stopped = false;
     // (the parts of a search by parts are small: ten times the iterations)
     stage("highs");
-    BigLp::Result res = tl.lp.solve(gFixedSlots ? 10 * kRefitIterations : kRefitIterations, kRefitSeconds, &xs, &iters, &stopped, true, &basis);
+    BigLp::Result res;
+    {
+      const WorkLimited free;
+      const long byWork = static_cast<long>(kHighsWork / static_cast<double>(std::max<std::size_t>(tl.lp.nonzeros(), 1)));
+      res = tl.lp.solve(std::min(gFixedSlots ? 10 * kRefitIterations : kRefitIterations, byWork), 3 * kRefitSeconds, &xs, &iters, &stopped, true, &basis);
+    }
     if (stageCell()) stageEnd(stageCell()->work, sizeOf(tl.lp, iters).c_str());
     // fractions in the potentials: whole coefficients by branch and bound (a certificate's
     // potentials are integers; over a common denominator the bound would be multiplied by it)
@@ -5052,7 +5078,7 @@ std::optional<LSolution> unpack(const std::string& text) {
 void moreCpu(rlim_t seconds) {
   rlimit cpu{};
   if (getrlimit(RLIMIT_CPU, &cpu) != 0 || cpu.rlim_cur == RLIM_INFINITY) return;
-  cpu.rlim_cur = std::min<rlim_t>(linearSeconds() + seconds, cpu.rlim_max);
+  cpu.rlim_cur = std::min<rlim_t>(linearSeconds() + static_cast<rlim_t>(gFreeSeconds) + seconds, cpu.rlim_max);
   setrlimit(RLIMIT_CPU, &cpu);
 }
 
@@ -5079,7 +5105,7 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
   }
   if (child == 0) {
     close(fd[0]);
-    rlimit core{0, 0}, cpu{linearSeconds(), linearSeconds() + kAfterWhole + 1};
+    rlimit core{0, 0}, cpu{linearSeconds(), linearSeconds() + kAfterWhole + kHighsSeconds + 1};
     setrlimit(RLIMIT_CORE, &core);
     setrlimit(RLIMIT_CPU, &cpu);
     signal(SIGXCPU, SIG_DFL);
