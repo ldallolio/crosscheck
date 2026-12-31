@@ -1527,6 +1527,55 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
         if (!reached[gb.es[i].dst]) reached[gb.es[i].dst] = true, stack.push_back(gb.es[i].dst);
     }
   }
+  // The nodes from which a run can go on for ever whatever the data: a test of an unknown value goes the
+  // way that stays (`chooseT`, `chooseF`), every other test stays both ways. `i < p->n` around loops
+  // that end by themselves, where `p->n` is any value at each test (TACLeBench cjpeg_transupp, h264_dec).
+  // The greatest such set; only if every cycle in it costs something.
+  std::vector<bool> endless(N, true);
+  {
+    auto isChoice = [](const GEdgeC& e) {
+      const Node& c = *e.cmd;
+      return c.kind == Node::Seq && c.c1->kind == Node::Havoc && c.c1->x == kChoiceVar && c.c2->kind == Node::Assume;
+    };
+    std::function<bool(const Node&, bool)> blocks = [&](const Node& c, bool top) {  // an assumption that is no test
+      if (c.kind == Node::Assume) return !top && !c.gs.empty();
+      return (c.c1 && blocks(*c.c1, false)) || (c.c2 && blocks(*c.c2, false));
+    };
+    std::function<std::uint64_t(const Node&)> costs = [&](const Node& c) -> std::uint64_t {
+      return c.w + (c.c1 ? costs(*c.c1) : 0) + (c.c2 ? costs(*c.c2) : 0);
+    };
+    for (std::size_t u = 0; u < N; ++u) endless[u] = u != 1 && u != 2 && u != 3 && reached[u] && !out[u].empty();
+    for (bool more = true; more;) {
+      more = false;
+      for (std::size_t u = 0; u < N; ++u) {
+        if (!endless[u]) continue;
+        bool all = true, one = false;
+        for (std::size_t i : out[u]) {
+          const bool in = endless[gb.es[i].dst] && (isChoice(gb.es[i]) || !blocks(*gb.es[i].cmd, true));
+          all = all && in;
+          one = one || (in && isChoice(gb.es[i]));
+        }
+        if (!all && !one) endless[u] = false, more = true;
+      }
+    }
+    // a cycle of cost 0 inside: nothing is claimed
+    std::vector<int> mark(N, 0);
+    std::function<bool(std::size_t)> free = [&](std::size_t u) {
+      mark[u] = 1;
+      for (std::size_t i : out[u]) {
+        const std::size_t v = gb.es[i].dst;
+        if (!endless[v] || costs(*gb.es[i].cmd) > 0) continue;
+        if (mark[v] == 1 || (mark[v] == 0 && free(v))) return true;
+      }
+      mark[u] = 2;
+      return false;
+    };
+    for (std::size_t u = 0; u < N; ++u)
+      if (endless[u] && mark[u] == 0 && free(u)) {
+        endless.assign(N, false);
+        break;
+      }
+  }
   // the edges into each node from nodes reached
   std::vector<std::size_t> indeg(N, 0);
   for (const GEdgeC& e : gb.es)
@@ -3131,7 +3180,9 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     // copies have other invariants).
     if (gForever != 2 && !own && !arrays && !rec && !std::getenv("CROSSCHECK_NO_CYCLE_TEST")) {
       const auto tc = std::chrono::steady_clock::now();
-      const bool forever = mayRepeatForever(segs, static_cast<int>(L + 2));
+      bool forever = false;
+      for (std::size_t k = 0; k < C && !forever; ++k) forever = live[k] && endless[srcOf[k]];
+      if (!forever) forever = mayRepeatForever(segs, static_cast<int>(L + 2), contracts);
       if (gForever == 0) gForever = forever ? 1 : 2;
       if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
         std::fprintf(stderr, "[graph] cycle that may repeat for ever: %s (%.2f s)\n", forever ? "yes" : "none found",
@@ -3144,6 +3195,17 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     }
     if (gProbe) return std::nullopt;
     if (!gDeep) r = whole();  // (a deep nest: part by part first)
+    // The loops' own guards as the only terms: the tests on data that a loop's body makes (`x <= width - 16`)
+    // bring terms of unknown sign, which double the cases of every comparison; a nest of counting loops
+    // needs none of them (TACLeBench mpeg2, eight such tests inside four loops).
+    if (!r && !gDeep && !light && !relaxed && !guardTerms.empty() && guardTerms.size() < loopTerms.size() &&
+        !std::getenv("CROSSCHECK_NO_GUARDS_ONLY")) {
+      std::string w;
+      const LinearOnlyScope linear;
+      r = synthesizeSegments(segs, static_cast<int>(L + 2), pre, &w, contracts, guardTerms, {}, light, {}, guardTerms, {}, relaxed, rec);
+      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[graph] with the loops' guards alone: %s\n", r ? "found" : w.c_str());
+    }
     // The search by parts, when that fails: a copy that every run passes and after which no run
     // comes back before it (between two loops one after the other, or the head of a loop that the
     // loop before it ends in) cuts the slots in two; cuts with a loop between them cut them into a
@@ -3649,6 +3711,15 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       }
     }
     if (gDeep && !r) r = whole();
+    if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); f && *f)  // each attempt, for the limits of the search
+      if (std::FILE* o = std::fopen(f, "a")) {
+        std::size_t np = 0;
+        for (const auto& p : preds) np += p.size();
+        std::fprintf(o, "graph attempt: %zu nodes, %zu predicates, %zu copies%s%s, %.2f s: %s\n", N, np, L, light ? ", light" : "",
+                     relaxed ? ", relaxed" : "", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                     r ? "found" : "none");
+        std::fclose(o);
+      }
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;
       for (const auto& p : preds) np += p.size();

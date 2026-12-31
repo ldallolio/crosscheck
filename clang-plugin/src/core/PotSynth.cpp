@@ -6525,6 +6525,7 @@ struct PathRun {
   int* fresh;
   std::size_t* vars;     ///< above every variable met
   std::size_t* logical;  ///< above every logical variable met
+  const std::vector<std::optional<CallSummary>>* contracts;
   z3::expr start(std::size_t x) {
     *vars = std::max(*vars, x + 1);
     return ctx.int_const(("s" + std::to_string(x)).c_str());
@@ -6565,6 +6566,11 @@ struct PathRun {
         break;
       case Node::Seq: return run(*n.c1) && run(*n.c2);
       case Node::Weaken: return run(*n.c1);
+      case Node::Call:
+        if (n.f >= contracts->size() || !(*contracts)[n.f]) return false;
+        for (std::size_t x : (*contracts)[n.f]->mods) forget(x);
+        w += (*contracts)[n.f]->bound.c;
+        break;
       default: return false;
     }
     w += n.w;
@@ -6573,7 +6579,8 @@ struct PathRun {
 };
 }  // namespace
 
-bool mayRepeatForever(const std::vector<SegC>& segs, int nslots) {
+bool mayRepeatForever(const std::vector<SegC>& segs, int nslots,
+                      const std::vector<std::optional<CallSummary>>& contracts) {
   const std::size_t S = static_cast<std::size_t>(nslots);
   std::vector<std::vector<std::size_t>> out(S), in(S);
   for (std::size_t i = 0; i < segs.size(); ++i)
@@ -6683,7 +6690,7 @@ bool mayRepeatForever(const std::vector<SegC>& segs, int nslots) {
       }
       return false;
     };
-    PathRun r0{ctx, {}, {}, 0, &fresh, &vars, &logical};
+    PathRun r0{ctx, {}, {}, 0, &fresh, &vars, &logical, &contracts};
     for (const std::size_t i : out[h]) {  // the assertion of the head (the same in every segment from it)
       for (const Lin& e : segs[i].P) sv.add(r0.value(e) <= 0);
       break;

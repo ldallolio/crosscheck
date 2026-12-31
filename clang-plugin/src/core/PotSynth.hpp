@@ -142,8 +142,11 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
 /// limit is a value that is not followed: `i < p->n` where `p->n` is any value at each test): the limits
 /// of the loop's tests are linear, so nothing ends it. The first answer yes is exact (a model of Z3
 /// over the integers), the second up to these numbers; no means only that none was found within the limits (`kCycleChecks`
-/// queries, limited in work). Segments with calls, arrays or frames are not followed.
-bool mayRepeatForever(const std::vector<SegC>& segs, int nslots);
+/// queries, limited in work). A call leaves any value in what its
+/// summary says it may write, and costs at least the constant of its bound, which the potential must pay.
+/// Segments with calls without a summary, arrays or frames are not followed.
+bool mayRepeatForever(const std::vector<SegC>& segs, int nslots,
+                      const std::vector<std::optional<CallSummary>>& contracts = {});
 
 /// Graph certificates, the refinement for precision: while one lives, the terms of loop tests with
 /// the same linear part and different constants are kept apart (`20 - f` and `8 - f` of two loops
