@@ -1,0 +1,68 @@
+# The tool built with AddressSanitizer, run on the test programs of the certificates and on
+# TACLeBench's gsm_enc (whose certificates took a read outside an array, found this way on
+# 2026-12-31): started by a push to the branch `run-memory` or by hand. A run fails on a memory
+# error; one that reaches its time limit without any passes, with a warning (the checks make the tool
+# several times slower).
+name: Memory checks
+
+on:
+  push:
+    branches: [ run-memory ]
+  workflow_dispatch:
+
+jobs:
+  asan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        program: [graph, jumps, loop_tests, triangular, strides, arrays, recursion, calls, measures, maxima,
+                  logproducts, unsigned, gsm_enc]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain (conda-forge, the author's versions)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: crosscheck
+          create-args: >-
+            clangdev=18.1.8 llvmdev=18.1.8 libz3=5.1.0 highs=1.16.1 cmake ninja gtest
+          cache-environment: true
+
+      - name: Build
+        shell: bash -el {0}
+        run: |
+          E=$MAMBA_ROOT_PREFIX/envs/crosscheck
+          cmake -S clang-plugin -B build -G Ninja -DCMAKE_MAKE_PROGRAM=$E/bin/ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer" \
+            -DCMAKE_PREFIX_PATH=$E -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++ \
+            -DCMAKE_EXE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" -DCMAKE_MODULE_LINKER_FLAGS="-L$E/lib -Wl,-rpath,$E/lib" \
+            -DCROSSCHECK_CLANG_EXTRA_FLAGS="--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13"
+          ninja -C build crosscheck-tool
+
+      - name: ${{ matrix.program }}
+        env:
+          ASAN_OPTIONS: detect_leaks=0:detect_container_overflow=0:halt_on_error=1
+          CROSSCHECK_GRAPH_DEBUG: "1"
+        run: |
+          p=${{ matrix.program }}
+          if [ "$p" = gsm_enc ]; then
+            python3 benchmarks/tacle/run_tacle.py --tool /bin/false --category sequential >/dev/null 2>&1 || true
+            src=$(find benchmarks/tacle/.cache -name gsm_enc.c | head -1)
+            test -n "$src"
+            args="-x c -std=gnu99 -w -ferror-limit=0 -Wno-error=implicit-function-declaration -I$(dirname "$src")"
+          else
+            src=clang-plugin/tests/certificates/$p.cpp
+            args="-std=c++20 -Iclang-plugin/include"
+          fi
+          s=0
+          timeout 3600 build/crosscheck-tool --all --opt=certificates=c.json --opt=pot-certificates=p.json \
+            --opt=graph-certificates=g.json --opt=minic "$src" -- $args \
+            --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13 > out.txt 2>&1 || s=$?
+          if grep -q "ERROR: AddressSanitizer" out.txt; then grep -A25 "ERROR: AddressSanitizer" out.txt; exit 1; fi
+          case $s in
+            0|1) echo "no memory error" ;;
+            124) echo "::warning::$p: no memory error within the time limit" ;;
+            *) tail -20 out.txt; exit 1 ;;
+          esac
