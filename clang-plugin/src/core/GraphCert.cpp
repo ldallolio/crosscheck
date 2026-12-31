@@ -15,6 +15,7 @@
 
 #include "PolyCert.hpp"
 #include "PotSynth.hpp"
+#include "TightRun.hpp"
 
 namespace crosscheck::cert {
 namespace {
@@ -1207,6 +1208,13 @@ constexpr double kWideWork = 1.5e11;
 /// Of the function being certified: whether a cycle that may repeat for ever was found (`mayRepeatForever`)
 /// at its first attempt: 0 not looked for yet, 1 yes, 2 none.
 thread_local int gForever = 0;
+/// The attempt that found the last certificate reached its bound (`reachesBound`): the others are not made.
+thread_local bool gBest = false;
+/// Of the certificates found with the lowest number, the one whose formula is lowest inside the input ranges. Kept
+/// apart: the refinements go on from the certificate they would have, so that a tie does not change their path.
+thread_local std::optional<GraphCertResult> gTied;
+/// A gap this small ends the search too: units, and the part of the bound (`1 / kGapShare`).
+constexpr std::uint64_t kGapUnits = 0, kGapShare = std::uint64_t(1) << 62;
 thread_local bool gProbe = false;  ///< only that question: `mayRunForever`
 /// of the retry of deep nests without the inputs' ranges: `textbook_ex3` needs 3.1e9; at `kWideWork` others
 /// ran for minutes for little (`nested_loop` 360 s for 3%, `nestedLoop` 529 s for nothing)
@@ -1311,6 +1319,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   std::optional<GraphCertResult> r;
   if (onlyS || onlyD) gHasStride = onlyS != nullptr, gHasDeep = onlyD != nullptr;
   else r = graphCertificateSearch(jsource, pre, hints, contracts, why, arrays, rec);
+  if (r && gBest) return r;  // its bound is reached by a run: nothing lower to look for
   auto lowerThan = [](const GraphCertResult& q, const std::optional<GraphCertResult>& r0) {
     if (!r0) return true;
     if (r0->numeric && q.numeric) return q.numeric->first < r0->numeric->first;
@@ -1467,10 +1476,28 @@ static std::optional<GraphCertResult> graphCertificateSearch(const std::string& 
   return r;
 }
 
+static std::optional<GraphCertResult> graphCertificateBody(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                    const std::vector<std::optional<CallSummary>>& contracts,
+                                                    std::string* why, const ArraysC* arrays,
+                                                    const RecCtxC* rec);
+
 std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                     const std::vector<std::optional<CallSummary>>& contracts,
                                                     std::string* why, const ArraysC* arrays,
                                                     const RecCtxC* rec) {
+  gTied.reset();
+  std::optional<GraphCertResult> r = graphCertificateBody(jsource, pre, hints, contracts, why, arrays, rec);
+  if (r && r->numeric && gTied && gTied->numeric->first == r->numeric->first && lowerWithin(r->cert, gTied->cert))
+    r = std::move(gTied);
+  gTied.reset();
+  return r;
+}
+
+static std::optional<GraphCertResult> graphCertificateBody(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                    const std::vector<std::optional<CallSummary>>& contracts,
+                                                    std::string* why, const ArraysC* arrays,
+                                                    const RecCtxC* rec) {
+  gBest = false;
   if (arrays && arrays->empty()) arrays = nullptr;
   const std::uint64_t stops0 = searchClockStops();  // (the refinement's costlier attempts need none)
   // while it runs, substitutions and eliminations follow the cells (`cert::ArraysScope`), and the
@@ -3786,6 +3813,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy,
                      bool light, bool relaxed = false) -> std::optional<GraphCertResult> {
     if (gProbe && gForever != 0) return std::nullopt;  // answered
+    if (gBest) return std::nullopt;                    // no lower bound exists for this graph
     wholeLost(true);
     std::optional<GraphCertResult> r = attemptRaw(preds, awhy, light, relaxed);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); r && d && *d == '1')
@@ -3803,6 +3831,24 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       if (rf && betterThan(*r, *rf)) r = std::move(rf);
     }
     wholeLost(true);  // (the flag is per attempt)
+    if (r && r->numeric && !r->arrays && !arrays && !rec && !std::getenv("CROSSCHECK_NO_TIES") &&
+        (!gTied || r->numeric->first < gTied->numeric->first ||
+         (r->numeric->first == gTied->numeric->first && lowerWithin(gTied->cert, r->cert))))
+      gTied = *r;
+    if (r && !r->arrays && !arrays && !rec && !std::getenv("CROSSCHECK_NO_TIGHT_RUN")) {
+      std::vector<RunEdge> es(E);
+      for (std::size_t i = 0; i < E; ++i) es[edgeNo(i)] = RunEdge{gb.es[i].src, gb.es[i].dst, gb.es[i].cmd};
+      const auto tb = std::chrono::steady_clock::now();
+      std::string note;
+      const std::optional<RunGap> gap = runGap(r->cert, es, contracts, r->numeric ? std::optional<std::uint64_t>(r->numeric->first) : std::nullopt, &note);
+      gBest = gap && gap->gap <= kGapUnits + gap->of / kGapShare;
+      if (gap) note = "gap " + std::to_string(gap->gap) + " of " + std::to_string(gap->of) + ", " + note;
+      const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tb).count();
+      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[graph] a run that reaches the bound: %s (%s; %.2f s)\n", gBest ? "found" : "none found", note.c_str(), sec);
+      if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); f && *f)
+        if (std::FILE* o = std::fopen(f, "a")) std::fprintf(o, "tight run: %s, %s, %.2f s\n", gBest ? "yes" : "no", note.c_str(), sec), std::fclose(o);
+    }
     return r;
   };
   auto refine = [&](GraphCertResult r0) -> GraphCertResult {

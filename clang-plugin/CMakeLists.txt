@@ -143,6 +143,7 @@ add_library(crosscheck_core STATIC
   src/core/SmallLp.cpp
   src/core/PotSynth.cpp
   src/core/GraphCert.cpp
+  src/core/TightRun.cpp
   src/core/PolyCert.cpp
   src/core/BigLp.cpp)
 target_include_directories(crosscheck_core PUBLIC src)
