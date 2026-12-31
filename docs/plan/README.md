@@ -532,7 +532,7 @@ certify the network with exact numbers, not its floating-point computation; this
   of forming the questions (1.1e8 facts in `h264_dec`): keep an inner loop's result for the same entry facts;
   (2) functions with a potential for every loop and no certificate (`mpeg2_dpframe_estimate`, 56 attempts).
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
-  limited by work (`kHighsWork`, iterations times nonzeros) and its time is not counted (`WorkLimited`): TPDB
+  limited by work (`kHighsWork`, iterations times rows) and its time is not counted (`WorkLimited`): TPDB
   `counterex1a` with ranges no longer depends on the load. Left to the clock: steps of Z3 that do not look at their work
   limit (`z3 first`, `exact fractions`, `exp z3 first`: 9 of them on `cBench_set_color_ht`, without an answer) and
   whole coefficients by branch and bound.

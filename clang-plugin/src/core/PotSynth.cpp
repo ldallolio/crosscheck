@@ -786,7 +786,9 @@ rlim_t linearSeconds() {
   }();
   return s;
 }
-constexpr double kHighsWork = 1.5e9;              ///< of one solve by HiGHS in that search: iterations times nonzeros (TPDB counterex1a: 0.9e9)
+/// Of one solve by HiGHS in that search: iterations times rows, close to its time (7.7e6 per second on TPDB
+/// counterex1a, 4.2e8, and on TACLeBench fft, 7.8e8; iterations times nonzeros differ by a factor of 50 there).
+constexpr double kHighsWork = 7e8;
 constexpr rlim_t kHighsSeconds = 300;             ///< of processor time for that solve, not counted in `linearSeconds`: only a stop where the work limit does not come
 /// Processor time of solves limited by their own work, given to this search process on top of its seconds.
 double gFreeSeconds = 0;
@@ -4090,7 +4092,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     BigLp::Result res;
     {
       const WorkLimited free;
-      const long byWork = static_cast<long>(kHighsWork / static_cast<double>(std::max<std::size_t>(tl.lp.nonzeros(), 1)));
+      const long byWork = static_cast<long>(kHighsWork / static_cast<double>(std::max<std::size_t>(tl.lp.rows(), 1)));
       res = tl.lp.solve(std::min(gFixedSlots ? 10 * kRefitIterations : kRefitIterations, byWork), 3 * kRefitSeconds, &xs, &iters, &stopped, true, &basis);
     }
     if (stageCell()) stageEnd(stageCell()->work, sizeOf(tl.lp, iters).c_str());
