@@ -9778,6 +9778,18 @@ Report Analyzer::run() {
   // The summaries that calls may use (Lean `ContractsOk`: each callee meets its summary): an
   // assumed contract's, or the summary of a function with a certificate of its own.
   std::vector<std::optional<cert::CallSummary>> potContracts;
+  auto hintsOf = [](const cert::FunJson& f) {
+    cert::Assn hints;
+    std::function<void(const cert::Node&)> walk = [&](const cert::Node& n) {
+      for (const cert::Lin& e : n.inv) hints.push_back(e);
+      if (n.c1) walk(*n.c1);
+      if (n.c2) walk(*n.c2);
+      for (const cert::CaseBody& cb : n.cases)
+        if (cb.body) walk(*cb.body);
+    };
+    if (f.body) walk(*f.body);
+    return hints;
+  };
   for (std::size_t k = 0; k < certFuns_.size(); ++k) {
     const cert::FunJson& f = certFuns_[k];
     if (!f.post.empty()) {
@@ -9891,7 +9903,11 @@ Report Analyzer::run() {
               "which calls the callee)";
       else if (f.source) {
         cert::ArraysScope arraysScope(f.arrays.get());
-        r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why, potContracts, nullptr, f.arrays.get());
+        // no search where a loop may run for ever: no potential exists (the graph's cheap answer)
+        if (!opts_.graphCertificatesPath.empty() && !f.arrays && cert::mayRunForever(*f.source, f.pre, hintsOf(f), potContracts))
+          why = "a loop may run for ever: no potential exists (its end depends on values that are not followed)";
+        else
+          r = cert::synthesizePotentials(*f.body, f.pre, f.post, &why, potContracts, nullptr, f.arrays.get());
       }
       else
         why = "no source to compare it with" + (f.sourceRefused.empty() ? std::string() : " (" + f.sourceRefused + ")");
@@ -9989,18 +10005,6 @@ Report Analyzer::run() {
   std::map<std::pair<std::size_t, Context>, std::optional<std::pair<std::string, cert::CallSummary>>> ctxDone;
   std::map<std::string, std::string> ctxJson;  // name of a context certificate -> its JSON
   std::map<std::string, unsigned> ctxCount;
-  auto hintsOf = [](const cert::FunJson& f) {
-    cert::Assn hints;
-    std::function<void(const cert::Node&)> walk = [&](const cert::Node& n) {
-      for (const cert::Lin& e : n.inv) hints.push_back(e);
-      if (n.c1) walk(*n.c1);
-      if (n.c2) walk(*n.c2);
-      for (const cert::CaseBody& cb : n.cases)
-        if (cb.body) walk(*cb.body);
-    };
-    if (f.body) walk(*f.body);
-    return hints;
-  };
   // the measures of a function's loops, in every certificate it has
   auto measuresOf = [&](const std::string& name) {
     std::vector<cert::Lin> ms;

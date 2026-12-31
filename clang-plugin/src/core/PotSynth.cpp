@@ -6483,6 +6483,9 @@ LogTermsScope::~LogTermsScope() { gLogTerms = nullptr; }
 namespace {
 constexpr int kCycleChecks = 400, kCycleChecksPerHead = 32;  ///< `mayRepeatForever`: queries in all, per loop head
 constexpr unsigned kCycleWork = 200000;                       ///< and the work of one
+constexpr std::int64_t kCycleRounds = 1000000000000000;       ///< rounds that no potential with usable numbers pays ...
+constexpr std::int64_t kCycleBox = 10000000000;               ///< ... from a state with values up to this
+constexpr std::int64_t kCycleStep = 1000;                     ///< steps of the variables that are followed
 
 /// A loop-free command run on symbolic values: `st` the variables, `cs` what must hold, `w` the cost;
 /// false if it has a construct that is not followed.
@@ -6492,7 +6495,12 @@ struct PathRun {
   std::vector<z3::expr> cs;
   std::uint64_t w = 0;
   int* fresh;
-  z3::expr start(std::size_t x) { return ctx.int_const(("s" + std::to_string(x)).c_str()); }
+  std::size_t* vars;     ///< above every variable met
+  std::size_t* logical;  ///< above every logical variable met
+  z3::expr start(std::size_t x) {
+    *vars = std::max(*vars, x + 1);
+    return ctx.int_const(("s" + std::to_string(x)).c_str());
+  }
   z3::expr at(std::size_t x) {
     auto it = st.find(x);
     return it == st.end() ? start(x) : it->second;
@@ -6507,7 +6515,7 @@ struct PathRun {
   z3::expr value(const Lin& a) {
     z3::expr e = value(PExp{a.sv, a.c});
     for (std::size_t j = 0; j < a.lv.size(); ++j)
-      if (a.lv[j] != 0) e = e + num(a.lv[j]) * ctx.int_const(("g" + std::to_string(j)).c_str());
+      if (a.lv[j] != 0) *logical = std::max(*logical, j + 1), e = e + num(a.lv[j]) * ctx.int_const(("g" + std::to_string(j)).c_str());
     return e;
   }
   void forget(std::size_t x) { st.insert_or_assign(x, ctx.int_const(("h" + std::to_string((*fresh)++)).c_str())); }
@@ -6568,6 +6576,7 @@ bool mayRepeatForever(const std::vector<SegC>& segs, int nslots) {
   }
   z3::context ctx;
   int checks = 0, fresh = 0;
+  std::size_t vars = 0, logical = 0;
   for (const std::size_t h : heads) {
     // distances to the head, to try the shortest ways back first
     std::vector<int> dist(S, -1);
@@ -6600,8 +6609,36 @@ bool mayRepeatForever(const std::vector<SegC>& segs, int nslots) {
         if (y == h && r.w == 0) continue;
         sv.push();
         for (std::size_t c = known; c < r.cs.size(); ++c) sv.add(r.cs[c]);
-        if (y == h)
-          for (const auto& [v, e] : r.st) sv.add(e == r.start(v));
+        if (y == h) {
+          // each variable has its value again, or moves by a constant: then the cycle must be possible
+          // `kCycleRounds` times from a state of moderate numbers. What must hold is linear in the
+          // round, so it is asked of the first and of the last.
+          z3::expr_vector from(ctx), to(ctx);
+          std::vector<z3::expr> back;
+          for (const auto& [v, e] : r.st) {
+            const z3::expr s = r.start(v), d = (e - s).simplify();
+            std::int64_t by = 0;
+            if (d.is_numeral() && d.is_numeral_i64(by) && by != 0) {
+              if (std::llabs(by) > kCycleStep) by = 0, back.push_back(e == s);
+              else from.push_back(s), to.push_back(s + ctx.int_val(by) * ctx.int_val(kCycleRounds));
+            } else back.push_back(e == s);
+          }
+          for (const z3::expr& e : back) sv.add(e);
+          if (from.size() > 0) {
+            for (int k = 0; k < fresh; ++k) {  // (what is read as unknown is read again in each round)
+              from.push_back(ctx.int_const(("h" + std::to_string(k)).c_str()));
+              to.push_back(ctx.int_const(("l" + std::to_string(k)).c_str()));
+            }
+            const z3::expr far = ctx.int_val(kCycleBox);
+            for (std::size_t x = 0; x < vars; ++x) sv.add(r.start(x) <= far && r.start(x) >= -far);
+            for (std::size_t j = 0; j < logical; ++j) {
+              const z3::expr g = ctx.int_const(("g" + std::to_string(j)).c_str());
+              sv.add(g <= far && g >= -far);
+            }
+            for (z3::expr e : r.cs) sv.add(e.substitute(from, to));
+            for (z3::expr e : back) sv.add(e.substitute(from, to));
+          }
+        }
         ++checks, ++here;
         const z3::check_result ans = sv.check();
         bool found = false;
@@ -6618,7 +6655,7 @@ bool mayRepeatForever(const std::vector<SegC>& segs, int nslots) {
       }
       return false;
     };
-    PathRun r0{ctx, {}, {}, 0, &fresh};
+    PathRun r0{ctx, {}, {}, 0, &fresh, &vars, &logical};
     for (const std::size_t i : out[h]) {  // the assertion of the head (the same in every segment from it)
       for (const Lin& e : segs[i].P) sv.add(r0.value(e) <= 0);
       break;

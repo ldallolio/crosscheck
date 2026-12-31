@@ -1207,6 +1207,7 @@ constexpr double kWideWork = 1.5e11;
 /// Of the function being certified: whether a cycle that may repeat for ever was found (`mayRepeatForever`)
 /// at its first attempt: 0 not looked for yet, 1 yes, 2 none.
 thread_local int gForever = 0;
+thread_local bool gProbe = false;  ///< only that question: `mayRunForever`
 /// of the retry of deep nests without the inputs' ranges: `textbook_ex3` needs 3.1e9; at `kWideWork` others
 /// ran for minutes for little (`nested_loop` 360 s for 3%, `nestedLoop` 529 s for nothing)
 constexpr double kFreeDeepWork = 1e10;
@@ -1288,11 +1289,20 @@ std::optional<GraphCertResult> underPrecondition(GraphCertResult q, const Assn& 
 }
 }  // namespace
 
+bool mayRunForever(const std::string& jsource, const Assn& pre, const Assn& hints,
+                   const std::vector<std::optional<CallSummary>>& contracts) {
+  struct Probe { Probe() { gProbe = true; } ~Probe() { gProbe = false; } } probe;
+  std::string why;
+  graphCertificate(jsource, pre, hints, contracts, &why);
+  return gForever == 1;
+}
+
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
   gForever = 0;
+  if (gProbe) return graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
   gHasStride = gConstStride = gHasDeep = gFourDeep = gHasLoop = false;
   const std::clock_t start = std::clock();
   // (debugging: only the retries below)
@@ -3126,11 +3136,13 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
         std::fprintf(stderr, "[graph] cycle that may repeat for ever: %s (%.2f s)\n", forever ? "yes" : "none found",
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - tc).count());
+      if (gProbe) return std::nullopt;
       if (forever) {
         awhy = "a loop may repeat for ever: no potential exists (its end depends on values that are not followed)";
         return std::nullopt;
       }
     }
+    if (gProbe) return std::nullopt;
     if (!gDeep) r = whole();  // (a deep nest: part by part first)
     // The search by parts, when that fails: a copy that every run passes and after which no run
     // comes back before it (between two loops one after the other, or the head of a loop that the
@@ -3694,6 +3706,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   // kept when lower (`i - j >= 1` under `j++; i--`: 7/2 per unit of the gap, not 4)
   auto attempt = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy,
                      bool light, bool relaxed = false) -> std::optional<GraphCertResult> {
+    if (gProbe && gForever != 0) return std::nullopt;  // answered
     wholeLost(true);
     std::optional<GraphCertResult> r = attemptRaw(preds, awhy, light, relaxed);
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); r && d && *d == '1')

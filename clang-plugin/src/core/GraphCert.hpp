@@ -42,6 +42,12 @@ struct LoopMeasuresScope {
   LoopMeasuresScope(const LoopMeasuresScope&) = delete;
   LoopMeasuresScope& operator=(const LoopMeasuresScope&) = delete;
 };
+/// Whether a loop of the function may run for ever for all that its source and the invariants found
+/// say (`mayRepeatForever` on the graph of the first attempt): then it has no certificate of any
+/// kind, and no search is worth making. Costs the invariants of one attempt.
+bool mayRunForever(const std::string& jsource, const Assn& pre, const Assn& hints,
+                   const std::vector<std::optional<CallSummary>>& contracts);
+
 std::optional<GraphCertResult> graphCertificate(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                 const std::vector<std::optional<CallSummary>>& contracts,
                                                 std::string* why, const ArraysC* arrays = nullptr,

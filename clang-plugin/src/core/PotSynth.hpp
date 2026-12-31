@@ -133,12 +133,15 @@ std::optional<SegResult> synthesizeSegments(const std::vector<SegC>& segs, int n
                                             const std::vector<int>& loopDepths = {}, bool relaxed = false,
                                             const RecCtxC* rec = nullptr);
 
-/// Whether some cycle of segments of positive cost can bring a state back to itself: a state `s` that
+/// Whether some cycle of segments of positive cost can go on for ever. Either it brings a state back to itself: a state `s` that
 /// satisfies the assertion where the cycle starts, and values for what the cycle reads as unknown,
 /// after which every variable has its value again. Then a potential `P` would need `P(s) >= w + P(s)`
 /// with `w > 0`: no certificate with these assertions exists, whatever the shape of its potentials
-/// (a loop on floating-point values, or that waits for memory to change). The answer yes is exact (a
-/// model of Z3 over the integers); no means only that none was found within the limits (`kCycleChecks`
+/// (a loop on floating-point values, or that waits for memory to change). Or a cycle that moves
+/// variables by constants and can be taken 10^15 times from a state of numbers up to 10^10 (a loop whose
+/// limit is a value that is not followed: `i < p->n` where `p->n` is any value at each test): the limits
+/// of the loop's tests are linear, so nothing ends it. The first answer yes is exact (a model of Z3
+/// over the integers), the second up to these numbers; no means only that none was found within the limits (`kCycleChecks`
 /// queries, limited in work). Segments with calls, arrays or frames are not followed.
 bool mayRepeatForever(const std::vector<SegC>& segs, int nslots);
 

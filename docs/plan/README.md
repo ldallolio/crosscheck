@@ -521,11 +521,13 @@ certify the network with exact numbers, not its floating-point computation; this
 
 ## Other directions, by expected effect on the comparisons
 
-- **Speed of graph certificates on large programs** (2026-12-30): with every format, `cjpeg_transupp` 66 minutes,
-  `mpeg2` 58, `h264_dec` 34, `susan` 28 (20 programs at once). Most of the time goes into searches that find nothing.
-  Done: no search when a loop may repeat for ever (`pm` 230 s to 22 s of CPU), no open-ended search of whole numbers
-  with 32-bit constants (`crc_table` 225 s to 48 s). To measure again on the four programs; still slow: `sha`, a value
-  without a limit (`count /= sizeof(long)` of an `int`) that a loop then counts up to.
+- **Speed on large programs** (2026-12-31, CPU with every format): `cjpeg_transupp` 45 minutes, `mpeg2` 43, `h264_dec` 25,
+  `susan` 22. Nearly all of it in functions that end without a certificate. Done: no search, in either format, when a
+  loop may run for ever for all the generator follows (`mayRunForever`: a state that comes back, or a counter that
+  nothing stops, `ci < p->num_components`); no open-ended search of whole numbers with 32-bit constants. Open:
+  (1) the analysis of deep nests (`h264_dec`, `cjpeg_transupp`: loops nested six or seven deep, each inner loop analysed again
+  in every round of each loop around it, minutes before any certificate): keep an inner loop's result for the same
+  entry facts; (2) functions with a potential for every loop and no certificate (`mpeg2_dpframe_estimate`, 56 attempts).
 - **Clock stop of the linear search** (60 s of CPU, `kLinearSeconds`): TPDB `counterex1a` with ranges needs 55 s of HiGHS
   on an idle machine and loses its certificate on a busy one; with 240 s it is found. A limit in work instead.
 - **The older format**: on TACLeBench's sequential programs graph certificates cover 252 functions, the older format
