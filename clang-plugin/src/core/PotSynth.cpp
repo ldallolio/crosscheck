@@ -789,7 +789,7 @@ rlim_t linearSeconds() {
 /// Of one solve by HiGHS in that search: iterations times rows, close to its time (7.7e6 per second on TPDB
 /// counterex1a, 4.2e8, and on TACLeBench fft, 7.8e8; iterations times nonzeros differ by a factor of 50 there).
 constexpr double kHighsWork = 7e8;
-constexpr rlim_t kHighsSeconds = 300;             ///< of processor time for that solve, not counted in `linearSeconds`: only a stop where the work limit does not come
+constexpr rlim_t kHighsSeconds = 120;             ///< of processor time for that solve, not counted in `linearSeconds`: a stop for the few whose work does not follow the time (TACLeBench fft: 350 s, for nothing)
 /// Processor time of solves limited by their own work, given to this search process on top of its seconds.
 double gFreeSeconds = 0;
 constexpr rlim_t kAfterWhole = 30;                ///< more, once whole coefficients are searched: for the fractions if that search is stopped
