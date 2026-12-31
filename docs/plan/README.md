@@ -531,6 +531,10 @@ certify the network with exact numbers, not its floating-point computation; this
   loop's potential is remembered: 303 s to 143 s and 238 s to 144 s, the same reports. What is left is mostly the cost
   of forming the questions (1.1e8 facts in `h264_dec`): keep an inner loop's result for the same entry facts;
   (2) functions with a potential for every loop and no certificate (`mpeg2_dpframe_estimate`, 56 attempts).
+- **Where the graph search's time goes** (2026-12-31, all attempts of a regression run, 1,225 functions, 37,000 s; logged in
+  `CROSSCHECK_CLOCK_LOG`): 13% until the first certificate, 51% trying to improve it, 37% in the 264 functions that never
+  get one. The first attempt finds it in 917 of the 961 that do, the latest success is attempt 40. Open: an option for the
+  effort of the search (the first certificate and the cheap improvements, or everything), limited by work, not time.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
   limited by work (`kHighsWork`, iterations times rows) and its time is not counted (`WorkLimited`): TPDB
   `counterex1a` with ranges no longer depends on the load. Left to the clock: steps of Z3 that do not look at their work

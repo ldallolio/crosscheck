@@ -3195,17 +3195,6 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
     }
     if (gProbe) return std::nullopt;
     if (!gDeep) r = whole();  // (a deep nest: part by part first)
-    // The loops' own guards as the only terms: the tests on data that a loop's body makes (`x <= width - 16`)
-    // bring terms of unknown sign, which double the cases of every comparison; a nest of counting loops
-    // needs none of them (TACLeBench mpeg2, eight such tests inside four loops).
-    if (!r && !gDeep && !light && !relaxed && !guardTerms.empty() && guardTerms.size() < loopTerms.size() &&
-        !std::getenv("CROSSCHECK_NO_GUARDS_ONLY")) {
-      std::string w;
-      const LinearOnlyScope linear;
-      r = synthesizeSegments(segs, static_cast<int>(L + 2), pre, &w, contracts, guardTerms, {}, light, {}, guardTerms, {}, relaxed, rec);
-      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
-        std::fprintf(stderr, "[graph] with the loops' guards alone: %s\n", r ? "found" : w.c_str());
-    }
     // The search by parts, when that fails: a copy that every run passes and after which no run
     // comes back before it (between two loops one after the other, or the head of a loop that the
     // loop before it ends in) cuts the slots in two; cuts with a loop between them cut them into a
@@ -3711,6 +3700,18 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       }
     }
     if (gDeep && !r) r = whole();
+    // The loops' own guards as the only terms: the tests on data that a loop's body makes (`x <= width - 16`)
+    // bring terms of unknown sign, which double the cases of every comparison; a nest of counting loops
+    // needs none of them (TACLeBench mpeg2, eight such tests inside four loops). After the search by parts,
+    // whose bounds are lower where it finds one (`twoNests`).
+    if (!r && !gDeep && !light && !relaxed && !guardTerms.empty() && guardTerms.size() < loopTerms.size() &&
+        !std::getenv("CROSSCHECK_NO_GUARDS_ONLY")) {
+      std::string w;
+      const LinearOnlyScope linear;
+      r = synthesizeSegments(segs, static_cast<int>(L + 2), pre, &w, contracts, guardTerms, {}, light, {}, guardTerms, {}, relaxed, rec);
+      if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+        std::fprintf(stderr, "[graph] with the loops' guards alone: %s\n", r ? "found" : w.c_str());
+    }
     if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); f && *f)  // each attempt, for the limits of the search
       if (std::FILE* o = std::fopen(f, "a")) {
         std::size_t np = 0;
