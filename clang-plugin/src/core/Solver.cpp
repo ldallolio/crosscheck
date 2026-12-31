@@ -118,6 +118,36 @@ std::string keyOf(char kind, const std::vector<Constraint>& closed, const LinExp
   return k;
 }
 
+/// The symbols of a query numbered by their order in it. The analysis creates new symbols each time it
+/// runs the body of a loop, in the same order, so the same question comes back with other numbers: after
+/// this it has the same key. The answer to a query does not depend on the numbers of its symbols (their
+/// ranges are among the premises).
+struct Renumber {
+  std::map<SymId, SymId> to;
+  bool off = std::getenv("CROSSCHECK_NO_RENUMBER") != nullptr;  ///< to compare with the queries as they come
+  explicit Renumber(const std::set<SymId>& used) {
+    SymId n = 0;
+    for (SymId s : used) to.emplace(s, n++);
+  }
+  LinExpr operator()(const LinExpr& e) const {
+    if (off || e.poisoned()) return e;
+    LinExpr out = LinExpr::constant(e.constantTerm());
+    for (const auto& [s, c] : e.terms()) out = out + LinExpr::symbol(to.at(s)).scaled(c);
+    return out;
+  }
+  std::vector<Constraint> operator()(std::vector<Constraint> cs) const {
+    if (!off)
+      for (Constraint& c : cs) c.e = (*this)(c.e);
+    return cs;
+  }
+};
+std::set<SymId> symbolsOf(const std::vector<Constraint>& cs, const std::vector<LinExpr>& es) {
+  std::set<SymId> used;
+  for (const Constraint& c : cs) collectSymbols(c.e, used);
+  for (const LinExpr& e : es) collectSymbols(e, used);
+  return used;
+}
+
 template <class V>
 std::unordered_map<std::string, V>& cache() {
   static thread_local std::unordered_map<std::string, V> m;
@@ -283,8 +313,9 @@ z3::context& sharedContext() {
   return *ctx;
 }
 
-bool feasibleClosed(const std::vector<Constraint>& closed) {
-  callCounter() += closed.size() + 1;
+bool feasibleClosed(const std::vector<Constraint>& asked) {
+  callCounter() += asked.size() + 1;
+  const std::vector<Constraint> closed = Renumber(symbolsOf(asked, {}))(asked);
   auto& m = cache<bool>();
   std::string k = keyOf('F', closed, nullptr);
   if (auto it = m.find(k); it != m.end()) return it->second;
@@ -455,28 +486,31 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
   callCounter() += closed.size() + 1;
   // Facts that have nothing to do with the goal matter only if they are contradictory.
   std::vector<Constraint> rest = splitUnrelated(closed, goal.e);
+  const Renumber rn(symbolsOf(closed, {goal.e}));
+  closed = rn(std::move(closed));
+  const LinExpr q = rn(goal.e);
   auto settle = [&](bool r) { return r || !restFeasible(rest); };
   auto& m = cache<bool>();
-  std::string key = keyOf('E', closed, &goal.e);
+  std::string key = keyOf('E', closed, &q);
   if (auto it = m.find(key); it != m.end()) return settle(it->second);
   // A premise with the goal's linear part, at least as strong.
   for (const Constraint& c : closed)
-    if (c.e.terms() == goal.e.terms() && c.e.constantTerm() >= goal.e.constantTerm()) {
+    if (c.e.terms() == q.terms() && c.e.constantTerm() >= q.constantTerm()) {
       m.emplace(std::move(key), true);
       return true;
     }
   Countermodels& known = cache<Countermodels>()[keyOf('C', closed, nullptr)];
   for (const auto& model : known.models) {
     __int128 v = 0;
-    if (evalAt(goal.e, model, v) && v > 0) {
+    if (evalAt(q, model, v) && v > 0) {
       m.emplace(std::move(key), false);
       return settle(false);
     }
   }
   bool r = [&] {
-  Largest l = largest(closed, goal.e);
+  Largest l = largest(closed, q);
   if (l.contradictory || (l.upper && *l.upper <= 0)) return true;
-  if (__int128 v = 0; l.point && evalAt(goal.e, *l.point, v) && v > 0) {
+  if (__int128 v = 0; l.point && evalAt(q, *l.point, v) && v > 0) {
     if (known.models.size() < 8) known.models.push_back(std::move(*l.point));
     return false;
   }
@@ -484,12 +518,12 @@ bool entails(const SymbolTable& syms, const std::vector<Constraint>& facts,
     z3::context& ctx = sharedContext();
     z3::solver solver(ctx, "QF_LIA");  // limits: the context's (`limitedContext`)
     for (const Constraint& c : closed) solver.add(encodeInt(ctx, c.e) <= 0);
-    solver.add(encodeInt(ctx, goal.e) > 0);
+    solver.add(encodeInt(ctx, q) > 0);
     const z3::check_result res = z3limits::check(solver);
     if (res == z3::sat && known.models.size() < 8) {
       std::set<SymId> used;
       for (const Constraint& c : closed) collectSymbols(c.e, used);
-      collectSymbols(goal.e, used);
+      collectSymbols(q, used);
       z3::model md = solver.get_model();
       std::map<SymId, std::int64_t> values;
       for (SymId s : used) {
@@ -523,8 +557,11 @@ std::optional<Interval> boundsOf(const SymbolTable& syms, const std::vector<Cons
   std::vector<Constraint> closed = closePremises(syms, facts, {e});
   callCounter() += closed.size() + 1;
   if (!restFeasible(splitUnrelated(closed, e))) return std::nullopt;
+  const Renumber rn(symbolsOf(closed, {e}));
+  closed = rn(std::move(closed));
+  const LinExpr q = rn(e);
   auto& m = cache<std::optional<Interval>>();
-  std::string key = keyOf('B', closed, &e);
+  std::string key = keyOf('B', closed, &q);
   if (auto it = m.find(key); it != m.end()) return it->second;
   std::optional<Interval> res = [&]() -> std::optional<Interval> {
   Interval out;
@@ -532,7 +569,7 @@ std::optional<Interval> boundsOf(const SymbolTable& syms, const std::vector<Cons
   // are satisfiable: answered without the optimiser, whose search for an end does not stop on
   // such an objective in some Z3 versions (4.8.12 runs to the backstop; 5.1.0 answers at once,
   // with no end on either side, as here).
-  for (const auto& [s, _c] : e.terms()) {
+  for (const auto& [s, _c] : q.terms()) {
     bool mentioned = false;
     for (const Constraint& c : closed)
       if (c.e.coefficient(s) != 0) { mentioned = true; break; }
@@ -540,7 +577,7 @@ std::optional<Interval> boundsOf(const SymbolTable& syms, const std::vector<Cons
   }
   for (bool upper : {true, false}) {
     std::optional<std::int64_t> end;
-    const LinExpr side = upper ? e : -e;
+    const LinExpr side = upper ? q : -q;
     const Largest l = side.poisoned() ? Largest{} : largest(closed, side);
     if (l.contradictory) return std::nullopt;
     if (l.noLimit) continue;
@@ -556,7 +593,7 @@ std::optional<Interval> boundsOf(const SymbolTable& syms, const std::vector<Cons
       z3limits::apply(p);
       opt.set(p);
       for (const Constraint& c : closed) opt.add(encodeInt(ctx, c.e) <= 0);
-      z3::expr target = encodeInt(ctx, e);
+      z3::expr target = encodeInt(ctx, q);
       z3::optimize::handle h = upper ? opt.maximize(target) : opt.minimize(target);
       z3::check_result r = z3limits::check(opt);
       if (r == z3::unsat) return std::nullopt;
@@ -611,6 +648,28 @@ std::optional<RankingResult> synthesizeRanking(const SymbolTable& syms,
     live.push_back(LiveStep{&s, std::move(closed)});
   }
   if (live.empty()) return zero;
+
+  // The same loop met again in another round of the loops around it: the same program, its symbols
+  // renumbered (a potential of one is a potential of the other).
+  std::set<SymId> used = symbolsOf(entryFacts, problem.entry);
+  for (const LiveStep& ls : live) {
+    for (const Constraint& c : ls.premises) collectSymbols(c.e, used);
+    for (const LinExpr& e : ls.step->pre) collectSymbols(e, used);
+    for (const LinExpr& e : ls.step->post) collectSymbols(e, used);
+  }
+  const Renumber rn(used);
+  std::string key = keyOf(unbounded ? 'U' : 'R', rn(entryFacts), nullptr);
+  keyNum(key, static_cast<std::int64_t>(n));
+  for (const LinExpr& e : problem.entry) keyOf(key, rn(e));
+  for (const LiveStep& ls : live) {
+    key += keyOf('s', rn(ls.premises), nullptr);
+    for (const LinExpr& e : ls.step->pre) keyOf(key, rn(e));
+    for (const LinExpr& e : ls.step->post) keyOf(key, rn(e));
+  }
+  auto& known = cache<std::optional<RankingResult>>();
+  if (!rn.off)
+    if (auto it = known.find(key); it != known.end()) return it->second;
+  std::optional<RankingResult> answer = [&]() -> std::optional<RankingResult> {
 
   try {
     z3::context ctx;
@@ -680,6 +739,9 @@ std::optional<RankingResult> synthesizeRanking(const SymbolTable& syms,
   } catch (const z3::exception&) {
     return std::nullopt;
   }
+  }();
+  known.emplace(std::move(key), answer);
+  return answer;
 }
 
 std::optional<PiecewiseResult> synthesizePiecewise(const SymbolTable& syms, const RankingProblem& problem,
