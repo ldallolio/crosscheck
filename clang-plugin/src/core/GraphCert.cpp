@@ -3784,7 +3784,8 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   // (a bound a few units higher on small inputs and lower in its growth is lower)
   const PotWeights weights = potWeights(pre);
   auto betterThan = [&](const GraphCertResult& r0, const GraphCertResult& r) -> bool {
-    if (r0.numeric && r.numeric) return r.numeric->first < r0.numeric->first;
+    if (r0.numeric && r.numeric && r.numeric->first != r0.numeric->first) return r.numeric->first < r0.numeric->first;
+    if (r0.numeric && r.numeric) return lowerWithin(r0.cert, r.cert);  // the same largest value
     return lowerAtPoints(r0.cert.bound, r0.cert.scale, r.cert.bound, r.cert.scale, weights);
   };
   // an attempt; when its linear searches took whole coefficients that cost more than their

@@ -538,10 +538,12 @@ certify the network with exact numbers, not its floating-point computation; this
 - **When to stop, instead of trying everything** (2026-12-31, proposals; 394 functions measured). Of 352 whose bounds could be
   compared, 237 were never improved after the first certificate (half of the time spent improving) and 115 were, by 8% in
   the median, over 2 times for 23 and over 10 times for 14; 70 of the 115 had their last improvement at the next attempt.
-  (1) A target: a bound given by the user or by the last run, never trusted, that says when to stop and when to go on, and
-  that turns the linear program into a question of feasibility; the last run's certificate checked again first.
+  (1) A target: a bound given by the user or by the last run, never trusted. It may only say "not there yet, go on"; it is
+  never a reason to stop (author's decision, 2026-12-31: a better CrossCheck must be free to go below it).
   (2) A run of the graph that costs as much as the bound: the certificate is then the best for its model (after Wang and
-  Hoffmann, POPL 2019, who look for a run on which every inequality of the derivation is tight; roadmap C5).
+  Hoffmann, POPL 2019, who look for a run on which every inequality of the derivation is tight; roadmap C5). The only
+  reason to stop early; done 2026-12-31 (`core/TightRun`). It is evidence at the inputs tried (the ends of the ranges
+  exactly, and samples inside up to 1/32 of the bound, or samples when there are no ranges), for the graph as modelled, where a call costs its bound.
   (3) One program that grows by the terms and cases that its dual solution asks for, instead of many searches (column
   generation; counterexamples as in Gonnord, Monniaux and Radanne, PLDI 2015). (4) Large functions loop by loop.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is

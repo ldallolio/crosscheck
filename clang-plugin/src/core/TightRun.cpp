@@ -17,6 +17,7 @@ constexpr Num kHuge = 1e18L;
 constexpr long kSteps = 200000;          ///< edges run, over all the inputs tried
 constexpr std::size_t kStack = 50000;    ///< alternatives kept
 constexpr std::size_t kValues = 10;      ///< values tried for an unknown
+constexpr std::uint64_t kInside = 32;    ///< inside the ranges a gap of 1/32 of the bound counts as reached
 constexpr std::size_t kCorners = 16;     ///< inputs tried for a number
 constexpr std::size_t kChoice = 0, kCost = 1;  // the graph's reserved variables
 
@@ -226,7 +227,7 @@ struct Search {
     if (nx == 1 && nj == 1 && e.c == 0 && e.sv[x] == -e.lv[j] && std::llabs(e.sv[x]) == 1) return std::make_pair(x, j);
     return std::nullopt;
   }
-  void inputs() {
+  void inputs(const Pot* other = nullptr) {
     std::set<std::size_t> stands, seen;
     auto see = [&](const Lin& e) {
       logical = std::max(logical, e.lv.size()), vars = std::max(vars, e.sv.size());
@@ -237,12 +238,57 @@ struct Search {
       see(e);
       if (const auto q = equals(e)) stands.insert(q->first), standsFor[q->first] = q->second;
     }
-    for (const Lin& e : c.bound.es) see(e);
-    for (const auto& t : c.bound.po)
-      for (const Lin& e : t.second) see(e);
-    for (const LgTermC& t : c.bound.lg) see(t.e), see(t.d);
+    for (const Pot* b : {&c.bound, other}) {
+      if (!b) continue;
+      for (const Lin& e : b->es) see(e);
+      for (const auto& t : b->po)
+        for (const Lin& e : t.second) see(e);
+      for (const LgTermC& t : b->lg) see(t.e), see(t.d);
+    }
     for (std::size_t x : seen)
       if (!stands.count(x)) own.push_back(x);
+  }
+
+  /// The ends that the precondition gives each input.
+  std::vector<std::vector<Num>> ends() const {
+    std::vector<std::vector<Num>> r(logical + own.size());
+    for (const Lin& e : c.pre) {
+      std::size_t j = 0, n = 0;
+      std::int64_t k = 0;
+      for (std::size_t i = 0; i < e.lv.size(); ++i)
+        if (e.lv[i] != 0) j = i, k = e.lv[i], ++n;
+      for (std::size_t i = 0; i < e.sv.size(); ++i)
+        if (e.sv[i] != 0) {
+          const auto at = std::find(own.begin(), own.end(), i);
+          if (const auto st = standsFor.find(i); st != standsFor.end()) j = st->second, k = e.sv[i], ++n;
+          else if (at == own.end()) n = 2;
+          else j = logical + static_cast<std::size_t>(at - own.begin()), k = e.sv[i], ++n;
+        }
+      if (n != 1 || std::llabs(k) != 1) continue;
+      r[j].push_back(k > 0 ? -static_cast<Num>(e.c) : static_cast<Num>(e.c));
+    }
+    return r;
+  }
+
+  /// Inputs inside their ranges (from 0 where one end is missing): all at a quarter, half and three quarters,
+  /// then in turn low and high. Only those the precondition allows.
+  std::vector<State> within() {
+    std::vector<std::vector<Num>> es = ends();
+    std::vector<State> r;
+    for (int shape = 0; shape < (es.size() > 1 ? 5 : 3); ++shape) {
+      State p;
+      for (std::size_t j = 0; j < es.size(); ++j) {
+        Num lo = 0, hi = 0;
+        if (!es[j].empty()) {
+          lo = *std::min_element(es[j].begin(), es[j].end()), hi = *std::max_element(es[j].begin(), es[j].end());
+          if (es[j].size() == 1) lo = std::min<Num>(lo, 0), hi = std::max<Num>(hi, 0);
+        }
+        const int quarter = shape < 3 ? shape + 1 : (j % 2 == 0) == (shape == 3) ? 1 : 3;
+        p.push_back(lo + std::floor((hi - lo) * quarter / 4));
+      }
+      if (entry(p) && std::find(r.begin(), r.end(), p) == r.end()) r.push_back(std::move(p));
+    }
+    return r;
   }
 
   /// The entry state of the inputs `p`: the others 0.
@@ -279,22 +325,7 @@ std::optional<RunGap> runGap(const GraphCertC& c, const std::vector<RunEdge>& ed
   const std::size_t inputs = q.logical + q.own.size();
   if (numeric) {
     // the inputs at the ends of their ranges, those with the largest bound first
-    std::vector<std::vector<Num>> ends(inputs);
-    for (const Lin& e : c.pre) {
-      std::size_t j = 0, n = 0;
-      std::int64_t k = 0;
-      for (std::size_t i = 0; i < e.lv.size(); ++i)
-        if (e.lv[i] != 0) j = i, k = e.lv[i], ++n;
-      for (std::size_t i = 0; i < e.sv.size(); ++i)
-        if (e.sv[i] != 0) {
-          const auto at = std::find(q.own.begin(), q.own.end(), i);
-          if (const auto st = q.standsFor.find(i); st != q.standsFor.end()) j = st->second, k = e.sv[i], ++n;
-          else if (at == q.own.end()) n = 2;
-          else j = q.logical + static_cast<std::size_t>(at - q.own.begin()), k = e.sv[i], ++n;
-        }
-      if (n != 1 || std::llabs(k) != 1) continue;
-      ends[j].push_back(k > 0 ? -static_cast<Num>(e.c) : static_cast<Num>(e.c));
-    }
+    std::vector<std::vector<Num>> ends = q.ends();
     std::vector<State> points{{}};
     for (auto& v : ends) {
       if (v.empty()) v = {0};
@@ -332,7 +363,21 @@ std::optional<RunGap> runGap(const GraphCertC& c, const std::vector<RunEdge>& ed
       if (q.unknown || q.limit) break;
     }
     if (!least) return std::nullopt;
-    return RunGap{static_cast<std::uint64_t>(*least), *numeric};
+    RunGap worst{static_cast<std::uint64_t>(*least), *numeric};
+    if (worst.gap != 0) return worst;
+    // the number is reached: the bound as a formula too, inside the ranges?
+    for (const State& p : q.within()) {
+      const State s = *q.entry(p);
+      const std::optional<Num> b = q.potential(c.bound, s);
+      if (!b || *b > kHuge) return std::nullopt;
+      q.target = std::floor(*b / q.d);
+      const std::optional<Num> g = q.gap(s);
+      if (!g) return std::nullopt;
+      if (*g * static_cast<Num>(kInside) <= q.target) continue;  // (a formula cannot follow every rounding step)
+      if (*g * static_cast<Num>(worst.of) > static_cast<Num>(worst.gap) * q.target)
+        worst = RunGap{static_cast<std::uint64_t>(*g), static_cast<std::uint64_t>(q.target)};
+    }
+    return worst;
   }
   // no number: samples of the inputs, equal, rising and falling
   int reached = 0;
@@ -353,6 +398,23 @@ std::optional<RunGap> runGap(const GraphCertC& c, const std::vector<RunEdge>& ed
     }
   if (reached < 2) return std::nullopt;
   return worst;
+}
+
+bool lowerWithin(const GraphCertC& a, const GraphCertC& b) {
+  const std::vector<RunEdge> noEdges;
+  const std::vector<std::optional<CallSummary>> noCalls;
+  Search q(a, noEdges, noCalls);
+  q.inputs(&b.bound);
+  bool lower = false;
+  for (const State& p : q.within()) {
+    const State s = *q.entry(p);
+    const std::optional<Num> x = q.potential(a.bound, s), y = q.potential(b.bound, s);
+    if (!x || !y) return false;
+    const Num u = std::floor(*x / static_cast<Num>(a.scale)), v = std::floor(*y / static_cast<Num>(b.scale));
+    if (v > u) return false;
+    lower = lower || v < u;
+  }
+  return lower;
 }
 
 }  // namespace crosscheck::cert
