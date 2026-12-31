@@ -235,3 +235,37 @@ Risks: B1-B3 each replace searches that many bounds depend on, and past replacem
 bounds both ways; each lands as a retry first, becomes the default when the regression is
 clean, and only then deletes what it replaces. C1 touches every soundness proof; do it as new
 modules with the old theorems re-proved from it, so that the build is green at every step.
+
+## The next phase (2026-12-31, author's request: generic, performant, scientifically relevant, of industrial value, then the papers)
+
+Five tracks; phases A to C above say how each step is made, this section the order. The author asked
+on 2026-12-31 that the work proceed without waiting for approval at each step (releases, tags, arXiv
+and the removal of the older format remain the author's decisions).
+
+1. **Performant: a search that scales** (first: everything else benefits).
+   One growing search instead of many (`README.md`, "When to stop", idea 3): the searches that never
+   succeed removed or limited, proofs already made remembered, then the product programs grown by the
+   terms their dual solution asks for instead of rebuilt. Large functions loop by loop (idea 4): about
+   a third of the search time goes to functions that get no certificate. An effort option limited by
+   work, not time. The last steps that a clock can stop (a few Z3 calls) limited by work.
+   Done when: the regression run's CPU falls by a third or more with no certificate lost and no bound higher.
+2. **Generic: one engine, one format.**
+   Graph certificates for the last three TACLeBench functions and five TPDB programs that need the
+   older format, then its removal (author's decision). More of C in the mini-C export (`do` loops with
+   updates in the test, calls inside conditional updates, the 7 TACLeBench functions not exported).
+   The Rust front-end on graph certificates. Summaries across calls in the parameters (Infer bounds 25
+   more TACLeBench functions).
+3. **Scientifically relevant.**
+   The claim to establish against prior work before it is written: bounds accepted by a verified
+   checker and shown reached by a run (`core/TightRun`). Tightness as a measured result (on how many
+   functions the bound is reached, against KoAT2 and CoFloCo). The max-plus framing (`README.md`,
+   "Tropical foundations"), after reading the prior work. More of the trusted export formalised.
+4. **Papers** (after 1 and 2, so that they describe one format and are rewritten once).
+   Paper I v2 around the graph theorem: a short main line, one comparison rule, appendices. Paper II
+   v2: the generator as a search with a stopping proof, figures run again (CMSIS, TPDB, costs by
+   work), tightness. Paper III: what follows from the framing.
+5. **Industrial value.**
+   Packaging (`README.md`, deferred plan): the checker as a small C library. Incremental use in CI
+   (results kept per function, cost differences per pull request). Real targets: the STM32 board, a
+   comparison with aiT (a licence request, the author's), CMSIS-DSP beyond 620 of 1,109. The
+   qualification kit reviewed by a certification specialist.
