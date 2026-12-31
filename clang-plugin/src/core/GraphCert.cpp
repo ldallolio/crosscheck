@@ -1210,6 +1210,9 @@ constexpr double kWideWork = 1.5e11;
 thread_local int gForever = 0;
 /// The attempt that found the last certificate reached its bound (`reachesBound`): the others are not made.
 thread_local bool gBest = false;
+/// Of the certificates found with the lowest number, the one whose formula is lowest inside the input ranges. Kept
+/// apart: the refinements go on from the certificate they would have, so that a tie does not change their path.
+thread_local std::optional<GraphCertResult> gTied;
 /// A gap this small ends the search too: units, and the part of the bound (`1 / kGapShare`).
 constexpr std::uint64_t kGapUnits = 0, kGapShare = std::uint64_t(1) << 62;
 thread_local bool gProbe = false;  ///< only that question: `mayRunForever`
@@ -1473,7 +1476,24 @@ static std::optional<GraphCertResult> graphCertificateSearch(const std::string& 
   return r;
 }
 
+static std::optional<GraphCertResult> graphCertificateBody(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                    const std::vector<std::optional<CallSummary>>& contracts,
+                                                    std::string* why, const ArraysC* arrays,
+                                                    const RecCtxC* rec);
+
 std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, const Assn& pre, const Assn& hints,
+                                                    const std::vector<std::optional<CallSummary>>& contracts,
+                                                    std::string* why, const ArraysC* arrays,
+                                                    const RecCtxC* rec) {
+  gTied.reset();
+  std::optional<GraphCertResult> r = graphCertificateBody(jsource, pre, hints, contracts, why, arrays, rec);
+  if (r && r->numeric && gTied && gTied->numeric->first == r->numeric->first && lowerWithin(r->cert, gTied->cert))
+    r = std::move(gTied);
+  gTied.reset();
+  return r;
+}
+
+static std::optional<GraphCertResult> graphCertificateBody(const std::string& jsource, const Assn& pre, const Assn& hints,
                                                     const std::vector<std::optional<CallSummary>>& contracts,
                                                     std::string* why, const ArraysC* arrays,
                                                     const RecCtxC* rec) {
@@ -3784,8 +3804,7 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
   // (a bound a few units higher on small inputs and lower in its growth is lower)
   const PotWeights weights = potWeights(pre);
   auto betterThan = [&](const GraphCertResult& r0, const GraphCertResult& r) -> bool {
-    if (r0.numeric && r.numeric && r.numeric->first != r0.numeric->first) return r.numeric->first < r0.numeric->first;
-    if (r0.numeric && r.numeric) return lowerWithin(r0.cert, r.cert);  // the same largest value
+    if (r0.numeric && r.numeric) return r.numeric->first < r0.numeric->first;
     return lowerAtPoints(r0.cert.bound, r0.cert.scale, r.cert.bound, r.cert.scale, weights);
   };
   // an attempt; when its linear searches took whole coefficients that cost more than their
@@ -3812,6 +3831,10 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
       if (rf && betterThan(*r, *rf)) r = std::move(rf);
     }
     wholeLost(true);  // (the flag is per attempt)
+    if (r && r->numeric && !r->arrays && !arrays && !rec && !std::getenv("CROSSCHECK_NO_TIES") &&
+        (!gTied || r->numeric->first < gTied->numeric->first ||
+         (r->numeric->first == gTied->numeric->first && lowerWithin(gTied->cert, r->cert))))
+      gTied = *r;
     if (r && !r->arrays && !arrays && !rec && !std::getenv("CROSSCHECK_NO_TIGHT_RUN")) {
       std::vector<RunEdge> es(E);
       for (std::size_t i = 0; i < E; ++i) es[edgeNo(i)] = RunEdge{gb.es[i].src, gb.es[i].dst, gb.es[i].cmd};

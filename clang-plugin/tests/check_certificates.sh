@@ -838,6 +838,10 @@ for f, limit in (("advance", 25000), ("toward", 7100), ("grid", 16100000), ("upB
     m = re.search(rf"^ACCEPTED {f}: graph certificate .*at most (\d+)", chk, re.M)
     if not m or int(m.group(1)) > limit:
         sys.exit(f"{f}: no graph certificate at most {limit}:\n{chk}")
+# of two bounds with the same number, the lower formula: `5 + 2009 n`, not the constant 2,009,005
+m = re.search(r"^ACCEPTED upBy: graph certificate .*bound (.*), at most", chk, re.M)
+if not m or "upBy::n" not in m.group(1):
+    sys.exit(f"upBy: the bound does not depend on n:\n{chk}")
 d = json.load(open(f"{out}/g_rng.json"))
 c0 = next(c for c in d["certificates"] if c["function"] == "advance")
 low, free = copy.deepcopy(c0), copy.deepcopy(c0)
