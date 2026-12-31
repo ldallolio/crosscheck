@@ -544,6 +544,10 @@ certify the network with exact numbers, not its floating-point computation; this
   Hoffmann, POPL 2019, who look for a run on which every inequality of the derivation is tight; roadmap C5). The only
   reason to stop early; done 2026-12-31 (`core/TightRun`). It is evidence at the inputs tried (the ends of the ranges
   exactly, and samples inside up to 1/32 of the bound, or samples when there are no ranges), for the graph as modelled, where a call costs its bound.
+  Of the certificates with the same number, the one with the lowest formula inside the ranges is reported, kept apart so
+  that the refinements' path does not change (21 formulas lower on the tests and TPDB, `textbook_ex4` 4,007,003 to
+  `3 + 7 n + 4 n m`). Measured with the rule on numbers alone: 2,900 s to 911 s of CPU on the 140 programs with ranges
+  where it stops a search, 9,954 s to 9,239 s on 87 without; about 7% of all: most time goes where no such run is found.
   (3) One program that grows by the terms and cases that its dual solution asks for, instead of many searches (column
   generation; counterexamples as in Gonnord, Monniaux and Radanne, PLDI 2015). (4) Large functions loop by loop.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
