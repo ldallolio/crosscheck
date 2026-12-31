@@ -525,9 +525,12 @@ certify the network with exact numbers, not its floating-point computation; this
   `susan` 22. Nearly all of it in functions that end without a certificate. Done: no search, in either format, when a
   loop may run for ever for all the generator follows (`mayRunForever`: a state that comes back, or a counter that
   nothing stops, `ci < p->num_components`); no open-ended search of whole numbers with 32-bit constants. Open:
-  (1) the analysis of deep nests (`h264_dec`, `cjpeg_transupp`: loops nested six or seven deep, each inner loop analysed again
-  in every round of each loop around it, minutes before any certificate): keep an inner loop's result for the same
-  entry facts; (2) functions with a potential for every loop and no certificate (`mpeg2_dpframe_estimate`, 56 attempts).
+  (1) the analysis of deep nests (`h264_dec`, `cjpeg_transupp`: loops nested six or seven deep, each inner loop
+  analysed again in every round of each loop around it): since 2026-12-31 the solver's questions are recognised when
+  only the numbers of their symbols differ (`Renumber`, `CROSSCHECK_NO_RENUMBER` disables it) and the search for a
+  loop's potential is remembered: 303 s to 143 s and 238 s to 144 s, the same reports. What is left is mostly the cost
+  of forming the questions (1.1e8 facts in `h264_dec`): keep an inner loop's result for the same entry facts;
+  (2) functions with a potential for every loop and no certificate (`mpeg2_dpframe_estimate`, 56 attempts).
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
   limited by work (`kHighsWork`, iterations times nonzeros) and its time is not counted (`WorkLimited`): TPDB
   `counterex1a` with ranges no longer depends on the load. Left to the clock: steps of Z3 that do not look at their work
