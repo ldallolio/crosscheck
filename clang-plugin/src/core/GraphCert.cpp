@@ -3396,6 +3396,12 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
             lt = std::move(a[0]), dq = std::move(d[0]);
           }
           std::map<int, Pot> fixed;
+          if (to >= 0 && map[static_cast<std::size_t>(to)] < 0) {
+            // no run from the start of the part comes to the cut that ends it: not a chain of parts
+            trace += " part " + std::to_string(q) + ": its end is not reached";
+            okAll = false;
+            break;
+          }
           if (to >= 0) fixed[map[static_cast<std::size_t>(to)]] = pots[static_cast<std::size_t>(to)];
           for (std::size_t sl = 2; sl < L + 2; ++sl)  // copies of `return` that a later part found
             if (in[sl] && static_cast<int>(sl) != to && map[sl] >= 0 && assigned[sl]) fixed[map[sl]] = pots[sl];
@@ -3558,7 +3564,8 @@ std::optional<GraphCertResult> graphCertificateOnce(const std::string& jsource, 
                              (q == 0 || (cutPot->hi.empty() && cutPot->ex.empty() && cutPot->mo.empty() &&
                                          cutPot->po.empty()));
           bool kept1 = plain;
-          for (const auto& [fsl, fp] : fixed) kept1 = kept1 && same(rq->pots[static_cast<std::size_t>(fsl)], fp);
+          for (const auto& [fsl, fp] : fixed)
+            kept1 = kept1 && static_cast<std::size_t>(fsl) < rq->pots.size() && same(rq->pots[static_cast<std::size_t>(fsl)], fp);
           trace += " part " + std::to_string(q) + " (" + std::to_string(ps.size()) + " segments): " +
                    (kept1 ? "found" : rq ? (plain ? "another potential at the cut" : "not linear") : why) +
                    (kept1 && q > 0 ? " [" + showPot(*cutPot) + "]" : std::string());
