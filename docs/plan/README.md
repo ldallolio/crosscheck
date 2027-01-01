@@ -319,10 +319,8 @@ certificate); `x = y / c + k` stored as `x = y / c; x = x + k` in the exporter a
 generator (`minic::divisionPlus`; `realheapsort`, `realheapsort_step1`, quadratic where the
 cost is `n log n`). TPDB 201 -> 218 certified, 297 -> 302 either way, 326 with ranges.
 
-Next by cause: the three nests with a product body bound (`nestedLoop`, `nested_loop`,
-`AliasDarte...-nestedLoop`) need amortisation across three loops (the search for products of
-inputs finds no potential: its terms are the loops' tests, not the counter that the innermost
-loop carries back into the outer one); `cBench_set_color_ht`'s certificate is not validated
+Next by cause: (the three nests with a product body bound, `nestedLoop`, `nested_loop`,
+`AliasDarte...-nestedLoop`, are bounded since the search loop by loop, 2027-01-01); `cBench_set_color_ht`'s certificate is not validated
 (an assignment in the test of `for (i = nx; --i >= 0; )`); `realheapsort*` are not validated (a
 call in a loop test); `complex`, `complex_tr` (decrease not certified: inner loop whose step
 depends on a branch on `b`); the exponential ones (`size*`, `amir4`, `amir8`); programs that the
@@ -578,7 +576,20 @@ certify the network with exact numbers, not its floating-point computation; this
   programs too large with all facts: no new certificate on the files as they are, TACLeBench `ludcmp` 3,257 to 2,879,
   and 24% more CPU. Left: the product programs that have an answer, the searches with unknown terms, and the large
   functions.
-  (4) Large functions loop by loop.
+  (4) Loop by loop. First step (2027-01-01, `LoopGuardsScope`, `roundTerms` in `GraphCert.cpp`): before the searches
+  for products, one small program with the loops' guards alone, less one where the loop holds another, and their values
+  where the loop is entered, carried out through the loops around it (`N - k`, `N - i`, `N`), times the inputs that limit
+  the inner loops. TPDB `nestedLoop` (`13 + 15 n + 8 N + 16 m n`) and the `nestedLoop` of SAS 2010
+  (`10 + 7 n + 4 N + 8 m n`) bounded for the first time, on their first attempt. Their obstacle was neither a missing
+  fact nor size alone: in SAS 2010 no search had `m` as multiplier, `n - i - 1` and `N - i` together (the eight terms
+  were taken by the tests that leave the loops), and for TPDB those with enough terms were too large. Not in the attempts
+  with copies by signs (`counterex1b` became higher). Later retries now also win at the same number when their formula is
+  lower inside the input ranges (`lowerThan`; test `decompose`, and 15 TPDB programs with ranges).
+  Full regressions (the files whose search changed run again with the last version): no certificate lost, no bound
+  higher; lower `nested_loop` with ranges (16,522,764 to 16,022,013), `inflate_stored`, `xdr3dfcoord`, `sendMTFValues`,
+  tests `twoPhase` and `advance`; constants replaced by formulas of the inputs at the same number (`67` to `7 + 6 n`).
+  CPU on the 53 files run again, 8,632 to 6,430 s: about 5% of the two regressions.
+  Next: the large functions without a certificate.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
   limited by work (`kHighsWork`, iterations times rows) and its time is not counted (`WorkLimited`): TPDB
   `counterex1a` with ranges no longer depends on the load. Left to the clock: steps of Z3 that do not look at their work
