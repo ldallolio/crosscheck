@@ -43,3 +43,22 @@ void blocks(int h, int w) {
     }
   }
 }
+
+// The innermost loop moves the outer loop's counter (`i = k`), so its rounds are shared by all the
+// rounds around it: `c + c n + c N + c m n`, not a product of the three. The bound needs `n - i - 1`
+// times `m` together with `N - i`, the value of `N - k` where the innermost loop is entered.
+void movesOuter(int n, int m, int N) {
+  if (n >= 0 && m >= 0 && N >= 0) {
+    int i = 0;
+    while (i < n) {
+      int j = 0;
+      while (j < m) {
+        j++;
+        int k = i;
+        while (k < N) k++;
+        i = k;
+      }
+      i++;
+    }
+  }
+}

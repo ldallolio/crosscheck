@@ -1224,6 +1224,8 @@ thread_local bool gHasLoop = false;
 /// Of all the linear programs of such a retry: iterations times nonzeros (`WideScope`; TPDB
 /// nested_loop needs 1.36e11, the others at most 2.9e10).
 constexpr double kWideWork = 1.5e11;
+/// the same for a deep nest already bounded loop by loop
+constexpr double kWideWorkLoopwise = 1e10;
 /// Of the function being certified: whether a cycle that may repeat for ever was found (`mayRepeatForever`)
 /// at its first attempt: 0 not looked for yet, 1 yes, 2 none.
 thread_local int gForever = 0;
@@ -1329,6 +1331,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
   gForever = 0;
+  loopwiseReset();
   if (gProbe) return graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
   gHasStride = gConstStride = gHasDeep = gFourDeep = gHasLoop = false;
   const std::clock_t start = std::clock();
@@ -1341,7 +1344,10 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   if (r && gBest) return r;  // its bound is reached by a run: nothing lower to look for
   auto lowerThan = [](const GraphCertResult& q, const std::optional<GraphCertResult>& r0) {
     if (!r0) return true;
-    if (r0->numeric && q.numeric) return q.numeric->first < r0->numeric->first;
+    // (the same number: the lower formula inside the input ranges, test `decompose`)
+    if (r0->numeric && q.numeric)
+      return q.numeric->first < r0->numeric->first ||
+             (q.numeric->first == r0->numeric->first && lowerWithin(r0->cert, q.cert));
     bool strict = false;
     for (const long double v : {10.0L, 100.0L, 1000.0L}) {
       const std::optional<long double> a = potAt(r0->cert.bound, v), b = potAt(q.cert.bound, v);
@@ -1413,7 +1419,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   // a nest of three loops or more: again part by part with the products of summed loop counts
   // (`nestShapes`) in large programs, kept when lower
   if (gHasDeep && (!gHasStride || gConstStride) && !rec && !std::getenv("CROSSCHECK_NO_DEEP_NEST")) {
-    retryUnder(gDeep, "deep nest", pre, kWideWork);
+    retryUnder(gDeep, "deep nest", pre, r && loopwiseFound() ? kWideWorkLoopwise : kWideWork);
     // without the inputs' ranges too, for the same reason as above (TPDB `textbook_ex3`, `2 m^4` where
     // the ranges gave `4 m^4`); not the quotients, which `underPrecondition` refuses
     if (rangeFree) retryUnder(gDeep, "deep nest, without the ranges", weaker, kFreeDeepWork);
@@ -2249,6 +2255,11 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
   // depth of the nest it heads, at most 3; only in nests of at least three loops (Wegbreit 1975;
   // ABC, Blanc, Henzinger, Hottelier and Kovacs, LPAR 2010).
   std::vector<std::vector<Lin>> nestShapes;
+  // For the search loop by loop (`LoopGuardsScope`): each loop's guards, less one too where the loop
+  // holds another (what is left of it once a round is paid), and their values where the loop is
+  // entered, carried out through the loops around it (`N - k`, then `N - i`, then `N`).
+  std::vector<Lin> roundTerms;
+  std::vector<int> roundDepths;  // the number of loops around the guard's own; -1: not a guard
   {
     const std::size_t NL = loopNodes.size();
     std::vector<bool> isLoop(NL, false);
@@ -2317,6 +2328,34 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
           if (std::find(entry[L].begin(), entry[L].end(), t) == entry[L].end()) entry[L].push_back(t);
     }
     const auto& inside = insideL;
+    auto addRound = [&](const Lin& t, int d) {
+      if (std::find(roundTerms.begin(), roundTerms.end(), t) == roundTerms.end()) roundTerms.push_back(t), roundDepths.push_back(d);
+    };
+    std::vector<std::size_t> byDepth;  // outermost first
+    std::vector<int> around(NL, 0);
+    for (std::size_t L = 0; L < NL; ++L) {
+      if (!isLoop[L]) continue;
+      byDepth.push_back(L);
+      for (std::size_t M = 0; M < NL; ++M) around[L] += isLoop[M] && insideL(L, M);
+    }
+    std::stable_sort(byDepth.begin(), byDepth.end(), [&](std::size_t x, std::size_t y) { return around[x] < around[y]; });
+    for (std::size_t L : byDepth)
+      for (const Lin& t : own[L]) {
+        addRound(t, around[L]);
+        if (std::any_of(byDepth.begin(), byDepth.end(), [&](std::size_t M) { return insideL(M, L); })) addRound(Lin{t.sv, t.lv, t.c - 1}, -1);
+        std::vector<Lin> now{t};
+        for (auto it = byDepth.rbegin(); it != byDepth.rend(); ++it)
+          if (*it == L || insideL(L, *it)) {
+            std::vector<Lin> next;
+            for (const Lin& u : now) {
+              const std::vector<Lin> e = before(*it, u);
+              next.insert(next.end(), e.begin(), e.end());
+              if (e.empty()) next.push_back(u);
+            }
+            for (const Lin& u : next) addRound(u, -1);
+            now = std::move(next);
+          }
+      }
     std::function<int(std::size_t)> depthBelow = [&](std::size_t L) {
       int d = 1;
       for (std::size_t M = 0; M < NL; ++M)
@@ -3249,6 +3288,11 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
       lts.insert(lts.end(), fallTerms.begin(), fallTerms.end());
       lds.insert(lds.end(), fallDepths.begin(), fallDepths.end());
     }
+    // (not with copies by signs, where the other searches found lower bounds: TPDB `counterex1b`)
+    const bool split = std::any_of(preds.begin(), preds.end(), [](const auto& q) { return !q.empty(); });
+    static const bool on = std::getenv("CROSSCHECK_NO_LOOPWISE") == nullptr;
+    const bool loopwise = on && !split;
+    const LoopGuardsScope guardsScope(loopwise ? &roundTerms : nullptr, loopwise ? &roundDepths : nullptr);
     auto whole = [&] {
       return synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, lts, testTerms, light, constTerms, elimTerms, lds, relaxed, rec);
     };

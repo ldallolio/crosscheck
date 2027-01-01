@@ -44,6 +44,8 @@ Pot flatten(const std::vector<Lin>& mults, const Pot& A);
 /// signs are too many (`n^2 (x - n) = 0` from `x = n`): set by the graph search only from the
 /// retry that needs it on (more proved comparisons let an earlier stage keep a looser potential).
 extern thread_local bool gEqProducts;
+/// Four times the cases per comparison: for the small programs of the search loop by loop.
+extern thread_local bool gMoreCases;
 struct EqProductsScope {
   bool old = gEqProducts;
   EqProductsScope() { gEqProducts = true; }

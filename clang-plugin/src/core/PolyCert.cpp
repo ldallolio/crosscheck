@@ -27,6 +27,7 @@
 namespace crosscheck::cert {
 
 thread_local bool gEqProducts = false;
+thread_local bool gMoreCases = false;
 thread_local bool gWide = false;
 thread_local double gWideWork = 0;
 thread_local int gWideStops = 0;
@@ -1349,7 +1350,7 @@ std::shared_ptr<const CaseTreeC> leafRounded(Ctx& cx, const Dec& dec) {
 std::shared_ptr<const CaseTreeC> build(Ctx& cx, const Dec& dec, const std::vector<Lin>& order, std::size_t i) {
   while (i < order.size() && lookup(dec, order[i])) ++i;
   if (i == order.size()) {
-    if (++cx.leaves > kMaxLeaves) return cx.why = "too many cases", nullptr;
+    if (++cx.leaves > (gMoreCases ? 4 : 1) * kMaxLeaves) return cx.why = "too many cases", nullptr;
     return leafRounded(cx, dec);
   }
   const Lin& e = order[i];
@@ -1384,7 +1385,7 @@ bool leavesOf(Ctx& cx, const Dec& dec, const std::vector<Lin>& order, std::size_
               std::vector<Dec>& out) {
   while (i < order.size() && lookup(dec, order[i])) ++i;
   if (i == order.size()) {
-    if (++cx.leaves > kRefitLeaves) return cx.why = "too many cases", false;
+    if (++cx.leaves > (gMoreCases ? 4 : 1) * kRefitLeaves) return cx.why = "too many cases", false;
     out.push_back(dec);
     return true;
   }
@@ -1584,7 +1585,7 @@ std::shared_ptr<const CaseTreeC> withPremises(const std::shared_ptr<const CaseTr
 std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
                                                  std::string* why) {
   const CostScope cost("proofs", [&] {
-    std::string k = std::to_string(w) + (gEqProducts ? "e" : "") + (gPremProducts ? "p" : "");
+    std::string k = std::to_string(w) + (gEqProducts ? "e" : "") + (gPremProducts ? "p" : "") + (gMoreCases ? "m" : "");
     std::function<void(const Lin&)> lin = [&](const Lin& e) {
       auto vec = [&](const Vec& v) {
         std::size_t n = v.size();
@@ -1803,7 +1804,7 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
   const ArraysC* ac = currentArrays();
   const bool keep = !ac || ac->empty();  // (cells: their meaning is not in the key)
   const std::string key = [&] {
-    std::string k = std::string() + (gEqProducts ? "e" : "") + (gPremProducts ? "p" : "");
+    std::string k = std::string() + (gEqProducts ? "e" : "") + (gPremProducts ? "p" : "") + (gMoreCases ? "m" : "");
     std::function<void(const Lin&)> lin = [&](const Lin& e) {
       auto vec = [&](const Vec& v) {
         std::size_t n = v.size();

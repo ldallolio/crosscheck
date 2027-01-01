@@ -843,6 +843,9 @@ thread_local bool gLargeNest = false;            ///< graph: `NestShapesScope` s
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 thread_local bool gPreferFractions = false;      ///< `FractionsScope`
 thread_local bool gWholeLost = false;             ///< `wholeLost`
+thread_local const std::vector<Lin>* gLoopGuards = nullptr;  ///< `LoopGuardsScope`
+thread_local const std::vector<int>* gLoopGuardDepths = nullptr;
+thread_local bool gLoopwiseFound = false;  ///< the search loop by loop found potentials since `loopwiseReset`
 thread_local bool gLinearScope = false;           ///< `LinearOnlyScope`
 thread_local const std::vector<int>* gLoopDepths = nullptr;  ///< graph: the loops around each loop term
 thread_local bool gDeepTried = false;             ///< graph: the inner loops' ranges tried in this attempt
@@ -1378,7 +1381,10 @@ bool rationalValue(const z3::expr& v, std::int64_t& num, std::int64_t& den) {
 
 /// The search for polynomial potentials (`refit`): the largest linear program (unknowns), the time
 /// of its solver, the multipliers tried.
-constexpr std::size_t kRefitWeights = 400000;
+const std::size_t kRefitWeights = [] {  // (debugging: `CROSSCHECK_REFIT_WEIGHTS`)
+  const char* e = std::getenv("CROSSCHECK_REFIT_WEIGHTS");
+  return e ? static_cast<std::size_t>(std::atol(e)) : std::size_t{400000};
+}();
 // the terms of B left without a payer in a comparison by flows that are still compared by cases
 constexpr std::size_t kRestTerms = 8;
 // the pools a demand may draw from in a comparison by flows (the closest ones), 0 = every pool:
@@ -1405,8 +1411,8 @@ struct VecHash {
     return static_cast<std::size_t>(h ^ (h >> 33));
   }
 };
-constexpr long kRefitIterations = 200000;
-constexpr double kRefitSeconds = 300;  // a backstop only: the iterations decide
+const long kRefitIterations = std::getenv("CROSSCHECK_REFIT_WEIGHTS") ? 2000000 : 200000;
+const double kRefitSeconds = std::getenv("CROSSCHECK_REFIT_WEIGHTS") ? 1500 : 300;  // a backstop only: the iterations decide
 constexpr double kRefitGraphWork = 5e8;  ///< graph certificates: iterations times rows
 thread_local double gRefitWorkLeft = -1; ///< when not negative, what `refit` may still use (iterations times unknowns)
 constexpr double kDeepWork = 1.5e9;        ///< of the last product search (`deepRetry`) over all attempts of a function
@@ -2076,7 +2082,7 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     num(static_cast<std::int64_t>(gNestShapes->size()));
     for (const std::vector<Lin>& fs : *gNestShapes) lins(fs);
   }
-  num(gLargeNest), num(gLargePairs), num(gMoreTerms), num(gLargerFlows), num(gEqProducts), num(gMatchTerms);
+  num(gLargeNest), num(gLargePairs), num(gMoreTerms), num(gLargerFlows), num(gEqProducts), num(gMoreCases), num(gMatchTerms);
   arrays(gArrays);
   arrays(currentArrays());
   return k;
@@ -6243,9 +6249,48 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
         // none), then with them (often too large). With both, the one whose comparisons are all
         // proved; with both proved, the smaller number; else the second.
         std::uint64_t vScale = 1, wScale = 1;
-        std::optional<std::vector<Pot>> v = refitQ(b, A0, Bz, known, pterms, {}, 0, &rwhy, true, &P0, &vScale);
+        // Loop by loop, first: the loops' guards alone (not the tests that leave them, nor other
+        // tests), less one, and where the loops are entered (`LoopGuardsScope`; `N - i` from `N - k`
+        // after `k = i`: one loop moves another's counter), times the inputs that limit the inner
+        // loops. All of these in one small program: the searches below have some of them each,
+        // behind the cap of terms.
+        std::optional<std::vector<Pot>> v;
+        if (gLoopGuards && !gLoopGuards->empty() && val.empty() && !wideMode() && !rec && !gFixedSlots) {
+          std::vector<Lin> own, ms;
+          auto addO = [&](const Lin& t0) {
+            const Lin t = linOf(t0.sv, t0.lv, t0.c);
+            if (!t.sv.empty() && std::find(own.begin(), own.end(), t) == own.end()) own.push_back(t);
+          };
+          for (const Lin& t : *gLoopGuards) addO(t);
+          for (std::size_t k = 0; k < gLoopGuards->size(); ++k)
+            if ((*gLoopGuardDepths)[k] > 0)
+              for (const auto& [x, g] : logOf)
+                if (at((*gLoopGuards)[k].sv, x) > 0 &&
+                    std::none_of(b.assigns.begin(), b.assigns.end(), [&, x = x](const auto& s) { return s.first == x; })) {
+                  const Lin e{{}, unitVec(g), 0};
+                  if (std::find(ms.begin(), ms.end(), e) == ms.end()) ms.push_back(e);
+                }
+          if (!ms.empty() && ms.size() <= kPolyMultsGraph) {
+            CostScope cs("loop by loop");
+            gMoreCases = true;
+            v = refit(b, A0, Bz, known, own, ms, std::min<std::size_t>(ms.size(), 2), &rwhy, false, nullptr, &vScale);
+            if (v && !provedOrRepaired(b, *v, vScale)) v.reset();
+            gMoreCases = false;
+            gLoopwiseFound = gLoopwiseFound || v;
+            cs.found(v.has_value());
+            if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1') {
+              std::string t;
+              for (const Lin& c : own) t += linString(c, {}) + "; ";
+              t += "times ";
+              for (const Lin& c : ms) t += linString(c, {}) + "; ";
+              std::fprintf(stderr, "LOOPWISE %s: %s\n", t.c_str(), v ? "found" : rwhy.c_str());
+            }
+          }
+        }
+        const bool loopwise = v.has_value();
+        if (!v) v = refitQ(b, A0, Bz, known, pterms, {}, 0, &rwhy, true, &P0, &vScale);
         // (with quotients and no multiplier, the same program)
-        if (std::optional<std::vector<Pot>> w = wideMode() && cands.empty() ? std::nullopt : refitQ(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &wScale)) {
+        if (std::optional<std::vector<Pot>> w = loopwise || (wideMode() && cands.empty()) ? std::nullopt : refitQ(b, A0, Bz, known, pterms, cands, deg, &rwhy, true, &P0, &wScale)) {
           // the first only when it has a number and is proved, unless the second is proved too
           // and has a smaller number
           bool first = false;
@@ -6268,7 +6313,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           else if (std::optional<std::vector<Pot>> w3 = refit(b, A0, Bz, known, pterms, altCands, degA, &rwhy, true, &P0, &wScale))
             v = std::move(w3), vScale = wScale;
         }
-        if (val.empty() && !(wideMode() && v)) {  // (with quotients: proved, `refitQ`)
+        if (val.empty() && !loopwise && !(wideMode() && v)) {  // (with quotients: proved, `refitQ`)
           // with nothing found before: the search without products of two terms as before (used
           // at once), unless the products give a smaller number; the products otherwise kept for
           // after the searches below (`polyFallback`), which may find a linear potential
@@ -6748,6 +6793,12 @@ RefitCacheScope::~RefitCacheScope() {
   if (--gRefitCache.depth == 0) gRefitCache.clear();
 }
 LoopConstsScope::LoopConstsScope() { gLoopConsts = true; }
+LoopGuardsScope::LoopGuardsScope(const std::vector<Lin>* g, const std::vector<int>* d) : oldG(gLoopGuards), oldD(gLoopGuardDepths) {
+  gLoopGuards = g, gLoopGuardDepths = d;
+}
+void loopwiseReset() { gLoopwiseFound = false; }
+bool loopwiseFound() { return gLoopwiseFound; }
+LoopGuardsScope::~LoopGuardsScope() { gLoopGuards = oldG, gLoopGuardDepths = oldD; }
 LinearOnlyScope::LinearOnlyScope() : was(gLinearScope) { gLinearScope = true; }
 LinearOnlyScope::~LinearOnlyScope() { gLinearScope = was; }
 LargeNestScope::LargeNestScope(bool flows) : was(gLargeNest), wasFlows(gLargerFlows) { gLargeNest = true, gLargerFlows = flows; }
