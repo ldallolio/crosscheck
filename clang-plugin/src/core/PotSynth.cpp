@@ -5439,7 +5439,8 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
   CostScope cost("linear", [&] { return key; });
   // The same question again: the answer given before. The search runs in a process of its own and
   // changes nothing here but what is noted below, and all that it reads is in the key (not for
-  // recursive groups, which have more). An answer that the clock stopped is not kept.
+  // recursive groups, which have more). A search that the clock stopped is kept as well, as in
+  // `solveCached`: it would be stopped again (TACLeBench `fft`: 561 s of 20 searches).
   static const bool noMemo = std::getenv("CROSSCHECK_NO_LINEAR_CACHE") != nullptr;
   static const bool check = std::getenv("CROSSCHECK_LINEAR_CHECK") != nullptr;  // (a test: searched again and compared)
   const bool keep = gRefitCache.depth > 0 && !noMemo && !b.rec && !gWide;
@@ -5454,7 +5455,6 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
     cost.found(it->second.r.has_value());
     return it->second.r;
   }
-  const std::uint64_t stops = clockStops();
   const bool lost = std::exchange(gWholeLost, false);
   std::optional<LSolution> r = runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown, prods); }, none, static_cast<int>(b.obs.size()));
   if (again) {
@@ -5465,7 +5465,7 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
       std::fprintf(stderr, "LINEAR CHECK FAILED: another answer to the same question\n");
     else
       std::fprintf(stderr, "LINEAR CHECK ok\n");
-  } else if (keep && clockStops() == stops) {
+  } else if (keep) {
     gRefitCache.linear.emplace(id, RefitCache::Linear{r, none, gWholeLost});
   }
   gWholeLost = gWholeLost || lost;
