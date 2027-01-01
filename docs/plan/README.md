@@ -571,8 +571,13 @@ certify the network with exact numbers, not its floating-point computation; this
   TPDB `nestedLoop` without ranges, the `nestedLoop` of SAS 2010 or `set_color_ht` (KoAT2 and CoFloCo bound all
   three). (`set_color_ht` lacked a fact, not size: bounded since
   the facts after a conditional inside an edge are joined. The TPDB figures in Paper II and `benchmarks/tpdb/README.md`
-  are from before it: run again when the papers are updated.) The certificates of simpler variants use 3 products per copy on average, at most 5, and 15 to 29 in all. Left: the product
-  programs that have an answer, the searches with unknown terms, and the large functions.
+  are from before it: run again when the papers are updated.) The certificates of simpler variants use 3 products per copy on average, at most 5, and 15 to 29 in all.
+  Also set aside: leaving out of the products the facts that are another one plus a constant (`n + 1 >= 0` beside
+  `n >= 0`). The conditions keep the same solutions with a half to a third of the unknowns, but the solver's answer is
+  another one of the same value, not always proved after rounding (test `insertion`: 90,296 to 18,010,100). Only for the
+  programs too large with all facts: no new certificate on the files as they are, TACLeBench `ludcmp` 3,257 to 2,879,
+  and 24% more CPU. Left: the product programs that have an answer, the searches with unknown terms, and the large
+  functions.
   (4) Large functions loop by loop.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
   limited by work (`kHighsWork`, iterations times rows) and its time is not counted (`WorkLimited`): TPDB
