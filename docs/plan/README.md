@@ -550,8 +550,18 @@ certify the network with exact numbers, not its floating-point computation; this
   where it stops a search, 9,954 s to 9,239 s on 87 without; about 7% of all: most time goes where no such run is found.
   The rule as merged also compares inside the ranges: 375 certificates reached instead of 415, 60 files with more
   attempts (at most 510 s of 38,700 s more); on the full regressions no certificate lost, no number changed, 23 formulas changed.
-  (3) Next (author's decision, 2026-12-31): one program that grows by the terms and cases that its dual solution asks for, instead of many searches (column
-  generation; counterexamples as in Gonnord, Monniaux and Radanne, PLDI 2015). (4) Large functions loop by loop.
+  (3) One growing program instead of many searches (author's decision, 2026-12-31; counterexamples as in Gonnord,
+  Monniaux and Radanne, PLDI 2015). Done 2027-01-01 for the products of terms (`refit`), as a filter: the comparisons
+  are required at sample points alone, points that the answer misses are added, and without an answer there the whole
+  program has none and is not built; otherwise it is searched as before, so the filter never chooses the potentials.
+  Tried first and set aside: the answers of the grown program taken as the potentials (other, less round coefficients:
+  bounds higher, and proofs on which Z3 ran for minutes past its limits). The gain comes from the programs ruled out
+  before they are built and from the conditions of each comparison, kept and reused (`gConditions`); added points ruled
+  out only 7 of 341 programs, so they have a small work limit. Regressions: no certificate lost, no bound higher, one lower (TPDB `Ex3.09`
+  with ranges, 24,012 to 18,008), CPU 17,200 to 14,587 s and, with ranges, 23,801 to 19,560 s (17% less together; the
+  roadmap's goal is a third). Slower: TPDB `nestedLoop`, 44 to 77 s, in the filter's first solve.
+  Open: the linear search (about a quarter of the searches' time) and the product programs that have an answer.
+  (4) Large functions loop by loop.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
   limited by work (`kHighsWork`, iterations times rows) and its time is not counted (`WorkLimited`): TPDB
   `counterex1a` with ranges no longer depends on the load. Left to the clock: steps of Z3 that do not look at their work
