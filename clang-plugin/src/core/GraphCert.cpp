@@ -13,6 +13,7 @@
 #include <memory>
 #include <numeric>
 
+#include "CostLog.hpp"
 #include "PolyCert.hpp"
 #include "PotSynth.hpp"
 #include "TightRun.hpp"
@@ -2962,6 +2963,7 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
   const bool kByParts = std::getenv("CROSSCHECK_NO_PARTS") == nullptr;
   auto attemptRaw = [&](const std::vector<std::vector<PExp>>& preds, std::string& awhy,
                         bool light, bool relaxed = false) -> std::optional<GraphCertResult> {
+    const CostScope cost("attempt: rest");
     // copies: (node, signs), numbered in order
     std::vector<std::size_t> srcOf;
     std::vector<std::vector<PExp>> atomsOf;  // the atoms of the copy's signs, in the order of `preds`
@@ -3747,6 +3749,7 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
                      relaxed ? ", relaxed" : "", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
                      r ? "found" : "none");
         std::fclose(o);
+        CostLog::get().print();
       }
     if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1') {
       std::size_t np = 0;

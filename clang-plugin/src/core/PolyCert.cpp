@@ -7,6 +7,7 @@
 #include "PolyCert.hpp"
 
 #include "BigLp.hpp"
+#include "CostLog.hpp"
 
 #include <z3++.h>
 
@@ -18,6 +19,8 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <string>
+#include <unordered_map>
 
 #include "Z3Limits.hpp"
 
@@ -1580,6 +1583,29 @@ std::shared_ptr<const CaseTreeC> withPremises(const std::shared_ptr<const CaseTr
 
 std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
                                                  std::string* why) {
+  const CostScope cost("proofs", [&] {
+    std::string k = std::to_string(w) + (gEqProducts ? "e" : "") + (gPremProducts ? "p" : "");
+    std::function<void(const Lin&)> lin = [&](const Lin& e) {
+      auto vec = [&](const Vec& v) {
+        std::size_t n = v.size();
+        while (n > 0 && v[n - 1] == 0) --n;
+        for (std::size_t i = 0; i < n; ++i) k += ' ' + std::to_string(v[i]);
+        k += ';';
+      };
+      vec(e.sv), vec(e.lv), k += std::to_string(e.c) + (e.fn == Lin::Max ? "" : "f" + std::to_string(int(e.fn)) + "b" + std::to_string(e.base));
+      for (const Lin& f : e.alts) k += '|', lin(f);
+      k += '/';
+    };
+    for (const Lin& e : prem) lin(e);
+    for (const PPotC* p : {&B, &A}) {
+      k += "P" + std::to_string(p->k);
+      for (const auto& t : p->ts) {
+        k += "*" + std::to_string(t.first);
+        for (const Lin& f : t.second) lin(f);
+      }
+    }
+    return k;
+  });
   const FnVarScope fnVars(fnVar0(prem, B, A));
   Ctx cx{prem, w, B, A, {}, {}, {}, {}, 0, {}, {}};
   setAtoms(cx);
@@ -1633,8 +1659,17 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
   return t;
 }
 
-bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A,
-                     std::string* why, double margin) {
+/// The conditions of a comparison (`polyConstraints`), each `= 0`, over numbered unknowns: first those of
+/// the caller (`slack`, what `A - w - B` has besides its terms, then the coefficients of `B`'s terms and
+/// of `A`'s), then the weights of the products, at least 0.
+struct ConditionsC {
+  bool ok = false;
+  std::string why;
+  int given = 0, weights = 0;
+  std::vector<LinX> rows;
+};
+
+static bool conditionsOf(const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A, ConditionsC& out, std::string* why) {
   // the factors, as `polyCertificate` orders them, with the potentials' coefficients left out
   PPotC pb, pa;
   for (const SymTerm& t : B.ts) pb.ts.push_back({1, t.fs});
@@ -1655,6 +1690,7 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
       deg = std::max(deg, t.second.size());
     }
   addNumerators(order);
+  out.given = 1 + static_cast<int>(B.ts.size() + A.ts.size());
   // every factor split or proved, as `polyCertificate` does (a term of `A` counts in a case only
   // if its factors are known nonnegative there)
   std::vector<Dec> leaves;
@@ -1674,8 +1710,10 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
     // exact; `A`'s terms whose factors are all known nonnegative as the product of the factors
     // (the rest of `A` is at least 0: left out, as the telescoping of `polyCertificate` leaves it)
     std::map<Mono, LinX> rest;
-    rest[{}].add(A.k).add(B.k, -1).k -= static_cast<double>(w) + margin;
+    rest[{}].add(LinX::var(0));
+    int id = 0;  // (the coefficient of the term, as a given unknown)
     for (const SymTerm& t : B.ts) {
+      ++id;
       Poly p = constant(1);
       bool zeroTerm = false;
       for (const Lin& f : t.fs) {
@@ -1688,9 +1726,10 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
         else p = mul(p, linPoly(sg.e));
       }
       if (zeroTerm) continue;
-      for (const auto& [m, c] : p) rest[m].add(t.q, -static_cast<double>(c));
+      for (const auto& [m, c] : p) rest[m].add(LinX::var(id), -static_cast<double>(c));
     }
     for (const SymTerm& t : A.ts) {
+      ++id;
       Poly p = constant(1);
       bool all = true;
       for (const Lin& f : t.fs) {
@@ -1699,7 +1738,7 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
         p = mul(p, linPoly(v ? v->e : f));
       }
       if (!all) continue;
-      for (const auto& [m, c] : p) rest[m].add(t.q, static_cast<double>(c));
+      for (const auto& [m, c] : p) rest[m].add(LinX::var(id), static_cast<double>(c));
     }
     // `rest = sum c * product of facts`, `c >= 0`, over the premises and the signs
     const std::vector<Poly> facts = caseFacts(cx, dec);
@@ -1745,10 +1784,80 @@ bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot&
     for (const auto& pr : prods) {
       Poly p = constant(1);
       for (std::size_t j : pr) p = mul(p, facts[j]);
-      const int c = lp.var();
+      const int c = out.given + out.weights++;
       for (const auto& [m, v] : p) rest[m].c[c] -= static_cast<double>(v);
     }
-    for (const auto& [m, e] : rest) lp.eq(e);
+    for (auto& [m, e] : rest) out.rows.push_back(std::move(e));
+  }
+  return true;
+}
+
+/// Conditions found before, by what they are read from: a search expands the same comparison in many
+/// programs (more terms elsewhere, other attempts), 86% of them on the test files (2027-01-01).
+constexpr std::size_t kConditionsKept = 20000000;  ///< nonzeros
+thread_local std::unordered_map<std::string, ConditionsC> gConditions;
+thread_local std::size_t gConditionsSize = 0;
+
+bool polyConstraints(BigLp& lp, const Assn& prem, std::uint64_t w, const SymPot& B, const SymPot& A,
+                     std::string* why, double margin) {
+  const ArraysC* ac = currentArrays();
+  const bool keep = !ac || ac->empty();  // (cells: their meaning is not in the key)
+  const std::string key = [&] {
+    std::string k = std::string() + (gEqProducts ? "e" : "") + (gPremProducts ? "p" : "");
+    std::function<void(const Lin&)> lin = [&](const Lin& e) {
+      auto vec = [&](const Vec& v) {
+        std::size_t n = v.size();
+        while (n > 0 && v[n - 1] == 0) --n;
+        for (std::size_t i = 0; i < n; ++i) k += ' ' + std::to_string(v[i]);
+        k += ';';
+      };
+      vec(e.sv), vec(e.lv), k += std::to_string(e.c) + (e.fn == Lin::Max ? "" : "f" + std::to_string(int(e.fn)) + "b" + std::to_string(e.base));
+      for (const Lin& f : e.alts) k += '|', lin(f);
+      k += '/';
+    };
+    for (const Lin& e : prem) lin(e);
+    for (const SymPot* p : {&B, &A}) {
+      k += "P";
+      for (const SymTerm& t : p->ts) {
+        k += "*";
+        for (const Lin& f : t.fs) lin(f);
+      }
+    }
+    return k;
+  }();
+  const CostScope cost("products: comparison", [&] { return key; });
+  const ConditionsC* cs = nullptr;
+  ConditionsC fresh;
+  if (auto it = keep ? gConditions.find(key) : gConditions.end(); it != gConditions.end()) cs = &it->second;
+  else {
+    fresh.ok = conditionsOf(prem, w, B, A, fresh, &fresh.why);
+    if (!fresh.ok) fresh.rows.clear();
+    if (keep) {
+      std::size_t size = key.size() / 8;
+      for (const LinX& e : fresh.rows) size += e.c.size();
+      if (gConditionsSize + size > kConditionsKept) gConditions.clear(), gConditionsSize = 0;
+      gConditionsSize += size;
+      cs = &gConditions.emplace(key, std::move(fresh)).first->second;
+    } else {
+      cs = &fresh;
+    }
+  }
+  if (!cs->ok) {
+    if (why) *why = cs->why;
+    return false;
+  }
+  std::vector<LinX> given{LinX(A.k)};
+  given[0].add(B.k, -1).k -= static_cast<double>(w) + margin;
+  for (const SymTerm& t : B.ts) given.push_back(t.q);
+  for (const SymTerm& t : A.ts) given.push_back(t.q);
+  const int first = static_cast<int>(lp.vars());
+  for (int i = 0; i < cs->weights; ++i) lp.var();
+  for (const LinX& row : cs->rows) {
+    LinX e(row.k);
+    for (const auto& [v, m] : row.c)
+      if (v < cs->given) e.add(given[static_cast<std::size_t>(v)], m);
+      else e.c[first + v - cs->given] += m;
+    lp.eq(e);
   }
   return true;
 }
