@@ -1028,10 +1028,28 @@ struct Annotator {
         Assn Q;
         if (!f1) Q = b->post;
         else if (!f2) Q = a->post;
-        else
+        else {
           for (const Assn* side : {&a->post, &b->post})
             for (const Lin& e : *side)
               if (farkas(a->post, e) && farkas(b->post, e)) Q.push_back(e);
+          // a fact of one side that the other does not keep, at the largest value of its linear part
+          // after the other, as the joins at the graph's nodes (`n >= 1` after `n = x` with `x >= 1`
+          // or `n = 8`: neither side has it as a fact); of the variables that a branch writes
+          static const bool noJoin = std::getenv("CROSSCHECK_NO_IF_CANDIDATES") != nullptr;
+          std::size_t added = 0;
+          constexpr std::size_t kFacts = 24;  // (as `kJoinFacts`)
+          for (const auto& [side, other] : {std::pair(&a->post, &b->post), std::pair(&b->post, &a->post)})
+            for (const Lin& e : *side) {
+              if (noJoin || added >= kFacts) break;
+              if (std::find(P.begin(), P.end(), e) != P.end() || farkas(*other, e)) continue;
+              Lin w = e;
+              w.c = 0;
+              const std::optional<std::int64_t> m = supLin(*other, w);
+              if (!m) continue;
+              w.c = -std::max(-e.c, *m);
+              if (std::find(Q.begin(), Q.end(), w) == Q.end() && farkas(a->post, w) && farkas(b->post, w)) Q.push_back(w), ++added;
+            }
+        }
         Q = dedupe(Q);
         Node s = n;
         s.c1 = f1 ? weaken(p1, a->post, a->node) : a->node;
@@ -1861,8 +1879,17 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
   // edge's ends (`int c = 0, k;` sets `c` to a constant as a separate `c = 0` would). The first
   // search has the candidates of the edges of one command (`plainSteps`), the retry of
   // `graphCertificate` all steps (`gSeqSteps`).
-  std::vector<GEdgeC> plainSteps, allSteps;
+  // `ifAssigns`: the assignments in the branches of a conditional that is one step (`x = c ? a : b`).
+  std::vector<GEdgeC> plainSteps, allSteps, ifAssigns;
   {
+    std::function<void(const GEdgeC&, const NodeP&, bool)> inIf = [&](const GEdgeC& e, const NodeP& n, bool in) {
+      if (!n) return;
+      if (n->kind == Node::Seq || n->kind == Node::Ite || n->kind == Node::IteEq)
+        inIf(e, n->c1, in || n->kind != Node::Seq), inIf(e, n->c2, in || n->kind != Node::Seq);
+      else if (in && n->kind == Node::Assign)
+        ifAssigns.push_back(GEdgeC{e.src, e.dst, n});
+    };
+    for (const GEdgeC& e : gb.es) inIf(e, e.cmd, false);
     std::function<void(const GEdgeC&, const NodeP&)> flat = [&](const GEdgeC& e, const NodeP& n) {
       if (!n) return;
       if (n->kind == Node::Seq) flat(e, n->c1), flat(e, n->c2);
@@ -2084,6 +2111,28 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
       }
       cands = dedupe(cands);
       if (cands.size() == before) break;
+    }
+    // a variable assigned in a branch, never above or never below that value: both branches may keep
+    // one of them (`n <= x` after `n = x < 8 ? x : 8`); and as it is after a later `y = y + e`
+    // (`0 <= x` after `x -= n`). Last: under the cap they take no room from the others.
+    static const bool noIf = std::getenv("CROSSCHECK_NO_IF_CANDIDATES") != nullptr;
+    for (const GEdgeC& e : ifAssigns) {
+      if (noIf || coeff(e.cmd->a.sv, e.cmd->x) != 0) continue;
+      Vec x(e.cmd->x + 1, 0);
+      x[e.cmd->x] = 1;
+      const Lin d{vadd(x, vsmul(-1, e.cmd->a.sv)), {}, -e.cmd->a.c};  // x - a
+      cands.push_back(d);
+      cands.push_back(Lin{vsmul(-1, d.sv), {}, -d.c});
+      for (const GEdgeC& l : steps) {
+        if (l.cmd->kind != Node::Assign || coeff(l.cmd->a.sv, l.cmd->x) != 1) continue;
+        const std::int64_t c = coeff(d.sv, l.cmd->x);
+        Vec ev = l.cmd->a.sv;
+        ev[l.cmd->x] = 0;
+        if (c == 0 || std::all_of(ev.begin(), ev.end(), [](std::int64_t v) { return v == 0; })) continue;
+        const Lin f{vadd(d.sv, vsmul(-c, ev)), {}, d.c - c * l.cmd->a.c};
+        cands.push_back(f);
+        cands.push_back(Lin{vsmul(-1, f.sv), {}, -f.c});
+      }
     }
     cands = dedupe(cands);
   };

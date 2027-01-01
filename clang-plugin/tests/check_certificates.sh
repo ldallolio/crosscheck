@@ -919,6 +919,9 @@ for f in "speeds 100" "parts 420000"; do
   { [ -n "$n" ] && [ "$n" -le "${f#* }" ]; } || { cat "$out/g_ms.chk"; echo "${f% *}: not at most ${f#* }"; exit 1; }
 done
 
+# A fact that holds after both branches of `x < 8 ? x : 8` and that neither has: `blocks`.
+grep -q '^ACCEPTED blocks: graph certificate' "$out/g_ms.chk" || { cat "$out/g_ms.chk"; echo "blocks: no graph certificate"; exit 1; }
+
 # Quotients by a variable (Lean `Cell.den`, `QuotRule`, `quotFacts`): the functions of strides.cpp,
 # far below what a constant step gives. Must be rejected: the bound lowered, the rule of one step
 # claiming one more iteration, a quotient's denominator or numerator changed, the quotients taken for

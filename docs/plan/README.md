@@ -569,7 +569,9 @@ certify the network with exact numbers, not its floating-point computation; this
   that an answer at the points uses, chosen for the whole program (70 to 110 products: still too large) or slot by slot
   with those of the next slots (10,000 to 50,000 unknowns: no solution). On eight programs, no new certificate for
   TPDB `nestedLoop` without ranges, the `nestedLoop` of SAS 2010 or `set_color_ht` (KoAT2 and CoFloCo bound all
-  three). The certificates of simpler variants use 3 products per copy on average, at most 5, and 15 to 29 in all. Left: the product
+  three). (`set_color_ht` lacked a fact, not size: bounded since
+  the facts after a conditional inside an edge are joined. The TPDB figures in Paper II and `benchmarks/tpdb/README.md`
+  are from before it: run again when the papers are updated.) The certificates of simpler variants use 3 products per copy on average, at most 5, and 15 to 29 in all. Left: the product
   programs that have an answer, the searches with unknown terms, and the large functions.
   (4) Large functions loop by loop.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
