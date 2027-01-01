@@ -1616,7 +1616,10 @@ thread_local std::map<std::uint64_t, RaySeen> gRays;
 /// program with the conditions of the certificates (`polyConstraints`, thousands of unknowns).
 enum class AtPoints { Off, Only, Done };  ///< `refit` by points: not tried, being tried, tried
 thread_local AtPoints gAtPoints = AtPoints::Off;
-constexpr int kLazySolves = 60;          ///< solves of one program grown by points
+// (programs ruled out by added points, 2027-01-01: 7 of 341, each within 4 solves and iterations of
+// 0.08 times its rows and unknowns; without these limits TPDB `nestedLoop` took twice as long)
+constexpr int kLazySolves = 8;           ///< solves of one program grown by points
+constexpr long kLazyGrowth = 4;          ///< their iterations: at most rows and unknowns divided by this, and 500
 constexpr double kLazyTol = 1e-7;        ///< a row (entries at most 1) missed by more is refuted
 constexpr std::size_t kLazyPerRound = 3;  ///< points added per comparison and solve
 constexpr double kLazyBoxes[] = {200, 3000};  ///< farther points, tried once those near 0 hold
@@ -3219,7 +3222,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
       iterLimit = std::min<long>(iterLimit, static_cast<long>(gRefitWorkLeft / std::max<std::size_t>(lp.vars(), 1)));
   }
   if (lazy)  // (small programs: one that needs more is stuck on its numbers, and built whole instead)
-    iterLimit = std::min<long>(iterLimit, 2000 + 10 * static_cast<long>(lp.rows() + lp.vars()));
+    iterLimit = std::min<long>(iterLimit, 2000 + static_cast<long>(lp.rows() + lp.vars()));
   if (iterLimit <= 0) {
     if (why) *why = "the search gave up";
     return std::nullopt;
@@ -3239,6 +3242,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     std::vector<std::pair<std::size_t, LinX>> pool;  // rows at farther points
     std::vector<char> in;
     std::size_t box = 0, solves = 1, rows = 0;
+    const long growLimit = iters + 500 + static_cast<long>(lp.rows() + lp.vars()) / kLazyGrowth;
     for (bool again = true; again && solves < static_cast<std::size_t>(kLazySolves) && !stopped;) {
       again = false;
       std::map<std::size_t, std::vector<std::pair<double, std::size_t>>> miss;
@@ -3273,7 +3277,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
         continue;
       }
       long it2 = 0;
-      const long left = iterLimit - iters;
+      const long left = growLimit - iters;
       if (left <= 0) { res = BigLp::Result::Unknown; break; }
       res = solveCached(lp, left, kRefitSeconds, &x, &it2, &stopped, true, &reused);
       iters += it2, ++solves;
