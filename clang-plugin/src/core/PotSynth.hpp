@@ -196,6 +196,18 @@ struct LinearOnlyScope {
   LinearOnlyScope& operator=(const LinearOnlyScope&) = delete;
   bool was;
 };
+/// Graph certificates: the guards of the loops (`guards`, each `limit - counter`, with the number of
+/// loops around its own, `depths`) for a small first search for products, loop by loop.
+struct LoopGuardsScope {
+  LoopGuardsScope(const std::vector<Lin>* guards, const std::vector<int>* depths);
+  ~LoopGuardsScope();
+  LoopGuardsScope(const LoopGuardsScope&) = delete;
+  LoopGuardsScope& operator=(const LoopGuardsScope&) = delete;
+  const std::vector<Lin>* oldG;
+  const std::vector<int>* oldD;
+};
+void loopwiseReset();   ///< forgets that the search loop by loop found potentials
+bool loopwiseFound();   ///< whether it has since then
 /// Graph certificates: while one lives, a search with the shapes of `NestShapesScope` may have up
 /// to `kRefitWeights` unknowns, not `kNestWeights` (the last retry of a function without a
 /// certificate, whose size products are few but whose programs are large; limited by work).
