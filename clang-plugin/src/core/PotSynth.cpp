@@ -5470,6 +5470,7 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
   }
   gWholeLost = gWholeLost || lost;
   cost.found(r.has_value());
+  cost.rename(r ? "linear: found" : none ? "linear: none" : "linear: gave up");
   return r;
 }
 

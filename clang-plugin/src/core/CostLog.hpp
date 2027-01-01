@@ -79,6 +79,7 @@ class CostScope {
     const bool again = !k.empty() && !l_.seen.insert(std::hash<std::string>{}(stage + k)).second;
     l_.stage = stage, l_.repeat = again;
     ++l_.by[stage].times, l_.by[stage].timesAgain += again;
+    at_ = l_.by[stage].seconds;
   }
   ~CostScope() {
     if (!stage_) return;
@@ -89,6 +90,15 @@ class CostScope {
   void retag(const char* stage) {
     if (!stage_) return;
     l_.charge();
+    --l_.by[l_.stage].times, ++l_.by[stage].times;
+    l_.stage = stage;
+  }
+  /// The whole block counted as `stage`, with the time it has used.
+  void rename(const char* stage) {
+    if (!stage_) return;
+    l_.charge();
+    const double used = l_.by[l_.stage].seconds - at_;
+    l_.by[l_.stage].seconds -= used, l_.by[stage].seconds += used;
     --l_.by[l_.stage].times, ++l_.by[stage].times;
     l_.stage = stage;
   }
@@ -103,6 +113,7 @@ class CostScope {
   CostLog& l_;
   const char* stage_ = nullptr;
   bool repeat_ = false;
+  double at_ = 0;  ///< the stage's seconds when the block began
 };
 
 }  // namespace crosscheck::cert
