@@ -358,6 +358,7 @@ struct FunJson {
   /// The function as a mini-C program (JSON of `MiniC.MStmt`), if exported, or why not.
   std::optional<std::string> source;
   std::string sourceRefused;
+  bool graphOnly = false;  ///< `source` is for a graph certificate only (`minic::Result::graphOnly`)
   /// The body has a callee's code copied into it (inlined): a certificate with potentials of it
   /// cannot be compared with its source, which calls the callee.
   bool inlines = false;

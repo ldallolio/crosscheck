@@ -2905,6 +2905,42 @@ TEST(Unsound, DisequalityWithAValueReadAgain) {
     EXPECT_FALSE(fn(r, f).bounded) << f;
   EXPECT_TRUE(fn(r, "fixed").bounded);
 }
+// A loop inside a `do` loop is analysed for the first body and for the later ones: its reported
+// bound is for both (it was the later ones' alone, 0 or 2 here: found by fuzz_bounds.py --jumps).
+TEST(Unsound, InnerLoopOfTheFirstDoBody) {
+  Report r = check(R"(
+    CROSSCHECK_REALTIME int emptied(CROSSCHECK_RANGE(0, 20) int p) {
+      int a = 0, i = 0;
+      do {
+        while (p > 0) { a++; p--; }
+        i++;
+      } while (i < 5);
+      return a;
+    }
+    CROSSCHECK_REALTIME int shorter() {
+      int a = 0, i = 0;
+      do {
+        for (int j = 0; j < (i == 0 ? 10 : 2); j++) a++;
+        i++;
+      } while (i < 5);
+      return a;
+    }
+    CROSSCHECK_REALTIME int refused(CROSSCHECK_RANGE(0, 20) int p, CROSSCHECK_RANGE(0, 20) int q) {
+      int a = 0;
+      do {
+        while (p > 1) { a++; p = p / 2; }
+        q = q / 3;
+      } while (q <= p);
+      return a;
+    })");
+  auto inner = [&](const char* f) {
+    const auto& ls = fn(r, f).loops;
+    return ls.size() == 2 ? ls[1] : LoopReport{};
+  };
+  EXPECT_TRUE(!inner("emptied").verified || inner("emptied").bound >= 20);
+  EXPECT_TRUE(!inner("shorter").verified || inner("shorter").bound >= 10);
+  EXPECT_TRUE(!inner("refused").verified || inner("refused").bound >= 4);
+}
 TEST(Unsound, DisjunctionOneSideGrows) {
   Report r = check(R"(
     CROSSCHECK_REALTIME int f(CROSSCHECK_RANGE(-1000, 1000) int x, CROSSCHECK_RANGE(-1000, 1000) int y) {

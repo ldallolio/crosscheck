@@ -33,6 +33,7 @@ class Exporter {
  public:
   Exporter(ASTContext& ctx, const Inputs& in) : ctx_(ctx), in_(in) {}
 
+  bool graphOnly() const { return graphOnly_; }
   std::string function(const FunctionDecl* def) {
     const auto* body = dyn_cast_or_null<CompoundStmt>(def->getBody());
     if (!body) throw Refused{"no body"};
@@ -270,6 +271,7 @@ class Exporter {
   /// True while the calls of the expression being exported have been written as `call`
   /// statements before it: the expression's own value is then unknown where it uses them.
   mutable bool callsDone_ = false;
+  bool graphOnly_ = false;  ///< `Result::graphOnly`
   /// Updates written as statements before the expression being exported (`movableUpdates`).
   Updates moved_;
   /// The value of a moved update (any value if it is not `known`): `v` for `++v` and assignments; for `v++`, `v - 1` where the step cannot wrap
@@ -983,6 +985,39 @@ class Exporter {
     return v.ok;
   }
 
+  /// `if (e) yes else no` in C's order of evaluation (graph certificates, `Inputs::forGraph`): the
+  /// calls of `b` in `a && b` and `a || b` run only where C reaches it. The first test has the weight
+  /// of the whole, as `lowerCond` weighs it; at most 8 tests, since the branches are written again.
+  std::string inOrder(const Expr* e, const std::string& yes, const std::string& no, std::uint64_t w, int& tests) {
+    const Expr* r = e->IgnoreParenImpCasts();
+    if (effects(r).calls) {
+      if (const auto* u = dyn_cast<UnaryOperator>(r); u && u->getOpcode() == UO_LNot)
+        return inOrder(u->getSubExpr(), no, yes, w, tests);
+      if (const auto* b = dyn_cast<BinaryOperator>(r); b && b->isLogicalOp()) {
+        const std::string rest = inOrder(b->getRHS(), yes, no, 0, tests);
+        return b->getOpcode() == BO_LAnd ? inOrder(b->getLHS(), rest, no, w, tests) : inOrder(b->getLHS(), yes, rest, w, tests);
+      }
+    }
+    if (++tests > 8) throw Refused{"a test with more than 8 parts around its calls"};
+    if (!alwaysRun(r)) throw Refused{"a call in a part of a test that C may skip"};
+    std::vector<std::string> ss, js;
+    callStmts(r, ss);
+    for (const std::string& c : ss) js.push_back(jbasic(c));
+    const bool saved = callsDone_;
+    callsDone_ = true;
+    std::string c;
+    try {
+      pure(r, "a test");
+      c = ifCond(r);
+    } catch (...) {
+      callsDone_ = saved;
+      throw;
+    }
+    callsDone_ = saved;
+    js.push_back("{\"j\":\"if\",\"w\":" + unum(w) + ",\"c\":" + c + ",\"a\":" + yes + ",\"b\":" + no + "}");
+    return js.size() == 1 ? js[0] : jseq(js);
+  }
+
   void checkIf(const IfStmt* is) const {
     if (is->getInit() || is->getConditionVariable() || is->isConsteval() || is->isConstexpr())
       throw Refused{"if with an initialiser, a condition variable or constexpr"};
@@ -1033,6 +1068,16 @@ class Exporter {
                    jlist(nullptr) + "}");
       return "{\"j\":\"if\",\"w\":" + unum(in_.costOf(is->getCond()) + in_.branch) + ",\"c\":" + outer +
              ",\"a\":" + jseq(js) + ",\"b\":" + jlist(nullptr) + "}";
+    }
+    if (const auto* is = dyn_cast<IfStmt>(st); is && in_.forGraph && !callsDone_ && !is->getInit() &&
+        !is->getConditionVariable() && !is->isConsteval() && !is->isConstexpr()) {
+      // a call that C may skip, in any test (`inOrder`); the other certificates keep the form above
+      if (const Effects f = effects(is->getCond()); f.calls && !f.opaque && !f.writes && !alwaysRun(is->getCond())) {
+        const std::string yes = jlist(is->getThen()), no = jlist(is->getElse());
+        int tests = 0;
+        graphOnly_ = true;
+        return inOrder(is->getCond(), yes, no, in_.costOf(is->getCond()) + in_.branch, tests);
+      }
     }
     if (const auto* is = dyn_cast<IfStmt>(st)) {
       // Calls in the test run before it: written before the conditional, if C always runs them
@@ -1107,16 +1152,28 @@ class Exporter {
         bool TraverseForStmt(ForStmt*) { return true; }
         bool TraverseSwitchStmt(SwitchStmt*) { return true; }
         bool VisitBreakStmt(BreakStmt*) { any = true; return true; }
-        bool VisitContinueStmt(ContinueStmt*) { any = true; return true; }
+        bool VisitContinueStmt(ContinueStmt*) { any = next = true; return true; }
+        bool next = false;
       } oj;
       oj.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
-      if (oj.any) throw Refused{"a do loop with a break or continue of its own"};
+      if (oj.any && !in_.forGraph) throw Refused{"a do loop with a break or continue of its own"};
+      graphOnly_ = graphOnly_ || oj.any;
       // A call in the test (certificates with potentials split such tests): `do b while (c)`
       // written as `b; while (c) b`, which is its meaning (Lean `JStmt.doLoop`, desugared the
       // same way) and the form of the generator (`certStmt`, a body without jumps).
-      if (in_.splitTests && effects(dw->getCond()).calls && !effects(dw->getCond()).opaque)
+      if (!oj.any && in_.splitTests && effects(dw->getCond()).calls && !effects(dw->getCond()).opaque)
         return jseq({jlist(dw->getBody()), loop(nullptr, dw->getCond(), nullptr, dw->getBody())});
-      pure(dw->getCond(), "a loop test");
+      // `do { b } while (--v > e)`: `do { b; v = v - 1 } while (v > e)` (`movableUpdates`; weight 0, the
+      // test's weight has it), for a body without a `continue` of its own, which would skip the update
+      // (graph certificates only: the generator's form is another)
+      std::vector<std::string> ups;
+      std::string test;
+      {
+        MovedScope moved(moved_);
+        if (in_.forGraph && !oj.next && effects(dw->getCond()).writes && moveUpdates(dw->getCond(), true, moved, ups)) graphOnly_ = true;
+        pure(dw->getCond(), "a loop test");
+        test = loopTest(dw->getCond());
+      }
       std::string d = std::to_string(loopDepth_);
       std::optional<std::size_t> fb = optFlag("?break" + d), fc = optFlag("?continue" + d);
       ++loopDepth_;
@@ -1128,7 +1185,12 @@ class Exporter {
         throw;
       }
       --loopDepth_;
-      std::string l = "{\"j\":\"do\"," + loopTest(dw->getCond()) + ",\"body\":" + bd;
+      if (!ups.empty()) {
+        std::vector<std::string> js{bd};
+        for (const std::string& u : ups) js.push_back(jbasic(u));
+        bd = jseq(js);
+      }
+      std::string l = "{\"j\":\"do\"," + test + ",\"body\":" + bd;
       if (fb) l += ",\"fb\":" + unum(*fb);
       if (fc) l += ",\"fc\":" + unum(*fc);
       return l + "}";
@@ -1529,6 +1591,7 @@ Result exportFunction(const FunctionDecl* def, ASTContext& ctx, const Inputs& in
   try {
     Exporter ex(ctx, in);
     r.json = ex.function(def);
+    r.graphOnly = ex.graphOnly();
   } catch (const Refused& e) {
     r.reason = e.why;
   }

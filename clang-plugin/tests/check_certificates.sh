@@ -48,6 +48,7 @@ graph_run mx maxima "" "$@"
 graph_run nlg logproducts "" "$@"
 graph_run ms measures "" "$@"
 graph_run arr arrays "" "$@"
+graph_run ct ctests --opt=symbolic "$@"
 graph_run rec recursion --opt=symbolic "$@"
 accepted=$(grep -c '^ACCEPTED' "$out/result.txt" || true)
 if grep -q '^REJECTED\|^PROGRAM.*REJECTED' "$out/result.txt"; then echo "a certificate was rejected"; exit 1; fi
@@ -923,6 +924,42 @@ done
 grep -q '^ACCEPTED blocks: graph certificate' "$out/g_ms.chk" || { cat "$out/g_ms.chk"; echo "blocks: no graph certificate"; exit 1; }
 # An inner loop that moves the outer loop's counter (the search loop by loop): `movesOuter`.
 grep -q '^ACCEPTED movesOuter: graph certificate' "$out/g_ms.chk" || { cat "$out/g_ms.chk"; echo "movesOuter: no graph certificate"; exit 1; }
+
+# C that only graph certificates take (`minic::Inputs::forGraph`): ctests.cpp. Must have none: the
+# loops whose test or `continue` goes the wrong way. Must be rejected: the `break` or the `continue`
+# of the source exchanged for the other, a skipped call's cost left out of the bound.
+graph_done ct
+"$checker" "$out/g_ct.json" >"$out/g_ct.chk" || { cat "$out/g_ct.chk"; echo "a graph certificate of ctests.cpp rejected"; exit 1; }
+for f in doBreak doContinue skippedOr skippedElse countsDown; do
+  grep -q "^ACCEPTED $f: graph certificate" "$out/g_ct.chk" || { cat "$out/g_ct.chk"; echo "$f: no graph certificate"; exit 1; }
+done
+if grep -q '^ACCEPTED rejected' "$out/g_ct.chk"; then cat "$out/g_ct.chk"; echo "a loop without a bound in ctests.cpp got one"; exit 1; fi
+python3 - "$out" <<'PY'
+import json, sys
+out = sys.argv[1]
+def exchange(x, a, b):
+    if isinstance(x, dict):
+        if x.get("j") == a: x["j"] = b
+        for v in x.values(): exchange(v, a, b)
+    elif isinstance(x, list):
+        for v in x: exchange(v, a, b)
+def lower(c):
+    c["bound"]["es"][0]["sv" if any(c["bound"]["es"][0].get("sv", [])) else "lv"] = [
+        v - 1 if v > 0 else v for v in c["bound"]["es"][0]["sv" if any(c["bound"]["es"][0].get("sv", [])) else "lv"]]
+for name, f, change in (("break", "doBreak", lambda c: exchange(c["jsource"], "break", "continue")),
+                        ("continue", "doContinue", lambda c: exchange(c["jsource"], "continue", "break")),
+                        ("call", "skippedOr", lower)):
+    d = json.load(open(f"{out}/g_ct.json"))
+    d["certificates"] = [c for c in d["certificates"] if c["function"] == f]
+    assert len(d["certificates"]) == 1, f
+    before = json.dumps(d)
+    change(d["certificates"][0])
+    assert json.dumps(d) != before, name
+    json.dump(d, open(f"{out}/g_ct_{name}.json", "w"))
+PY
+for m in break continue call; do
+  if "$checker" "$out/g_ct_$m.json" | grep -q '^ACCEPTED'; then echo "ctests.cpp with another $m was accepted"; exit 1; fi
+done
 
 # Quotients by a variable (Lean `Cell.den`, `QuotRule`, `quotFacts`): the functions of strides.cpp,
 # far below what a constant step gives. Must be rejected: the bound lowered, the rule of one step

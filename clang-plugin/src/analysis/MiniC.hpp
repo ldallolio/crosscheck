@@ -115,6 +115,10 @@ struct Inputs {
   /// (weight 0: the test's weight has it) and the test of its old or new value (`movableUpdates`).
   /// For certificates with potentials, whose generator builds that program.
   bool splitTests = false;
+  /// Sources that only a graph certificate can be validated against are written too (`Result::graphOnly`):
+  /// a `do` loop with a `break` or `continue` of its own, an edge like any other in the checker's graph
+  /// (Lean `buildG`), refused by the elimination of jumps of the other certificates (Lean `elim`).
+  bool forGraph = false;
 };
 
 /// A comparison with `v++`, `v--`, `++v` or `--v` on one side, `v` an int (or wider signed)
@@ -245,6 +249,7 @@ SplitTest splitTest(const clang::Expr* test, const std::function<bool(const clan
 struct Result {
   std::optional<std::string> json;
   std::string reason;
+  bool graphOnly = false;  ///< see `Inputs::forGraph`
 };
 Result exportFunction(const clang::FunctionDecl* def, clang::ASTContext& ctx, const Inputs& in);
 

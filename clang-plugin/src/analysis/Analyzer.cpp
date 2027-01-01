@@ -990,6 +990,23 @@ class Analyzer {
     return s;
   }
 
+  /// Records what one analysis of `loop` found. A loop may be analysed several times, each time for
+  /// some of its entries only (the first body of a `do` loop around it and the later ones, each case
+  /// of a loop split on its entry): the report is for all of them, so the largest bound, and only the
+  /// annotations they share.
+  static void recordLoop(std::map<const Stmt*, LoopReport>& loops, const Stmt* loop, LoopReport lr) {
+    auto [it, fresh] = loops.emplace(loop, lr);
+    if (fresh) return;
+    LoopReport& old = it->second;
+    if (lr.bound > old.bound || (lr.bound == old.bound && !lr.verified)) old.potential = lr.potential;
+    old.bound = std::max(old.bound, lr.bound);
+    old.verified = old.verified && lr.verified;
+    std::erase_if(old.invariants, [&](const std::string& i) {
+      return std::find(lr.invariants.begin(), lr.invariants.end(), i) == lr.invariants.end();
+    });
+    if (old.variant != lr.variant) old.variant.clear();
+  }
+
   void locate(LoopReport& lr, SourceLocation loc, SourceLocation end) {
     const SourceManager& sm = ctx_.getSourceManager();
     PresumedLoc p = sm.getPresumedLoc(sm.getExpansionLoc(loc));
@@ -2892,7 +2909,7 @@ Cost Analyzer::execRangeFor(const CXXForRangeStmt* fs, std::vector<State>& state
     lr.bound = k;
     lr.verified = verified;
     lr.potential = verified ? "array extent" : "";
-    fc.loops[fs] = lr;
+    recordLoop(fc.loops, fs, lr);
   }
   if (!normals.empty()) out.push_back(havoc(entry, scan.mods));
   states = std::move(out);
@@ -2934,7 +2951,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       lr.bound = 0;
       lr.verified = true;
       lr.potential = "test false on entry";
-      if (!cur().speculative) cur().loops[loop] = std::move(lr);
+      if (!cur().speculative) recordLoop(cur().loops, loop, std::move(lr));
       for (State& x : skip) out.push_back(std::move(x));
       states = std::move(out);
       return seq(exprCost(cond), unit(w_.branch));
@@ -3778,6 +3795,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       walk(body);
       --fc.speculative;
     }
+    const auto loopsBefore = fc.loops;  // (a case that fails leaves nothing in the report)
     for (const Constraint& c : cases) {
       auto form = formOf(c.e);
       if (!form || !searchBudgetLeft()) continue;
@@ -3789,6 +3807,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       LoopReport rT, rF;
       auto runCase = [&](std::vector<State>& st, std::optional<LoopPotential>& p, LoopReport& r, Cost& cost) {
         fc.potentials.erase(loop);
+        fc.loops.erase(loop);
         cost = execLoop(loop, cond, body, inc, false, annotated, st);
         if (auto f = fc.potentials.find(loop); f != fc.potentials.end()) p = f->second;
         if (auto f = fc.loops.find(loop); f != fc.loops.end()) r = f->second;
@@ -3799,7 +3818,12 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       const bool ok = runCase(sT, pT, rT, costT) && runCase(sF, pF, rF, costF);
       --fc.caseDepth;
       fc.potentials.erase(loop);
-      if (!ok) continue;
+      fc.loops.erase(loop);
+      if (auto f = loopsBefore.find(loop); f != loopsBefore.end()) fc.loops.insert(*f);
+      if (!ok) {
+        fc.loops = loopsBefore;
+        continue;
+      }
       if (!fc.speculative) {
         if (pT && pF) {
           LoopPotential lp;
@@ -3819,7 +3843,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
         lr.potential = "if " + potentialString(cr, names) + " <= 0: " + rT.potential + "; else " + rF.potential;
         lr.invariants.clear();
         lr.variant.clear();
-        fc.loops[loop] = std::move(lr);
+        recordLoop(fc.loops, loop, std::move(lr));
       }
       for (std::vector<State>* g : {&sT, &sF})
         for (State& x : *g) out.push_back(std::move(x));
@@ -4093,7 +4117,7 @@ Cost Analyzer::execLoop(const Stmt* loop, const Expr* cond, const Stmt* body, co
       lr.variant = intForm(ws, rank->offset.num * (den / std::max<std::int64_t>(1, rank->offset.den)));
     }
   }
-  if (!fc.speculative) fc.loops[loop] = lr;
+  if (!fc.speculative) recordLoop(fc.loops, loop, lr);
 
   // Size bounds (Brockschmidt et al., TOPLAS 2016): with at most k complete iterations,
   // each of which changes v by an amount in [lo, hi] on every path back to the head,
@@ -8896,14 +8920,17 @@ std::optional<Analyzer::CertPiece> Analyzer::certStmt(CertCtx& cc, const Stmt* s
       // Left by `break` or `return` only (no `continue`, which would go to the test, no
       // `switch` or `goto`): `for (;;) { body; if (!test) break; }`, the same executions.
       struct Other : RecursiveASTVisitor<Other> {
-        bool any = false;
-        bool VisitContinueStmt(ContinueStmt*) { any = true; return true; }
+        bool any = false, next = false;
+        bool VisitContinueStmt(ContinueStmt*) { next = true; return true; }
         bool VisitSwitchStmt(SwitchStmt*) { any = true; return true; }
         bool VisitGotoStmt(GotoStmt*) { any = true; return true; }
       } ot;
       ot.TraverseStmt(const_cast<Stmt*>(dw->getBody()));
       Scan tsc = scanOf(dw->getCond(), cc.var);
-      if (ot.any || tsc.writes || tsc.calls)
+      // With a `continue`, only for a graph certificate: its program is the exported source
+      // (`minic::Result::graphOnly`), and this one, which is not that loop, gives names and hints.
+      const bool graphOnly = cc.potMode && !lowering_ && opts_.minic && !opts_.graphCertificatesPath.empty();
+      if (ot.any || (ot.next && !graphOnly) || tsc.writes || tsc.calls)
         return cc.failed("do loop with a jump or a switch in its body"), std::nullopt;
       cc.doTest = dw->getCond();
       return certLoop(cc, dw, nullptr, dw->getBody(), nullptr, pre);
@@ -9389,6 +9416,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     in.fields = &cc.fieldVar;
     in.costOf = [this](const Expr* e) { return costOf(e); };
     in.splitTests = cc.potMode;
+    in.forGraph = cc.potMode && !lowering_;  // (a recursive group needs its other certificates)
     in.assign = w_.assign;
     in.branch = w_.branch;
     in.ret = w_.ret;
@@ -9441,6 +9469,7 @@ bool Analyzer::certificate(const FunctionDecl* def, std::string& reason, cert::S
     minic::Result r = minic::exportFunction(def, ctx_, in);
     fj.source = r.json;
     fj.sourceRefused = r.reason;
+    fj.graphOnly = r.graphOnly;
   };
   if (potMode) {
     cert::FunJson pj;
@@ -9901,6 +9930,8 @@ Report Analyzer::run() {
       else if (f.inlines)
         why = "a callee's code is copied into it (the checker compares the certificate with the source, "
               "which calls the callee)";
+      else if (f.graphOnly)
+        why = "a construct that only graph certificates take (a break in a do loop, a call that a test may skip)";
       else if (f.source) {
         cert::ArraysScope arraysScope(f.arrays.get());
         // No search where a loop may run for ever for all that the graph's invariants say (the graph's

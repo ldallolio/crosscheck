@@ -71,6 +71,13 @@ typedef long long I;
 typedef int I;
 #endif
 typedef unsigned U;
+// a call that a test may skip (--jumps): its cost is counted
+CROSSCHECK_COST(50) int tick();
+#ifdef RUN
+static long tk, worst[8];
+static unsigned tseed;
+int tick() { ++tk; tseed = tseed * 1103515245u + 12345u; return (int)((tseed >> 16) & 7); }
+#endif
 // memory that changes while a loop runs (--memory)
 #define MEMORY(T, N) extern T mem_##N[4]; extern volatile T reg_##N; T get_##N();
 MEMORY(I, I) MEMORY(U, U) MEMORY(signed char, signed_char) MEMORY(unsigned char, unsigned_char)
@@ -86,7 +93,8 @@ MEMDEF(short, short) MEMDEF(unsigned short, unsigned_short)
 
 
 class Gen:
-    def __init__(self, rng, narrow=False, updates=False, memory=False):
+    def __init__(self, rng, narrow=False, updates=False, memory=False, jumps=False):
+        self.jumps = jumps
         self.rng = rng
         self.memory = memory
         self.updates = updates
@@ -240,7 +248,14 @@ class Gen:
         r = self.rng
         for _ in range(r.randint(0, 2)):
             k = r.random()
-            if k < 0.45:
+            if self.jumps and r.random() < 0.4:
+                if r.random() < 0.4:
+                    self.emit(f"{ind}if ({self.cond()}) continue;")
+                else:   # a call behind `&&` or `||`, with an `else`
+                    a, b = f"{r.choice(self.vars)} {r.choice(['<', '>'])} {self.const()}", f"tick() {r.choice(['<', '>'])} {r.choice(['2', '5', 'tick()'])}"
+                    c = r.choice([f"{a} && {b}", f"{a} || {b}", f"!({a} && {b})", f"({a} || {b}) && {r.choice(self.vars)} > 1", f"{a} && ({r.choice(self.vars)} > 2 || {b})"])
+                    self.emit(f"{ind}if ({c}) {{ {self.update()} }} else {{ {self.update()} }}")
+            elif k < 0.45:
                 self.emit(f"{ind}{self.update()}")
             elif k < 0.8:
                 self.emit(f"{ind}if ({self.cond()}) {{ {self.update()} }} else {{ {self.update()} }}")
@@ -291,6 +306,12 @@ class Gen:
         g, body = self.fid_base() + k, "BODY"
         if head.startswith("while") and re.search(r"\+\+|--|[^<>=!]=[^=]", head):
             head, body = f"while (HEAD({g}) ({head[len('while ('):-1]}))", "BODYU"
+        end = "}"
+        if self.jumps and head.startswith("while") and body == "BODY" and r.random() < 0.6:
+            # a `do` loop, its test sometimes with an update (the invariants are not checked: they
+            # are those of the test)
+            c = f"{r.choice(['--', '++', '--'])}{v} {r.choice(['>', '>', '<'])} {w if w != v else '0'}" if r.random() < 0.3 else head[len("while ("):-1]
+            head, body, end = "do", "BODYU", f"}} while ({c});"
         line = self.emit(f"{ind}ENTER({g}) {head} {{ {body}({g})")
         self.loops.append((self.name, k, line))
         if moved:
@@ -298,7 +319,7 @@ class Gen:
         self.body(depth, ind + "  ", v)
         if tail:
             self.emit(f"{ind}  {tail}")
-        self.emit(f"{ind}}}")
+        self.emit(f"{ind}{end}")
 
     def fid_base(self):
         return 8 * len(self.funcs)
@@ -326,17 +347,19 @@ class Gen:
                     main.append("      seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;")
                     main.append(f"      long a{i} = (t % 16 < 4) ? ((t >> {i}) & 1 ? {hi} : {lo}) : {lo} + (long)(seed % {span});")
             main.append(f"      for (int k = 0; k < 8; ++k) mx[{8 * fi} + k] = ccrun[{8 * fi} + k][0] = ccrun[{8 * fi} + k][1] = 0;")
-            main.append("      steps = 0; ++runs;")
+            main.append("      steps = 0; tk = 0; ++runs;")
             main.append("      int why = setjmp(env);")
             main.append(f"      if (why == 0) {name}({args});")
             main.append("      if (why == 2) { ++over; continue; }")
             main.append("      if (why == 1) ++cut;")
+            main.append(f"      if (50 * tk + steps > worst[{fi}]) worst[{fi}] = 50 * tk + steps;")
             main.append(f"      for (int k = 0; k < 8; ++k) if (mx[{8 * fi} + k] > best[k]) best[k] = mx[{8 * fi} + k];")
             main.append(f"      for (int k = 0; k < 8; ++k) {{ ccfail[{8 * fi} + k][0] += ccrun[{8 * fi} + k][0]; ccfail[{8 * fi} + k][1] += ccrun[{8 * fi} + k][1]; }}")
             main.append("    }")
             main.append(f'    std::printf("{name} %ld %ld %ld", runs, over, cut);')
             main.append(f'    for (int k = 0; k < {nloops}; ++k) std::printf(" %ld", best[k]);')
             main.append('    std::printf("\\n");')
+            main.append(f'    std::printf("#{name} %ld\\n", worst[{fi}]);')
             main.append(f'    std::printf("@{name}");')
             main.append(f'    for (int k = 0; k < {nloops}; ++k) std::printf(" %ld %ld", ccfail[{8 * fi} + k][0], ccfail[{8 * fi} + k][1]);')
             main.append('    std::printf("\\n");')
@@ -497,7 +520,8 @@ class MiniCJ(MiniC):
         if k == "if":
             return self.stmt(s["a"] if self.cond(s["c"], st) else s["b"], st)
         if k == "break":
-            return "brk"
+            # weight 0: the part of a loop's test that the export writes in its body (`splitTest`)
+            return "brk" if s.get("w", 0) else "test"
         if k == "continue":
             return "cont"
         if k == "return":
@@ -507,12 +531,16 @@ class MiniCJ(MiniC):
             n = 0
             while all(self.cond(c, st) for c in s["cs"]):
                 n += 1
+                before = self.mx[s["_id"]]
                 if n > self.mx[s["_id"]]:
                     self.mx[s["_id"]] = n
                 self.steps += 1 if n <= self.CAP else 0
                 if n > self.CAP or self.steps > self.STEPS:
                     raise Cut()
                 o = self.stmt(s["body"], st)
+                if o == "test":  # not an iteration of the C loop
+                    self.mx[s["_id"]] = before
+                    break
                 if o == "brk":
                     break
                 if o == "ret":
@@ -547,8 +575,8 @@ def minic_counts(fn, variables, ranges, seconds=3.0):
     import time
     name = fn["name"]
     try:
-        params = [variables.index(f"{name}::p{i}") if f"{name}::p{i}" in variables else None
-                  for i in range(len(ranges))]
+        # (a name may be there twice: once for each kind of certificate)
+        params = [[x for x, v in enumerate(variables) if v == f"{name}::p{i}"] for i in range(len(ranges))]
         m = MiniCJ(fn["jsource"]["body"]) if "jsource" in fn else MiniC(fn["source"])
     except (KeyError, TypeError):
         return None
@@ -557,7 +585,7 @@ def minic_counts(fn, variables, ranges, seconds=3.0):
     for vals in itertools.product(*[range(lo, hi + 1) for lo, hi in ranges]):
         if time.monotonic() > end:
             return None
-        st = {x: v for x, v in zip(params, vals) if x is not None}
+        st = {x: v for xs, v in zip(params, vals) for x in xs}
         try:
             mx = m.run(st)
         except Unknown:
@@ -589,6 +617,8 @@ def main():
     ap.add_argument("--updates", action="store_true", help="updates inside expressions (`v = w++`, `while (v--)`)")
     ap.add_argument("--memory", action="store_true", help="loop tests that read memory, a volatile variable or a call")
     ap.add_argument("--narrow", action="store_true", help="functions over types narrower than int")
+    ap.add_argument("--jumps", action="store_true",
+                    help="do loops with break, continue and updates in their tests, calls that a test may skip; graph certificates")
     ap.add_argument("--keep", help="directory for the generated files (default: temporary)")
     a = ap.parse_args(argv)
     tmp = a.keep or tempfile.mkdtemp(prefix="fuzz-bounds-")
@@ -596,10 +626,12 @@ def main():
     stats = dict(functions=0, loops=0, bounded=0, compared=0, tight=0, violations=0,
                  runs=0, discarded=0, certificates=0, rejected=0, timeouts=0,
                  minic_sources=0, minic_compared=0, minic_mismatches=0,
-                 invariants=0, variants=0, annotation_failures=0)
+                 invariants=0, variants=0, annotation_failures=0, costs=0)
+    if a.jumps:
+        stats.update(graph_certificates=0, graph_numbers=0, graph_compared=0, graph_dos=0)
     failures = []
     for n in range(a.files):
-        g = Gen(random.Random(a.seed * 100003 + n), a.narrow, a.updates, a.memory)
+        g = Gen(random.Random(a.seed * 100003 + n), a.narrow, a.updates, a.memory, a.jumps)
         for i in range(a.functions):
             g.function(i)
         src = os.path.join(tmp, f"fuzz_{a.seed}_{n}.cpp")
@@ -610,6 +642,9 @@ def main():
         cmd = [a.tool, f"--report={report}"]
         if a.checker:
             cmd += [f"--opt=certificates={certs}", "--opt=minic"]
+        graphs = src[:-4] + ".graph.json"
+        if a.checker and a.jumps:
+            cmd += [f"--opt=graph-certificates={graphs}", f"--opt=pot-certificates={src[:-4]}.pot.json"]
         try:
             r = run(cmd + [src, "--", "-std=c++20", f"-I{a.include}"] + flags, timeout=600)
         except subprocess.TimeoutExpired:
@@ -666,9 +701,12 @@ def main():
         except subprocess.TimeoutExpired:
             stats["timeouts"] += 1
             continue
-        observed = {}
+        observed, worst = {}, {}
         for line in out.splitlines():
             w = line.split()
+            if w[0].startswith("#"):
+                worst[w[0][1:]] = int(w[1])
+                continue
             if w[0].startswith("@"):
                 fails = [int(x) for x in w[1:]]
                 for k in range(len(fails) // 2):
@@ -699,6 +737,12 @@ def main():
             stats["functions"] += 1
             stats["runs"] += observed[name][0]
             stats["discarded"] += observed[name][1]
+        for fn in rep["functions"]:  # the cost bound of a bounded function likewise
+            if fn.get("wcet") is not None and fn["name"] in worst:
+                stats["costs"] += 1
+                if worst[fn["name"]] > fn["wcet"]:
+                    stats["violations"] += 1
+                    failures.append(f"{src}: {fn['name']}: cost bound {fn['wcet']}, a run costs {worst[fn['name']]}")
         if a.checker and os.path.exists(certs):
             # The mini-C export, interpreted, against the compiled C: same loop counts on
             # the same inputs (functions whose inputs the harness enumerates in full).
@@ -726,6 +770,33 @@ def main():
                         stats["minic_mismatches"] += 1
                         failures.append(f"{src}: {fn['name']}: mini-C loop counts {got}, compiled C {want}")
             ck = run([a.checker, certs]).stdout
+            if a.jumps and os.path.exists(graphs):
+                # Graph certificates: their sources likewise, and their numbers against the cost of the
+                # runs (the calls at their cost, each body at 1: less than the cost model counts).
+                ck += run([a.checker, graphs]).stdout
+                for c in json.load(open(graphs))["certificates"]:
+                    name, rg = c["function"], ranges.get(c["function"])
+                    if rg is None or name not in observed:
+                        continue
+                    stats["graph_certificates"] += 1
+                    if "numeric" in c:
+                        stats["graph_numbers"] += 1
+                        if worst[name] > c["numeric"]["bound"]:
+                            stats["violations"] += 1
+                            failures.append(f"{src}: {name}: graph bound {c['numeric']['bound']}, a run costs {worst[name]}")
+                    total = 1
+                    for lo, hi in rg:
+                        total *= hi - lo + 1
+                    if total > 4000 or observed[name][1] > 0:
+                        continue
+                    stats["graph_dos"] += '"do"' in json.dumps(c["jsource"])
+                    got = minic_counts({"name": name, "jsource": c["jsource"]}, c["variables"], rg)
+                    if got is None:
+                        continue
+                    stats["graph_compared"] += 1
+                    if got != observed[name][3:]:
+                        stats["minic_mismatches"] += 1
+                        failures.append(f"{src}: {name}: graph source loop counts {got}, compiled C {observed[name][3:]}")
             for line in ck.splitlines():
                 if line.startswith("ACCEPTED"):
                     stats["certificates"] += 1
