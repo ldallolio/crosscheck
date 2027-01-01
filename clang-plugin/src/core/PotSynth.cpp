@@ -25,6 +25,7 @@
 #include <unordered_map>
 #include <memory>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "BigLp.hpp"
@@ -1971,6 +1972,12 @@ struct RefitCache {
   std::size_t nonzeros = 0;  ///< of the programs kept (a bound on the memory)
   std::map<std::string, RefitBuilt> built;
   std::multimap<std::uint64_t, RefitSolved> solved;  ///< by `BigLp::programKey`
+  /// The linear searches' answers (`solveLBounded`), by two hashes and the length of all they read.
+  struct Linear {
+    std::optional<LSolution> r;
+    bool none, wholeLost;
+  };
+  std::map<std::tuple<std::size_t, std::uint64_t, std::size_t>, Linear> linear;
   void clear() { built.clear(), solved.clear(), nonzeros = 0; }
 };
 thread_local RefitCache gRefitCache;
@@ -1993,7 +2000,7 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     for (std::int64_t x : v) num(x);
   };
   std::function<void(const Lin&)> lin = [&](const Lin& e) {
-    vec(e.sv), vec(e.lv), num(e.c), num(static_cast<std::int64_t>(e.alts.size()));
+    vec(e.sv), vec(e.lv), num(e.c), num(e.fn), num(e.base), num(static_cast<std::int64_t>(e.alts.size()));
     for (const Lin& f : e.alts) lin(f);
   };
   auto lins = [&](const std::vector<Lin>& es) {
@@ -2038,8 +2045,11 @@ std::string refitKey(const Builder& b, int A0, int Bz, const std::set<std::size_
     num(o.keptFrom), num(o.cut), num(static_cast<std::int64_t>(o.premN)), num(std::llround(gMargin * 1e6));
   }
   num(gWide ? 1 : 0), num(static_cast<std::int64_t>(gWeightUnits));
+  num(gFixedSlots ? static_cast<std::int64_t>(gFixedSlots->size()) : -1);
   if (gFixedSlots)
     for (const auto& [s, p] : *gFixedSlots) {
+      num(static_cast<std::int64_t>(p.po.size()));
+      for (const auto& [q, fs] : p.po) num(static_cast<std::int64_t>(q)), lins(fs);
       num(s), num(static_cast<std::int64_t>(p.k)), lins(p.es), num(static_cast<std::int64_t>(p.lg.size()));
       for (const LgTermC& t : p.lg) num(static_cast<std::int64_t>(t.q)), lin(t.e), lin(t.d), num(t.base);
     }
@@ -5408,14 +5418,57 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
 std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::size_t R, const std::vector<Lin>& base,
                                        const std::set<std::size_t>& known, std::uint64_t& work, bool& none,
                                        const std::vector<std::vector<std::size_t>>& prods = {}) {
-  CostScope cost("linear", [&] {
+  const std::string key = [&] {
     std::string k = refitKey(b, A0, Bz, known, base, {}, R, false, nullptr) + std::to_string(gOpenBeforeMatch) +
-                    (gPreferFractions ? "f" : "") + (gLinearOnly ? "l" : "") + (gDominance ? "d" : "") + (gConstOver ? "c" : "") + (gNoMatch ? "n" : "");
-    for (const auto& p : prods)
+                    (gPreferFractions ? "f" : "") + (gLinearOnly ? "l" : "") + (gDominance ? "d" : "") + (gConstOver ? "c" : "") + (gNoMatch ? "n" : "") +
+                    (gLoopConsts ? "o" : "");
+    for (const auto& p : prods) {
+      k += ";";
       for (std::size_t i : p) k += "," + std::to_string(i);
-    return k;
-  });
+    }
+    k += "L";
+    for (std::size_t x : b.ownLogs) k += std::to_string(x) + ",";
+    k += gEntrySeen ? "S" : "";
+    if (gEntrySeen)
+      for (std::size_t x : *gEntrySeen) k += std::to_string(x) + ",";
+    k += gEntryValues ? "V" : "";
+    if (gEntryValues)
+      for (const auto& [x, v] : *gEntryValues) k += std::to_string(x) + "=" + std::to_string(v) + ",";
+    return k + "W" + std::to_string(work);
+  }();
+  CostScope cost("linear", [&] { return key; });
+  // The same question again: the answer given before. The search runs in a process of its own and
+  // changes nothing here but what is noted below, and all that it reads is in the key (not for
+  // recursive groups, which have more). A search that the clock stopped is kept as well, as in
+  // `solveCached`: it would be stopped again (TACLeBench `fft`: 561 s of 20 searches).
+  static const bool noMemo = std::getenv("CROSSCHECK_NO_LINEAR_CACHE") != nullptr;
+  static const bool check = std::getenv("CROSSCHECK_LINEAR_CHECK") != nullptr;  // (a test: searched again and compared)
+  const bool keep = gRefitCache.depth > 0 && !noMemo && !b.rec && !gWide;
+  std::uint64_t fnv = 1469598103934665603ULL;
+  for (const char c : key) fnv = (fnv ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
+  const auto id = std::make_tuple(std::hash<std::string>{}(key), fnv, key.size());
+  const auto it = keep ? gRefitCache.linear.find(id) : gRefitCache.linear.end();
+  const bool again = it != gRefitCache.linear.end();
+  if (again && !check) {
+    none = it->second.none;
+    if (it->second.wholeLost) gWholeLost = true;
+    cost.found(it->second.r.has_value());
+    return it->second.r;
+  }
+  const bool lost = std::exchange(gWholeLost, false);
   std::optional<LSolution> r = runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown, prods); }, none, static_cast<int>(b.obs.size()));
+  if (again) {
+    const RefitCache::Linear& o = it->second;
+    auto same = [](const Pot& p, const Pot& q) { return p.k == q.k && p.es == q.es && p.po == q.po && p.lg == q.lg; };
+    if (o.none != none || o.r.has_value() != r.has_value() || o.wholeLost != gWholeLost ||
+        (r && (o.r->scale != r->scale || o.r->d != r->d || !std::equal(r->val.begin(), r->val.end(), o.r->val.begin(), o.r->val.end(), same))))
+      std::fprintf(stderr, "LINEAR CHECK FAILED: another answer to the same question\n");
+    else
+      std::fprintf(stderr, "LINEAR CHECK ok\n");
+  } else if (keep) {
+    gRefitCache.linear.emplace(id, RefitCache::Linear{r, none, gWholeLost});
+  }
+  gWholeLost = gWholeLost || lost;
   cost.found(r.has_value());
   return r;
 }

@@ -560,7 +560,10 @@ certify the network with exact numbers, not its floating-point computation; this
   out only 7 of 341 programs, so they have a small work limit. Regressions: no certificate lost, no bound higher, one lower (TPDB `Ex3.09`
   with ranges, 24,012 to 18,008), CPU 17,200 to 14,587 s and, with ranges, 23,801 to 19,560 s (17% less together; the
   roadmap's goal is a third). Slower: TPDB `nestedLoop`, 44 to 77 s, in the filter's first solve.
-  Open: the linear search (about a quarter of the searches' time) and the product programs that have an answer.
+  The linear search's answers are kept too (`solveLBounded`, 2027-01-01): of 22,346 searches on the programs without
+  ranges, 1,899 repeat one made before with the same work left, among them those of TACLeBench `fft` that the clock
+  stops after 80 s each. Every certificate, number and formula the same on the full regressions. Left: 86% of the
+  linear searches find nothing, and the product programs that have an answer.
   (4) Large functions loop by loop.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
   limited by work (`kHighsWork`, iterations times rows) and its time is not counted (`WorkLimited`): TPDB
