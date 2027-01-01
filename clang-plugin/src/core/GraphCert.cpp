@@ -1344,7 +1344,10 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
   if (r && gBest) return r;  // its bound is reached by a run: nothing lower to look for
   auto lowerThan = [](const GraphCertResult& q, const std::optional<GraphCertResult>& r0) {
     if (!r0) return true;
-    if (r0->numeric && q.numeric) return q.numeric->first < r0->numeric->first;
+    // (the same number: the lower formula inside the input ranges, test `decompose`)
+    if (r0->numeric && q.numeric)
+      return q.numeric->first < r0->numeric->first ||
+             (q.numeric->first == r0->numeric->first && lowerWithin(r0->cert, q.cert));
     bool strict = false;
     for (const long double v : {10.0L, 100.0L, 1000.0L}) {
       const std::optional<long double> a = potAt(r0->cert.bound, v), b = potAt(q.cert.bound, v);
@@ -3285,7 +3288,10 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
       lts.insert(lts.end(), fallTerms.begin(), fallTerms.end());
       lds.insert(lds.end(), fallDepths.begin(), fallDepths.end());
     }
-    static const bool loopwise = std::getenv("CROSSCHECK_NO_LOOPWISE") == nullptr;
+    // (not with copies by signs, where the other searches found lower bounds: TPDB `counterex1b`)
+    const bool split = std::any_of(preds.begin(), preds.end(), [](const auto& q) { return !q.empty(); });
+    static const bool on = std::getenv("CROSSCHECK_NO_LOOPWISE") == nullptr;
+    const bool loopwise = on && !split;
     const LoopGuardsScope guardsScope(loopwise ? &roundTerms : nullptr, loopwise ? &roundDepths : nullptr);
     auto whole = [&] {
       return synthesizeSegments(segs, static_cast<int>(L + 2), pre, &awhy, contracts, lts, testTerms, light, constTerms, elimTerms, lds, relaxed, rec);
