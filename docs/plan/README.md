@@ -562,8 +562,15 @@ certify the network with exact numbers, not its floating-point computation; this
   roadmap's goal is a third). Slower: TPDB `nestedLoop`, 44 to 77 s, in the filter's first solve.
   The linear search's answers are kept too (`solveLBounded`, 2027-01-01): of 22,346 searches on the programs without
   ranges, 1,899 repeat one made before with the same work left, among them those of TACLeBench `fft` that the clock
-  stops after 80 s each. Every certificate, number and formula the same on the full regressions. Left: 86% of the
-  linear searches find nothing, and the product programs that have an answer.
+  stops after 80 s each. Every certificate, number and formula the same on the full regressions. Set aside
+  (measured on the 26 certificate tests, 4,463 s): the same filter for the linear search. 3,639 searches are proved to
+  have no answer, 0.1 s each; the points rule out 500 of them, about 50 s, and cost 109 s. Also set aside: for a program
+  too large to build (TPDB `nestedLoop`, over 600,000 unknowns against a limit of 400,000), only the products of terms
+  that an answer at the points uses, chosen for the whole program (70 to 110 products: still too large) or slot by slot
+  with those of the next slots (10,000 to 50,000 unknowns: no solution). On eight programs, no new certificate for
+  TPDB `nestedLoop` without ranges, the `nestedLoop` of SAS 2010 or `set_color_ht` (KoAT2 and CoFloCo bound all
+  three). The certificates of simpler variants use 3 products per copy on average, at most 5, and 15 to 29 in all. Left: the product
+  programs that have an answer, the searches with unknown terms, and the large functions.
   (4) Large functions loop by loop.
 - **Clock stops of the linear search** (60 s of CPU, `kLinearSeconds`): since 2026-12-31 the main solve by HiGHS is
   limited by work (`kHighsWork`, iterations times rows) and its time is not counted (`WorkLimited`): TPDB
