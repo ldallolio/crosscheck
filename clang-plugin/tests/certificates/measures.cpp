@@ -30,3 +30,16 @@ void falls(int x, int y) {
     while (x >= 0) x = x - y;
   }
 }
+
+// Blocks of at most 8: the value of `n` is at least 1 in both branches, a fact that neither has (`n = x` where
+// `x >= 1`, and `n = 8`); without it nothing is known about `x` at the head of its loop.
+void blocks(int h, int w) {
+  for (int y = h; y > 0; y--) {
+    for (int x = w; x > 0;) {
+      int n = x < 8 ? x : 8;
+      x -= n;
+      for (int i = n; --i >= 0;)
+        ;
+    }
+  }
+}
