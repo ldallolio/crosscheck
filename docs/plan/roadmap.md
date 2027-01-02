@@ -256,6 +256,14 @@ and the removal of the older format remain the author's decisions).
    whole regressions 22,500 s to 21,750 s, and 32,800 s to 29,200 s with input ranges (one run each on a shared
    machine, where the same solver work varies by up to 30%), no certificate lost, no bound higher. It does nothing for functions
    of one loop or whose inner loops all have potentials (`collatz`, `non_linear*`): next.
+   After that change, by stage (both regressions, 44,400 s in the attempts): the template searches of Z3 over terms
+   it chooses (`free terms`) take 12,500 s and answer in about 3% of their calls, though some functions have no other
+   certificate; two free terms alone 6,300 s, 140 answers of 6,044 calls. Work limits alone do not separate them: at
+   1 s a call, 19 of 124 attempts whose two-term search answers would lose the answer. Next to try: runs of the graph
+   on growing inputs (as `core/TightRun`) before the search; where the cost grows faster than linearly and the inputs
+   have no ranges, no linear potential exists and its searches are skipped. At most about 1,500 s (functions bounded
+   with products), plus part of the 2,500 s of functions without a bound: the larger costs are elsewhere,
+   the products of the attempts that lower a bound (`products: solve`, 7,600 s after a first certificate).
    Done when: the regression run's CPU falls by a third or more with no certificate lost and no bound higher.
 2. **Generic: one engine, one format.**
    Graph certificates for the last three TACLeBench functions and five TPDB programs that need the
