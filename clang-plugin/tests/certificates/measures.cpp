@@ -62,3 +62,28 @@ void movesOuter(int n, int m, int N) {
     }
   }
 }
+
+// The second loop counts down what the first has added up: `x` has no fact at its head, and its bound
+// needs `n * y`, though no test mentions `y` (after TPDB `amir8`).
+void addsUp(int m, int n, int x, int y) {
+  while (n-- > 0) {
+    int a = x;
+    for (int i = 0; i < m; i++) { int t = a; a = t; }
+    int r = a;
+    a = y;
+    for (int i = 0; i < m; i++) { int t = a; a = t; }
+    x = r + a;
+  }
+  while (x > 0) x--;
+}
+
+// Each round halves the step of an inner loop that goes down from the middle loop's counter: the
+// limits reach the loops' counters through assignments and a division (after TPDB `realshellsort`).
+void gaps(int size) {
+  CROSSCHECK_REQUIRE(size >= 0);
+  for (int step = size / 2; step > 0; step = step / 2)
+    for (int i = 0; i < size; i++) {
+      int j = i;
+      while (j >= step) j = j - step;
+    }
+}

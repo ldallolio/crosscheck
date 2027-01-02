@@ -924,6 +924,11 @@ done
 grep -q '^ACCEPTED blocks: graph certificate' "$out/g_ms.chk" || { cat "$out/g_ms.chk"; echo "blocks: no graph certificate"; exit 1; }
 # An inner loop that moves the outer loop's counter (the search loop by loop): `movesOuter`.
 grep -q '^ACCEPTED movesOuter: graph certificate' "$out/g_ms.chk" || { cat "$out/g_ms.chk"; echo "movesOuter: no graph certificate"; exit 1; }
+# What limits a counter reaches it through assignments (`kFlowVars`), a variable without a fact where
+# its loop starts: `addsUp`, `gaps`.
+for f in addsUp gaps; do
+  grep -q "^ACCEPTED $f: graph certificate" "$out/g_ms.chk" || { cat "$out/g_ms.chk"; echo "$f: no graph certificate"; exit 1; }
+done
 
 # C that only graph certificates take (`minic::Inputs::forGraph`): ctests.cpp. Must have none: the
 # loops whose test or `continue` goes the wrong way. Must be rejected: the `break` or the `continue`

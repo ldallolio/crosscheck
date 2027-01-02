@@ -1421,6 +1421,7 @@ constexpr double kDeepMin = 2e7;            ///< below this, spent
 thread_local std::size_t gDeepTooLarge = 99;  ///< the number of multipliers found too large in this function
 constexpr std::int64_t kExactAbove = 1000000;  ///< constants for which the linear search keeps Z3
 constexpr std::size_t kPolyMults = 2;
+constexpr std::size_t kFlowVars = 16;       ///< variables followed back from the loops' counters, at most
 constexpr std::size_t kPolyMultsGraph = 3;  ///< graph certificates: a value a loop may be reset to too
 /// The largest linear program of the search with products of two terms (`refit`'s `pairs`): they
 /// matter on small nests, and larger programs took minutes (TPDB).
@@ -2870,6 +2871,30 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     for (const Lin& e : o.prem)
       for (std::size_t x = 0; x < e.sv.size(); ++x)
         if (e.sv[x] != 0) defined[o.A.slot].insert(x);
+  // ... and those assigned on every path to it: a variable that the loops change freely may have no
+  // fact at a loop's head (`x = x + r` around, then `while (x > 0) x--`: `max(0, x)` is needed there)
+  static const bool noAssigned = std::getenv("CROSSCHECK_NO_ASSIGNED") != nullptr;
+  if (!noAssigned && b.cutGuards) {
+    std::vector<std::optional<std::set<std::size_t>>> on(b.slots);  // none: not reached yet
+    on[A0] = defined[A0];
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const Ob& o : b.obs) {
+        if (!on[o.A.slot] || o.B.slot == A0) continue;
+        std::set<std::size_t> out = *on[o.A.slot];
+        out.insert(defined[o.A.slot].begin(), defined[o.A.slot].end());
+        if (o.B.sub) out.insert(o.B.x);
+        std::optional<std::set<std::size_t>>& to = on[o.B.slot];
+        if (!to) {
+          to = std::move(out), changed = true;
+        } else {
+          changed |= std::erase_if(*to, [&](std::size_t x) { return !out.count(x); }) > 0;
+        }
+      }
+    }
+    for (int q = 0; q < b.slots; ++q)
+      if (on[q]) defined[q].insert(on[q]->begin(), on[q]->end());
+  }
   // a quotient has a value where its variables have one (its facts are not at every slot)
   if (quotMode())
     for (std::set<std::size_t>& ds : defined)
@@ -6270,10 +6295,11 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
                   const Lin e{{}, unitVec(g), 0};
                   if (std::find(ms.begin(), ms.end(), e) == ms.end()) ms.push_back(e);
                 }
-          if (!ms.empty() && ms.size() <= kPolyMultsGraph) {
-            CostScope cs("loop by loop");
+          auto attempt = [&](const char* name, std::size_t degree) {
+            if (ms.empty() || ms.size() > kPolyMultsGraph) return;
+            CostScope cs(name);
             gMoreCases = true;
-            v = refit(b, A0, Bz, known, own, ms, std::min<std::size_t>(ms.size(), 2), &rwhy, false, nullptr, &vScale);
+            v = refit(b, A0, Bz, known, own, ms, degree, &rwhy, false, nullptr, &vScale);
             if (v && !provedOrRepaired(b, *v, vScale)) v.reset();
             gMoreCases = false;
             gLoopwiseFound = gLoopwiseFound || v;
@@ -6283,8 +6309,48 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
               for (const Lin& c : own) t += linString(c, {}) + "; ";
               t += "times ";
               for (const Lin& c : ms) t += linString(c, {}) + "; ";
-              std::fprintf(stderr, "LOOPWISE %s: %s\n", t.c_str(), v ? "found" : rwhy.c_str());
+              std::fprintf(stderr, "LOOPWISE %s: %s: %s\n", name, t.c_str(), v ? "found" : rwhy.c_str());
             }
+          };
+          attempt("loop by loop", std::min<std::size_t>(ms.size(), 2));
+          // Then also what reaches the loops' counters through assignments: `while (x > 0)` after
+          // `a = y; r = a; x = x + r` is limited by `y`, which no test mentions. Each variable found,
+          // with the sign it has in the counter, is a term; each input found, a multiplier.
+          if (!v && !std::getenv("CROSSCHECK_NO_FLOW_TERMS")) {
+            const std::size_t nOwn = own.size(), nMs = ms.size();
+            std::vector<std::pair<std::size_t, int>> work;
+            auto reach = [&](std::size_t x, int sign) {
+              if (std::find(work.begin(), work.end(), std::pair(x, sign)) == work.end()) work.push_back({x, sign});
+            };
+            for (const Lin& t : *gLoopGuards)
+              for (std::size_t x = 0; x < t.sv.size(); ++x)
+                if (t.sv[x] != 0) reach(x, t.sv[x] > 0 ? 1 : -1);
+            const std::size_t fromGuards = work.size();
+            for (std::size_t k = 0; k < work.size() && work.size() < kFlowVars; ++k) {
+              for (const auto& [x, a] : b.assigns)
+                if (x == work[k].first)
+                  for (std::size_t y = 0; y < a.sv.size(); ++y)
+                    if (y != x && a.sv[y] != 0) reach(y, a.sv[y] > 0 ? work[k].second : -work[k].second);
+              // (an unknown value limited by what it was: `z = x; x = ?` with `2 x <= z`, a division)
+              const auto [v0, sg] = work[k];
+              for (const auto& [z, a] : b.assigns)
+                if (z != v0 && at(a.sv, v0) == 1 &&
+                    std::any_of(b.obs.begin(), b.obs.end(), [&, z = z, v0 = v0, sg = sg](const Ob& o) {
+                      return std::any_of(o.prem.begin(), o.prem.end(), [&](const Lin& f) { return sg * at(f.sv, v0) > 0 && sg * at(f.sv, z) < 0; });
+                    }))
+                  reach(z, sg);
+            }
+            for (std::size_t k = 0; k < work.size(); ++k) {
+              const auto [x, sign] = work[k];
+              const bool written = std::any_of(b.assigns.begin(), b.assigns.end(), [&, x = x](const auto& q) { return q.first == x; });
+              if (const auto g = logOf.find(x); g != logOf.end() && !written) {
+                const Lin e{{}, unitVec(g->second), 0};
+                if (sign > 0 && std::find(ms.begin(), ms.end(), e) == ms.end()) ms.push_back(e);
+              } else if (k >= fromGuards) {
+                addO(Lin{vsmul(sign, unitVec(x)), {}, 0});
+              }
+            }
+            if (own.size() > nOwn || ms.size() > nMs || ms.size() == 1) attempt("loop by loop, through assignments", ms.size() == 1 ? 3 : 2);
           }
         }
         const bool loopwise = v.has_value();
