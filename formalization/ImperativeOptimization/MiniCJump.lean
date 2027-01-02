@@ -539,6 +539,7 @@ theorem quiet_divOf {w x : ℕ} {op : DivOp} {y : PExp} {c : ℤ} (hxG : x ∉ G
       | exact xv.smulSv _ _
       | exact xv.withConst _
       | exact hy.linComb (xv.smulSv _ _) _ _
+      | exact hy.linComb xv _ _
 
 theorem mem_foldr_vars {cs : List MCond} {c : MCond} {x : ℕ} (hc : c ∈ cs) (hx : x ∈ c.vars) :
     x ∈ cs.foldr (fun c acc => c.vars ++ acc) [] := by

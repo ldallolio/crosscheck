@@ -330,6 +330,8 @@ partial def parseMStmt (j : Json) : Except String MStmt := do
     let op ← match ← strField j "op" with
       | "div" => pure DivOp.div
       | "rem" => pure DivOp.rem
+      | "sdiv" => pure DivOp.sdiv
+      | "srem" => pure DivOp.srem
       | "and" => pure DivOp.and
       | o => throw s!"unknown operation '{o}'"
     let old ← match j.getObjVal? "old" with

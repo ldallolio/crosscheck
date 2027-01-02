@@ -135,7 +135,7 @@ gives the reason (the checker ignores it).
 
 ```
 stmt  ::= {"s":"skip"} | {"s":"assign","w":W,"x":X,"e":exp} | {"s":"cost","w":W}
-        | {"s":"div","w":W,"x":X,"op":"div"|"rem"|"and","y":exp,"c":C[,"old":T]}
+        | {"s":"div","w":W,"x":X,"op":"div"|"rem"|"and"|"sdiv"|"srem","y":exp,"c":C[,"old":T]}
         | {"s":"assignU","w":W,"x":X,"hi":H,"e":exp}  (optional "lo":L)
         | {"s":"call","f":F,"args":[{"x":X,"e":exp[,"hi":H]}...]}
         | {"s":"seq","ss":[stmt...]} | {"s":"if","w":W,"c":cond,"a":stmt,"b":stmt}
@@ -163,7 +163,10 @@ already).
 `div` is `x = y op c` for a constant `c` (a right shift by `k` is written as `div` by
 `2^k`): `x` receives an unknown value constrained by the facts of Lean `divFacts` (for
 `y >= 0`: `c*x <= y <= c*x + c - 1`, or `0 <= x <= c - 1` and `x <= y`, or `0 <= x <= c`
-and `x <= y`; for a negative `y` nothing, except `0 <= x <= c` for a mask). When `y`
+and `x <= y`; for a negative `y` nothing, except `0 <= x <= c` for a mask). `sdiv` and `srem` (2027-01-02)
+are `/` and `%` computed in a signed type, rounded towards zero: also, for a negative `y`,
+`x <= 0` and `y <= c*x <= y + c - 1`, or `1 - c <= x <= 0` and `y <= x` (Lean `tdiv_facts`,
+`tmod_facts`). When `y`
 mentions `x`, `old` names a scratch variable that first receives `y`; the exporter takes
 it from the certificate's variables after checking that it is not a variable of the
 source.

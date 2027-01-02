@@ -456,11 +456,12 @@ class MiniC:
             # The C value is one of the values mini-C allows (`divFacts`) when y >= 0;
             # for a negative y mini-C says nothing of a quotient or a remainder.
             y, c = self.exp(s["y"], st), s["c"]
-            if y < 0:
+            if y < 0 and s["op"] not in ("sdiv", "srem"):
                 raise Unknown()
             if "old" in s:
                 st[s["old"]] = y
-            st[s["x"]] = y // c if s["op"] == "div" else y % c if s["op"] == "rem" else y & c
+            q = abs(y) // c * (1 if y >= 0 else -1)  # towards zero, as C
+            st[s["x"]] = q if s["op"] in ("div", "sdiv") else y - c * q if s["op"] in ("rem", "srem") else y & c
         elif k == "seq":
             for c in s["ss"]:
                 self.stmt(c, st)

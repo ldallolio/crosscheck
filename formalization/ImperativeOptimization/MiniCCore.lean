@@ -58,9 +58,11 @@ inductive MCond where
 
 /-- The operations whose result is described by facts, not by an affine value: quotient
     and remainder by a positive constant, mask by a non-negative constant. (A right shift
-    by `k` is written as the quotient by `2^k`.) -/
+    by `k` is written as the quotient by `2^k`.) `sdiv` and `srem` are the quotient and the
+    remainder computed in a signed type, which C rounds towards zero: something is known of them
+    for a negative operand too (`tdiv_facts`). -/
 inductive DivOp where
-  | div | rem | and
+  | div | rem | and | sdiv | srem
   deriving Repr, DecidableEq
 
 /-- What a store into a variable does to a value, by the variable's type:
@@ -203,7 +205,9 @@ def linComb (a : PExp) (k : Int) (b : PExp) (cst : Int) : PExp :=
     for every `y`. For `y ≥ 0`: `c·x ≤ y ≤ c·x + c - 1` (quotient), `0 ≤ x ≤ c - 1` and
     `x ≤ y` (remainder), `0 ≤ x ≤ c` and `x ≤ y` (mask). For a negative `y` nothing is
     said of a quotient or a remainder (C rounds towards zero, and a shift of a negative
-    value is implementation-defined); a mask by `c ≥ 0` always lies in `[0, c]`. -/
+    value is implementation-defined); a mask by `c ≥ 0` always lies in `[0, c]`. For the
+    signed operations and `y < 0`: `y ≤ c·x ≤ y + c - 1` and `x ≤ 0` (quotient), `1 - c ≤ x ≤ 0`
+    and `y ≤ x` (remainder). -/
 def divFacts (op : DivOp) (x : Nat) (y : PExp) (c : Int) : List PExp × List PExp :=
   let xv : PExp := ⟨unit x, 0⟩
   match op with
@@ -211,6 +215,10 @@ def divFacts (op : DivOp) (x : Nat) (y : PExp) (c : Int) : List PExp × List PEx
   | .rem => ([⟨vsmul (-1) xv.sv, 0⟩, ⟨xv.sv, -(c - 1)⟩, linComb xv 1 y 0], [])
   | .and => ([⟨vsmul (-1) xv.sv, 0⟩, ⟨xv.sv, -c⟩, linComb xv 1 y 0],
              [⟨vsmul (-1) xv.sv, 0⟩, ⟨xv.sv, -c⟩])
+  | .sdiv => ([linComb xv c y 0, linComb y 1 ⟨vsmul c xv.sv, 0⟩ (-(c - 1))],
+              [⟨xv.sv, 0⟩, linComb y 1 ⟨vsmul c xv.sv, 0⟩ 0, linComb xv c y (-(c - 1))])
+  | .srem => ([⟨vsmul (-1) xv.sv, 0⟩, ⟨xv.sv, -(c - 1)⟩, linComb xv 1 y 0],
+              [⟨xv.sv, 0⟩, ⟨vsmul (-1) xv.sv, -(c - 1)⟩, linComb y 1 xv 0])
 
 /-- `x := ?` such that the constraints `cs` hold (no constraint: any value). -/
 def storeOf (w x : Nat) (cs : List PExp) : ACmd :=

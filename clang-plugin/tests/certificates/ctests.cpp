@@ -58,6 +58,19 @@ void countsDown(int n) {
   }
 }
 
+// a signed quotient of a negative number is at most 0 (Lean `DivOp.sdiv`), its remainder too
+void halfOf(int n) {
+  int h = n / 2, r = n % 3;
+  while (h > 0) h--;
+  while (r > 0) r--;
+}
+
+// none in n: computed in an unsigned type, the half of a negative number is large
+void rejectedUnsignedHalf(int n) {
+  int h = (int)((unsigned)n / 2u);
+  while (h > 0) h--;
+}
+
 // no bound: the update is in the test, but goes the wrong way
 void rejectedUp(int n) {
   int c = n;

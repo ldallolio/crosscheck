@@ -683,6 +683,52 @@ theorem assumeCmd_unstated : validate [] (assumeCmd 10) (.assign 1 3 (.var 2)) =
 /-- An assumption that is not a conjunction of affine comparisons has no meaning in mini-C. -/
 theorem assume_other : lower (.assume [.other]) = none := by decide
 
+/-- The facts of `divFacts` for `sdiv` are true of the quotient that C computes in a signed type,
+    which rounds towards zero (`Int.tdiv`). -/
+theorem tdiv_facts {y c : ℤ} (hc : 1 ≤ c) :
+    (0 ≤ y → c * y.tdiv c ≤ y ∧ y ≤ c * y.tdiv c + (c - 1)) ∧
+    (y < 0 → y.tdiv c ≤ 0 ∧ y ≤ c * y.tdiv c ∧ c * y.tdiv c ≤ y + (c - 1)) := by
+  constructor
+  · intro hy
+    rw [Int.tdiv_eq_ediv_of_nonneg hy]
+    have h1 := Int.emod_nonneg y (show c ≠ 0 by omega)
+    have h2 := Int.emod_lt_of_pos y (show 0 < c by omega)
+    have h3 := Int.emod_add_mul_ediv y c
+    constructor <;> linarith
+  · intro hy
+    have h0 : y.tdiv c = -((-y) / c) := by
+      rw [← Int.tdiv_eq_ediv_of_nonneg (show 0 ≤ -y by omega), Int.neg_tdiv, neg_neg]
+    have h1 := Int.emod_nonneg (-y) (show c ≠ 0 by omega)
+    have h2 := Int.emod_lt_of_pos (-y) (show 0 < c by omega)
+    have h3 := Int.emod_add_mul_ediv (-y) c
+    have h4 := Int.ediv_nonneg (show 0 ≤ -y by omega) (show 0 ≤ c by omega)
+    rw [h0, mul_neg]
+    refine ⟨by linarith, by linarith, by linarith⟩
+
+/-- The same for `srem` and the remainder (`Int.tmod`), whose sign is that of `y`. -/
+theorem tmod_facts {y c : ℤ} (hc : 1 ≤ c) :
+    (0 ≤ y → 0 ≤ y.tmod c ∧ y.tmod c ≤ c - 1 ∧ y.tmod c ≤ y) ∧
+    (y < 0 → y.tmod c ≤ 0 ∧ 1 - c ≤ y.tmod c ∧ y ≤ y.tmod c) := by
+  have h := Int.tmod_add_mul_tdiv y c
+  obtain ⟨hp, hn⟩ := tdiv_facts (y := y) hc
+  constructor
+  · intro hy
+    obtain ⟨h1, h2⟩ := hp hy
+    have h3 : 0 ≤ y.tdiv c := by
+      rw [Int.tdiv_eq_ediv_of_nonneg hy]; exact Int.ediv_nonneg hy (by omega)
+    have h4 : 0 ≤ c * y.tdiv c := mul_nonneg (by omega) h3
+    refine ⟨by linarith, by linarith, by linarith⟩
+  · intro hy
+    obtain ⟨h1, h2, h3⟩ := hn hy
+    have h4 : c * y.tdiv c ≤ 0 := mul_nonpos_of_nonneg_of_nonpos (by omega) h1
+    refine ⟨by linarith, by linarith, by linarith⟩
+
+/-- `x₃ = x₂ / 2` for a negative `x₂` is at most 0, and not below `x₂`; the operation `div`, of an
+    unsigned computation or a shift, says nothing there. -/
+theorem sdiv_facts_used :
+    (divFacts .sdiv 3 ⟨unit 2, 0⟩ 2).2 = [⟨[0, 0, 0, 1], 0⟩, ⟨[0, 0, 1, -2], 0⟩, ⟨[0, 0, -1, 2], -1⟩] ∧
+    (divFacts .div 3 ⟨unit 2, 0⟩ 2).2 = [] := by decide
+
 /-- The body of function 0 of a certificate file: `x₂ = 0`, then a statement that costs. -/
 def calleeBody : ACmd := .seq (.assign 1 2 ⟨[], 0⟩) [] noSB noSB (.havoc 1 costVar)
 

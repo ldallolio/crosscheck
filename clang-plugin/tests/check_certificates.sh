@@ -935,7 +935,7 @@ done
 # of the source exchanged for the other, a skipped call's cost left out of the bound.
 graph_done ct
 "$checker" "$out/g_ct.json" >"$out/g_ct.chk" || { cat "$out/g_ct.chk"; echo "a graph certificate of ctests.cpp rejected"; exit 1; }
-for f in doBreak doContinue skippedOr skippedElse countsDown; do
+for f in doBreak doContinue skippedOr skippedElse countsDown halfOf; do
   grep -q "^ACCEPTED $f: graph certificate" "$out/g_ct.chk" || { cat "$out/g_ct.chk"; echo "$f: no graph certificate"; exit 1; }
 done
 if grep -q '^ACCEPTED rejected' "$out/g_ct.chk"; then cat "$out/g_ct.chk"; echo "a loop without a bound in ctests.cpp got one"; exit 1; fi

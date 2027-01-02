@@ -57,6 +57,9 @@ std::optional<std::pair<std::int64_t, std::int64_t>> narrowRange(clang::QualType
 /// Whether the result of `y op c` (`op` in `/`, `>>`, `%`, `&`) that the facts of a division describe is a value
 /// of the narrow type `xt`: a mask or a remainder below its largest value, or a quotient of a `y` whose own
 /// type is small enough (before the promotions).
+/// Whether `x = y OP c` (`/` or `%`) is computed in a signed type whose values `x` keeps: then a negative
+/// `y` counts as it is, and the result is rounded towards zero (Lean `DivOp.sdiv`, `DivOp.srem`).
+bool signedDivision(clang::BinaryOperatorKind op, clang::QualType rt, clang::QualType xt, const clang::ASTContext& ctx);
 bool resultFits(clang::BinaryOperatorKind op, const clang::Expr* y, std::int64_t c, clang::QualType xt,
                 const clang::ASTContext& ctx);
 

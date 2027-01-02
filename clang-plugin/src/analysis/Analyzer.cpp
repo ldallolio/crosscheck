@@ -1524,7 +1524,7 @@ class Analyzer {
   bool certTestList(CertCtx& cc, const Expr* e, std::vector<cert::PExp>& out, bool& nondet,
                     std::optional<cert::PExp>* ne = nullptr);
   std::optional<CertPiece> certStoreDivisionOf(CertCtx& cc, std::uint64_t w, std::size_t x, const cert::PExp& y,
-                                               BinaryOperatorKind op, std::int64_t cv, const cert::Assn& pre);
+                                               BinaryOperatorKind op, std::int64_t cv, const cert::Assn& pre, bool isSigned);
   /// With `minic`: the lowering of code that is not reached (to go inside a dead node),
   /// or null; a failure there is not a failure of the certificate.
   cert::NodeP deadCode(CertCtx& cc, const std::function<std::optional<CertPiece>()>& lower);
@@ -6003,6 +6003,7 @@ std::optional<Analyzer::CertPiece> Analyzer::certStoreDivision(
     return std::nullopt;
   if (op == BO_Shr && *cv >= 62) return std::nullopt;
   if ((op == BO_Div || op == BO_Rem) && *cv <= 0) return std::nullopt;
+  const bool isSigned = minic::signedDivision(op, rt, xt, ctx_);
   trimP(*y);
   // `x = x >> k`, `x /= c`: the facts relate the new x to the old value, which is first
   // copied into a fresh variable (the facts would otherwise mention the new x twice).
@@ -6020,16 +6021,16 @@ std::optional<Analyzer::CertPiece> Analyzer::certStoreDivision(
     std::optional<CertPiece> cp = certAssign(cc, 0, old, *y, pre);
     if (!cp) return std::nullopt;
     PExp yo{cert::unitVec(old), 0};
-    std::optional<CertPiece> rest = certStoreDivisionOf(cc, w, x, yo, op, *cv, cp->post);
+    std::optional<CertPiece> rest = certStoreDivisionOf(cc, w, x, yo, op, *cv, cp->post, isSigned);
     if (!rest) return std::nullopt;
     return seqPiece(*cp, *rest);
   }
-  return certStoreDivisionOf(cc, w, x, *y, op, *cv, pre);
+  return certStoreDivisionOf(cc, w, x, *y, op, *cv, pre, isSigned);
 }
 
 std::optional<Analyzer::CertPiece> Analyzer::certStoreDivisionOf(CertCtx& cc, std::uint64_t w, std::size_t x,
                                                                 const cert::PExp& y0, BinaryOperatorKind op,
-                                                                std::int64_t cv, const cert::Assn& pre) {
+                                                                std::int64_t cv, const cert::Assn& pre, bool isSigned) {
   std::optional<PExp> y = y0;
   std::int64_t c = cv;
   if (op == BO_Shr) c = std::int64_t{1} << c;
@@ -6039,11 +6040,13 @@ std::optional<Analyzer::CertPiece> Analyzer::certStoreDivisionOf(CertCtx& cc, st
     trimP(r);
     return r;
   };
-  std::vector<PExp> csPos, csAny;  // facts for y >= 0, and facts for every y
+  std::vector<PExp> csPos, csAny;  // facts for y >= 0, and for the other y (Lean `divFacts`)
   if (op == BO_Div || op == BO_Shr) {
     csPos = {lin(xv, c, *y, 0), lin(*y, 1, PExp{cert::vsmul(c, xv.sv), 0}, -(c - 1))};
+    if (isSigned) csAny = {xv, lin(*y, 1, PExp{cert::vsmul(c, xv.sv), 0}, 0), lin(xv, c, *y, -(c - 1))};
   } else if (op == BO_Rem) {
     csPos = {PExp{cert::vsmul(-1, xv.sv), 0}, PExp{xv.sv, -(c - 1)}, lin(xv, 1, *y, 0)};
+    if (isSigned) csAny = {xv, PExp{cert::vsmul(-1, xv.sv), -(c - 1)}, lin(*y, 1, xv, 0)};
   } else {  // x & c, c >= 0: 0 <= x <= c always, and x <= y for y >= 0
     csAny = {PExp{cert::vsmul(-1, xv.sv), 0}, PExp{xv.sv, -c}};
     csPos = csAny;

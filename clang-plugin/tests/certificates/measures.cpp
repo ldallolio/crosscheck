@@ -80,7 +80,6 @@ void addsUp(int m, int n, int x, int y) {
 // Each round halves the step of an inner loop that goes down from the middle loop's counter: the
 // limits reach the loops' counters through assignments and a division (after TPDB `realshellsort`).
 void gaps(int size) {
-  CROSSCHECK_REQUIRE(size >= 0);
   for (int step = size / 2; step > 0; step = step / 2)
     for (int i = 0; i < size; i++) {
       int j = i;

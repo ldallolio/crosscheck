@@ -677,8 +677,9 @@ class Exporter {
   ///   value (`preserves(rt, xt)`): the facts are about the result, not about a converted
   ///   value;
   /// - the operand `y` is a value the fragment gives exactly (`exp`), else `x` is unknown.
-  /// The facts for a quotient or a remainder are stated for `y >= 0` only, so conversions
-  /// of a negative `y` to an unsigned computation type do not matter.
+  /// The facts of `div` and `rem` are stated for `y >= 0` only, so conversions of a negative `y`
+  /// to an unsigned computation type do not matter; `sdiv` and `srem`, whose facts are for every `y`,
+  /// are for a signed computation (`signedDivision`).
   std::optional<std::string> divStore(std::uint64_t w, std::size_t x, QualType xt, const Expr* y,
                                       BinaryOperatorKind op, const Expr* rhs, QualType rt) const {
     std::optional<std::int64_t> c = constant(rhs);
@@ -700,6 +701,7 @@ class Exporter {
       case BO_And: name = "and"; break;
       default: return std::nullopt;
     }
+    if (signedDivision(op, rt, xt, ctx_)) name = op == BO_Div ? "sdiv" : "srem";
     std::string ys = exp(y);
     if (ys.find("\"other\"") != std::string::npos)
       return narrowRange(xt, ctx_) ? assignN(w, x, xt, other()) : assign(w, x, other());
@@ -1961,6 +1963,10 @@ std::optional<std::pair<std::int64_t, std::int64_t>> narrowRange(QualType t, con
   }
 }
 
+bool signedDivision(BinaryOperatorKind op, QualType rt, QualType xt, const ASTContext& ctx) {
+  auto sgn = [](QualType t) { return t->isSignedIntegerType() && !t->isBooleanType(); };
+  return (op == BO_Div || op == BO_Rem) && sgn(rt) && sgn(xt) && ctx.getIntWidth(rt) <= ctx.getIntWidth(xt);
+}
 bool resultFits(BinaryOperatorKind op, const Expr* y, std::int64_t c, QualType xt, const ASTContext& ctx) {
   const auto r = narrowRange(xt, ctx);
   if (!r || c < 0) return false;

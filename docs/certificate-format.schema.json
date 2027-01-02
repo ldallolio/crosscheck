@@ -1619,7 +1619,9 @@
         "enum": [
          "div",
          "rem",
-         "and"
+         "and",
+         "sdiv",
+         "srem"
         ]
        },
        "y": {

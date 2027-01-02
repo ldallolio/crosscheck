@@ -157,7 +157,7 @@ struct MStmt {
   std::uint64_t w = 0;
   std::size_t x = 0, f = 0, arr = 0;
   MExpP e;
-  int op = 0;  // DivStore: 0 div, 1 rem, 2 and
+  int op = 0;  // DivStore: 0 div, 1 rem, 2 and, 3 sdiv, 4 srem
   std::int64_t c = 0, hi = 0;
   std::optional<std::int64_t> lo;  // AssignU: the least value of a type narrower than `int`
   std::optional<std::size_t> old;
@@ -284,7 +284,7 @@ struct Parse {
     else if (s == "div") {
       m->k = MStmt::DivStore;
       const std::string op = str(j, "op");
-      m->op = op == "div" ? 0 : op == "rem" ? 1 : op == "and" ? 2 : (ok = false, 0);
+      m->op = op == "div" ? 0 : op == "rem" ? 1 : op == "and" ? 2 : op == "sdiv" ? 3 : op == "srem" ? 4 : (ok = false, 0);
       if (const J* o = j.get("old")) {
         if (o->t != J::Num || o->n < 0) ok = false;
         m->old = static_cast<std::size_t>(o->n);
@@ -467,12 +467,15 @@ thread_local std::vector<std::tuple<std::size_t, std::size_t, std::int64_t>> gDi
 NodeP divOf(std::uint64_t w, std::size_t x, int op, const PExp& y, std::int64_t c) {
   const PExp xv = unitE(x);
   std::vector<PExp> f1, f2;
-  if (op == 0) f1 = {linComb(xv, c, y, 0), linComb(y, 1, PExp{vsmul(c, xv.sv), 0}, -(c - 1))};
-  else if (op == 1) f1 = {PExp{vsmul(-1, xv.sv), 0}, PExp{xv.sv, -(c - 1)}, linComb(xv, 1, y, 0)};
+  if (op == 0 || op == 3) f1 = {linComb(xv, c, y, 0), linComb(y, 1, PExp{vsmul(c, xv.sv), 0}, -(c - 1))};
+  else if (op == 1 || op == 4) f1 = {PExp{vsmul(-1, xv.sv), 0}, PExp{xv.sv, -(c - 1)}, linComb(xv, 1, y, 0)};
   else {
     f1 = {PExp{vsmul(-1, xv.sv), 0}, PExp{xv.sv, -c}, linComb(xv, 1, y, 0)};
     f2 = {PExp{vsmul(-1, xv.sv), 0}, PExp{xv.sv, -c}};
   }
+  // (computed in a signed type: a negative operand too, rounded towards zero)
+  if (op == 3) f2 = {PExp{xv.sv, 0}, linComb(y, 1, PExp{vsmul(c, xv.sv), 0}, 0), linComb(xv, c, y, -(c - 1))};
+  if (op == 4) f2 = {PExp{xv.sv, 0}, PExp{vsmul(-1, xv.sv), -(c - 1)}, linComb(y, 1, xv, 0)};
   return nIte(0, PExp{vsmul(-1, y.sv), -y.c}, storeOf(w, x, f1), storeOf(w, x, f2));
 }
 
@@ -528,7 +531,7 @@ NodeP lower(const MStmt* s, std::string& why) {
       }
       const std::size_t t = *s->old;
       if (t == s->x || t == kChoiceVar || t == kCostVar) return why = "a division outside the fragment", nullptr;
-      if (s->op == 0 && s->c >= 2) gDivs.push_back({s->x, t, s->c});
+      if ((s->op == 0 || s->op == 3) && s->c >= 2) gDivs.push_back({s->x, t, s->c});
       return nSeq(nAssign(0, t, *a), divOf(s->w, s->x, s->op, unitE(t), s->c));
     }
     case MStmt::Cost: return nHavoc(s->w, kCostVar);
