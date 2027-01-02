@@ -196,6 +196,16 @@ struct LinearOnlyScope {
   LinearOnlyScope& operator=(const LinearOnlyScope&) = delete;
   bool was;
 };
+/// A last attempt of a graph certificate, when the others found none: terms over every variable assigned on all
+/// paths to a slot (not only those with a fact there), and the variables that reach the loops' counters
+/// through assignments and divisions. Not before: a product found first kept a linear bound from
+/// being found (test `onePhase`).
+struct LateTermsScope {
+  LateTermsScope();
+  ~LateTermsScope();
+  LateTermsScope(const LateTermsScope&) = delete;
+  LateTermsScope& operator=(const LateTermsScope&) = delete;
+};
 /// Graph certificates: the guards of the loops (`guards`, each `limit - counter`, with the number of
 /// loops around its own, `depths`) for a small first search for products, loop by loop.
 struct LoopGuardsScope {

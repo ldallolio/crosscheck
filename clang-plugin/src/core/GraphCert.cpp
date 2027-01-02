@@ -1214,6 +1214,7 @@ thread_local bool gMoreCands = false, gCandsCut = false;
 // quotients (`stride`, below): in the retry for loops that step by a variable amount only (`gStride`),
 // when there is one (`gHasStride`)
 thread_local bool gStride = false, gHasStride = false;
+thread_local bool gLate = false;  ///< the attempt with `LateTermsScope`
 // (the only such loops step by a constant)
 thread_local bool gConstStride = false;
 constexpr std::size_t kStrideCells = 14;  ///< the quotients of a function
@@ -1388,6 +1389,25 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                      static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC, static_cast<double>(t0 - start) / CLOCKS_PER_SEC);
       if (lower) r = std::move(q);
     }
+  }
+  // nothing found: once more with terms that the searches above do not offer (`LateTermsScope`), the first
+  // attempt only
+  if (!r && !rec && gHasLoop && !onlyS && !onlyD && !std::getenv("CROSSCHECK_NO_LATE_TERMS")) {
+    const std::clock_t t0 = std::clock();
+    const bool stride = gHasStride, constant = gConstStride, deep = gHasDeep, four = gFourDeep;
+    std::string whyL;
+    {
+      const LateTermsScope terms;
+      RefitCacheScope refitCache;
+      gLate = true;
+      r = graphCertificateOnce(jsource, pre, hints, contracts, &whyL, arrays, rec);
+      gLate = false;
+    }
+    gHasStride = stride, gConstStride = constant, gHasDeep = deep, gFourDeep = four;
+    if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+      std::fprintf(stderr, "[graph] with terms over every assigned variable: %s; %.0f s CPU (the search before: %.0f s)\n",
+                   r ? "found" : whyL.c_str(), static_cast<double>(std::clock() - t0) / CLOCKS_PER_SEC,
+                   static_cast<double>(t0 - start) / CLOCKS_PER_SEC);
   }
   auto retryUnder = [&](bool& mode, const char* name, const Assn& from, double limit) {
     std::string whyS;
@@ -4562,7 +4582,7 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
   // (the second attempt light throughout: it is for loops whose invariant the first one missed)
   if (auto r = attempt(none, w0, withPairs != 0)) return withMeasures(withLogProducts(withMaxima(withLargePairs(withLinear(withVariableFalls(refine(std::move(*r))))))));
   // the retry with size terms: the first attempt only (on functions that fail, the later ones cost)
-  if (gSizeTerms) return fail(w0);
+  if (gSizeTerms || gLate) return fail(w0);
   if (pairsUseless) break;
   std::vector<std::pair<std::size_t, PExp>> splits;  // component, predicate
   for (const GEdgeC& e : gb.es) {

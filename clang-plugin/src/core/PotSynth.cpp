@@ -843,6 +843,7 @@ thread_local bool gLargeNest = false;            ///< graph: `NestShapesScope` s
 thread_local bool gLinearOnly = false;            ///< graph: the linear searches only
 thread_local bool gPreferFractions = false;      ///< `FractionsScope`
 thread_local bool gWholeLost = false;             ///< `wholeLost`
+thread_local bool gLateTerms = false;  ///< `LateTermsScope`
 thread_local const std::vector<Lin>* gLoopGuards = nullptr;  ///< `LoopGuardsScope`
 thread_local const std::vector<int>* gLoopGuardDepths = nullptr;
 thread_local bool gLoopwiseFound = false;  ///< the search loop by loop found potentials since `loopwiseReset`
@@ -2874,7 +2875,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // ... and those assigned on every path to it: a variable that the loops change freely may have no
   // fact at a loop's head (`x = x + r` around, then `while (x > 0) x--`: `max(0, x)` is needed there)
   static const bool noAssigned = std::getenv("CROSSCHECK_NO_ASSIGNED") != nullptr;
-  if (!noAssigned && b.cutGuards) {
+  if (!noAssigned && gLateTerms && b.cutGuards) {
     std::vector<std::optional<std::set<std::size_t>>> on(b.slots);  // none: not reached yet
     on[A0] = defined[A0];
     for (bool changed = true; changed;) {
@@ -6316,7 +6317,7 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
           // Then also what reaches the loops' counters through assignments: `while (x > 0)` after
           // `a = y; r = a; x = x + r` is limited by `y`, which no test mentions. Each variable found,
           // with the sign it has in the counter, is a term; each input found, a multiplier.
-          if (!v && !std::getenv("CROSSCHECK_NO_FLOW_TERMS")) {
+          if (!v && gLateTerms && !std::getenv("CROSSCHECK_NO_FLOW_TERMS")) {
             const std::size_t nOwn = own.size(), nMs = ms.size();
             std::vector<std::pair<std::size_t, int>> work;
             auto reach = [&](std::size_t x, int sign) {
@@ -6350,7 +6351,11 @@ static std::optional<PotResult> synthImpl(const std::vector<SegC>& segs, int nsl
                 addO(Lin{vsmul(sign, unitVec(x)), {}, 0});
               }
             }
-            if (own.size() > nOwn || ms.size() > nMs || ms.size() == 1) attempt("loop by loop, through assignments", ms.size() == 1 ? 3 : 2);
+            if (own.size() > nOwn || ms.size() > nMs || ms.size() == 1) {
+              // (several factors: one at a time first, a much smaller program)
+              if (ms.size() > 1) attempt("loop by loop, through assignments", 1);
+              if (!v) attempt("loop by loop, through assignments", ms.size() == 1 ? 3 : 2);
+            }
           }
         }
         const bool loopwise = v.has_value();
@@ -6864,6 +6869,8 @@ LoopGuardsScope::LoopGuardsScope(const std::vector<Lin>* g, const std::vector<in
 }
 void loopwiseReset() { gLoopwiseFound = false; }
 bool loopwiseFound() { return gLoopwiseFound; }
+LateTermsScope::LateTermsScope() { gLateTerms = true; }
+LateTermsScope::~LateTermsScope() { gLateTerms = false; }
 LoopGuardsScope::~LoopGuardsScope() { gLoopGuards = oldG, gLoopGuardDepths = oldD; }
 LinearOnlyScope::LinearOnlyScope() : was(gLinearScope) { gLinearScope = true; }
 LinearOnlyScope::~LinearOnlyScope() { gLinearScope = was; }
