@@ -1582,31 +1582,8 @@ std::shared_ptr<const CaseTreeC> withPremises(const std::shared_ptr<const CaseTr
   return again(*t);
 }
 
-std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
-                                                 std::string* why) {
-  const CostScope cost("proofs", [&] {
-    std::string k = std::to_string(w) + (gEqProducts ? "e" : "") + (gPremProducts ? "p" : "") + (gMoreCases ? "m" : "");
-    std::function<void(const Lin&)> lin = [&](const Lin& e) {
-      auto vec = [&](const Vec& v) {
-        std::size_t n = v.size();
-        while (n > 0 && v[n - 1] == 0) --n;
-        for (std::size_t i = 0; i < n; ++i) k += ' ' + std::to_string(v[i]);
-        k += ';';
-      };
-      vec(e.sv), vec(e.lv), k += std::to_string(e.c) + (e.fn == Lin::Max ? "" : "f" + std::to_string(int(e.fn)) + "b" + std::to_string(e.base));
-      for (const Lin& f : e.alts) k += '|', lin(f);
-      k += '/';
-    };
-    for (const Lin& e : prem) lin(e);
-    for (const PPotC* p : {&B, &A}) {
-      k += "P" + std::to_string(p->k);
-      for (const auto& t : p->ts) {
-        k += "*" + std::to_string(t.first);
-        for (const Lin& f : t.second) lin(f);
-      }
-    }
-    return k;
-  });
+static std::shared_ptr<const CaseTreeC> proofOf(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
+                                                std::string* why) {
   const FnVarScope fnVars(fnVar0(prem, B, A));
   Ctx cx{prem, w, B, A, {}, {}, {}, {}, 0, {}, {}};
   setAtoms(cx);
@@ -1658,6 +1635,56 @@ std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t
     }
   }
   return t;
+}
+
+/// The proofs searched, found or not, by all that the search reads: the same comparisons come back in every
+/// attempt (1.0 of 1.35 million in two runs over TPDB). Not with cells, whose meaning is not in the key.
+struct ProofC {
+  std::shared_ptr<const CaseTreeC> t;
+  std::string why;
+};
+constexpr std::size_t kProofsKept = 100000;
+thread_local std::unordered_map<std::string, ProofC> gProofs;
+
+std::shared_ptr<const CaseTreeC> polyCertificate(const Assn& prem, std::uint64_t w, const PPotC& B, const PPotC& A,
+                                                 std::string* why) {
+  const std::string key = [&] {
+    std::string k = std::to_string(w) + (gEqProducts ? "e" : "") + (gPremProducts ? "p" : "") + (gMoreCases ? "m" : "") + (gWide ? "w" : "");
+    std::function<void(const Lin&)> lin = [&](const Lin& e) {
+      auto vec = [&](const Vec& v) {
+        for (std::int64_t c : v) k += ' ' + std::to_string(c);
+        k += ';';
+      };
+      vec(e.sv), vec(e.lv), k += std::to_string(e.c) + (e.fn == Lin::Max ? "" : "f" + std::to_string(int(e.fn)) + "b" + std::to_string(e.base));
+      for (const Lin& f : e.alts) k += '|', lin(f);
+      k += '/';
+    };
+    for (const Lin& e : prem) lin(e);
+    for (const PPotC* p : {&B, &A}) {
+      k += "P" + std::to_string(p->k);
+      for (const auto& t : p->ts) {
+        k += "*" + std::to_string(t.first);
+        for (const Lin& f : t.second) lin(f);
+      }
+    }
+    return k;
+  }();
+  const CostScope cost("proofs", [&] { return key; });
+  static const bool noCache = std::getenv("CROSSCHECK_NO_PROOF_CACHE") != nullptr;
+  const ArraysC* ac = currentArrays();
+  const bool keep = !noCache && (!ac || ac->empty());
+  if (const auto it = keep ? gProofs.find(key) : gProofs.end(); it != gProofs.end()) {
+    if (!it->second.t && why) *why = it->second.why;
+    return it->second.t;
+  }
+  ProofC p;
+  p.t = proofOf(prem, w, B, A, &p.why);
+  if (!p.t && why) *why = p.why;
+  if (keep) {
+    if (gProofs.size() >= kProofsKept) gProofs.clear();
+    gProofs.emplace(key, p);
+  }
+  return p.t;
 }
 
 /// The conditions of a comparison (`polyConstraints`), each `= 0`, over numbered unknowns: first those of

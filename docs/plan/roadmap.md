@@ -264,6 +264,12 @@ and the removal of the older format remain the author's decisions).
    have no ranges, no linear potential exists and its searches are skipped. At most about 1,500 s (functions bounded
    with products), plus part of the 2,500 s of functions without a bound: the larger costs are elsewhere,
    the products of the attempts that lower a bound (`products: solve`, 7,600 s after a first certificate).
+   Questions asked again took 2,655 s: proofs (1.0 of 1.35 million), programs already found without a solution and
+   linear searches stopped by the clock in the retry of deep nests are now reused (`gProofs`, `RaySeen::program`,
+   `RefitCache::Linear::stopped`), the reused ones charged to the limits by work as before. Set aside: the linear
+   searches' comparisons at sample points first, as for products. On the 60 programs with the most fruitless linear
+   searches it skipped 476 s of 4,340 s, wrongly never, and cost more: within a bounded range a steep enough line
+   always fits.
    Done when: the regression run's CPU falls by a third or more with no certificate lost and no bound higher.
 2. **Generic: one engine, one format.**
    Graph certificates for the last three TACLeBench functions and five TPDB programs that need the

@@ -1616,6 +1616,8 @@ thread_local std::map<std::string, std::vector<std::vector<double>>> gSamplePoin
 /// proof (multipliers of the rows) once it came twice.
 struct RaySeen {
   int infeasible = 0;
+  std::uint64_t program = 0;  ///< the last of them (`BigLp::programKey`): the same again has none either
+  long iters = 0;  ///< ... and what its solve used, charged again to the limits by work when it is reused
   std::vector<double> ray;
 };
 thread_local std::map<std::uint64_t, RaySeen> gRays;
@@ -1984,6 +1986,7 @@ struct RefitCache {
   struct Linear {
     std::optional<LSolution> r;
     bool none, wholeLost;
+    bool stopped = false;  ///< by the clock (`gWideStops` counts them, also when the answer is reused)
   };
   std::map<std::tuple<std::size_t, std::uint64_t, std::size_t>, Linear> linear;
   void clear() { built.clear(), solved.clear(), nonzeros = 0; }
@@ -3161,7 +3164,16 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   // bound, `RecCtxC::cap`): the proof that it had no solution, if it still holds (`refutedBy`)
   static const bool noRays = std::getenv("CROSSCHECK_NO_RAYS") != nullptr;
   if (gRays.size() > 2000) gRays.clear();
-  const std::uint64_t mkey = noRays ? 0 : lp.matrixKey();
+  const std::uint64_t mkey = noRays ? 0 : lp.matrixKey(), pkey = noRays ? 0 : lp.programKey();  // (no costs yet)
+  if (!noRays)
+    if (auto it = gRays.find(mkey); it != gRays.end() && it->second.infeasible > 0 && it->second.program == pkey) {
+      // (else a retry limited by work goes on searching with what it saves: TACLeBench `minver`, 136 s to 304 s)
+      if (lp.nonzeros() < kRefitCacheMinNonzeros) chargeWide(lp, BigLp::Result::Infeasible, it->second.iters, it->second.iters);
+      if (gRefitWorkLeft >= 0)
+        gRefitWorkLeft = std::max(0.0, gRefitWorkLeft - static_cast<double>(it->second.iters) * static_cast<double>(lp.vars()));
+      if (why) *why = "no polynomial potentials of these shapes";
+      return std::nullopt;
+    }
   if (!noRays)
     if (auto it = gRays.find(mkey); it != gRays.end() && !it->second.ray.empty() && lp.refutedBy(it->second.ray)) {
       if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
@@ -3434,6 +3446,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
   }
   if (res == BigLp::Result::Infeasible && !noRays) {
     RaySeen& r = gRays[mkey];
+    r.program = pkey, r.iters = iters;
     if (++r.infeasible == 2 && !lp.farkasRay(iterLimit, kRefitSeconds, r.ray)) r.ray.clear();
   }
   if (res == BigLp::Result::Unknown && bigNest && nestUsed) {  // again without the products of summed loop counts
@@ -5475,7 +5488,7 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
   // `solveCached`: it would be stopped again (TACLeBench `fft`: 561 s of 20 searches).
   static const bool noMemo = std::getenv("CROSSCHECK_NO_LINEAR_CACHE") != nullptr;
   static const bool check = std::getenv("CROSSCHECK_LINEAR_CHECK") != nullptr;  // (a test: searched again and compared)
-  const bool keep = gRefitCache.depth > 0 && !noMemo && !b.rec && !gWide;
+  const bool keep = gRefitCache.depth > 0 && !noMemo && !b.rec;
   std::uint64_t fnv = 1469598103934665603ULL;
   for (const char c : key) fnv = (fnv ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
   const auto id = std::make_tuple(std::hash<std::string>{}(key), fnv, key.size());
@@ -5483,11 +5496,15 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
   const bool again = it != gRefitCache.linear.end();
   if (again && !check) {
     none = it->second.none;
+    if (gWide && gWideStops <= 0) return none = false, std::nullopt;  // (as `runBounded`)
+    if (it->second.stopped) --gWideStops;
     if (it->second.wholeLost) gWholeLost = true;
     cost.found(it->second.r.has_value());
     return it->second.r;
   }
   const bool lost = std::exchange(gWholeLost, false);
+  const int stops = gWideStops;
+  const bool given = gWide && gWideStops <= 0;  // (not searched at all)
   std::optional<LSolution> r = runBounded([&](bool& shown) { return solveL(b, A0, Bz, R, base, known, work, shown, prods); }, none, static_cast<int>(b.obs.size()));
   if (again) {
     const RefitCache::Linear& o = it->second;
@@ -5497,8 +5514,8 @@ std::optional<LSolution> solveLBounded(const Builder& b, int A0, int Bz, std::si
       std::fprintf(stderr, "LINEAR CHECK FAILED: another answer to the same question\n");
     else
       std::fprintf(stderr, "LINEAR CHECK ok\n");
-  } else if (keep) {
-    gRefitCache.linear.emplace(id, RefitCache::Linear{r, none, gWholeLost});
+  } else if (keep && !given) {
+    gRefitCache.linear.emplace(id, RefitCache::Linear{r, none, gWholeLost, gWideStops < stops});
   }
   gWholeLost = gWholeLost || lost;
   cost.found(r.has_value());
