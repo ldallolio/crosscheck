@@ -813,6 +813,7 @@ thread_local SignSplit gSignSplit = SignSplit::Retry;  ///< `SignSplitScope`
 thread_local const std::map<int, Pot>* gFixedSlots = nullptr;  ///< `FixedSlotsScope`
 thread_local const std::map<std::size_t, std::int64_t>* gEntryValues = nullptr;  ///< `FixedSlotsScope`
 thread_local const std::set<std::size_t>* gEntrySeen = nullptr;  ///< `FixedSlotsScope`: constrained at the entry
+constexpr double kVanishingCost = 1e-3;          ///< graph: of a potential without its coefficients below 1/1000, the cost it may add, relative
 constexpr double kExactBasisWork = 1e8;           ///< graph: of an exact basic solution, updates of entries
 constexpr std::int64_t kExactDivisorMax = std::int64_t(1) << 32;  ///< graph: the largest divisor of an exact solution
 constexpr long double kExactValueMax = 1e17L;  ///< graph: the largest number of a potential times its divisor
@@ -4606,6 +4607,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
       auto withFractions = [&](const std::function<Frac(const z3::expr&, bool&)>& value, const char* from) -> std::optional<LSolution> {
         std::int64_t D3 = 1;
         bool fine = true;
+        const char* why = "divisor";
         auto q3 = [&](const z3::expr& e) { return value(e, fine); };
         for (int s = 0; s < b.slots && fine; ++s) {
           auto also = [&](std::int64_t d) {
@@ -4616,6 +4618,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           also(q3(sl[s][0].k).second);
           for (const Coef& q : sl[s][0].cs) also(q3(q.q).second);
         }
+        if (fine) why = "size";
         LSolution r;
         // the potentials times the divisor stay well inside 64 bits (`kExactValueMax`)
         for (int s = 0; s < b.slots && fine; ++s) {
@@ -4636,6 +4639,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           Pot out;
           const auto [kn, kd] = q3(sl[s][0].k);
           fine = kn >= 0;
+          if (!fine) why = "negative";
           out.k = static_cast<std::uint64_t>(std::max<std::int64_t>(0, kn * (D3 / kd)));
           for (const Coef& q : sl[s][0].cs) {
             const auto [n, d] = q3(q.q);
@@ -4647,7 +4651,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         }
         stage("prove exact fractions");
         const bool proved = fine && provedAll(b, r.val, static_cast<std::uint64_t>(D3));
-        stageEnd(static_cast<double>(D3), (std::string(from) + (!fine ? ", not usable" : proved ? ", proved" : ", not proved")).c_str(), 0);
+        stageEnd(static_cast<double>(D3), (std::string(from) + (!fine ? std::string(", not usable: ") + why : std::string(proved ? ", proved" : ", not proved"))).c_str(), 0);
         if (const char* dd = std::getenv("CROSSCHECK_LIN_DEBUG"); dd && *dd == '1')
           std::fprintf(stderr, "[lin] large denominators: exact solution (%s) over %lld%s\n", from, static_cast<long long>(D3),
                        !fine ? ", not usable" : proved ? ", proved" : ", not proved");
@@ -4670,10 +4674,10 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         const z3::expr v = md->eval(e, true);
         return v.is_numeral() ? v.as_double() : 1e18;  // (1e18: refused below)
       };
-      if (!basis.col.empty() && !std::getenv("CROSSCHECK_NO_EXACT_BASIS")) {
+      auto exactly = [&](const BigLp& lp, const BigLp::Basis& at, const char* from) -> std::optional<LSolution> {
         stage("exact basis");
         double steps = 0;
-        const auto xe = tl.lp.exactBasic(basis, kExactBasisWork, &steps);
+        const auto xe = lp.exactBasic(at, kExactBasisWork, &steps);
         stageEnd(steps, xe ? "found" : "none", 0);
         if (xe) {
           auto value = [&](const z3::expr& e, bool& fine) -> Frac {
@@ -4693,9 +4697,52 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
             }
             return {static_cast<std::int64_t>(n), static_cast<std::int64_t>(d)};
           };
-          if (std::optional<LSolution> r = withFractions(value, "basis")) return r;
-        } else
-          linDebug("large denominators: no exact basic solution");
+          return withFractions(value, from);
+        }
+        linDebug("large denominators: no exact basic solution");
+        return std::nullopt;
+      };
+      if (!basis.col.empty() && !std::getenv("CROSSCHECK_NO_EXACT_BASIS")) {
+        if (std::optional<LSolution> r = exactly(tl.lp, basis, "basis")) return r;
+        // coefficients such as 1/2^32 give denominators that no certificate can hold: the same program
+        // with these terms at 0, a few times, as for Z3's answers above; kept when it costs no more but
+        // for `kVanishingCost`
+        BigLp less = tl.lp;
+        std::vector<double> x = xs;
+        auto costOf = [&](const std::vector<double>& v) {
+          LinX g;
+          tl.lin(goal, 1, g);
+          double t = g.k;
+          for (const auto& [i, c] : g.c) t += c * v[static_cast<std::size_t>(i)];
+          return t;
+        };
+        for (int round = 0; round < 3 && !std::getenv("CROSSCHECK_NO_VANISHING"); ++round) {
+          bool any = false;
+          for (int s = 0; s < b.slots; ++s)
+            for (const Coef& q : sl[s][0].cs) {
+              LinX l;
+              tl.lin(q.q, 1, l);
+              double v = l.k;
+              for (const auto& [i, c] : l.c) v += c * x[static_cast<std::size_t>(i)];
+              if (v <= 0 || v >= 1e-3 || l.k != 0) continue;
+              any = true;
+              less.row(l, -BigLp::kInf, 0);
+            }
+          if (!any) break;
+          stage("highs without vanishing terms");
+          std::vector<double> x2;
+          BigLp::Basis basis2;
+          long it2 = 0;
+          bool stop2 = false;
+          const WorkLimited free;
+          const BigLp::Result r2 = less.solve(static_cast<long>(kHighsWork / static_cast<double>(std::max<std::size_t>(less.rows(), 1))),
+                                              3 * kRefitSeconds, &x2, &it2, &stop2, true, &basis2, kPatience);
+          if (stageCell()) stageEnd(stageCell()->work, (sizeOf(less, it2) + (r2 == BigLp::Result::Optimal ? ", cost " + std::to_string(costOf(x2)) + " for " + std::to_string(costOf(xs)) : ", none")).c_str());
+          if (r2 != BigLp::Result::Optimal || costOf(x2) > costOf(xs) * (1 + kVanishingCost) + kVanishingCost) break;
+          x = std::move(x2);
+          if (basis2.col.empty()) break;
+          if (std::optional<LSolution> r = exactly(less, basis2, "basis without vanishing terms")) return r;
+        }
       }
       std::optional<LSolution> rounded;
       for (const std::int64_t d : {1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64}) {
