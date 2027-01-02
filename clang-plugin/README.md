@@ -673,7 +673,7 @@ with no decreasing combination. It is a hint and plays no part in any bound.
 | Test | What it does | Fails when |
 |---|---|---|
 | `tests/fuzz_bounds.py` (ctest `random_loops_bounds_hold`) | generates random loop programs, analyses them, runs them instrumented on all or sampled inputs | a derived loop bound is below an executed count; an exported invariant or variant is false at run time; a certificate is rejected; the interpreted mini-C export counts other loop iterations than the compiled C |
-| the same with `--jumps` (ctest `random_loops_do_and_skipped_calls`) | `do` loops with `break`, `continue` and updates in their tests, calls that a test may skip, with graph certificates | as above; or a run costs more than the function's cost bound or its graph certificate's number |
+| the same with `--jumps` (ctests `random_loops_do_and_skipped_calls_*`) | `do` loops with `break`, `continue` and updates in their tests, calls that a test may skip, with graph certificates | as above; or a run costs more than the function's cost bound or its graph certificate's number |
 | `formalization/test/mutate_certificates.py` (ctest `checker_mutants_rejected_or_sound`) | changes one integer of an accepted certificate; runs accepted mutants in an independent interpreter of certificate programs | the checker accepts a mutant of which a run exceeds the bound |
 | `benchmarks/tacle/compare_tools.py --check` | runs the TACLeBench kernels instrumented | a loop bound is below an observed count |
 | `benchmarks/cycles/run_cycles.py --check` | runs the kernels on a Cortex-M0 interpreter | a cycle bound or a binary loop bound is exceeded |

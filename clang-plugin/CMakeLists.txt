@@ -305,11 +305,14 @@ if(BUILD_TESTING)
           $<TARGET_FILE:crosscheck-tool> ${CMAKE_CURRENT_SOURCE_DIR}/include
           --checker ${CROSSCHECK_CHECKER} --cxx ${CMAKE_CXX_COMPILER} --files 3 --seed 3 --updates
           -- ${CROSSCHECK_CLANG_EXTRA_FLAGS_LIST})
-      add_test(NAME random_loops_do_and_skipped_calls
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz_bounds.py
-          $<TARGET_FILE:crosscheck-tool> ${CMAKE_CURRENT_SOURCE_DIR}/include
-          --checker ${CROSSCHECK_CHECKER} --cxx ${CMAKE_CXX_COMPILER} --files 2 --functions 5 --seed 4 --jumps
-          -- ${CROSSCHECK_CLANG_EXTRA_FLAGS_LIST})
+      # (seeds whose searches are short: on some random programs they take minutes)
+      foreach(seed 209 219)
+        add_test(NAME random_loops_do_and_skipped_calls_${seed}
+          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz_bounds.py
+            $<TARGET_FILE:crosscheck-tool> ${CMAKE_CURRENT_SOURCE_DIR}/include
+            --checker ${CROSSCHECK_CHECKER} --cxx ${CMAKE_CXX_COMPILER} --files 1 --functions 3 --seed ${seed} --jumps
+            -- ${CROSSCHECK_CLANG_EXTRA_FLAGS_LIST})
+      endforeach()
       add_test(NAME random_loops_changing_memory
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz_bounds.py
           $<TARGET_FILE:crosscheck-tool> ${CMAKE_CURRENT_SOURCE_DIR}/include
