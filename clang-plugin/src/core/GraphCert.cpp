@@ -1214,6 +1214,10 @@ thread_local bool gMoreCands = false, gCandsCut = false;
 // quotients (`stride`, below): in the retry for loops that step by a variable amount only (`gStride`),
 // when there is one (`gHasStride`)
 thread_local bool gStride = false, gHasStride = false;
+// The loops taken alone (`loopAlone` in `graphCertificateOnce`): those for which a potential was found,
+// by their nodes, and whether an attempt on the whole graph of this function has failed.
+thread_local std::set<std::set<std::size_t>> gLoopsOk;
+thread_local bool gFailedOnce = false;
 thread_local bool gLate = false;  ///< the attempt with `LateTermsScope`
 // (the only such loops step by a constant)
 thread_local bool gConstStride = false;
@@ -1335,6 +1339,8 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 std::string* why, const ArraysC* arrays,
                                                 const RecCtxC* rec) {
   gForever = 0;
+  gLoopsOk.clear();
+  gFailedOnce = false;
   loopwiseReset();
   if (gProbe) return graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
   gHasStride = gConstStride = gHasDeep = gFourDeep = gHasLoop = false;
@@ -3339,6 +3345,115 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
       }
     }
     if (gProbe) return std::nullopt;
+    // After a first attempt that failed: each loop alone first, with the same terms and limits (its copies
+    // and the edges between them, entered in the invariant of a copy where runs enter it). Potentials for
+    // the whole graph restrict to potentials for a loop, so where this search finds none for the loop, the
+    // same search on the whole graph, larger, is not made. A loop with a potential is not tried again.
+    // `CROSSCHECK_ALONE_CHECK=1` makes the searches skipped too and prints those that find a certificate.
+    std::string alone;
+    static const bool tryAlone = std::getenv("CROSSCHECK_NO_ALONE") == nullptr;
+    if (tryAlone && gFailedOnce && !own && !arrays && !rec && !gDeep && !gStride) {
+      std::vector<std::vector<int>> loops;  // slots, an entry first
+      std::function<void(const std::vector<bool>&)> find = [&](const std::vector<bool>& in) {
+        const std::size_t M = L + 2;
+        std::vector<std::vector<bool>> to(M, std::vector<bool>(M, false));
+        for (std::size_t a = 2; a < M; ++a) {
+          if (!in[a]) continue;
+          std::vector<std::size_t> st{a};
+          while (!st.empty()) {
+            const std::size_t x = st.back();
+            st.pop_back();
+            for (const SegC& g : segs)
+              if (static_cast<std::size_t>(g.A) == x && g.B >= 2 && in[static_cast<std::size_t>(g.B)] && !to[a][static_cast<std::size_t>(g.B)])
+                to[a][static_cast<std::size_t>(g.B)] = true, st.push_back(static_cast<std::size_t>(g.B));
+          }
+        }
+        std::vector<bool> seen(M, false);
+        for (std::size_t a = 2; a < M; ++a) {
+          if (!in[a] || seen[a] || !to[a][a]) continue;
+          std::vector<bool> comp(M, false);
+          for (std::size_t x = 2; x < M; ++x)
+            if (to[a][x] && to[x][a]) comp[x] = seen[x] = true;
+          std::vector<int> ss, heads;
+          for (const SegC& g : segs)
+            if (g.B >= 2 && comp[static_cast<std::size_t>(g.B)] && (g.A < 2 || !comp[static_cast<std::size_t>(g.A)]) &&
+                std::find(heads.begin(), heads.end(), g.B) == heads.end())
+              heads.push_back(g.B);
+          if (heads.empty()) continue;
+          ss.push_back(heads[0]);
+          for (std::size_t x = 2; x < M; ++x)
+            if (comp[x] && static_cast<int>(x) != heads[0]) ss.push_back(static_cast<int>(x));
+          for (const int h : heads) comp[static_cast<std::size_t>(h)] = false;
+          find(comp);  // the loops inside it, first
+          loops.push_back(std::move(ss));
+        }
+      };
+      if (L <= 600) find(std::vector<bool>(L + 2, true));
+      std::vector<std::size_t> copyOf(L + 2, C);
+      for (std::size_t k = 0; k < C; ++k)
+        if (live[k]) copyOf[static_cast<std::size_t>(slotOf(k))] = k;
+      for (const std::vector<int>& ss : loops) {
+        // (more than half of the graph: its search costs about as much as the one it may avoid)
+        if (2 * ss.size() > L) continue;
+        std::set<std::size_t> key;
+        for (const int x : ss) key.insert(srcOf[copyOf[static_cast<std::size_t>(x)]]);
+        if (gLoopsOk.count(key)) continue;
+        std::vector<int> map(L + 2, -1);
+        for (std::size_t i = 0; i < ss.size(); ++i) map[static_cast<std::size_t>(ss[i])] = static_cast<int>(i) + 2;
+        const Assn& P = inv[copyOf[static_cast<std::size_t>(ss[0])]];
+        std::vector<SegC> ps{SegC{an.weaken(P, P, nSkip()), P, 0, P, 2}};
+        std::set<std::size_t> tv;
+        for (const SegC& g : segs)
+          if (g.A >= 2 && g.B >= 2 && map[static_cast<std::size_t>(g.A)] >= 0 && map[static_cast<std::size_t>(g.B)] >= 0) {
+            SegC q = g;
+            q.A = map[static_cast<std::size_t>(g.A)], q.B = map[static_cast<std::size_t>(g.B)];
+            ps.push_back(std::move(q));
+          }
+        for (const GEdgeC& e : gb.es)
+          if (key.count(e.src) && key.count(e.dst) && e.cmd->kind == Node::Assume)
+            for (const PExp& g : e.cmd->gs)
+              for (std::size_t x = 0; x < g.sv.size(); ++x)
+                if (g.sv[x] != 0) tv.insert(x);
+        // the same terms, those over the loop's own tests first (the searches take the first ones)
+        auto first = [&](const std::vector<Lin>& ts, std::vector<int>* ds) {
+          std::vector<Lin> o;
+          std::vector<int> od;
+          for (const bool want : {true, false})
+            for (std::size_t i = 0; i < ts.size(); ++i) {
+              bool in = true;
+              for (std::size_t x = 0; x < ts[i].sv.size(); ++x) in = in && (ts[i].sv[x] == 0 || tv.count(x));
+              if (in != want) continue;
+              o.push_back(ts[i]);
+              if (ds && i < ds->size()) od.push_back((*ds)[i]);
+            }
+          if (ds) *ds = std::move(od);
+          return o;
+        };
+        std::vector<int> ds = lds;
+        const std::vector<Lin> lt = first(lts, &ds);
+        std::string w;
+        const std::size_t stops = searchClockStops();
+        const auto ta = std::chrono::steady_clock::now();
+        const bool ok = synthesizeSegments(ps, static_cast<int>(ss.size() + 2), P, &w, contracts, lt, first(testTerms, nullptr), light,
+                                           first(constTerms, nullptr), first(elimTerms, nullptr), ds, relaxed, rec).has_value();
+        const bool clock = searchClockStops() != stops;
+        if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
+          std::fprintf(stderr, "[graph] a loop alone (%zu of %zu copies): %s (%.2f s)\n", ss.size(), L, ok ? "found" : clock ? "stopped" : w.c_str(),
+                       std::chrono::duration<double>(std::chrono::steady_clock::now() - ta).count());
+        if (ok) gLoopsOk.insert(key);
+        else if (!clock) {
+          alone = "no potentials for a loop taken alone: " + w;
+          break;
+        }
+      }
+    }
+    static const bool checkAlone = std::getenv("CROSSCHECK_ALONE_CHECK") != nullptr;
+    if (!alone.empty() && !checkAlone) {
+      if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); f && *f)
+        if (std::FILE* o = std::fopen(f, "a")) std::fprintf(o, "graph attempt skipped: a loop alone\n"), std::fclose(o);
+      awhy = alone;
+      return std::nullopt;
+    }
     if (!gDeep) r = whole();  // (a deep nest: part by part first)
     // The search by parts, when that fails: a copy that every run passes and after which no run
     // comes back before it (between two loops one after the other, or the head of a loop that the
@@ -3856,6 +3971,12 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
       r = synthesizeSegments(segs, static_cast<int>(L + 2), pre, &w, contracts, guardTerms, {}, light, {}, guardTerms, {}, relaxed, rec);
       if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
         std::fprintf(stderr, "[graph] with the loops' guards alone: %s\n", r ? "found" : w.c_str());
+    }
+    if (!r) gFailedOnce = true;
+    else if (!alone.empty()) {
+      std::fprintf(stderr, "ALONE CHECK FAILED\n");
+      if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); f && *f)
+        if (std::FILE* o = std::fopen(f, "a")) std::fprintf(o, "ALONE CHECK FAILED\n"), std::fclose(o);
     }
     if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); f && *f)  // each attempt, for the limits of the search
       if (std::FILE* o = std::fopen(f, "a")) {
