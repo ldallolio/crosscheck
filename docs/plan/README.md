@@ -323,7 +323,9 @@ Next by cause: (the three nests with a product body bound, `nestedLoop`, `nested
 `AliasDarte...-nestedLoop`, are bounded since the search loop by loop, 2027-01-01); `cBench_set_color_ht`'s certificate is not validated
 (an assignment in the test of `for (i = nx; --i >= 0; )`); `realheapsort*` are not validated (a
 call in a loop test); `complex`, `complex_tr` (decrease not certified: inner loop whose step
-depends on a branch on `b`); the exponential ones (`size*`, `amir4`, `amir8`); programs that the
+depends on a branch on `b`); the exponential ones (`size*`, `amir4`); `amir8` and `realshellsort` are bounded
+since 2027-01-02 (terms over every assigned variable, over what reaches the counters through assignments, signed
+quotients of negative numbers); `SingleLinkCluster` has no bound in `n` (`int i = n - 1` with an unsigned `n`); programs that the
 analysis does not bound (`x*x` tests, `goto`).
 `CROSSCHECK_GEN_DEBUG=1` prints, per loop of the certificate generator, the invariant kept with
 the entry, the failed positivity checks and the cause of a failure.
