@@ -1215,9 +1215,9 @@ thread_local bool gMoreCands = false, gCandsCut = false;
 // when there is one (`gHasStride`)
 thread_local bool gStride = false, gHasStride = false;
 // The loops taken alone (`loopAlone` in `graphCertificateOnce`): those for which a potential was found,
-// by their nodes, and whether an attempt on the whole graph of this function has failed.
+// by their nodes, and whether an attempt on the whole graph of this function has failed, or found one.
 thread_local std::set<std::set<std::size_t>> gLoopsOk;
-thread_local bool gFailedOnce = false;
+thread_local bool gFailedOnce = false, gFoundOnce = false;
 thread_local bool gLate = false;  ///< the attempt with `LateTermsScope`
 // (the only such loops step by a constant)
 thread_local bool gConstStride = false;
@@ -1340,7 +1340,7 @@ std::optional<GraphCertResult> graphCertificate(const std::string& jsource, cons
                                                 const RecCtxC* rec) {
   gForever = 0;
   gLoopsOk.clear();
-  gFailedOnce = false;
+  gFailedOnce = gFoundOnce = false;
   loopwiseReset();
   if (gProbe) return graphCertificateOnce(jsource, pre, hints, contracts, why, arrays, rec);
   gHasStride = gConstStride = gHasDeep = gFourDeep = gHasLoop = false;
@@ -3349,10 +3349,12 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
     // and the edges between them, entered in the invariant of a copy where runs enter it). Potentials for
     // the whole graph restrict to potentials for a loop, so where this search finds none for the loop, the
     // same search on the whole graph, larger, is not made. A loop with a potential is not tried again.
+    // Only until a certificate is found: the searches are not complete (a loop alone may fail where the
+    // whole does not, TPDB `Pure2Phase` with ranges), and the attempts after it only lower its bound.
     // `CROSSCHECK_ALONE_CHECK=1` makes the searches skipped too and prints those that find a certificate.
     std::string alone;
     static const bool tryAlone = std::getenv("CROSSCHECK_NO_ALONE") == nullptr;
-    if (tryAlone && gFailedOnce && !own && !arrays && !rec && !gDeep && !gStride) {
+    if (tryAlone && gFailedOnce && !gFoundOnce && !own && !arrays && !rec && !gDeep && !gStride) {
       std::vector<std::vector<int>> loops;  // slots, an entry first
       std::function<void(const std::vector<bool>&)> find = [&](const std::vector<bool>& in) {
         const std::size_t M = L + 2;
@@ -3972,8 +3974,8 @@ static std::optional<GraphCertResult> graphCertificateBody(const std::string& js
       if (const char* d = std::getenv("CROSSCHECK_GRAPH_DEBUG"); d && *d == '1')
         std::fprintf(stderr, "[graph] with the loops' guards alone: %s\n", r ? "found" : w.c_str());
     }
-    if (!r) gFailedOnce = true;
-    else if (!alone.empty()) {
+    (r ? gFoundOnce : gFailedOnce) = true;
+    if (r && !alone.empty()) {
       std::fprintf(stderr, "ALONE CHECK FAILED\n");
       if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); f && *f)
         if (std::FILE* o = std::fopen(f, "a")) std::fprintf(o, "ALONE CHECK FAILED\n"), std::fclose(o);
