@@ -252,7 +252,9 @@ and the removal of the older format remain the author's decisions).
    the search for graph certificates, 20,100 s go to 257 function files where no attempt finds one (the
    first attempts only 3,800 s of it), 30,600 s to lowering a bound already found, 2,600 s to the failed
    attempts before a first success (35 files). Loops of at most half the graph are now searched alone
-   before each later attempt (`gLoopsOk`): TPDB `ParseFile` 751 s to 258 s. It does nothing for functions
+   before each later attempt until a certificate is found (`gLoopsOk`): TPDB `ParseFile` 751 s to 258 s; the
+   whole regressions 22,500 s to 21,750 s, and 32,800 s to 29,200 s with input ranges (one run each on a shared
+   machine, where the same solver work varies by up to 30%), no certificate lost, no bound higher. It does nothing for functions
    of one loop or whose inner loops all have potentials (`collatz`, `non_linear*`): next.
    Done when: the regression run's CPU falls by a third or more with no certificate lost and no bound higher.
 2. **Generic: one engine, one format.**
