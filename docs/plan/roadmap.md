@@ -248,6 +248,12 @@ and the removal of the older format remain the author's decisions).
    terms their dual solution asks for instead of rebuilt. Large functions loop by loop (idea 4): about
    a third of the search time goes to functions that get no certificate. An effort option limited by
    work, not time. The last steps that a clock can stop (a few Z3 calls) limited by work.
+   State on 2027-01-02, measured on the TACLeBench, example and TPDB regressions: of 53,300 s of CPU in
+   the search for graph certificates, 20,100 s go to 257 function files where no attempt finds one (the
+   first attempts only 3,800 s of it), 30,600 s to lowering a bound already found, 2,600 s to the failed
+   attempts before a first success (35 files). Loops of at most half the graph are now searched alone
+   before each later attempt (`gLoopsOk`): TPDB `ParseFile` 751 s to 258 s. It does nothing for functions
+   of one loop or whose inner loops all have potentials (`collatz`, `non_linear*`): next.
    Done when: the regression run's CPU falls by a third or more with no certificate lost and no bound higher.
 2. **Generic: one engine, one format.**
    Graph certificates for the last three TACLeBench functions and five TPDB programs that need the
