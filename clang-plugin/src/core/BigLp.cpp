@@ -329,7 +329,7 @@ std::optional<std::vector<std::pair<std::int64_t, std::int64_t>>> BigLp::exactBa
 }
 
 BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>* x, long* used,
-                           bool* stopped, bool retry, Basis* basis) const {
+                           bool* stopped, bool retry, Basis* basis, double patience) const {
   HighsLp lp;
   lp.num_col_ = static_cast<HighsInt>(lo_.size());
   lp.num_row_ = static_cast<HighsInt>(rowLo_.size());
@@ -350,6 +350,37 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
     lp.integrality_.assign(lo_.size(), HighsVarType::kContinuous);
     for (std::size_t i = 0; i < integer_.size(); ++i)
       if (integer_[i]) lp.integrality_[i] = HighsVarType::kInteger;
+  }
+  // `patience`: a simplex that has no answer after so many seconds may be stalled (TACLeBench `fft`: 4,812
+  // iterations in 200 s, infeasible in 0.3 s by the interior point method). That method is then asked, for
+  // the answer "no solution" only; otherwise the simplex starts again as without `patience`, so that an
+  // answer found does not depend on the clock.
+  if (!mip && patience > 0 && patience < seconds) {
+    long first = 0;
+    bool late1 = false;
+    const Result r = solve(iterations, patience, x, &first, &late1, false, basis);
+    if (r != Result::Unknown) {
+      if (used) *used = first;
+      if (stopped) *stopped = false;
+      return r;
+    }
+    if (late1) {
+      Highs g;
+      g.setOptionValue("output_flag", false);
+      g.setOptionValue("threads", 1);
+      g.setOptionValue("solver", "ipm");
+      g.setOptionValue("run_crossover", "off");
+      g.setOptionValue("time_limit", patience);
+      const bool none = g.passModel(lp) != HighsStatus::kError && g.run() != HighsStatus::kError &&
+                        g.getModelStatus() == HighsModelStatus::kInfeasible;
+      if (const char* d = std::getenv("CROSSCHECK_LP_STATUS"); d && *d == '1')
+        std::fprintf(stderr, "[lp] stalled after %ld iterations, interior point: %s\n", first, g.modelStatusToString(g.getModelStatus()).c_str());
+      if (none) {
+        if (used) *used = first;
+        if (stopped) *stopped = false;
+        return Result::Infeasible;
+      }
+    }
   }
   Highs h;
   h.setOptionValue("output_flag", false);
@@ -432,7 +463,7 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
         g.setOptionValue("ipm_iteration_limit", static_cast<HighsInt>(std::max<long>(1, iterations / 100)));
       }
       g.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(std::max<long>(1, iterations - spent)));
-      g.setOptionValue("time_limit", seconds);
+      g.setOptionValue("time_limit", patience > 0 ? std::min(patience, seconds) : seconds);
       if (g.passModel(lp) != HighsStatus::kOk || g.run() == HighsStatus::kError) continue;
       spent += static_cast<long>(g.getInfo().simplex_iteration_count) + 100L * g.getInfo().ipm_iteration_count;
       st = g.getModelStatus();
@@ -446,7 +477,7 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
         if (basis) *basis = basisOf(g);
         return Result::Optimal;
       }
-      if (st != HighsModelStatus::kUnknown) break;
+      if (st != HighsModelStatus::kUnknown && !(patience > 0 && st == HighsModelStatus::kTimeLimit)) break;
     }
   if (const char* d = std::getenv("CROSSCHECK_LP_STATUS"); d && *d == '1')
     std::fprintf(stderr, "[lp] %zu columns, %zu rows: %s, %ld iterations\n", lo_.size(), static_cast<std::size_t>(lp.num_row_),

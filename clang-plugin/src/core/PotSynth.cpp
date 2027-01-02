@@ -737,11 +737,11 @@ void stageEnd(double work, const char* what, double least = 1) {
         std::fclose(out);
       }
 }
-void noteStage(double cpu, int obs) {
+void noteStage(double cpu, int obs, int pid) {
   const StageC* p = stageCell();
   if (const char* f = std::getenv("CROSSCHECK_CLOCK_LOG"); p && p->name && f && *f)
     if (std::FILE* out = std::fopen(f, "a")) {
-      std::fprintf(out, "  in stage %s: %.1f s, work %.4g (%d comparisons)\n", p->name, cpu - p->since, p->work, obs);
+      std::fprintf(out, "  in stage %s: %.1f s, work %.4g (%d comparisons, process %d)\n", p->name, cpu - p->since, p->work, obs, pid);
       std::fclose(out);
     }
 }
@@ -794,6 +794,7 @@ constexpr double kHighsWork = 7e8;
 constexpr rlim_t kHighsSeconds = 120;             ///< of processor time for that solve, not counted in `linearSeconds`: a stop for the few whose work does not follow the time (TACLeBench fft: 350 s, for nothing)
 /// Processor time of solves limited by their own work, given to this search process on top of its seconds.
 double gFreeSeconds = 0;
+constexpr double kPatience = 20;               ///< seconds of that solve before another method is asked whether there is a solution at all (almost every answer comes within 20 s)
 constexpr rlim_t kAfterWhole = 30;                ///< more, once whole coefficients are searched: for the fractions if that search is stopped
 constexpr std::size_t kPlainCases = 250, kProductCases = 900;
 constexpr std::size_t kPlainCasesLight = 900;  ///< with signs split before matching (`gOpenBeforeMatch`)
@@ -4386,7 +4387,8 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
     {
       const WorkLimited free;
       const long byWork = static_cast<long>(kHighsWork / static_cast<double>(std::max<std::size_t>(tl.lp.rows(), 1)));
-      res = tl.lp.solve(std::min(gFixedSlots ? 10 * kRefitIterations : kRefitIterations, byWork), 3 * kRefitSeconds, &xs, &iters, &stopped, true, &basis);
+      res = tl.lp.solve(std::min(gFixedSlots ? 10 * kRefitIterations : kRefitIterations, byWork), 3 * kRefitSeconds, &xs, &iters, &stopped, true, &basis,
+                        std::getenv("CROSSCHECK_NO_PATIENCE") ? 0 : kPatience);
     }
     if (stageCell()) stageEnd(stageCell()->work, sizeOf(tl.lp, iters).c_str());
     // fractions in the potentials: whole coefficients by branch and bound (a certificate's
@@ -5444,7 +5446,7 @@ std::optional<LSolution> runBounded(const std::function<std::optional<LSolution>
   rusage used{};
   while (wait4(child, &status, 0, &used) < 0 && errno == EINTR) {
   }
-  if (WIFSIGNALED(status)) noteClockStop(__LINE__), noteStage(static_cast<double>(used.ru_utime.tv_sec) + static_cast<double>(used.ru_utime.tv_usec) * 1e-6, obs), --gWideStops;
+  if (WIFSIGNALED(status)) noteClockStop(__LINE__), noteStage(static_cast<double>(used.ru_utime.tv_sec) + static_cast<double>(used.ru_utime.tv_usec) * 1e-6, obs, static_cast<int>(child)), --gWideStops;
   if (!text.empty()) noteSlowAnswer(static_cast<double>(used.ru_utime.tv_sec + used.ru_stime.tv_sec));
   if (const char* d = std::getenv("CROSSCHECK_LIN_DEBUG"); d && *d == '1' && (!WIFEXITED(status) || WEXITSTATUS(status) != 0))
     std::fprintf(stderr, "[lin] search process: %s %d\n", WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));

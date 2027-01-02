@@ -90,8 +90,10 @@ class BigLp {
   struct Basis {
     std::vector<char> col, row;  ///< 'b' basic, 'l'/'u' at the lower/upper bound, 'z' at zero
   };
+  /// `patience` (0: none): after so many seconds without an answer the interior point method is asked
+  /// whether there is a solution at all; only its answer "none" is used.
   Result solve(long iterations, double seconds, std::vector<double>* x, long* used = nullptr,
-               bool* stopped = nullptr, bool retry = true, Basis* basis = nullptr) const;
+               bool* stopped = nullptr, bool retry = true, Basis* basis = nullptr, double patience = 0) const;
   /// The basic solution of `basis` in exact fractions (numerator, denominator per variable): the
   /// square system of its rows and columns solved modulo two primes of about 61 bits, the fractions
   /// reconstructed (denominators up to 2^40, numerators within 64 bits) and compared modulo a third.
