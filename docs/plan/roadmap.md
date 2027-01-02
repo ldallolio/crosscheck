@@ -270,6 +270,11 @@ and the removal of the older format remain the author's decisions).
    searches' comparisons at sample points first, as for products. On the 60 programs with the most fruitless linear
    searches it skipped 476 s of 4,340 s, wrongly never, and cost more: within a bounded range a steep enough line
    always fits.
+   Regressions: nothing lost or higher but TPDB `Fig1` with ranges, 57,045 to 66,037 on the loaded machine, the same
+   again alone: one Z3 minimization needs 33 to 42 s of the 60 s clock for only 4.4e5 units of its work (to do:
+   limited by something that follows its time). About 10% less CPU, judged by the stages that did not change.
+   The comparisons at sample points before a large product program now have limits that grow with the program they
+   may save (`kSampleMore`): `minver` ruled out in 4 s a program of 88 s without an answer.
    Done when: the regression run's CPU falls by a third or more with no certificate lost and no bound higher.
 2. **Generic: one engine, one format.**
    Graph certificates for the last three TACLeBench functions and five TPDB programs that need the

@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Luca Dall'Olio. All rights reserved.
 // Released under the MIT license as described in the file LICENSE.
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -397,6 +399,11 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   // infeasible in 26 s, by the interior point method in 26 s); once, by the interior point method
   const char* const afterStall[] = {"ipm"};
   const bool stall = !mip && retry && st == HighsModelStatus::kTimeLimit && spent < iterations / 10;
+  // debugging (`CROSSCHECK_LP_STOPPED=DIR`): the programs stopped by the clock, as MPS files
+  if (const char* d = std::getenv("CROSSCHECK_LP_STOPPED"); d && *d && st == HighsModelStatus::kTimeLimit) {
+    static int stops = 0;
+    h.writeModel(std::string(d) + "/stopped" + std::to_string(getpid()) + "_" + std::to_string(stops++) + ".mps");
+  }
   if (!mip && retry && (st == HighsModelStatus::kUnknown || stall))
     for (const char* how : stall ? std::vector<const char*>(std::begin(afterStall), std::end(afterStall))
                          : failed ? std::vector<const char*>(std::begin(afterError), std::end(afterError))
