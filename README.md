@@ -27,6 +27,10 @@ Papers I and II are in abstract units; Paper III turns loop bounds into processo
 
 > **If you use version 1.0:** its analyser could report a bound for a loop that may never end. Version 1.0.1 and `main`
 > have the correction: see [the notice](docs/notices/2026-12-30-disequality.md).
+>
+> **If you use version 1.0 or 1.0.1:** the reported number of iterations of a loop inside a `do` loop could be too low
+> (the cost of the function was right). `main` has the correction: see
+> [the notice](docs/notices/2027-01-02-loops-inside-do.md).
 
 ## Papers
 

@@ -263,6 +263,12 @@ has a `break` or `continue` of its own; other assignments inside expressions; tr
 or whose address is taken; divisions and shifts outside the modelled forms; reads
 of constant tables.
 
+Graph certificates, whose graph has an edge for every jump (Lean `buildG`), take three of these (2027-01-02;
+`minic::Inputs::forGraph`): a `do` loop with a `break` or `continue` of its own; a call that the test of an `if` may
+skip, written as nested tests in C's order of evaluation, each call just before the test that uses it, at most 8 tests;
+an update in the test of a `do` loop without a `continue` of its own, `do { b } while (--v > e)` as
+`do { b; v = v - 1 } while (v > e)`.
+
 ## Certificates with potentials (`"format": "crosscheck-potential-certificates"`)
 
 Version 2 (2026-12-05; version 1 had separate multipliers and products, now polynomial terms;
