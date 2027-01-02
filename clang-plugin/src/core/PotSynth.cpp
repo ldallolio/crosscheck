@@ -4734,9 +4734,20 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
           BigLp::Basis basis2;
           long it2 = 0;
           bool stop2 = false;
-          const WorkLimited free;
+          // (its seconds come on top of what the steps after it have, `kAfterWhole` included)
+          rlimit had{};
+          const bool limited = getrlimit(RLIMIT_CPU, &had) == 0 && had.rlim_cur != RLIM_INFINITY;
+          const double from = WorkLimited::now();
+          auto atMost = [&](double more) {
+            rlimit l = had;
+            l.rlim_cur = std::min<rlim_t>(had.rlim_cur + static_cast<rlim_t>(std::ceil(more)), had.rlim_max);
+            if (limited) setrlimit(RLIMIT_CPU, &l);
+          };
+          atMost(2 * kPatience);
           const BigLp::Result r2 = less.solve(static_cast<long>(kHighsWork / static_cast<double>(std::max<std::size_t>(less.rows(), 1))),
-                                              3 * kRefitSeconds, &x2, &it2, &stop2, true, &basis2, kPatience);
+                                              kPatience, &x2, &it2, &stop2, false, &basis2);
+          atMost(WorkLimited::now() - from);
+          gFreeSeconds += WorkLimited::now() - from;
           if (stageCell()) stageEnd(stageCell()->work, (sizeOf(less, it2) + (r2 == BigLp::Result::Optimal ? ", cost " + std::to_string(costOf(x2)) + " for " + std::to_string(costOf(xs)) : ", none")).c_str());
           if (r2 != BigLp::Result::Optimal || costOf(x2) > costOf(xs) * (1 + kVanishingCost) + kVanishingCost) break;
           x = std::move(x2);
