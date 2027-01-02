@@ -281,6 +281,9 @@ and the removal of the older format remain the author's decisions).
    The stall of 1,200 s in `analyse_other` with ranges was `BigLp::solveScaled`, which solves without presolve: with
    it the same program has no solution after 1.8 s. Large programs are now tried with presolve first, briefly, for
    that answer only.
+   Regressions after both changes (the untouched stages within a few percent of the baseline): nothing lost or
+   higher; CPU 21,751 to 19,756 s and, with ranges, 29,191 to 26,789 s (9%); since the start of this track, 22,522
+   and 32,770 s (16% in all).
    Done when: the regression run's CPU falls by a third or more with no certificate lost and no bound higher.
 2. **Generic: one engine, one format.**
    Graph certificates for the last three TACLeBench functions and five TPDB programs that need the
