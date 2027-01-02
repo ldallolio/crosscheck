@@ -357,6 +357,15 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   if (mip) {
     h.setOptionValue("mip_max_nodes", static_cast<HighsInt>(kMipNodes));
     h.setOptionValue("mip_rel_gap", 0.0);
+    // debugging (`CROSSCHECK_MIP_OPTIONS=NAME=VALUE;...`): other options of HiGHS's branch and bound
+    if (const char* d = std::getenv("CROSSCHECK_MIP_OPTIONS"); d && *d) {
+      std::string all = d;
+      for (std::size_t i = 0; i < all.size();) {
+        const std::size_t e = std::min(all.find(';', i), all.size()), q = all.find('=', i);
+        if (q < e) h.setOptionValue(all.substr(i, q - i), all.substr(q + 1, e - q - 1));
+        i = e + 1;
+      }
+    }
   } else {
     h.setOptionValue("solver", "simplex");
   }
@@ -374,10 +383,10 @@ BigLp::Result BigLp::solve(long iterations, double seconds, std::vector<double>*
   h.startCallback(mip ? kCallbackMipInterrupt : kCallbackSimplexInterrupt);
   if (h.passModel(lp) != HighsStatus::kOk) return Result::Unknown;
   // debugging (`CROSSCHECK_LP_MPS=DIR`): programs of at least 50,000 columns written to DIR as MPS
-  // files (`lpN.mps`), to be solved apart with other settings
+  // files (`lpPID_N.mps`, `_whole` with integer variables), to be solved apart with other settings
   if (const char* d = std::getenv("CROSSCHECK_LP_MPS"); d && *d && lo_.size() >= (std::getenv("CROSSCHECK_LP_MPS_MIN") ? std::strtoul(std::getenv("CROSSCHECK_LP_MPS_MIN"), nullptr, 10) : 50000)) {
     static int n = 0;
-    const std::string f = std::string(d) + "/lp" + std::to_string(n++) + ".mps";
+    const std::string f = std::string(d) + "/lp" + std::to_string(getpid()) + "_" + std::to_string(n++) + (mip ? "_whole" : "") + ".mps";
     h.writeModel(f);
     std::fprintf(stderr, "[lp] written %s\n", f.c_str());
   }
@@ -573,6 +582,29 @@ BigLp::Result BigLp::solveScaled(long iterations, double seconds, std::vector<do
   for (std::size_t i = 0; i < m; ++i)
     for (int k = start_[i]; k < start_[i + 1]; ++k)
       lp.a_matrix_.value_[static_cast<std::size_t>(k)] *= r[i] * c[static_cast<std::size_t>(index_[static_cast<std::size_t>(k)])];
+  // A large program first with presolve, for its answer "no solution" only: without presolve the dual simplex
+  // can stall on one (TPDB `analyse_other` with ranges, 37,068 columns: at 22,700 iterations until the clock,
+  // 1,200 s; here infeasible after 5,354, 1.8 s). Any other outcome changes nothing below. Such answers came
+  // within a fifth as many iterations as rows; longer runs cost more than they save (TACLeBench `minver`).
+  long first = 0;  // (not charged: a limit by work then decides as without this run)
+  if (n >= kScaledLarge && !std::getenv("CROSSCHECK_NO_PRESOLVED_FIRST")) {
+    Highs q;
+    q.setOptionValue("output_flag", false);
+    q.setOptionValue("threads", 1);
+    q.setOptionValue("solver", "simplex");
+    q.setOptionValue("simplex_iteration_limit", static_cast<HighsInt>(std::clamp<long>(static_cast<long>(m / 4), 1, std::max<long>(1, iterations / 10))));
+    q.setOptionValue("time_limit", seconds);
+    if (q.passModel(lp) != HighsStatus::kError && q.run() != HighsStatus::kError) {
+      first = std::max<long>(0, static_cast<long>(q.getInfo().simplex_iteration_count));
+      const bool none = q.getModelStatus() == HighsModelStatus::kInfeasible;
+      if (const char* d = std::getenv("CROSSCHECK_LP_STATUS"); d && *d == '1')
+        std::fprintf(stderr, "[lp] scaled, %zu columns, with presolve: %s, %ld iterations\n", n, q.modelStatusToString(q.getModelStatus()).c_str(), first);
+      if (none) {
+        if (used) *used = first;
+        return Result::Infeasible;
+      }
+    }
+  }
   Highs h;
   h.setOptionValue("output_flag", std::getenv("CROSSCHECK_LP_VERBOSE") != nullptr);  // (debugging: HiGHS's log)
   h.setOptionValue("threads", 1);
@@ -584,6 +616,10 @@ BigLp::Result BigLp::solveScaled(long iterations, double seconds, std::vector<do
   h.setOptionValue("time_limit", seconds);
   if (h.passModel(lp) == HighsStatus::kError || h.run() == HighsStatus::kError) return Result::Unknown;
   const HighsModelStatus st = h.getModelStatus();
+  if (const char* d = std::getenv("CROSSCHECK_LP_STOPPED"); d && *d && st == HighsModelStatus::kTimeLimit) {
+    static int stops = 0;
+    h.writeModel(std::string(d) + "/scaled" + std::to_string(getpid()) + "_" + std::to_string(stops++) + ".mps");
+  }
   if (used) *used = std::max<long>(0, static_cast<long>(h.getInfo().simplex_iteration_count));
   if (stopped) *stopped = st == HighsModelStatus::kTimeLimit;
   if (const char* d = std::getenv("CROSSCHECK_LP_STATUS"); d && *d == '1')

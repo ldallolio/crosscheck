@@ -112,6 +112,7 @@ class BigLp {
   /// entries near 1 in the geometric mean (a program whose entries span 1 to 10^7 made HiGHS stop
   /// with an error, with its own scaling and by every method). For bounds 0 and infinity on the
   /// variables; limits and answer as in `solve`.
+  static constexpr std::size_t kScaledLarge = 5000;  ///< columns from which it is first tried with presolve
   Result solveScaled(long iterations, double seconds, std::vector<double>* x, long* used, bool* stopped) const;
 
  private:

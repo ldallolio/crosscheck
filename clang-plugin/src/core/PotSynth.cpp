@@ -1610,9 +1610,6 @@ constexpr double kSampleBox = 20;
 constexpr long kSampleIterations = 3000;
 constexpr double kSampleWork = 1e9;
 constexpr double kSampleSeconds = 2;
-/// ... all three as many times more as the program it may save has more nonzeros, at most `kSampleMore`.
-/// (TACLeBench `minver`: 3,000 iterations, 1.6 s, were not enough before a solve of 88 s without an answer)
-constexpr double kSampleMore = 20;
 constexpr std::size_t kSampleMinVars = 2000;  ///< `refit` programs below this many unknowns are solved directly
 thread_local std::map<std::string, std::vector<std::vector<double>>> gSamplePoints;
 /// Programs of `refit` found without a solution, by `BigLp::matrixKey`: how many times, and the
@@ -1843,7 +1840,7 @@ std::optional<std::vector<double>> refutedNear(const Assn& prem, std::uint64_t w
 /// With `into`: no solve; the rows of the comparisons not in `skip` are added to `*into`, over its own
 /// variables (the lazy search, `gAtPoints`).
 BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const std::vector<SymPot>& Bs,
-                          std::string* info, BigLp* into = nullptr, const std::set<std::size_t>* skip = nullptr, std::size_t saves = 0) {
+                          std::string* info, BigLp* into = nullptr, const std::set<std::size_t>* skip = nullptr) {
   const CostScope cost(into ? "products: sample rows" : "products: sample");
   if (gSamplePoints.size() > 20000) gSamplePoints.clear();
   BigLp own;
@@ -1896,10 +1893,9 @@ BigLp::Result sampleCheck(const Builder& b, const std::vector<SymPot>& sl, const
   }
   if (into) return BigLp::Result::Unknown;
   long iters = 0;
-  const double nz = static_cast<double>(std::max<std::size_t>(slp.nonzeros(), 1));
-  const double more = std::clamp(static_cast<double>(saves) / nz, 1.0, kSampleMore);
-  const long limit = static_cast<long>(more * std::min(static_cast<double>(kSampleIterations), kSampleWork / nz));
-  const BigLp::Result r = slp.solve(std::max<long>(limit, 1), more * kSampleSeconds, nullptr, &iters, nullptr, false);
+  const long limit = std::min<long>(kSampleIterations,
+                                    static_cast<long>(kSampleWork / static_cast<double>(std::max<std::size_t>(slp.nonzeros(), 1))));
+  const BigLp::Result r = slp.solve(std::max<long>(limit, 1), kSampleSeconds, nullptr, &iters, nullptr, false);
   // diagnosis (`CROSSCHECK_SAMPLE_WHY=1`): the comparisons that the proof of no solution combines,
   // with the weight of each and the point of its largest row: those whose shapes cannot meet
   if (const char* d = std::getenv("CROSSCHECK_SAMPLE_WHY"); r == BigLp::Result::Infeasible && d && *d == '1') {
@@ -3194,7 +3190,7 @@ std::optional<std::vector<Pot>> refit(const Builder& b, int A0, int Bz, const st
     for (std::size_t k = 0; k < b.obs.size(); ++k) Bs.push_back(smallerOf(k));
     std::string info;
     const auto ts = std::chrono::steady_clock::now();
-    const BigLp::Result sr = sampleCheck(b, sl, Bs, &info, nullptr, nullptr, lp.nonzeros());
+    const BigLp::Result sr = sampleCheck(b, sl, Bs, &info);
     if (const char* d = std::getenv("CROSSCHECK_POLY_DEBUG"); d && *d == '1')
       std::fprintf(stderr, "SAMPLE %zu unknowns: %s (%s, %.2f s)\n", lp.vars(),
                    sr == BigLp::Result::Optimal ? "feasible" : sr == BigLp::Result::Infeasible ? "no solution" : "unknown",
@@ -4419,7 +4415,7 @@ std::optional<LSolution> solveL(const Builder& b, int A0, int Bz, std::size_t R,
         const double x = xs[static_cast<std::size_t>(v)];
         fractional = fractional || std::fabs(x - std::round(x)) > 1e-7;
       }
-      if (fractional) {
+      if (fractional && !std::getenv("CROSSCHECK_NO_WHOLE")) {  // (`CROSSCHECK_NO_WHOLE`: a measurement)
         BigLp mip = tl.lp;
         for (int v : coefVars) mip.integer(v);
         std::vector<double> xi;

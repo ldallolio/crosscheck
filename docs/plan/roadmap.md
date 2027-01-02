@@ -273,8 +273,14 @@ and the removal of the older format remain the author's decisions).
    Regressions: nothing lost or higher but TPDB `Fig1` with ranges, 57,045 to 66,037 on the loaded machine, the same
    again alone: one Z3 minimization needs 33 to 42 s of the 60 s clock for only 4.4e5 units of its work (to do:
    limited by something that follows its time). About 10% less CPU, judged by the stages that did not change.
-   The comparisons at sample points before a large product program now have limits that grow with the program they
-   may save (`kSampleMore`): `minver` ruled out in 4 s a program of 88 s without an answer.
+   Set aside: longer limits for the comparisons at sample points before a large product program. `minver` had a
+   program of 88 s ruled out in 4 s, but over both regressions 2 of 41,000 solves were avoided.
+   Kept as it is: the branch and bound for whole coefficients (2,260 s). Without it `ludcmp_test` loses its bound and
+   `realshellsort` goes from 8e7 to 8e9; with 50 nodes `UrbanMine` from 2.4e7 to 3.6e7; of nine settings of HiGHS on
+   103 of its programs the best with the same answers saves 7%.
+   The stall of 1,200 s in `analyse_other` with ranges was `BigLp::solveScaled`, which solves without presolve: with
+   it the same program has no solution after 1.8 s. Large programs are now tried with presolve first, briefly, for
+   that answer only.
    Done when: the regression run's CPU falls by a third or more with no certificate lost and no bound higher.
 2. **Generic: one engine, one format.**
    Graph certificates for the last three TACLeBench functions and five TPDB programs that need the
